@@ -615,12 +615,12 @@ async function replay(from, progress, base, work = {}) {
   });
 }
 
-async function copy({ from, to, files }, progress, keep = new Set()) {
+async function copy({ from, to, files, sources = {} }, progress, keep = new Set()) {
   const { sha256 } = await import(INTEGRITY);
   let bytes = 0;
   const hashed = [];
   for (const file of files) {
-    const data = await download(new URL(file, from));
+    const data = await download(new URL(Object.hasOwn(sources, file) ? sources[file] : file, from));
     if (!keep.has(`/${to}${file}`)) await save(to + file, data);
     hashed.push({ path: `/${to}${file}`, size: data.byteLength, sha256: await sha256(data) });
     bytes += data.byteLength;
@@ -629,15 +629,15 @@ async function copy({ from, to, files }, progress, keep = new Set()) {
   return { bytes, hashed };
 }
 
-async function install({ from, to = '', files, source = null }, progress) {
+async function install({ from, to = '', files, sources, source = null }, progress) {
   if (!source) {
-    const { bytes } = await copy({ from, to, files }, progress);
+    const { bytes } = await copy({ from, to, files, sources }, progress);
     return { files: files.length, bytes };
   }
   const ledger = await integrity();
   return outcome(ledger, `/${to}`, async () => {
     const keep = new Set(await ledger.stopped(`/${to}`));
-    const { bytes, hashed } = await copy({ from, to, files }, progress, keep);
+    const { bytes, hashed } = await copy({ from, to, files, sources }, progress, keep);
     await stamp(
       hashed
         .filter(({ path }) => !keep.has(path))

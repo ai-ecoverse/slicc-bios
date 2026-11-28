@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { scanImports } from '../../src/sw/scan.js';
-import { seedFiles as installed } from './seed.mjs';
+import { seedFiles as installed, seedPlan } from './seed.mjs';
 
 const src = new URL('../../src/', import.meta.url);
 const seed = new URL('seed/', src);
@@ -19,7 +19,8 @@ test('the BIOS installs every file in src/seed, and nothing else', async () => {
 });
 
 test('every page, script and import the seed reaches is installed with it', async () => {
-  const files = new Set(await installed());
+  const plan = await seedPlan();
+  const files = new Set(plan.files);
   const pages = (await readdir(seed)).filter((name) => name.endsWith('.html'));
   const queue = [];
   for (const page of pages) {
@@ -35,7 +36,8 @@ test('every page, script and import the seed reaches is installed with it', asyn
     assert.ok(files.has(name), `${from} reaches os/${name}, which src/bios.js does not install`);
     if (seen.has(name) || !name.endsWith('.js')) continue;
     seen.add(name);
-    for (const { value } of scanImports(await readFile(new URL(name, seed), 'utf8'))) {
+    const source = new URL(plan.sources[name] ?? name, seed);
+    for (const { value } of scanImports(await readFile(source, 'utf8'))) {
       const target = local(value, name);
       if (target) queue.push([target, name]);
     }

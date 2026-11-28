@@ -7,6 +7,10 @@ import { ASSETS, EXPORTER, retired } from './sw/six.js';
 import { nodeStub } from './sw/stubs.js';
 import { transform } from './sw/transform.js';
 
+import { BROWSERS, freshPin, releaseLock } from './sw/lock.js';
+import { AGENT, agentRefused, MCP_CALLBACK } from './sw/seven-agent.js';
+import { onSite, validPolicy } from './sw/seven-rule.js';
+
 const types = {
   css: 'text/css; charset=utf-8',
   html: 'text/html; charset=utf-8',
@@ -89,7 +93,6 @@ const markers = {
   base: ['/var/lib/slicc/pnpm-lock.yaml', '/node_modules/.modules.yaml'],
   agent: ['/var/lib/slicc/agent/pnpm-lock.yaml', '/opt/agent/node_modules/.modules.yaml'],
 };
-const AGENT = '/opt/agent/';
 
 const read = opfsReader();
 
@@ -409,11 +412,96 @@ async function kernel(request, controller, port, clientId) {
 
 const aliases = new Map([
   ...(SHARED ? [] : [['/auth/callback', '/os/callback.html']]),
-  [
-    '/oauth/mcp-callback',
-    '/opt/agent/node_modules/@ai-ecoverse/slicc-agent/dist/oauth/mcp-callback.html',
-  ],
+  [MCP_CALLBACK, '/opt/agent/node_modules/@ai-ecoverse/slicc-agent/dist/oauth/mcp-callback.html'],
 ]);
+
+const CATALOG = `/${BROWSERS}/catalog.json`;
+const lock = onSite(self.location) ? releaseLock(self.location.href) : null;
+const FIRST_POLICY_RETRY = 30_000;
+const LATER_POLICY_RETRY = 120_000;
+let catalogMemo;
+let policyRetry;
+
+async function policyState() {
+  const last = await lock.validatedPin();
+  if (!last) return null;
+  const store = await integrity();
+  const [source, record] = await store.provenance(BROWSERS, CATALOG);
+  if (!source?.integrity || record?.source !== BROWSERS) return null;
+  return { last, installed: source.integrity, record, store };
+}
+
+async function verifyCatalog(record) {
+  const file = await read(CATALOG).catch(() => null);
+  const buffer = await file?.arrayBuffer().catch(() => null);
+  if (!buffer) {
+    catalogMemo = undefined;
+    return null;
+  }
+  const bytes = new Uint8Array(buffer);
+  const previous = catalogMemo;
+  if (
+    previous?.name === file.name &&
+    previous.modified === file.lastModified &&
+    previous.digest === record.sha256 &&
+    previous.bytes.length === bytes.length &&
+    record.size === bytes.length &&
+    bytes.every((byte, index) => byte === previous.bytes[index])
+  )
+    return previous;
+  catalogMemo = undefined;
+  const actual = await sha256(buffer);
+  if (record.size !== bytes.length || record.sha256 !== actual) return { changed: actual };
+  const { seven } = JSON.parse(new TextDecoder().decode(bytes));
+  catalogMemo = { name: file.name, modified: file.lastModified, digest: actual, bytes, seven };
+  return catalogMemo;
+}
+
+async function refreshPolicy() {
+  const state = await policyState();
+  if (!state) return null;
+  const { last, installed, record, store } = state;
+  const verified = await verifyCatalog(record);
+  if (!verified) return null;
+  if (verified.changed) {
+    await store.tamper(CATALOG, { expected: record.sha256, actual: verified.changed });
+    return null;
+  }
+  if (installed === last.pin) return verified.seven;
+  if (!validPolicy(verified.seven)) return null;
+  const retry = policyRetry?.installed === installed ? policyRetry : null;
+  if (retry && Date.now() < retry.until) return null;
+  const pin = await freshPin(self.location.href).catch(() => null);
+  if (pin !== installed) {
+    policyRetry = {
+      installed,
+      until: Date.now() + (retry ? LATER_POLICY_RETRY : FIRST_POLICY_RETRY),
+    };
+    return null;
+  }
+  await last.remember(installed);
+  policyRetry = undefined;
+  return verified.seven;
+}
+
+const recheckPolicy = joined(() =>
+  navigator.locks.request(
+    'slicc-packages',
+    { mode: 'shared', signal: AbortSignal.timeout(PATIENCE) },
+    refreshPolicy
+  )
+);
+
+async function readPolicy() {
+  const state = await policyState();
+  if (!state) return null;
+  if (policyRetry?.installed !== state.installed) policyRetry = undefined;
+  if (state.installed === state.last.pin) {
+    const verified = await verifyCatalog(state.record);
+    if (verified && !verified.changed) return verified.seven;
+  }
+  return recheckPolicy();
+}
 
 const passes = (asked) => passed.has(asked) || passedDirs.some((dir) => asked.startsWith(dir));
 
@@ -428,6 +516,8 @@ async function serve(request, controller, client) {
   const base = scope.replace(/\/$/, '');
   const network = async () =>
     watched(await fetch(request, { signal: controller.signal }), request, controller, client);
+  const refusal = await agentRefused(asked, self.location, readPolicy);
+  if (refusal) return failed(refusal.status, refusal.text);
   if (passes(asked)) return network();
   if (await toOs(asked, request)) {
     return Response.redirect(new URL('os/', self.registration.scope).href, 302);
@@ -479,8 +569,12 @@ async function serve(request, controller, client) {
 }
 
 self.addEventListener('install', (event) => route(event, self.registration.scope, BIOS_URL));
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('install', (event) => {
+  event.waitUntil(Promise.resolve(lock?.install()).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil(Promise.resolve(lock?.activate()).then(() => self.clients.claim()));
+});
 self.registration.addEventListener('updatefound', () =>
   self.registration.installing?.addEventListener('statechange', () => retire())
 );
