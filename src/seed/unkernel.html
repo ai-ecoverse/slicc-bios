@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <title>SLICC on unkernel (spike)</title>
+    <link rel="stylesheet" href="os.css">
+    <style>
+    #unkernel-status {
+      position: fixed;
+      inset-inline-end: 12px;
+      inset-block-end: 12px;
+      z-index: 10;
+      max-inline-size: 40ch;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font:
+        12px / 1.4 ui-monospace,
+        monospace;
+      background: color-mix(in srgb, Canvas 85%, CanvasText 15%);
+      color: CanvasText;
+      white-space: pre-wrap;
+    }
+    #unkernel-status[data-state="ready"] {
+      opacity: 0.6;
+    }
+    #unkernel-status[data-state="failed"] {
+      background: #b40000;
+      color: white;
+    }
+    </style>
+    <script type="module" src="unkernel.js"></script>
+  </head>
+  <body>
+    <slicc-app></slicc-app>
+    <output id="unkernel-status" data-state="booting">unkernel: loading</output>
+  </body>
+</html>

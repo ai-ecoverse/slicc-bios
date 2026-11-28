@@ -14,6 +14,7 @@
     "@ai-ecoverse/wasm-bash": "5.3.0-23",
     "@ai-ecoverse/wasm-coreutils": "9.12.0-15",
     "@ai-ecoverse/wasm-findutils": "4.11.0-5",
-    "@ai-ecoverse/wasm-tls-engine": "4.3.0-1"
+    "@ai-ecoverse/wasm-tls-engine": "4.3.0-1",
+    "unkernel": "0.2.0-261127-3b71fa5"
   }
 }

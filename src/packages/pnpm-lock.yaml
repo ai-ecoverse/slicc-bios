@@ -44,6 +44,9 @@ importers:
       '@ai-ecoverse/wasm-tls-engine':
         specifier: 4.3.0-1
         version: 4.3.0-1
+      unkernel:
+        specifier: 0.2.0-261127-3b71fa5
+        version: 0.2.0-261127-3b71fa5
 
 packages:
 
@@ -227,6 +230,11 @@ packages:
 
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
+
+  unkernel@0.2.0-261127-3b71fa5:
+    resolution: {integrity: sha512-GoHaEnhdJkK9JNU2q8uy1VYjhdnZrolQxPPpQIPr4wQQzK0PjICIOkvwSBo/PuEj8J0r4ygMHTKFEvJKsTRi8A==}
+    engines: {node: '>=24'}
+    hasBin: true
 
   wasm-feature-detect@1.9.0:
     resolution: {integrity: sha512-zonE+xlIIYtxPy++L24ow0hAD8CICb4+FgPyROd3buyXIqsJvUEDkBgfCCoXOd1Hu3DUr0GOfnPIdcGV+YpNaA==}
@@ -418,6 +426,8 @@ snapshots:
 
   undici-types@8.9.0:
     optional: true
+
+  unkernel@0.2.0-261127-3b71fa5: {}
 
   wasm-feature-detect@1.9.0:
     optional: true

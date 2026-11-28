@@ -971,6 +971,87 @@ Seven certifies a gated package (slicc-kernel, slicc-cdp, slicc-audio, slicc-cap
 
 `@ai-ecoverse/slicc-bios` on npm carries only the manifests a consumer needs to test against what seven ships: `src/packages/package.json`, `package-lock.json`, `pnpm-lock.yaml` and `certs.json`, `src/packages/agent/package.json` and `pnpm-lock.yaml`, and `src/packages/optional/catalog.json`, `sources.json` and `exceptions.json`. It has no runtime code and no dependencies, and those paths stay where they are. `ci.yml` releases it from `main` only, after lint, through slicc-shared-web's pipeline: semantic-release reads the conventional commits, tags `v<version>`, writes the GitHub release and publishes to npm with provenance through npm's trusted publishing (`fledgling.workflow` is `ci.yml`). The same release job then publishes seven (see [Hosting](#hosting)).
 
+## Spike: unkernel instead of slicc-kernel
+
+Branch `spike/unkernel`. It answers one question: can [unkernel](https://unkernel.dev) ([pithings/unkernel](https://github.com/pithings/unkernel), npm `unkernel`) take slicc-kernel's place under SLICC's UI, and what would it take?
+
+### What unkernel is
+
+- **What it is:** Linux 7.3 compiled to a single wasm module with a real MMU (`arch/wasm`, Sv48 page tables). Syscalls, the scheduler, mm, ext4, overlayfs, 9p and TCP/IP all run as compiled kernel code, not emulated.
+- **User space:** unmodified **aarch64** ELF binaries, run on *kwemu*, an A64 interpreter written in Zig and linked into the kernel, with a JIT that compiles hot code to wasm. Alpine 3.24 and Debian 13 packages run as they are.
+- **Distros:** read-only erofs images (Alpine 4 MB, Debian 78 MB), fetched lazily with Range requests. They sit under an overlay root, and the changes go to a persistent ext4 data disk in IndexedDB.
+- **Devices:** paravirtual devices to the JS host: block, net (a user-mode TCP/IP stack over Wisp or host sockets), framebuffer, evdev, ALSA, vsock, shm, virtio-gpu with virgl on WebGL2, Vulkan on WebGPU, and VA-API on WebCodecs.
+- **SDK:** `createKernel()` with `exec`, `spawn` (pty or pipes), `mounts` (host file systems over 9p), `commands` (JS host commands the guest runs by name), `vsock`, `connect`/`fetch` to guest servers, snapshots, a worker mode and SMP (`cpus`, one Web Worker per CPU).
+- **Requirements:** JSPI (Chrome/Edge 137+, Firefox 153+, Safari 27+). SMP needs cross-origin isolation, which seven's pages already have.
+- **License:** kernel GPL-2.0, SDK MIT.
+- **Maturity:** about two weeks old (first publish 2026-11-12), with daily `0.2.0-YYMMDD-sha` prereleases. The API still changes between them: `DEFAULT_WISP_SERVERS` went away from 261127 to 261128. One main maintainer (pi0), sponsored by Vercel, 3.4k stars.
+
+### What the spike does
+
+- **Install:** `unkernel@0.2.0-261127-3b71fa5` joins the base set (`src/packages/*`), so the BIOS installs it into OPFS like slicc-kernel: integrity-checked and served by `sw.js` from `/node_modules/unkernel/`. It needs no changes in the service worker: the `default` export condition picks `web.mjs`, its workers are blob URLs, and the wasm loads next to `import.meta.url`.
+- **The page:** `/os/unkernel.html` (`src/seed/unkernel.js`) boots unkernel and gives `<slicc-app>` spectrum's `createKernelModel()` with an adapter (`src/seed/unkernel-host.js`):
+  - `terminalKernel(vm)`: spectrum's `TerminalKernel.openTerminal()` over `vm.spawn()` ptys. The Terminal panel runs the guest's shell.
+  - `opfsFs(root)`: an unkernel `Fs` over the OPFS root, mounted in the guest at `/mnt/slicc` over 9p. The guest and the Files panel see the same files. `/os` and `/.slicc` are hidden.
+  - `hostCommands()`: `slicc-notify`, which posts to the page, `slicc-host`, which prints the host's facts, and `slicc-run <cmd>`, which runs `<cmd>` in a slicc-kernel on the same OPFS root, so the guest keeps SLICC's Emscripten tools.
+  - Network, `net=fetch` (the default inline): plain HTTP from the guest to a few CORS-friendly hosts (npm, jsDelivr, GitHub raw/API) is answered by the page's `fetch()` (`fetchRoutes`). `net=wisp&wisp=wss://…` uses a Wisp proxy.
+  - Options: `distro=alpine|debian|none|<url>`, `worker=0|1`, `cpus=N`, `mem=`, `data=0` (no persistent disk), `mount=0`.
+- **Test:** `test/integration/unkernel.test.mjs` boots the real BIOS, then the page, and checks:
+  - `uname -m` = aarch64, Alpine's os-release;
+  - OPFS both ways through `/mnt/slicc`;
+  - the host commands;
+  - `wget http://registry.npmjs.org/unkernel` through `fetch()`;
+  - the UI terminal;
+  - `slicc-run` into slicc-kernel;
+  - worker mode on two CPUs (`nproc` = 2).
+
+  All three tests pass, and `boot.test.mjs` still passes with the new base package and seed files.
+
+### Measurements
+
+Local Chrome for Testing 158, M-series Mac, Alpine image.
+
+| | slicc-kernel | unkernel inline | unkernel worker, 4 CPUs |
+| --- | --- | --- | --- |
+| boot to shell | n/a | 170–890 ms | ~400 ms |
+| 300 process spawns (`while … /bin/true`) | 21 s (`/usr/bin/env true`) | 254 ms | 213 ms |
+| `seq 100000 \| sort -r` | 121 ms | 1.1 s | 0.97 s |
+| `seq 250000 \| gzip \| gunzip` | gzip not in the base set | 1.5 s | 0.9 s |
+| `ls -R` of slicc-kernel's package over 9p (362 lines) | n/a | 0.53 s | 0.65 s |
+| read 11 MB from OPFS over 9p | n/a | 0.25 s | 0.33 s |
+
+These numbers show the trade-off:
+- **Process creation:** fork and exec cost real-kernel prices, about 80× cheaper than slicc-kernel. That favours shell scripts, `make`, `configure`, git hooks and package managers.
+- **Compute:** CPU-bound work runs about 10× slower than slicc-kernel's native wasm tools, because aarch64 is emulated.
+
+### Where slicc-kernel's surface maps
+
+| seven uses (os.js) | unkernel | Gap |
+| --- | --- | --- |
+| The kernel's root is OPFS, which the SW serves, the installer writes and Files shows | The root is ext4 on IndexedDB plus erofs; OPFS only through a 9p mount | **Large.** Either the SW, the installer and Files move to the guest's disk (vsock/9p export), or OPFS stays a mount. Modes, owners and symlinks from slicc-kernel's metadata aren't visible through the spike's `opfsFs`. |
+| `openTerminal`, `run`, `connect` | `spawn`, `exec`, vsock | **Small.** The adapter is about 40 lines. |
+| `loopbackFetch`, `dial`, facades | `vm.fetch`, `vm.connect`, `vsock.listen` | **Small.** |
+| JS commands from packages (`slicc.commands`: serial, usb, hid, ble, midi, clipboard, capture, audio, esptool) | `commands` host commands: args, env, cwd, uid, stdin/stdout streams, a signal | **Medium.** Each command needs porting from `JsProgramContext`, which has fs, net, tty and threads, to `HostCommandContext`. |
+| The wasm tool base (wasm-bash, coreutils, pnpm, python on wasix, fnox, the TLS engine) | Alpine/Debian packages (`apk`, `apt`) | **Medium.** The tools exist natively, but installing them needs the network. The spike's `slicc-run` bridges to slicc-kernel meanwhile. unkernel's `serveWasiPrograms` runs WASI preview1 modules on the host, but SLICC's tools are Emscripten builds. |
+| `network: { transport, uplink }`: fetch-based, through the extension or CLI, with Tailscale exits | Raw TCP through Wisp, or `fetchRoutes` (plain HTTP, GET-style, named hosts only) | **Large.** The guest's TLS is end to end. seven needs a Wisp endpoint of its own, or a host-side HTTP(S) proxy in the guest (`http_proxy` to a vsock listener answering with seven's transport). `apk update` fails without one (`DNS: name does not exist`). |
+| `sealed` fetch: the vault injects secrets into requests | No equivalent; TLS ends inside the guest | **Large.** It only works through a host-side proxy that sees the requests (above). |
+| users, `sudo` with approvals (`approve` hook), `protect`, `attest`, `watch`, integrity | Real Linux users. On the distro images `user` has passwordless sudo | **Large.** Approvals need a sudo plugin or a host-command `sudo` that asks the page. Protected paths become ordinary root ownership in the guest. The attest and integrity ledger have no counterpart. |
+| `cdp` hook (`playwright-cli`, `curlwright`) | — | **Medium.** Serve CDP on a vsock port and point slicc-cdp's CLIs at it. |
+| Several tabs share one kernel (switchboard, `connect()` ports) | One kernel per thread; the data disk takes a one-tab lock | **Medium.** Proxy pty and vsock sessions across tabs through MessagePorts. |
+| The agent (slicc-agent) runs against the kernel's client API | Node in the guest is possible (`apk add nodejs`), but npm-sized startup stays on the interpreter | Keep the agent on the host and give it `exec` and `spawn`. |
+
+### Findings
+
+1. **Not a drop-in replacement.** The UI seam (terminal and files) took an afternoon and works: inline, in a worker, and on SMP. Everything that makes seven *seven* is built on slicc-kernel's host-side hooks: the sealed network, sudo approvals, protected paths, CDP, cross-tab sharing and the OPFS-as-root model. unkernel deliberately has none of these, because it is a real kernel that only talks to the host through devices.
+2. **Valuable next to slicc-kernel.** unkernel gives seven a real Linux: distro packages, native binaries, cheap fork and exec, systemd-grade semantics. It shares OPFS through 9p and calls into seven through host commands. The spike's `slicc-run` shows the reverse direction, a guest calling into slicc-kernel's tools. That makes a sensible shape: an optional "Linux box" package or panel, not a kernel swap.
+3. **The network is the deciding piece.** Without a Wisp endpoint, or a host-side HTTP proxy over seven's transport, the guest can't install packages. A proxy over vsock (`http_proxy=http://10.0.2.2:…` answered by seven's fetch transport, so sealed fetch keeps working) would reuse seven's existing network and policy. It is the next thing to spike.
+4. **Risk:** a two-week-old 0.x project with daily prereleases and API churn, a GPL-2.0 kernel binary in an Apache-2.0 product (fine as an unmodified npm dependency, but legal should know), and 6 MB more in the base set (11 MB of wasm once unpacked) on every first boot. If it ships, it belongs in the optional catalog, not the base set.
+
+### Spike shortcuts (not production)
+
+- `opfsFs` keeps chmod modes for the session only. It reports every file as owned by uid 1000, has no symlinks or hard links, and commits writes with `createWritable()`. That can collide with slicc-kernel's sync access handles (EBUSY) when both kernels write the same file.
+- `net=fetch` covers a fixed host list and ignores request bodies (`fetchRoutes`).
+- unkernel is in the base set only so the BIOS installs it. The page isn't linked from the UI: open `/os/unkernel.html` yourself.
+
 ## Develop
 
 ```sh
