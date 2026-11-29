@@ -993,7 +993,7 @@ Branch `spike/unkernel`. It answers one question: can [unkernel](https://unkerne
   - `terminalKernel(vm)`: spectrum's `TerminalKernel.openTerminal()` over `vm.spawn()` ptys. The Terminal panel runs the guest's shell.
   - `opfsFs(root)`: an unkernel `Fs` over the OPFS root, mounted in the guest at `/mnt/slicc` over 9p. The guest and the Files panel see the same files. `/os` and `/.slicc` are hidden.
   - `hostCommands()`: `slicc-notify`, which posts to the page, `slicc-host`, which prints the host's facts, and `slicc-run <cmd>`, which runs `<cmd>` in a slicc-kernel on the same OPFS root, so the guest keeps SLICC's Emscripten tools.
-  - Network, `net=fetch` (the default inline): plain HTTP from the guest to a few CORS-friendly hosts (npm, jsDelivr, GitHub raw/API) is answered by the page's `fetch()` (`fetchRoutes`). `net=wisp&wisp=wss://…` uses a Wisp proxy.
+  - Network, `net=seven` (the default): seven's own network, see [Network through seven's proxy](#network-through-sevens-proxy). `net=fetch` (inline only): plain HTTP from the guest to a few CORS-friendly hosts (npm, jsDelivr, GitHub raw/API) is answered by the page's `fetch()` (`fetchRoutes`). `net=wisp&wisp=wss://…` uses a Wisp proxy.
   - Options: `distro=alpine|debian|none|<url>`, `worker=0|1`, `cpus=N`, `mem=`, `data=0` (no persistent disk), `mount=0`.
 - **Test:** `test/integration/unkernel.test.mjs` boots the real BIOS, then the page, and checks:
   - `uname -m` = aarch64, Alpine's os-release;
@@ -1043,8 +1043,75 @@ These numbers show the trade-off:
 
 1. **Not a drop-in replacement.** The UI seam (terminal and files) took an afternoon and works: inline, in a worker, and on SMP. Everything that makes seven *seven* is built on slicc-kernel's host-side hooks: the sealed network, sudo approvals, protected paths, CDP, cross-tab sharing and the OPFS-as-root model. unkernel deliberately has none of these, because it is a real kernel that only talks to the host through devices.
 2. **Valuable next to slicc-kernel.** unkernel gives seven a real Linux: distro packages, native binaries, cheap fork and exec, systemd-grade semantics. It shares OPFS through 9p and calls into seven through host commands. The spike's `slicc-run` shows the reverse direction, a guest calling into slicc-kernel's tools. That makes a sensible shape: an optional "Linux box" package or panel, not a kernel swap.
-3. **The network is the deciding piece.** Without a Wisp endpoint, or a host-side HTTP proxy over seven's transport, the guest can't install packages. A proxy over vsock (`http_proxy=http://10.0.2.2:…` answered by seven's fetch transport, so sealed fetch keeps working) would reuse seven's existing network and policy. It is the next thing to spike.
+3. **The network is the deciding piece.** Without a Wisp endpoint, or a host-side HTTP proxy over seven's transport, the guest can't install packages. A proxy over vsock (`http_proxy=http://10.0.2.2:…` answered by seven's fetch transport, so sealed fetch keeps working) would reuse seven's existing network and policy. It is the next thing to spike, and [Network through seven's proxy](#network-through-sevens-proxy) does it.
 4. **Risk:** a two-week-old 0.x project with daily prereleases and API churn, a GPL-2.0 kernel binary in an Apache-2.0 product (fine as an unmodified npm dependency, but legal should know), and 6 MB more in the base set (11 MB of wasm once unpacked) on every first boot. If it ships, it belongs in the optional catalog, not the base set.
+
+### Network through seven's proxy
+
+Branch `spike/unkernel-net`. The guest gets seven's own network, with no Wisp server and no new TLS code: `src/seed/unkernel-net.js` hands every guest connection to slicc-kernel's realm proxy (`127.0.0.1:3128` inside the kernel, reached from the page with `kernel.dial`). The proxy terminates TLS with the kernel's CA (wasm-tls-engine, the key in WebCrypto and IndexedDB) and gives each request to the transport `pickTransport()` chose, under the kernel's placeholder floor.
+
+- **Inline (`net=seven`, the default): transparent.** `sevenBackend({ dial, uplink })` is an unkernel `NetBackend`:
+  - `lookup` answers every name with a synthetic address in `198.18.0.0/15` and remembers the name;
+  - `connect` dials the proxy and sends `CONNECT name:port`. The proxy looks at the first bytes: it terminates TLS with a certificate for `name`, and serves plain HTTP as `http://name:port`.
+
+  Programs need no proxy settings: wget, curl, apk, pip, npm and Node's `fetch` all work.
+- **Worker (and `proxy=1` inline): an explicit proxy over vsock.** In worker mode `net` must be a spec (`direct` or `wisp`), so no NetBackend from the page can be used. Instead:
+  - the page listens on vsock port 3128 and bridges each connection to a dial (`serveProxy`);
+  - in the guest, `nc -lk -s 127.0.0.1 -p 3128 -e kwbox vsock connect 3128` forwards loopback TCP to it, one fork per connection. Debian has no `nc`, so it uses the base image's busybox in `/run/kw-lower`.
+
+  The guest has no eth0 and no DNS, so programs reach the outside only through `http_proxy`.
+- **Guest setup at boot** (`guestScript`, as root; 0.9 s on Alpine, 7 s on Debian, where `update-ca-certificates` rehashes 150 roots):
+  - the CA bundle from OPFS `/etc/ssl/certs/slicc-kernel-ca.pem` goes into `/usr/local/share/ca-certificates/slicc-seven-N.crt`, then through `update-ca-certificates` where it exists, and otherwise is appended to `/etc/ssl/certs/ca-certificates.crt`;
+  - `/etc/profile.d/slicc-seven-net.sh` sets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `PIP_CERT` and `GIT_SSL_CAINFO`. In proxy mode it also sets `http_proxy`, `https_proxy`, `no_proxy` (and the upper-case names) and `NODE_USE_ENV_PROXY=1`;
+  - `sudo apk add` and `sudo apt-get` keep the proxy: `env_keep` in `/etc/sudoers.d` (Debian), `setenv` added to every doas rule (Alpine's `sudo` is doas-sudo-shim), and apt's `Acquire::http(s)::Proxy`.
+- **The page transport, adapted for the guest** (`guestTransport`, for `kind: 'page'` only):
+  - Headers that only cost a CORS preflight are dropped: `referer`, `cache-control`, `pragma`, `if-modified-since`, `if-none-match`, `npm-*`, `pacote-*` and `sec-fetch-*`. Without that, npm (`referer`) and Node's `fetch` (`sec-fetch-mode`) get seven's forbidden-header refusal, and pip (`cache-control`) and apt (`if-modified-since`) fail their preflight.
+  - Plain `http://` on a default port becomes `https://`, because the page can't fetch `http:` from seven's `https:` origin. Debian's `http://deb.debian.org` sources work that way.
+- **Other protocols:**
+  - UDP: unkernel's NetStack carries none beyond DHCP and DNS.
+  - DNS: synthetic inline, absent in a worker.
+  - Server-first TCP (ssh on 22, SMTP, FTP, MySQL, …) is refused at once without an uplink, since a `CONNECT` would wait forever for the client's first byte.
+  - With an uplink (seven's `exits.uplink`: a linked slicc CLI or Tailscale), every port other than 80, 443, 8080 and 8443 goes raw through `uplink.dial`. This is implemented and unit-tested, but not wired into the spike page.
+  - Client-first protocols that aren't HTTP (`git://`) reach the proxy and are closed.
+- **Policy:** guest requests pass slicc-kernel's placeholder floor. A request that carries a sealed placeholder (`fnox_proxy_…`) is refused with 403 and never sent. It isn't filled either, because a `kernel.dial` connection carries no caller stamp for the fetch hook.
+- **With the page's `fetch` transport** (the tests):
+  - Work: `apk add` (python3, nodejs, npm, curl, jq), `apt-get update` and `install`, curl and wget over HTTP and HTTPS, `npm view` and `npm install`, Node's `fetch` and `pip download` (against the real PyPI, by hand).
+  - Fail, with the proxy's message to install slicc-extension or link the CLI: `git clone https://github.com/…` and anything else without CORS. Alpine's and Debian's mirrors have no CORS either, so the tests intercept `dl-cdn.alpinelinux.org` and `deb.debian.org` as they do npm and jsDelivr. A real session needs the extension or CLI transport (`crossOrigin: 'any'`) for them. That path was not tested here.
+
+`test/integration/unkernel-net.test.mjs` covers these three paths:
+
+- **Inline, transparent:** wget over HTTPS and HTTP, no proxy variables, ssh refused at once, `apk add curl`, seven's CA as the issuer, a sealed placeholder refused, an unreachable host answered 502 with the hint, 11 MB intact, and `apk add python3`.
+- **Worker, proxy:** `sudo apk add`, the same policy checks and the 11 MB download, `npm view`, and Node's `fetch`.
+- **Worker, Debian:** `sudo apt-get update` and `install` over the upgraded `http` sources.
+
+`SLICC_UNKERNEL_BENCH=1` adds the measurements below. They use Chrome for Testing 158 on an M-series Mac, with Alpine. Bodies come from the harness's cache, so the page's own `fetch` of the 11 MB file takes about 90 ms. Values are medians of 7 requests (3 for the 11 MB file).
+
+| | inline, transparent | inline, proxy over vsock | worker, 1 CPU | worker, 4 CPUs |
+| --- | --- | --- | --- | --- |
+| guest setup | 1.0 s | 0.85 s | 0.9 s | 0.86 s |
+| first HTTPS request (busybox wget) | 330 ms | 22 ms | 20 ms | 20 ms |
+| fresh HTTPS GET with curl (TLS handshake) | 222 ms (208 ms) | 199 ms (188 ms) | 195 ms (185 ms) | 200 ms (190 ms) |
+| HTTP GET with curl | 6 ms | 4 ms | 4 ms | 4 ms |
+| 11 MB over HTTPS with curl | 21.4 MB/s | 21.7 MB/s | 21.8 MB/s | 21.5 MB/s |
+| `apk add curl` | 0.8 s | 1.2 s | 1.1 s | 1.1 s |
+| `apk add python3` | 1.7 s | 2.4 s | 2.4 s | 2.4 s |
+
+- **Cost per request:** the transport and the bridge add almost nothing (4–6 ms for a plain GET). A fresh HTTPS connection costs about 190 ms, almost all of it the TLS handshake on the guest's emulated CPU plus the kernel's TLS engine. Package managers reuse connections, so they pay it once per host.
+- **Throughput:** about 21 MB/s in every mode, set by TLS on both sides. busybox wget sends an `https:` URL to the proxy in absolute form, with no TLS in the guest, and fetches the same 11 MB at about 47 MB/s.
+- **First request:** inline it takes 330 ms: busybox wget makes the TLS handshake in the guest, and the proxy issues its first certificate for the host. With the proxy, busybox wget skips TLS (absolute form), so it takes 20 ms. Transparent mode is the fastest for `apk`.
+- **Debian, worker on 4 CPUs:** `apt-get update` (10 MB of lists) takes 15 s and `apt-get install jq` 9 s, mostly gpgv and decompression on the emulated CPU. `npm view` takes 7 s and a Node `fetch` 2.8 s, mostly Node starting up on the interpreter.
+
+Upstream changes that would make this production-grade:
+
+- **unkernel:** a page-side network in worker mode. `createKernel({ worker: true, net })` would take a NetBackend or NetDevice that stays on the page, with Ethernet frames crossing as vsock packets already do (`{ t: 'vsock', packets }`), or a `{ kind: 'port', port: MessagePort }` backend spec with `connect` and `lookup` over the port. Transparent mode would then work in workers, and the `nc` forwarder would go away.
+- **slicc-kernel:** a caller for `dial`: `dial({ port, caller })`, or an attached client's `dial` stamped with its `connect({ user, tag })` identity. The sealed fetch hook could then see "the unkernel guest" as a caller and fill placeholders for it under the vault's policy.
+
+The spike's shortcuts:
+
+- The page boots a second slicc-kernel, with `pickTransport()` and no `sealed`, uplink or approvals. Production would dial seven's own kernel (os.js's, which has the transport, `exits.uplink` and the sealed hooks) through an attached client.
+- The guest's identity (uid, process) never reaches the host, so there is no per-user policy.
+- `guestTransport`'s header list is a guess, fitted to apk, apt, npm, pip and Node.
+- `setenv` is added to doas's rules by `sed`. This overlaps with the sudo/PAM thread.
 
 ### Spike shortcuts (not production)
 
