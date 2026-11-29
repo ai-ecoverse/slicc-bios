@@ -30,6 +30,7 @@ import { browserControl, browserHosts, linkedBrowsers } from './cdp.js';
 import { createCdpIn, SWITCH_KEY, SWITCH_LABEL } from './cdp-in.js';
 import { createClicks, withClicks } from './clicks.js';
 import { clipboardHook, clipboardWrite } from './clipboard.js';
+import { DARWIN_COMMANDS, DARWIN_PORT, sliccDarwin } from './darwin-box.js';
 import { denialLog, installCommand, watchProtected } from './denials.js';
 import { profileSchema } from './durable.js';
 import { createExitRouter } from './exits.js';
@@ -990,6 +991,28 @@ async function rows() {
   await listOwn();
 }
 
+function foreignBoxes(kernel) {
+  const log = (name) => (line) => console.warn(`[${name}] ${line}`);
+  const boxes = {
+    linux: sliccLinux({
+      kernel,
+      attach: attachKernel,
+      root,
+      storage: localStorage,
+      log: log('linux'),
+    }),
+    windows: sliccWindows({ kernel, attach: attachKernel, root, log: log('windows') }),
+    darwin: sliccDarwin({ kernel, root, log: log('darwin') }),
+  };
+  if (globalThis.sliccKernelDebug === true)
+    Object.assign(globalThis, {
+      sliccLinux: boxes.linux,
+      sliccWindows: boxes.windows,
+      sliccDarwin: boxes.darwin,
+    });
+  return boxes;
+}
+
 async function own() {
   folders = createFolders({
     storage: localStorage,
@@ -1011,21 +1034,7 @@ async function own() {
     refused: ({ pid, uid, tag }) =>
       denials({ pid, uid, tag, op: 'connect', path: LINK_URL, errno: 'EACCES' }),
   });
-  const linux = sliccLinux({
-    kernel: () => kernel,
-    attach: attachKernel,
-    root,
-    storage: localStorage,
-    log: (line) => console.warn(`[linux] ${line}`),
-  });
-  if (globalThis.sliccKernelDebug === true) globalThis.sliccLinux = linux;
-  const windows = sliccWindows({
-    kernel: () => kernel,
-    attach: attachKernel,
-    root,
-    log: (line) => console.warn(`[windows] ${line}`),
-  });
-  if (globalThis.sliccKernelDebug === true) globalThis.sliccWindows = windows;
+  const { linux, windows, darwin } = foreignBoxes(() => kernel);
   kernel = await createKernel({
     root,
     users: 'off',
@@ -1046,12 +1055,14 @@ async function own() {
         '/opt/slicc/pending/node_modules',
         LINUX_COMMANDS,
         WINDOWS_COMMANDS,
+        DARWIN_COMMANDS,
       ],
     },
     facades: {
       link: { port: LINK_PORT, hook: link },
       linux: { port: LINUX_PORT, hook: linux.hook },
       windows: { port: WINDOWS_PORT, hook: windows.hook },
+      darwin: { port: DARWIN_PORT, hook: darwin.hook },
     },
     ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,
