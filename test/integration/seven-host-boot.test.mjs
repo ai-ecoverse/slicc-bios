@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { EventEmitter, once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createServer as createPlain, request } from 'node:http';
 import { createServer } from 'node:https';
@@ -18,7 +17,13 @@ import { AGENT, AGENT_REFUSED, MCP_CALLBACK } from '../../src/sw/seven-agent.js'
 import { ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { certificate } from './real-extension.mjs';
-import { errorsOf, observeNetwork, workerPath } from './seven-host-observation.mjs';
+import {
+  errorsOf,
+  observeNetwork,
+  offlineRestart,
+  watchVersions,
+  workerPath,
+} from './seven-host-observation.mjs';
 
 const PILOT = 'https://lease-pilot.sliccy.ai';
 const SEVEN = 'https://seven.sliccy.ai';
@@ -878,75 +883,44 @@ async function booted(page, origin) {
     .then((seen) => assert.deepEqual(seen, { origin, refused: null, app: true }));
 }
 
-async function watchVersions(page, t) {
-  const updates = new EventEmitter();
-  const versions = new Map();
-  const transitions = [];
-  const errors = [];
-  const stop = chrome.cdp.on(({ method, params }) => {
-    if (method === 'ServiceWorker.workerErrorReported') {
-      const { versionId, errorMessage, sourceURL, lineNumber } = params.errorMessage;
-      errors.push({ versionId, errorMessage, sourceURL, lineNumber });
-    }
-    if (method !== 'ServiceWorker.workerVersionUpdated') return;
-    for (const version of params.versions) {
-      const { versionId, scriptURL, status, runningStatus } = version;
-      if (URL.parse(scriptURL)?.origin !== SEVEN) continue;
-      const before = versions.get(versionId);
-      if (before?.status !== status || before?.runningStatus !== runningStatus)
-        transitions.push({ versionId, scriptURL, status, runningStatus });
-      versions.set(versionId, version);
-    }
-    updates.emit('versions');
+async function versionsOn(page, t) {
+  const versions = watchVersions(chrome.cdp, SEVEN, {
+    mark,
+    evidence: (since) => ({
+      updateConsole: page.console.filter((text) =>
+        /didn.t update|ServiceWorker cannot be started/.test(text)
+      ),
+      requests: hits
+        .slice(since.hits)
+        .filter(({ host }) => host === new URL(SEVEN).host)
+        .map(({ method, path, destination, scriptQuery }) => [
+          `${method} ${path}${scriptQuery}`,
+          destination,
+        ]),
+      seen: sent
+        .slice(since.sent)
+        .filter(({ origin }) => origin === SEVEN)
+        .map(({ kind, method, path }) => `${kind} ${method} ${path}`),
+    }),
   });
-  t.after(stop);
+  t.after(versions.off);
   await page.send('ServiceWorker.enable');
-  const evidence = (since = 0, after = 0) => ({
-    transitions: transitions.slice(after),
-    workerErrors: errors.filter(({ versionId }) => versions.has(versionId)),
-    updateConsole: page.console.filter((text) =>
-      /didn.t update|ServiceWorker cannot be started/.test(text)
-    ),
-    requests: hits
-      .slice(since)
-      .filter(
-        ({ host, path }) =>
-          host === new URL(SEVEN).host &&
-          (SW_GRAPH.has(path) || path === '/packages/package-lock.json')
-      )
-      .slice(-60)
-      .map(({ path, destination, scriptQuery }) => [path + scriptQuery, destination]),
-  });
-  const wait = async (description, matches) => {
-    const signal = AbortSignal.timeout(30000);
-    try {
-      for (;;) {
-        const found = [...versions.values()].find(matches);
-        if (found) return found;
-        await once(updates, 'versions', { signal });
-      }
-    } catch (error) {
-      throw new Error(`waiting for ${description}: ${JSON.stringify(evidence(hits.length))}`, {
-        cause: error,
-      });
-    }
-  };
   return {
-    evidence,
-    mark: () => transitions.length,
-    async stop(status) {
-      const { versionId, runningStatus } = await wait(
-        `the ${status} /sw.js version`,
-        (version) => version.status === status && version.scriptURL === `${SEVEN}/sw.js`
-      );
-      if (runningStatus !== 'stopped') await page.send('ServiceWorker.stopWorker', { versionId });
-      await wait(
-        `version ${versionId} to stop`,
-        (version) => version.versionId === versionId && version.runningStatus === 'stopped'
-      );
-    },
+    ...versions,
+    stop: (status) => versions.stop(page.send, status, `${SEVEN}/sw.js`),
   };
 }
+
+const networkSince = (since) => [
+  ...hits
+    .slice(since.hits)
+    .filter(({ host }) => host === new URL(SEVEN).host)
+    .map(({ method, path }) => ({ path, line: `network ${method} ${path}` })),
+  ...sent
+    .slice(since.sent)
+    .filter(({ kind, origin }) => kind === 'service_worker' && origin === SEVEN)
+    .map(({ method, path }) => ({ path, line: `service_worker ${method} ${path}` })),
+];
 
 async function moduleReleaseResult(page, probe) {
   await page.goto(`${SEVEN}/`);
@@ -1021,11 +995,13 @@ test('the service worker keeps its active release lock through updates and resta
   );
   await plantAgent(page);
   await page.goto(`${SEVEN}/manifest.json`);
-  const { stop } = await watchVersions(page, t);
+  const versions = await versionsOn(page, t);
+  const { stop } = versions;
   const original = await readPointer(page, 'active');
   assert.ok(original?.id);
 
-  await t.test('an offline restart keeps serving the callback and agent assets', async () => {
+  await t.test('an offline restart keeps serving the callback and agent assets', async (t) => {
+    await servedAgent(page, 200);
     lockOffline = true;
     try {
       await page.send('Network.emulateNetworkConditions', {
@@ -1035,8 +1011,19 @@ test('the service worker keeps its active release lock through updates and resta
         uploadThroughput: -1,
       });
       await page.until(() => !navigator.onLine);
-      await stop('activated');
+      const { versionId, since } = await stop('activated');
+      const stopped = versions.evidence(since);
+      const serving = versions.mark();
       await servedAgent(page, 200);
+      const online = await page.evaluate(() => navigator.onLine);
+      t.diagnostic(JSON.stringify({ stopped, served: versions.evidence(serving) }));
+      offlineRestart({
+        versionId,
+        transitions: versions.transitions.slice(since.transitions),
+        online,
+        network: networkSince(since),
+        routes: AGENT_ROUTES,
+      });
     } finally {
       await page.send('Network.emulateNetworkConditions', {
         offline: false,
@@ -1340,10 +1327,8 @@ test('seven, www.sliccy.ai/7/ and a bb-* preview boot as before through the same
         const integrity = readFileSync(new URL('sw/integrity.js', SRC), 'utf8');
         const stubs = readFileSync(new URL('sw/stubs.js', SRC), 'utf8');
         const probe = 'module-only release probe';
-        const trace = await watchVersions(page, t);
-        const before = sent.length;
-        const since = hits.length;
-        const baseline = trace.mark();
+        const trace = await versionsOn(page, t);
+        const since = trace.mark();
         chrome.overrides.set('/sw/integrity.js', integrity + '\nexport const PROBE = 1;\n');
         chrome.overrides.set(
           '/sw/stubs.js',
@@ -1351,13 +1336,13 @@ test('seven, www.sliccy.ai/7/ and a bb-* preview boot as before through the same
         );
         try {
           const served = await moduleReleaseResult(page, probe).catch((error) => {
-            t.diagnostic(JSON.stringify(trace.evidence(since, baseline)));
+            t.diagnostic(JSON.stringify(trace.evidence(since)));
             throw error;
           });
-          const details = JSON.stringify(trace.evidence(since, baseline));
+          const details = JSON.stringify(trace.evidence(since));
           assert.deepEqual(served, { probe: true, worker: registeredPath }, details);
           const alternate = registeredPath.includes('?') ? '/sw.js' : '/sw.js?afresh';
-          assert.ok(!sent.slice(before).some(({ url }) => url === SEVEN + alternate), details);
+          assert.ok(!sent.slice(since.sent).some(({ url }) => url === SEVEN + alternate), details);
         } finally {
           chrome.overrides.delete('/sw/integrity.js');
           chrome.overrides.delete('/sw/stubs.js');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { setImmediate as tick } from 'node:timers/promises';
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { init, parse } from 'es-module-lexer';
 import { publishBranch } from '../../edge/publish.mjs';
@@ -11,7 +12,13 @@ import { BROWSERS, LOCK_CACHE, lockKey, lockPin, releaseLock } from '../../src/s
 import { intercept } from '../../src/sw/register.js';
 import { AGENT, AGENT_REFUSED, MCP_CALLBACK } from '../../src/sw/seven-agent.js';
 import { seedPlan } from './seed.mjs';
-import { errorsOf, observeNetwork, workerPath } from './seven-host-observation.mjs';
+import {
+  errorsOf,
+  observeNetwork,
+  offlineRestart,
+  watchVersions,
+  workerPath,
+} from './seven-host-observation.mjs';
 
 const LOCK = JSON.parse(
   readFileSync(new URL('../../src/packages/package-lock.json', import.meta.url))
@@ -860,4 +867,97 @@ test('boot traffic refuses installer paths from the service worker with bios fal
   const installer = new Set([path]);
   assert.equal(workerPath(path, { network, installer, bios: false }), false);
   assert.equal(workerPath(path, { network, installer, bios: true }), true);
+});
+
+test('a worker stop is seen when the worker stops and starts again before the waiter checks', async () => {
+  const listeners = new Set();
+  const cdp = {
+    on: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  const emit = (runningStatus) => {
+    const versions = [{ versionId: '0', scriptURL: SCRIPT, status: 'activated', runningStatus }];
+    for (const listener of listeners)
+      listener({ method: 'ServiceWorker.workerVersionUpdated', params: { versions } });
+  };
+  const versions = watchVersions(cdp, new URL(SCRIPT).origin, { timeout: 2000 });
+  emit('running');
+  const sent = [];
+  const { versionId, since } = await versions.stop(
+    async (method, params) => {
+      sent.push([method, params]);
+      emit('stopping');
+      emit('stopped');
+      emit('starting');
+      setImmediate(() => emit('running'));
+    },
+    'activated',
+    SCRIPT
+  );
+  await tick();
+  versions.off();
+  assert.deepEqual(
+    {
+      versionId,
+      sent,
+      statuses: versions.transitions
+        .slice(since.transitions)
+        .map(({ runningStatus }) => runningStatus),
+    },
+    {
+      versionId: '0',
+      sent: [['ServiceWorker.stopWorker', { versionId: '0' }]],
+      statuses: ['stopping', 'stopped', 'starting', 'running'],
+    }
+  );
+});
+
+test('an offline restart is proven by its transitions, offline, with zero network requests for the agent routes', async (t) => {
+  const restart = ['running', 'stopping', 'stopped', 'starting', 'running'];
+  const proof = (runningStatuses, extra = {}) => ({
+    versionId: '0',
+    transitions: runningStatuses.map((runningStatus) => ({ versionId: '0', runningStatus })),
+    online: false,
+    network: [],
+    routes: ROUTES,
+    ...extra,
+  });
+  await t.test('a stop then a start, offline, with no network request passes', () => {
+    offlineRestart(
+      proof(restart, {
+        network: [{ path: '/packages/package-lock.json', line: 'network GET lock' }],
+      })
+    );
+  });
+  await t.test('a worker that never stopped since the mark fails', () => {
+    assert.throws(() => offlineRestart(proof(['running'])), /version 0 didn't stop and run again/);
+  });
+  await t.test('a worker that stopped but never ran again fails', () => {
+    assert.throws(
+      () => offlineRestart(proof(['running', 'stopping', 'stopped'])),
+      /version 0 didn't stop and run again/
+    );
+  });
+  await t.test('an online page fails', () => {
+    assert.throws(() => offlineRestart(proof(restart, { online: true })), /the page was online/);
+  });
+  await t.test('a network request for an agent route fails and is named', () => {
+    assert.throws(
+      () =>
+        offlineRestart(
+          proof(restart, {
+            network: [
+              { path: MCP_CALLBACK, line: `network GET ${MCP_CALLBACK}` },
+              { path: ASSET, line: `service_worker GET ${ASSET}` },
+            ],
+          })
+        ),
+      (error) =>
+        error.message.startsWith('2 network requests for the agent routes') &&
+        error.message.includes(`network GET ${MCP_CALLBACK}`) &&
+        error.message.includes(`service_worker GET ${ASSET}`)
+    );
+  });
 });
