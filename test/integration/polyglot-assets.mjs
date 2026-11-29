@@ -109,7 +109,12 @@ export async function prepare() {
     assets,
     manifest,
     binaries: files.map((file) => file.name),
-    roots: [[SERVED, polyglotCache], ...assets.distro.roots],
+    roots: [
+      [SERVED, polyglotCache],
+      ...assets.distro.roots,
+      ...(assets.windows?.roots ?? []),
+      ...(assets.darwin?.roots ?? []),
+    ],
   };
 }
 

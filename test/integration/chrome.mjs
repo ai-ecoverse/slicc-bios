@@ -210,6 +210,9 @@ export async function launch({ agent = false, vault = true, tools = true, ...ove
 const DEMO_ROOTS = [
   ['/opt/polyglot/', 'node_modules/.cache/polyglot/'],
   ['/opt/unkernel/', 'node_modules/.cache/unkernel/'],
+  ['/opt/windows/', 'node_modules/.cache/windows/'],
+  ['/opt/darwin/', 'node_modules/.cache/darwin/'],
+  ['/opt/kido/', 'node_modules/.cache/kido/'],
 ];
 
 if (argv[1] === fileURLToPath(import.meta.url)) {
