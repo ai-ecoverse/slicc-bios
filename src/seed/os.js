@@ -126,6 +126,7 @@ import { serveTerminal } from './terminal.js';
 import { createTools, loadTools, MODULES as TOOLS_MODULES } from './tools.js';
 import { pickTransport } from './transport.js';
 import { createTray, seatNotices, TRAY_HUB_KEY, trayPort } from './tray.js';
+import { upgradeHttp } from './unkernel-net.js';
 import {
   baseManifest,
   enforced,
@@ -1021,7 +1022,10 @@ async function own() {
     users: 'off',
     env: { PYTHONPATH: `/${PYTHON}`, FNOX_CONFIG_DIR: FNOX_DIR, ...kernelPort.env() },
     ...protection(),
-    network: { transport, uplink: exits.uplink },
+    network: {
+      transport: kind === 'page' ? upgradeHttp(transport) : transport,
+      uplink: exits.uplink,
+    },
     cdp: control.hook,
     clipboard: clipboardHook(),
     requests,

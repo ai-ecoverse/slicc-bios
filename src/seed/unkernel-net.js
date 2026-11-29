@@ -308,13 +308,20 @@ export function advisory(name) {
   return ADVISORY_HEADERS.includes(lower) || ADVISORY_PREFIXES.some((p) => lower.startsWith(p));
 }
 
-const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
+const LOOPBACK = /^(localhost|.+\.localhost|\d+\.\d+\.\d+\.\d+|\[[0-9a-f:.]+\])$/i;
 
 export function upgraded(url) {
   const parsed = new URL(url);
   if (parsed.protocol !== 'http:' || parsed.port || LOOPBACK.test(parsed.hostname)) return url;
   parsed.protocol = 'https:';
   return parsed.href;
+}
+
+export function upgradeHttp(transport) {
+  return {
+    ...transport,
+    fetch: (request) => transport.fetch({ ...request, url: upgraded(request.url) }),
+  };
 }
 
 export function guestTransport(transport, { upgrade = true } = {}) {
