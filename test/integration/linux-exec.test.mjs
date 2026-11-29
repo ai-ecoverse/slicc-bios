@@ -4,9 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { env } from 'node:process';
 import { after, test } from 'node:test';
 import { boot, run, screen, shows } from './bios.mjs';
+import { seed } from './boxes.mjs';
 import { launch } from './chrome.mjs';
+import { linuxAssets } from './linux-assets.mjs';
 
-const chrome = await launch({ tools: false });
+const assets = await linuxAssets();
+const chrome = await launch({ tools: false, roots: [...assets.roots, ['/', 'src/']] });
 after(() => chrome.close());
 
 const FIXTURES = new URL('./fixtures/elf/', import.meta.url);
@@ -62,6 +65,7 @@ async function bootSeven(t) {
   await page.init(debug);
   await patchedKernel();
   await boot(page);
+  await seed(page, [[assets.distro, assets.distro]]);
   await place(page, 'elf-tool', '/home/elf-tool');
   await place(page, 'elf-tool-x86_64', '/home/elf-tool-x86_64');
   const chmod = await sh(page, 'chmod 755 /home/elf-tool /home/elf-tool-x86_64');

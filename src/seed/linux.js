@@ -1,5 +1,13 @@
 import { postFsNotice } from '@ai-ecoverse/slicc-kernel/meta';
 import { opfsFs } from './unkernel-host.js';
+import {
+  guestScript,
+  proxyEnv,
+  readCa,
+  SEVEN_PROXY_PORT,
+  serveProxy,
+  sevenBackend,
+} from './unkernel-net.js';
 
 export const LINUX_PORT = 7401;
 export const LINUX_COMMANDS = '/os/linux';
@@ -144,16 +152,23 @@ export function linuxBox({
   worker = true,
   cpus,
   shell = true,
+  dial,
+  ca = () => readCa(root),
   now = () => performance.now(),
   log = () => {},
 } = {}) {
   let started = null;
-  const info = { state: 'off', bootMs: null, distro, worker };
+  const info = { state: 'off', bootMs: null, distro, worker, net: 'off', netMs: null };
+  const wired = Boolean(dial) && Boolean(distro) && distro !== 'none';
 
   async function distroUrl(unkernel) {
     if (!distro || distro === 'none') return undefined;
+    if (distro.startsWith('opfs:'))
+      return URL.createObjectURL(await opfsFile(root, distro.slice(5)));
     if (/^https?:|^\//.test(distro)) return distro;
     const version = unkernel.VERSION ?? (await unkernelVersion());
+    const local = await opfsFile(root, localDistro(version, distro)).catch(() => null);
+    if (local) return URL.createObjectURL(local);
     return `https://mirror.unkernel.dev/github/pithings/unkernel/releases/download/v${version}/${distro}.erofs`;
   }
 
@@ -161,10 +176,12 @@ export function linuxBox({
     const began = now();
     info.state = 'booting';
     const unkernel = await load();
+    const backend = wired && !worker ? sevenBackend({ dial }) : null;
     const vm = await unkernel.createKernel({
       distro: await distroUrl(unkernel),
       worker,
       ...(worker && cpus > 1 ? { cpus } : {}),
+      ...(backend ? { net: backend } : {}),
       mounts: { [MOUNT]: opfsFs(root, { hide: HIDDEN, meta, chmod, notice }) },
       log: (line) => log(line),
     });
@@ -177,13 +194,34 @@ export function linuxBox({
       }
     }
     const renamer = shell ? await argv0Shell(vm) : null;
+    const net = wired ? await connect(vm, Boolean(backend)) : 'off';
     void vm.exited?.then(() => {
       started = null;
       info.state = 'off';
+      backend?.close();
     });
     info.state = 'ready';
     info.bootMs = Math.round(now() - began);
-    return { vm, shared, shell: renamer };
+    return { vm, shared, shell: renamer, net };
+  }
+
+  async function connect(vm, transparent) {
+    const began = now();
+    if (!transparent) serveProxy(vm, { dial });
+    const pem = await Promise.resolve()
+      .then(ca)
+      .catch(() => '');
+    const setup = await vm.exec('sh', ['-c', guestScript({ pem, proxy: !transparent })], {
+      user: 'root',
+    });
+    info.netMs = Math.round(now() - began);
+    if (setup.exitCode !== 0) {
+      log(`network setup failed: ${setup.stderr.trim()}`);
+      info.net = 'failed';
+      return 'off';
+    }
+    info.net = transparent ? 'transparent' : 'proxy';
+    return info.net;
   }
 
   return {
@@ -197,6 +235,15 @@ export function linuxBox({
       return started;
     },
   };
+}
+
+export const localDistro = (version, name) => `/opt/unkernel/v${version}/${name}.erofs`;
+
+export async function opfsFile(root, path) {
+  const names = path.split('/').filter(Boolean);
+  let dir = root;
+  for (const name of names.slice(0, -1)) dir = await dir.getDirectoryHandle(name);
+  return (await dir.getFileHandle(names.at(-1))).getFile();
 }
 
 export const SHELLS = ['/bin/sh', '/bin/bash'];
@@ -216,7 +263,7 @@ async function unkernelVersion() {
   return (await response.json()).version;
 }
 
-export function launchPlan(hello, { shared, shell }, stamp) {
+export function launchPlan(hello, { shared, shell, net }, stamp) {
   const map = (path) => guestPath(path, shared);
   const file = hello.file.includes('/') ? map(hello.file) : hello.file;
   const args = Array.isArray(hello.args) ? hello.args.map(String) : [];
@@ -224,7 +271,8 @@ export function launchPlan(hello, { shared, shell }, stamp) {
   const renamed = Boolean(shell) && argv0 !== file && argv0 !== hello.file;
   const options = {
     cwd: map(typeof hello.cwd === 'string' ? hello.cwd : '/'),
-    env: guestEnv(hello.env, map),
+    env:
+      net === 'proxy' ? { ...guestEnv(hello.env, map), ...proxyEnv() } : guestEnv(hello.env, map),
     user: guestUser(stamp),
   };
   if (hello.tty) Object.assign(options, { cols: hello.cols || 80, rows: hello.rows || 24 });
@@ -385,7 +433,7 @@ export function linuxFacade(box, { onRun = () => {} } = {}) {
 }
 
 export const OPTIONS_KEY = 'slicc-os.linux';
-export const DEFAULTS = { distro: 'alpine', worker: true, cpus: 1 };
+export const DEFAULTS = { distro: 'alpine', worker: true, cpus: 1, net: true };
 
 export function linuxOptions(storage, warn = console.warn) {
   const text = storage?.getItem?.(OPTIONS_KEY);
@@ -396,6 +444,7 @@ export function linuxOptions(storage, warn = console.warn) {
       distro: typeof given.distro === 'string' ? given.distro : DEFAULTS.distro,
       worker: typeof given.worker === 'boolean' ? given.worker : DEFAULTS.worker,
       cpus: Number.isInteger(given.cpus) && given.cpus > 0 ? given.cpus : DEFAULTS.cpus,
+      net: typeof given.net === 'boolean' ? given.net : DEFAULTS.net,
     };
   } catch {
     warn(`${OPTIONS_KEY} isn't JSON; the Linux box keeps its defaults`);
@@ -413,9 +462,11 @@ export function sliccLinux({ kernel, attach, root, storage, log }) {
     return fs;
   };
   const meta = kernelMeta(client);
+  const { net, ...options } = linuxOptions(storage);
   const box = linuxBox({
     root,
     meta,
+    ...(net ? { dial: () => kernel().dial({ port: SEVEN_PROXY_PORT }) } : {}),
     chmod: (path, mode) =>
       kernel()
         .chmod(path, mode)
@@ -424,7 +475,7 @@ export function sliccLinux({ kernel, attach, root, storage, log }) {
           throw error;
         }),
     log,
-    ...linuxOptions(storage),
+    ...options,
   });
   const runs = [];
   const hook = linuxFacade(box, { onRun: (run) => runs.push(run) });
