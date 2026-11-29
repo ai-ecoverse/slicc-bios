@@ -1420,6 +1420,39 @@ What the numbers mean:
 
    Those are the issues to file upstream.
 
+### The Darwin box (polyglot demo)
+
+Branch `spike/polyglot-darwin`. It turns kido into a box like the Linux box (`spike/unkernel-rosetta`): `./curl-macos` runs straight from seven's bash.
+
+- **Dispatch:**
+  - `/os/darwin/slicc-darwin` (`darwin.mjs`) adds `darwin` and `darwin-binfmt`, with two binfmt rules: `macho-arm64` (`cf fa ed fe 0c 00 00 01`) and `macho-fat` (`ca fe ba be`, `nfat_arch` < 32, so Java class files don't match).
+  - The launcher refuses arm64e and x86_64 Mach-Os with a message.
+  - It speaks the Linux launcher's framed protocol to the facade `darwin`, port 7403 (`SLICC_DARWIN_URL`), always with pipes: there's no pty.
+- **The box:** `src/seed/darwin-box.js`, `createBox({ kernel, root, network })`, returns `run({ argv, file, cwd, env, stdio, signals })`, which resolves to `{ code }` or `{ signal }`. os.js builds it in the kernel-owner tab, and it boots lazily on the first Mach-O. It runs kido-wasm v0.3.1 in `kido-worker.js` from kido's warm snapshot, at `/opt/darwin/`.
+- **stdio, streamed:**
+  - kido-wasm has no vsock or second console. So the channel is the guest's own TCP, which the VMM hands the page as Wisp streams: the worker's `relay` mode passes every guest connection to the page.
+  - A 52 kB guest agent (`src/darwin/agent.c`, arm64, libSystem only; `src/darwin/build.sh` builds it into `src/seed/darwin-guest/`) gets into the guest in one serial command: `netcat boot.slicc-darwin.invalid 1`. It connects back to `agent.slicc-darwin.invalid:2` and always keeps one spare connection.
+  - The VMM resets every connection to `10.0.2.0/24` except `10.0.2.2:8080`; any other name gets a synthetic address, so the channels use names.
+  - Each run is one connection. It carries file uploads (`FILE_*`, acknowledged per 32 KiB chunk, at most 64 KiB in flight; without that window a 10 MB upload took about 200 s instead of 6 s), then `HELLO` with cwd, the program, argv and env. stdin streams in, stdout and stderr stream out separately, and the exit code or signal comes last. Signals go to the program as Darwin signal numbers, and their numbers come back as Linux's.
+- **The program:** the box reads the Mach-O from seven's OPFS and uploads it once per VM to `/var/slicc/cache/<sha256>/<name>`. The guest gets cwd's path: the agent creates the directory, but there's no file sharing, so relative output files stay in the guest.
+- **Network:** every guest TCP connection that isn't the agent's becomes `CONNECT host:port` into slicc-kernel's proxy through `kernel.dial({ port: 3128 })` (`proxyNetwork`, using `readTunnel` from `unkernel-net.js`). So `http://registry.npmjs.org/…` goes out through seven's transport, upgraded to https.
+- **The binary:** [stunnel/static-curl](https://github.com/stunnel/static-curl) 8.23.0's `curl-macos-arm64`: plain arm64, not arm64e, statically linked with OpenSSL 4. It is unmodified, and its SHA-256 is checked by `test/integration/darwin-assets.mjs`.
+  - It links `GSS.framework`, which KidoDarwin lacks. The box puts a 34 kB stub there (`src/darwin/gss.c`, every call fails), and curl's other four frameworks resolve to KidoDarwin's.
+- **Warm snapshot:** after the first run that uploaded a program, the box saves the whole VM (about 72–77 MB lz4, 0.6 s) to `/var/cache/slicc-darwin/warm.kwsn`. That includes the disk's dirty blocks, so the program is already there. The next boot restores it and only starts a new agent.
+
+| Darwin box (local Chrome) | time |
+| --- | --- |
+| box up on first use: snapshot restore 0.37 s, agent 4.6 s, GSS stub | 5.1 s |
+| upload of curl-macos (10.8 MB) | 6.5 s |
+| first `./curl-macos --version` (box up + upload + first exec) | 25 s |
+| `./curl-macos -s -K - … <<< 'url = "http://registry.npmjs.org/unkernel"'`, warm | 2.0 s |
+| the same, after a reload, from the warm snapshot (first / second) | 6.6 s / 2.0 s |
+| `curl -K -` of unkernel's 5.8 MB tarball | 2.7–3.4 s |
+| streamed stdin into the guest / stdout out of it | about 0.5 / 1.5 MB/s |
+| the demo's leg 5 in `polyglot.test.mjs`, cold / warm | 5.3 s / 1.1 s |
+
+Cold, the Darwin box boots and uploads curl while legs 1 to 4 run, so most of its 25 s is hidden in the pipeline.
+
 ### Spike shortcuts (not production)
 
 - Every terminal shares the one console. Resize does nothing, and Ctrl-C is sent as `\x03`. `exec` runs in that same shell, visibly, one command at a time.
