@@ -1223,7 +1223,7 @@ cd /home/demo
 | leg | binary | box | magic |
 | --- | --- | --- | --- |
 | 1 | `curl-linux`: stunnel/static-curl 8.23.0-1, `curl-linux-aarch64-musl` (static-pie) | unkernel, the Rosetta-style Linux box | ELF `7f 45 4c 46` |
-| 2 | `curl.exe` | Boxedwine | PE `MZ` |
+| 2 | `curl.exe`: curl.se's last official win32 build, 8.15.0_5 (Wayback copy, checked against curl.se's sha256) | Boxedwine (branch `spike/polyglot-windows`, merged) | PE `MZ` |
 | 3 | `curl-macos` | kido | Mach-O 64 `cf fa ed fe` |
 
 `jq` is homescoop's wasm jq, installed among seven's tools.
@@ -1239,7 +1239,7 @@ cd /home/demo
 
 **Assets.** Every binary is fetched at test time, with a pinned URL, size and sha256, into `node_modules/.cache/<box>/`. `node test/integration/polyglot-assets.mjs` collects them in `node_modules/.cache/polyglot/` with a `manifest.json` and `pipeline.sh`.
 
-**Seeding: `#demo=polyglot`.** `src/seed/polyglot-demo.js` runs when seven's URL has `#demo=polyglot`, at start or on `hashchange`. It reads `/opt/polyglot/manifest.json`, writes the distro images into OPFS (once), writes each binary into `/home/demo/` through a kernel client (`fs.writeFile`), and runs `chmod +x` through the kernel. Sizes and hashes are checked.
+**Seeding: `#demo=polyglot`.** `src/seed/polyglot-demo.js` runs when seven's URL has `#demo=polyglot`, at start or on `hashchange`. It reads `/opt/polyglot/manifest.json`, writes the box images (Alpine's erofs, Boxedwine's 97 MB Wine file system) into OPFS once, writes each binary and `pipeline.sh` into `/home/demo/` through a kernel client (`fs.writeFile`), and runs `chmod +x` through the kernel. Sizes and hashes are checked.
 
 **Live demo.**
 
@@ -1250,7 +1250,19 @@ PORT=8347 SLICC_KERNEL_TARBALL=…/ai-ecoverse-slicc-kernel-1.193.1.tgz SLICC_PU
 
 `npm start` serves `/opt/polyglot/` and `/opt/unkernel/` from the cache when they exist. With `SLICC_KERNEL_TARBALL` it also serves slicc-kernel's `spike/unkernel-rosetta` build (`npm pkg set version=1.193.1 && npm pack`) in place of the locked kernel, which has no `binfmt` hook. The lockfile's `resolved` then points at `SLICC_PUBLIC_URL`, or at the local URL by default. Open the origin and let the BIOS install its packages. Then open `/os/#demo=polyglot`, wait for `/home/demo` to show the binaries, and type the pipeline.
 
-**Test:** `test/integration/polyglot.test.mjs` (with `SLICC_KERNEL_TARBALL`) boots seven with its tools, seeds through `#demo=polyglot`, runs the pipeline twice through a kernel client with every leg timed (`lap`: `$EPOCHREALTIME` before and after each leg), then once in seven's UI terminal under `time`. It asserts the final line (`200 <n> bytes`), takes a screenshot and records a screencast as GIF and MP4 with ffmpeg. All of these go to `artifacts/polyglot/<test>/`, with `timings.json`. The variant with the Linux curl in all three legs runs now. The variants with the Windows and Darwin boxes are skipped until `windows-assets.mjs` and `darwin-assets.mjs` exist. `test/integration/linux-curl.test.mjs` checks leg 1 alone: `./curl-linux -s http://registry.npmjs.org/unkernel | jq -r .name` prints `unkernel`.
+**Test:** `test/integration/polyglot.test.mjs` (with `SLICC_KERNEL_TARBALL`) boots seven with its tools, seeds through `#demo=polyglot`, runs the pipeline twice through a kernel client with every leg timed (`lap`: `$EPOCHREALTIME` before and after each leg), then once in seven's UI terminal under `time`. It asserts the final line (`200 <n> bytes`), takes a screenshot and records a screencast as GIF and MP4 with ffmpeg. All of these go to `artifacts/polyglot/<test>/`, with `timings.json`. The variant with the Linux curl in all three legs and the variant with Linux and Windows run now. The full one is skipped until `darwin-assets.mjs` exists.
+
+| Chrome for Testing, M-series Mac | cold (boxes boot) | warm |
+| --- | --- | --- |
+| leg 1, `curl-linux` | 0.5–0.9 s | 0.17–0.18 s |
+| leg 3, `curl-linux` | 0.2–0.3 s | 9 ms |
+| leg 3, `curl.exe` (Boxedwine) | 23.6 s | 1.96 s |
+| leg 5, `curl-linux`, 6.8 MB | 0.07–2.9 s | 76–83 ms |
+| each `jq` | 8–10 ms | 5–8 ms |
+| whole pipeline, Linux in every leg | 1.4–4.0 s | 0.49–0.51 s |
+| whole pipeline, Linux and Windows | 24.4 s | 2.4 s (2.17 s in the UI terminal) |
+
+The legs run at the same time, so a leg's own time is from the end of the leg before it to its own end. `test/integration/linux-curl.test.mjs` checks leg 1 alone: `./curl-linux -s http://registry.npmjs.org/unkernel | jq -r .name` prints `unkernel`.
 
 ### Windows programs from seven's shell (Boxedwine)
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -94,17 +95,20 @@ export async function prepare() {
     ...(assets.windows?.images ?? []),
     ...(assets.darwin?.images ?? []),
   ];
-  const manifest = { home: DEMO, images, files };
-  await writeFile(join(polyglotCache, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   const bins = [
     'curl-linux',
     assets.windows?.file ?? 'curl-linux',
     assets.darwin?.file ?? 'curl-linux',
   ];
-  await writeFile(
-    join(polyglotCache, 'pipeline.sh'),
-    `cd ${DEMO}\n${pipeline(bins).join(' \\\n  | ')}\n`
-  );
+  const script = Buffer.from(`cd ${DEMO}\n${pipeline(bins).join(' \\\n  | ')}\n`);
+  await writeFile(join(polyglotCache, 'pipeline.sh'), script);
+  const sha = createHash('sha256').update(script).digest('hex');
+  const manifest = {
+    home: DEMO,
+    images,
+    files: [...files, { name: 'pipeline.sh', bytes: script.byteLength, sha256: sha }],
+  };
+  await writeFile(join(polyglotCache, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   return {
     assets,
     manifest,
