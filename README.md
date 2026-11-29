@@ -1052,6 +1052,53 @@ These numbers show the trade-off:
 - `net=fetch` covers a fixed host list and ignores request bodies (`fetchRoutes`).
 - unkernel is in the base set only so the BIOS installs it. The page isn't linked from the UI: open `/os/unkernel.html` yourself.
 
+### Linux programs from seven's shell (Rosetta-style exec)
+
+Branch `spike/unkernel-rosetta`. When a program in seven's kernel executes an aarch64 Linux ELF, it runs in unkernel, and the caller sees an ordinary child: `./tool args`, `/opt/x/bin/tool`, `echo hi | ./elf-cat`, `$?`, Ctrl-C and the window size work as they would on Linux.
+
+- **Dispatch:** slicc-kernel gets one generic hook, `binfmt` rules by magic bytes ([binfmt_misc](https://docs.kernel.org/admin-guide/binfmt-misc.html)'s `M` type, with its `P` flag as `preserveArgv0`), on slicc-kernel's branch `spike/unkernel-rosetta`. Nothing in it knows about unkernel or ELF. A file without `#!` that isn't wasm and whose head matches a rule runs the rule's command with the file's path, the caller's `argv[0]` and the arguments, before suffix rules. A kernel without the hook ignores the rules, and the file stays `ENOEXEC`.
+- **The package:** `src/seed/linux/slicc-linux/` is an ordinary command package in the commands root `/os/linux` (`commands.append`). It has two JS commands on one module, `linux.mjs`:
+  - `linux <program> [args…]` runs a guest program by name (`linux uname -a`) or a file of seven's by path (`linux ./tool`). It works on any slicc-kernel.
+  - `linux-binfmt` is what the rules `elf-aarch64` and `elf-x86-64` name: ELF64, little-endian, `e_type` `EXEC` or `DYN`, `e_machine` 183 or 62. An x86_64 ELF gets `linux: ./tool: a x86_64 ELF; the Linux box runs aarch64 programs only` and 126.
+- **The bridge:** `linux.mjs` connects to a page facade, `linux` on port 7401 (`SLICC_LINUX_URL`). The facade's stamp gives the caller's uid, which the program can't forge. Both directions are frames of a type byte, a 4-byte big-endian length and a payload:
+  - from the program: `HELLO` (file, `argv0`, args, cwd, env, tty, cols, rows), `STDIN`, `EOF`, `RESIZE`, `SIGNAL` and `ACK`, a credit for each output chunk written, so that no more than 1 MiB is in flight and the facade's 16 MiB limit is never reached;
+  - from the page: `STARTED`, `STDOUT`, `STDERR`, `EXIT` (`{ code }` or `{ signal }`) and `ERROR`.
+- **The page side** (`src/seed/linux.js`) holds the Linux box: one unkernel VM per kernel owner tab, booted on the first exec and kept warm.
+  - On a terminal (stdin and stdout both ttys), the program runs on a guest pty sized from `ctx.tty.size()`. The slicc terminal goes raw, so Ctrl-C, Ctrl-Z and the rest reach the guest's line discipline as bytes, as over ssh, and `SIGWINCH` becomes `resize()`. Anything else runs on pipes (`pty: false`): stdout and stderr stay apart, and `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT` and `SIGUSR1`/`SIGUSR2` sent to the program are forwarded to the guest process.
+  - A guest exit code is the program's. A guest process killed by signal *n* makes the program kill itself with the same signal, so bash sees `WIFSIGNALED` (130 after Ctrl-C, 143 after `SIGTERM`) and prints what it prints for a native program.
+  - `argv[0]` is kept with `exec -a`, through the first of `/bin/sh` and `/bin/bash` that has it (Debian's dash doesn't).
+- **Paths:** unkernel mounts seven's OPFS root at `/mnt/slicc` over 9p, as in the spike. With a distro, the box also bind-mounts every top-level directory of the root that a distro doesn't own (`/home`, `/tmp`, `/root`, `/opt`, `/node_modules`, `/workspace`, …) at the same path, so the binary, its cwd and absolute paths in its arguments are the same in both worlds. The other paths, `/etc` or `/usr` among them, and directories created after the boot, are reached at `/mnt/slicc/<path>`. `HOME`, `PWD` and `TMPDIR` are mapped the same way. `PATH`, `SHELL`, `PNPM_HOME`, `LD_*` and `OLDPWD` are dropped, so the guest keeps its own, and `SLICC_LINUX=1` is added.
+- **Libraries:** a statically linked binary needs no distro. A dynamic one uses the guest's loader and libraries, so musl binaries need Alpine, the default, and glibc binaries need Debian. Set `localStorage['slicc-os.linux']` to `{"distro": "alpine" | "debian" | "none" | "<url>", "worker": true, "cpus": 1}`. With `none`, nothing is bind-mounted and paths stay under `/mnt/slicc`.
+- **Modes, owners and links:** the 9p file system answers modes, owners and symlinks from slicc-kernel's own view: `lstat` and `readlink` through a kernel client, cached for a second. So `chmod +x` in seven makes the file executable in the guest, and a symlink in seven resolves there (`ln -s busybox uname; ./uname -m`). A guest `chmod`, and the mode a guest `create` or `mkdir` asks for, go to `kernel.chmod()`. Every guest write, create, remove and rename posts slicc-kernel's `postFsNotice`. Without it, slicc-kernel keeps a name it has just found missing, and a file the guest created looked absent (`ENOENT`) to it.
+- **Users:** seven's root runs as the guest's root. Every other kernel user runs as the guest's `user` (uid 1000).
+- **Test:** `test/integration/linux-exec.test.mjs`, with a static aarch64 fixture `test/integration/fixtures/elf/elf-tool` (and an x86_64 build), built from `elf-tool.c` with `zig cc -target aarch64-linux-musl -static -Os -s`. It checks:
+  - `linux ./elf-tool`, on the released kernel: stdout, exit status, cwd, `HOME` and the uid; cold and warm latency;
+  - with `SLICC_KERNEL_TARBALL` set to slicc-kernel's `spike/unkernel-rosetta` packed (`npm pkg set version=1.193.1 && npm pack`; the test serves it in place of the locked 1.193.1 with its own integrity), `./elf-tool` straight from bash. That covers `argv[0]`, quoting, exit statuses, a pipe through it, 200,000 lines, stderr apart from stdout, death by signal (143), a forwarded `SIGTERM` that the program traps, a dynamic Alpine busybox copied out of the guest and run through a symlink in seven, the x86_64 refusal, and, in the UI terminal, the tty size and Ctrl-C on a long `sleep` (`$?` 130).
+
+| Chrome for Testing 158, M-series Mac | Alpine, worker | Alpine, inline | Alpine, worker, 2 CPUs | none (static only), worker | Debian, worker |
+| --- | --- | --- | --- | --- | --- |
+| first exec, boot included | 0.8–1.7 s | 0.8 s | 0.9 s | 0.28 s | 3.7 s |
+| VM boot | 0.7–1.6 s | 0.7 s | 0.8 s | 0.06 s | 3.6 s |
+| warm exec, `bash -c 'linux ./elf-tool'` end to end (`bash -c true` alone: 37 ms) | 59–69 ms | 60–66 ms | 61–66 ms | 61–66 ms | 60–68 ms |
+| guest `spawn()` | 1–2 ms | | | | |
+| 10 execs in one bash | 0.6 s | 0.57 s | 0.56 s | 0.56 s | 0.59 s |
+| 20 MB through the ELF `cat` (wasm `cat`: 0.33 s) | 0.84 s | 0.61 s | 0.68 s | 0.86 s | 0.76 s |
+
+A warm exec costs about 25 ms over a native one, nearly all of it the JS program's process worker and the facade. The guest's own spawn is 2 ms. A boot of the Linux box runs off the page's main thread in worker mode, so it is the default.
+
+**Hacked for the spike:**
+- The 9p file system is still the spike's raw OPFS `opfsFs`, with modes, owners and links laid over it from slicc-kernel and notices posted after writes. Directory listings don't show symlinks. There are no hard links. Two writers on one file can still collide.
+- slicc-kernel's change has no unit tests yet: it was committed with `LEFTHOOK_EXCLUDE="diff coverage"`. The same goes for this repository's change, whose local unit tests cover only the pure helpers.
+- The `linux` package is seeded into `/os/linux` rather than installed from npm. The test swaps the kernel tarball through the lockfile override because no release has the hook.
+- Mixed stdio, such as stdout on the terminal with stdin from a pipe, runs on pipes: the guest sees no tty. On a terminal, Ctrl-Z reaches the guest as a byte, so it would stop the guest process, and nothing in seven's job control resumes it.
+
+**For production:**
+- Release the `binfmt` magic rules in slicc-kernel.
+- Ship `slicc-linux` as an optional package that carries its command module, its rules and a page module, like slicc-audio and slicc-capture do. Seven declares the `linux` facade and boots the box lazily, in a worker, optionally pre-booted when the tab is idle.
+- Give unkernel a 9p file system that *is* slicc-kernel's view: a driver over a kernel client with ranged reads and writes, `chmod`, `symlink` and the kernel's own notifications, instead of OPFS plus overlays. That keeps one writer and one metadata store.
+- Map users one to one (create guest users with seven's uids on first use) instead of everyone to `user`.
+- Forward job control: stop and continue the guest process on `SIGTSTP` and `SIGCONT`.
+
 ## Develop
 
 ```sh

@@ -43,6 +43,7 @@ import { createJerk } from './jerk.js';
 import { change, userRows } from './layer.js';
 import { certificateKey, createLeaders, proxyOf } from './leaders.js';
 import { createLinks, installLocal, labelStore, trustHostKey } from './link.js';
+import { LINUX_COMMANDS, LINUX_PORT, sliccLinux } from './linux.js';
 import { createLive } from './live.js';
 import { serveLoopback } from './loopback.js';
 import { createFolders, KEY, layoutMnt, offTheRecord } from './mounts.js';
@@ -1007,6 +1008,14 @@ async function own() {
     refused: ({ pid, uid, tag }) =>
       denials({ pid, uid, tag, op: 'connect', path: LINK_URL, errno: 'EACCES' }),
   });
+  const linux = sliccLinux({
+    kernel: () => kernel,
+    attach: attachKernel,
+    root,
+    storage: localStorage,
+    log: (line) => console.warn(`[linux] ${line}`),
+  });
+  if (globalThis.sliccKernelDebug === true) globalThis.sliccLinux = linux;
   kernel = await createKernel({
     root,
     users: 'off',
@@ -1017,8 +1026,13 @@ async function own() {
     clipboard: clipboardHook(),
     requests,
     devices: serial.devices,
-    commands: { append: [TOOLS_MODULES, USER_MODULES, '/opt/slicc/pending/node_modules'] },
-    facades: { link: { port: LINK_PORT, hook: link } },
+    commands: {
+      append: [TOOLS_MODULES, USER_MODULES, '/opt/slicc/pending/node_modules', LINUX_COMMANDS],
+    },
+    facades: {
+      link: { port: LINK_PORT, hook: link },
+      linux: { port: LINUX_PORT, hook: linux.hook },
+    },
     ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,
       fetch: forwarder,

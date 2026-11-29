@@ -38,7 +38,7 @@ async function guarded(path, action) {
   }
 }
 
-function openFile(path, handle, flags, { setMode, attrOf }) {
+function openFile(path, handle, flags, { setMode, attrOf, synced, told }) {
   let writable = null;
   let writing = Promise.resolve();
   const commit = async () => {
@@ -47,6 +47,7 @@ function openFile(path, handle, flags, { setMode, attrOf }) {
     const open = writable;
     writable = null;
     await open.close();
+    told(path);
   };
   const writer = async () => {
     writable ??= await handle.createWritable({ keepExistingData: true });
@@ -78,7 +79,7 @@ function openFile(path, handle, flags, { setMode, attrOf }) {
       return guarded(path, () => attrOf(path, { kind: 'file', handle }));
     },
     async setattr(attr) {
-      if (attr.mode !== undefined) setMode(path, attr.mode);
+      if (attr.mode !== undefined) await setMode(path, attr.mode);
       if (attr.size === undefined) return;
       await guarded(path, async () => {
         const stream = await writer();
@@ -86,14 +87,122 @@ function openFile(path, handle, flags, { setMode, attrOf }) {
       });
     },
     fsync: () => guarded(path, commit),
-    close: () => guarded(path, commit),
+    close: () =>
+      guarded(path, async () => {
+        await commit();
+        await synced?.(path);
+      }),
   };
 }
 
-export function opfsFs(root, { uid = 1000, gid = 1000, hide = [] } = {}) {
+function linkOps({ meta, hidden, key, uid, gid, entry, attrOf }) {
+  const linked = async (path) => {
+    if (!meta || hidden.has(key(path))) return undefined;
+    return (await meta(key(path)))?.link;
+  };
+  return {
+    getattr: (path) =>
+      guarded(path, async () => {
+        const found = await entry(path).catch((error) => error);
+        if (!(found instanceof Error)) return attrOf(path, found);
+        const link = found.name === 'NotFoundError' ? await linked(path) : undefined;
+        if (link === undefined) throw found;
+        return { type: 'symlink', mode: 0o777, uid, gid, size: link.length };
+      }),
+    ...(meta
+      ? {
+          readlink: (path) =>
+            guarded(path, async () => {
+              const link = await linked(path);
+              if (link === undefined) throw new FsError('EINVAL', path);
+              return link;
+            }),
+        }
+      : {}),
+  };
+}
+
+function mutations({ dir, entry, setMode, told, modes, key, helpers }) {
+  return {
+    create: (path, mode) =>
+      guarded(path, async () => {
+        const names = parts(path);
+        const parent = await dir(names.slice(0, -1));
+        const name = names.at(-1);
+        const exists = await parent
+          .getFileHandle(name)
+          .then(() => true)
+          .catch(() =>
+            parent
+              .getDirectoryHandle(name)
+              .then(() => true)
+              .catch(() => false)
+          );
+        if (exists) throw new FsError('EEXIST', path);
+        const handle = await parent.getFileHandle(name, { create: true });
+        told(path);
+        await setMode(path, mode);
+        return openFile(
+          path,
+          handle,
+          { read: true, write: true, truncate: false, append: false },
+          helpers
+        );
+      }),
+
+    mkdir: (path, mode) =>
+      guarded(path, async () => {
+        const names = parts(path);
+        const parent = await dir(names.slice(0, -1));
+        const name = names.at(-1);
+        const exists = await entry(path)
+          .then(() => true)
+          .catch(() => false);
+        if (exists) throw new FsError('EEXIST', path);
+        await parent.getDirectoryHandle(name, { create: true });
+        told(path);
+        await setMode(path, mode);
+      }),
+
+    remove: (path, isDir) =>
+      guarded(path, async () => {
+        const names = parts(path);
+        const parent = await dir(names.slice(0, -1));
+        const found = await entry(path);
+        if (isDir && found.kind !== 'directory') throw new FsError('ENOTDIR', path);
+        if (!isDir && found.kind === 'directory') throw new FsError('EISDIR', path);
+        await parent.removeEntry(names.at(-1));
+        told(path);
+        modes.delete(key(path));
+      }),
+
+    rename: (from, to) =>
+      guarded(from, async () => {
+        const found = await entry(from);
+        const names = parts(to);
+        const parent = await dir(names.slice(0, -1));
+        if (typeof found.handle.move !== 'function') throw new FsError('EXDEV', from);
+        const existing = await entry(to).catch(() => null);
+        if (existing?.kind === 'file' && found.kind === 'file')
+          await parent.removeEntry(names.at(-1));
+        await found.handle.move(parent, names.at(-1));
+        told(from, to);
+        const mode = modes.get(key(from));
+        modes.delete(key(from));
+        if (mode !== undefined) modes.set(key(to), mode);
+      }),
+  };
+}
+
+export function opfsFs(root, { uid = 1000, gid = 1000, hide = [], meta, chmod, notice } = {}) {
   const modes = new Map();
   const hidden = new Set(hide.map((path) => `/${parts(path).join('/')}`));
   const key = (path) => `/${parts(path).join('/')}`;
+  const told = (...paths) => {
+    if (!notice) return;
+    const all = paths.flatMap((path) => [key(path), key(parts(path).slice(0, -1).join('/'))]);
+    notice({ paths: [...new Set(all)] });
+  };
 
   async function dir(names, create = false) {
     let handle = root;
@@ -122,28 +231,54 @@ export function opfsFs(root, { uid = 1000, gid = 1000, hide = [] } = {}) {
     return /\/bin\/[^/]+$/.test(key(path)) ? 0o755 : 0o644;
   }
 
+  async function owned(path, kind) {
+    const known = modes.get(key(path));
+    const given = known === undefined ? await meta?.(key(path)) : undefined;
+    return {
+      mode: known ?? given?.mode ?? modeOf(path, kind),
+      uid: given?.uid ?? uid,
+      gid: given?.gid ?? gid,
+    };
+  }
+
   async function attrOf(path, found) {
     if (found.kind === 'directory')
-      return { type: 'dir', mode: modeOf(path, 'directory'), uid, gid, size: 4096 };
+      return { type: 'dir', ...(await owned(path, 'directory')), size: 4096 };
     const file = await found.handle.getFile();
     return {
       type: 'file',
-      mode: modeOf(path, 'file'),
-      uid,
-      gid,
+      ...(await owned(path, 'file')),
       size: file.size,
       mtimeMs: file.lastModified,
       ctimeMs: file.lastModified,
     };
   }
 
-  const helpers = {
-    setMode: (path, mode) => modes.set(key(path), mode & 0o7777),
-    attrOf,
-  };
+  const unsynced = new Set();
+  async function sync(path) {
+    const at = key(path);
+    const mode = modes.get(at);
+    if (!chmod || mode === undefined) return;
+    try {
+      await chmod(at, mode);
+      unsynced.delete(at);
+    } catch {
+      unsynced.add(at);
+    }
+  }
+
+  async function setMode(path, mode) {
+    modes.set(key(path), mode & 0o7777);
+    meta?.forget?.(key(path));
+    await sync(path);
+  }
+
+  const synced = (path) => (unsynced.has(key(path)) ? sync(path) : undefined);
+
+  const helpers = { setMode, attrOf, synced, told };
 
   return {
-    getattr: (path) => guarded(path, async () => attrOf(path, await entry(path))),
+    ...linkOps({ meta, hidden, key, uid, gid, entry, attrOf }),
 
     readdir: (path) =>
       guarded(path, async () => {
@@ -166,78 +301,17 @@ export function opfsFs(root, { uid = 1000, gid = 1000, hide = [] } = {}) {
         return file;
       }),
 
-    create: (path, mode) =>
-      guarded(path, async () => {
-        const names = parts(path);
-        const parent = await dir(names.slice(0, -1));
-        const name = names.at(-1);
-        const exists = await parent
-          .getFileHandle(name)
-          .then(() => true)
-          .catch(() =>
-            parent
-              .getDirectoryHandle(name)
-              .then(() => true)
-              .catch(() => false)
-          );
-        if (exists) throw new FsError('EEXIST', path);
-        const handle = await parent.getFileHandle(name, { create: true });
-        modes.set(key(path), mode & 0o7777);
-        return openFile(
-          path,
-          handle,
-          { read: true, write: true, truncate: false, append: false },
-          helpers
-        );
-      }),
-
-    mkdir: (path, mode) =>
-      guarded(path, async () => {
-        const names = parts(path);
-        const parent = await dir(names.slice(0, -1));
-        const name = names.at(-1);
-        const exists = await entry(path)
-          .then(() => true)
-          .catch(() => false);
-        if (exists) throw new FsError('EEXIST', path);
-        await parent.getDirectoryHandle(name, { create: true });
-        modes.set(key(path), mode & 0o7777);
-      }),
-
-    remove: (path, isDir) =>
-      guarded(path, async () => {
-        const names = parts(path);
-        const parent = await dir(names.slice(0, -1));
-        const found = await entry(path);
-        if (isDir && found.kind !== 'directory') throw new FsError('ENOTDIR', path);
-        if (!isDir && found.kind === 'directory') throw new FsError('EISDIR', path);
-        await parent.removeEntry(names.at(-1));
-        modes.delete(key(path));
-      }),
-
-    rename: (from, to) =>
-      guarded(from, async () => {
-        const found = await entry(from);
-        const names = parts(to);
-        const parent = await dir(names.slice(0, -1));
-        if (typeof found.handle.move !== 'function') throw new FsError('EXDEV', from);
-        const existing = await entry(to).catch(() => null);
-        if (existing?.kind === 'file' && found.kind === 'file')
-          await parent.removeEntry(names.at(-1));
-        await found.handle.move(parent, names.at(-1));
-        const mode = modes.get(key(from));
-        modes.delete(key(from));
-        if (mode !== undefined) modes.set(key(to), mode);
-      }),
+    ...mutations({ dir, entry, setMode, told, modes, key, helpers }),
 
     setattr: (path, attr) =>
       guarded(path, async () => {
         const found = await entry(path);
-        if (attr.mode !== undefined) modes.set(key(path), attr.mode & 0o7777);
+        if (attr.mode !== undefined) await setMode(path, attr.mode);
         if (attr.size !== undefined && found.kind === 'file') {
           const stream = await found.handle.createWritable({ keepExistingData: true });
           await stream.truncate(attr.size);
           await stream.close();
+          told(path);
         }
       }),
 
