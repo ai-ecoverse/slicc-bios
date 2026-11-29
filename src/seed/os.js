@@ -166,6 +166,7 @@ import {
   takesVault,
   vaultOrigin,
 } from './vault.js';
+import { sliccWindows, WINDOWS_COMMANDS, WINDOWS_PORT } from './windows-box.js';
 
 const { attachKernel, createKernel, serveHostfsPort } = kernelModule;
 const { confirm, surfaces } = spectrumUi;
@@ -1018,6 +1019,12 @@ async function own() {
     log: (line) => console.warn(`[linux] ${line}`),
   });
   if (globalThis.sliccKernelDebug === true) globalThis.sliccLinux = linux;
+  const windows = sliccWindows({
+    kernel: () => kernel,
+    root,
+    log: (line) => console.warn(`[windows] ${line}`),
+  });
+  if (globalThis.sliccKernelDebug === true) globalThis.sliccWindows = windows;
   kernel = await createKernel({
     root,
     users: 'off',
@@ -1032,11 +1039,18 @@ async function own() {
     requests,
     devices: serial.devices,
     commands: {
-      append: [TOOLS_MODULES, USER_MODULES, '/opt/slicc/pending/node_modules', LINUX_COMMANDS],
+      append: [
+        TOOLS_MODULES,
+        USER_MODULES,
+        '/opt/slicc/pending/node_modules',
+        LINUX_COMMANDS,
+        WINDOWS_COMMANDS,
+      ],
     },
     facades: {
       link: { port: LINK_PORT, hook: link },
       linux: { port: LINUX_PORT, hook: linux.hook },
+      windows: { port: WINDOWS_PORT, hook: windows.hook },
     },
     ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,

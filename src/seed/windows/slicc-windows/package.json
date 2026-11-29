@@ -1,0 +1,29 @@
+{
+  "name": "slicc-windows",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runs Windows programs from seven's kernel in Boxedwine's Windows box",
+  "slicc": {
+    "commands": {
+      "windows": {
+        "abi": "js",
+        "module": "windows.mjs"
+      },
+      "windows-binfmt": {
+        "abi": "js",
+        "module": "windows.mjs",
+        "args": [
+          "--binfmt"
+        ]
+      }
+    },
+    "binfmt": {
+      "pe-mz": {
+        "magic": "4d5a",
+        "mask": "ffff",
+        "command": "windows-binfmt",
+        "preserveArgv0": true
+      }
+    }
+  }
+}
