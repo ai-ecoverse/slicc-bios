@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { argv } from 'node:process';
+import { argv, env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { ALPINE, cacheRoot, linuxAssets } from './linux-assets.mjs';
 
 export const DEMO = '/home/demo';
+export const WIN64 = env.SLICC_POLYGLOT_WIN64 === '1';
 export const SERVED = '/opt/polyglot/';
 export const polyglotCache = join(cacheRoot, 'polyglot/');
 const here = (name) => existsSync(fileURLToPath(new URL(name, import.meta.url)));
@@ -79,8 +80,9 @@ export async function prepare() {
   const assets = await boxAssets();
   await mkdir(polyglotCache, { recursive: true });
   const files = [];
-  for (const box of ['linux', 'windows', 'darwin']) {
-    const asset = assets[box];
+  const win64 = WIN64 ? assets.windows?.win64 : null;
+  for (const box of ['linux', 'windows', 'win64', 'darwin']) {
+    const asset = box === 'win64' ? win64 : assets[box];
     if (!asset) continue;
     await copyFile(asset.path, join(polyglotCache, asset.file));
     files.push({ name: asset.file, bytes: asset.bytes, sha256: asset.sha256, box });
@@ -93,11 +95,12 @@ export async function prepare() {
       sha256: ALPINE.sha256,
     },
     ...(assets.windows?.images ?? []),
+    ...(win64?.images ?? []),
     ...(assets.darwin?.images ?? []),
   ];
   const bins = [
     'curl-linux',
-    assets.windows?.file ?? 'curl-linux',
+    win64?.file ?? assets.windows?.file ?? 'curl-linux',
     assets.darwin?.file ?? 'curl-linux',
   ];
   const script = Buffer.from(`cd ${DEMO}\n${pipeline(bins).join(' \\\n  | ')}\n`);

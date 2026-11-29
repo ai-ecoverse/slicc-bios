@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { boot, run, screen } from './bios.mjs';
 import { debug, NEEDS_TARBALL, patchedKernel, sh } from './boxes.mjs';
 import { launch } from './chrome.mjs';
-import { DEMO, laps, pipeline, prepare, timed } from './polyglot-assets.mjs';
+import { DEMO, laps, pipeline, prepare, timed, WIN64 } from './polyglot-assets.mjs';
 
 const prepared = await prepare();
 const { assets } = prepared;
@@ -123,7 +123,7 @@ async function finished(page, marker, ms) {
   return text.slice(text.lastIndexOf(marker));
 }
 
-async function demo(t, bins) {
+async function demo(t, bins, { warm64 = false } = {}) {
   const page = await chrome.page(t);
   await page.init(debug);
   await patchedKernel(chrome);
@@ -139,6 +139,23 @@ async function demo(t, bins) {
   const listed = await sh(page, `ls -l ${DEMO}`);
   t.diagnostic(listed.stdout.trim());
 
+  if (warm64) {
+    const began = Date.now();
+    await page.evaluate(() => {
+      globalThis.sliccWin64Warm = globalThis.sliccWindows.box.win64.ready({ uid: 0 }).then(
+        () => 'ok',
+        (error) => String(error?.message ?? error)
+      );
+    });
+    const warmed = await page.within(600000, () =>
+      Promise.race([
+        globalThis.sliccWin64Warm,
+        new Promise((resolve) => setTimeout(resolve, 1000, null)),
+      ])
+    );
+    assert.equal(warmed, 'ok');
+    t.diagnostic(`win64 box ready in ${Date.now() - began} ms`);
+  }
   const legs = pipeline(bins);
   const cold = await sh(page, timed(legs), DEMO);
   const coldLaps = laps(cold.stderr);
@@ -208,4 +225,13 @@ test('Linux and Darwin legs', {
   skip: NEEDS_TARBALL || WAITING.darwin || (assets.windows && 'covered by the full pipeline'),
 }, async (t) => {
   await demo(t, ['curl-linux', 'curl-linux', assets.darwin.file]);
+});
+
+test('Linux and win64 legs (box64 and Wine 10)', {
+  skip:
+    NEEDS_TARBALL ||
+    (!WIN64 && 'set SLICC_POLYGLOT_WIN64=1 (about 148 MB more seeding)') ||
+    WAITING.windows,
+}, async (t) => {
+  await demo(t, ['curl-linux', 'curl64.exe', 'curl-linux'], { warm64: true });
 });
