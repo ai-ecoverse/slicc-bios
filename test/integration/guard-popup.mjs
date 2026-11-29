@@ -102,71 +102,100 @@ function blankFrame(tree, targetId) {
   return frame;
 }
 
-export function assertPopupOutcome(id, popup, attached, report, attribute, beacon) {
+export function assertPopupOutcome(id, popup, attached, report, attribute, beacon, onFailure) {
   const failures = [];
-  for (const check of [
-    () => assert.equal(attribute?.value, null, `${id}: no attribute in the protected popup`),
-    () => assert.equal(beacon, false, `${id}: no beacon from the protected popup`),
-    () => {
-      if (attached.error?.message === PROTECTED) return;
-      assert.equal(attached.error, undefined, `${id}: only the protected refusal is accepted`);
-      assert.ok(attached.result?.sessionId, `${id}: a successful attach has a session`);
-      assert.equal(report?.diagnosticError, undefined, `${id}: the popup proof completed`);
-      assert.equal(report?.afterAttachReply, true);
-      for (const answer of [report.target, report.guardedTarget]) {
-        assert.equal(answer?.error, undefined);
-        assert.equal(answer?.result?.targetInfo?.targetId, popup.targetId);
-        assert.equal(answer.result.targetInfo.url, BLANKED);
-        assert.equal(answer.result.targetInfo.title, 'blocked');
-      }
-      assert.equal(report.guardedTree?.error, undefined);
-      assert.equal(report.guardedTree?.sessionId, attached.result.sessionId);
-      const ownFrame = blankFrame(report.frameTree, popup.targetId);
-      const clientFrame = blankFrame(report.guardedTree?.result?.frameTree, popup.targetId);
-      assert.equal(clientFrame.loaderId, ownFrame.loaderId, 'both sessions prove the same loader');
-      assert.equal(report.guardedDOM?.error, undefined);
-      assert.equal(report.guardedDOM?.hasRoot, true);
-      for (const answer of [report.harnessAttribute, report.guardedAttribute]) {
-        assert.equal(answer?.error, undefined);
-        assert.equal(answer?.result?.exceptionDetails, undefined);
-        assert.equal(answer?.result?.result?.value, null, 'the blocked popup has no attribute');
-      }
-    },
-  ]) {
+  let proof;
+  const check = (label, assertion) => {
+    const message = `${id}: ${label}`;
     try {
-      check();
+      assertion(message);
     } catch (error) {
-      failures.push(error);
+      if (onFailure) onFailure(error, message);
+      else failures.push(error);
     }
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures, `${id}: popup checks failed`);
-  return attached.error?.message === PROTECTED
-    ? null
-    : {
-        targetId: popup.targetId,
-        sessionId: attached.result.sessionId,
-        origin: report.guardedTree.result.frameTree.frame.securityOrigin,
-      };
+  };
+  check('no attribute in the protected popup', (message) =>
+    assert.equal(attribute?.value, null, message)
+  );
+  check('no beacon from the protected popup', (message) => assert.equal(beacon, false, message));
+  check('the popup proof failed', () => {
+    if (attached.error?.message === PROTECTED) {
+      proof = null;
+      return;
+    }
+    assert.equal(attached.error, undefined, `${id}: only the protected refusal is accepted`);
+    assert.ok(attached.result?.sessionId, `${id}: a successful attach has a session`);
+    assert.equal(report?.diagnosticError, undefined, `${id}: the popup proof completed`);
+    assert.equal(report?.afterAttachReply, true);
+    for (const answer of [report.target, report.guardedTarget]) {
+      assert.equal(answer?.error, undefined);
+      assert.equal(answer?.result?.targetInfo?.targetId, popup.targetId);
+      assert.equal(answer.result.targetInfo.url, BLANKED);
+      assert.equal(answer.result.targetInfo.title, 'blocked');
+    }
+    assert.equal(report.guardedTree?.error, undefined);
+    assert.equal(report.guardedTree?.sessionId, attached.result.sessionId);
+    const ownFrame = blankFrame(report.frameTree, popup.targetId);
+    const clientFrame = blankFrame(report.guardedTree?.result?.frameTree, popup.targetId);
+    assert.equal(clientFrame.loaderId, ownFrame.loaderId, 'both sessions prove the same loader');
+    assert.equal(report.guardedDOM?.error, undefined);
+    assert.equal(report.guardedDOM?.hasRoot, true);
+    for (const answer of [report.harnessAttribute, report.guardedAttribute]) {
+      assert.equal(answer?.error, undefined);
+      assert.equal(answer?.result?.exceptionDetails, undefined);
+      assert.equal(answer?.result?.result?.value, null, 'the blocked popup has no attribute');
+    }
+    proof = {
+      targetId: popup.targetId,
+      sessionId: attached.result.sessionId,
+      origin: clientFrame.securityOrigin,
+    };
+  });
+  throwFailures(failures, `${id}: popup checks failed`);
+  return proof;
 }
 
-export function assertChildEvents(id, trigger, to, child, later, blank = null) {
-  const about = later.filter((event) => JSON.stringify(event).includes(child.targetId));
-  const replacement = (event) => {
-    const info = event.params?.targetInfo;
-    return Boolean(
-      trigger === 'popup' &&
-        blank?.targetId === child.targetId &&
-        info?.targetId === child.targetId &&
-        info.url === BLANKED &&
-        (info.title === 'blocked' ||
-          (event.method === 'Target.targetInfoChanged' && info.title === SHOWN)) &&
-        ['Target.targetCreated', 'Target.targetInfoChanged', 'Target.attachedToTarget'].includes(
-          event.method
-        ) &&
-        (event.method !== 'Target.attachedToTarget' || event.params.sessionId === blank.sessionId)
-    );
-  };
+const about = (child, later) =>
+  later.filter((event) => JSON.stringify(event).includes(child.targetId));
+
+function replacement(trigger, child, blank, event) {
+  const info = event.params?.targetInfo;
+  return Boolean(
+    trigger === 'popup' &&
+      blank?.targetId === child.targetId &&
+      info?.targetId === child.targetId &&
+      info.url === BLANKED &&
+      (info.title === 'blocked' ||
+        (event.method === 'Target.targetInfoChanged' && info.title === SHOWN)) &&
+      ['Target.targetCreated', 'Target.targetInfoChanged', 'Target.attachedToTarget'].includes(
+        event.method
+      ) &&
+      (event.method !== 'Target.attachedToTarget' || event.params.sessionId === blank.sessionId)
+  );
+}
+
+const unexpectedAttachments = (trigger, child, later, blank, before = 0) =>
+  later.flatMap((event, index) =>
+    event.method === 'Target.attachedToTarget' &&
+    JSON.stringify(event).includes(child.targetId) &&
+    !replacement(trigger, child, blank, event)
+      ? [{ event, ordinal: before + index }]
+      : []
+  );
+
+const neverAttached = (id, trigger) =>
+  `${id}: the protected ${trigger} was never attached to the client`;
+
+export function assertChildEvents(
+  id,
+  trigger,
+  to,
+  child,
+  later,
+  blank = null,
+  attachments = unexpectedAttachments(trigger, child, later, blank)
+) {
+  const named = about(child, later);
   const blankContext = (event) => {
     const context = event.params?.context;
     return (
@@ -191,18 +220,18 @@ export function assertChildEvents(id, trigger, to, child, later, blank = null) {
     );
   };
   assert.deepEqual(
-    about.filter((event) => event.method === 'Target.attachedToTarget' && !replacement(event)),
+    attachments.map(({ event }) => event),
     [],
-    `${id}: the protected ${trigger} was never attached to the client`
+    neverAttached(id, trigger)
   );
   assert.ok(
-    !about.some((event) => JSON.stringify(event).includes(new URL(to).host)),
-    `${id}: no target event shows the protected ${trigger}'s origin (${JSON.stringify(about).slice(0, 400)})`
+    !named.some((event) => JSON.stringify(event).includes(new URL(to).host)),
+    `${id}: no target event shows the protected ${trigger}'s origin (${JSON.stringify(named).slice(0, 400)})`
   );
-  const leaks = about.filter((event) => {
+  const leaks = named.filter((event) => {
     if (blankContext(event)) return false;
     const info = event.params?.targetInfo ?? {};
-    const safe = replacement(event);
+    const safe = replacement(trigger, child, blank, event);
     return (
       (info.url && info.url !== 'about:blank' && !/^https?:\/\/[^/]+$/.test(info.url) && !safe) ||
       (info.title && info.title !== info.url && info.title !== 'about:blank' && !safe) ||
@@ -214,4 +243,313 @@ export function assertChildEvents(id, trigger, to, child, later, blank = null) {
     [],
     `${id}: events naming the ${trigger}'s target carry no url, title, frame or execution context (${JSON.stringify(leaks).slice(0, 2000)})`
   );
+}
+
+export function instrumentChildren(setup) {
+  const { guarded, transportSequence } = window;
+  for (const handler of guarded.handlers) guarded.handlers.delete(handler);
+  guarded.handled = [];
+  if (!setup) return;
+  const { handled } = guarded;
+  guarded.handlers.add((event, ordinal) => {
+    if (event.method !== 'Target.attachedToTarget') return;
+    const child = event.params.sessionId;
+    const record = {
+      child,
+      ordinal,
+      targetId: event.params.targetInfo?.targetId ?? null,
+      notified: transportSequence(),
+      finished: null,
+      steps: [],
+    };
+    handled.push(record);
+    const step = async (method, params) => {
+      const entry = { method, params, id: null, reply: null };
+      record.steps.push(entry);
+      const asked = guarded.request(method, params, child, 3000);
+      entry.id = asked.id;
+      entry.reply = await asked.reply;
+    };
+    void (async () => {
+      await step('Page.enable', {});
+      await step('Runtime.enable', {});
+      for (const [method, params] of setup) await step(method, params);
+      await step('Runtime.runIfWaitingForDebugger', {});
+      record.finished = transportSequence();
+    })();
+  });
+}
+
+export function downstream(methods) {
+  const record = { attached: true, from: null, until: null, contiguous: true, commands: [] };
+  let open = true;
+  return {
+    watch(command) {
+      if (!open) return;
+      if (record.from === null) record.from = command.id - 1;
+      else if (command.id !== record.until + 1) record.contiguous = false;
+      record.until = command.id;
+      if (methods.includes(command.method))
+        record.commands.push({ method: command.method, sessionId: command.sessionId });
+    },
+    stop() {
+      open = false;
+      return record;
+    },
+  };
+}
+
+const sequence = (n) => Number.isSafeInteger(n) && n >= 0;
+const matching = (records, ordinal) => records.filter((record) => record?.ordinal === ordinal);
+
+export function refusalEvidence(
+  id,
+  targetId,
+  notifications,
+  records,
+  observer,
+  registrations,
+  read,
+  unclassified = 0
+) {
+  const failures = [];
+  const fail = (message) => failures.push(new Error(`${id}: ${message}`));
+  const live =
+    observer?.attached === true &&
+    observer.contiguous === true &&
+    sequence(observer.from) &&
+    sequence(observer.until) &&
+    observer.until > observer.from &&
+    Array.isArray(observer.commands);
+  if (!live) fail('the downstream observation is incomplete');
+  if (read !== 'complete') fail(`the handler read is ${read}`);
+  if (unclassified) fail('the popup proof is unavailable for a notification');
+  const sessions = new Set();
+  const deliveries = new Set();
+  let refused = 0;
+  for (const { event, ordinal } of notifications) {
+    const session = event.params?.sessionId;
+    if (
+      !targetId ||
+      event.params?.targetInfo?.targetId !== targetId ||
+      typeof session !== 'string' ||
+      !session
+    ) {
+      fail('the notification cannot be attributed to the child');
+      continue;
+    }
+    sessions.add(session);
+    if (!sequence(ordinal) || deliveries.has(ordinal)) {
+      fail('the notification has no unique delivery position');
+      continue;
+    }
+    deliveries.add(ordinal);
+    const matches = matching(records, ordinal);
+    const [record] = matches;
+    if (matches.length !== 1 || record.child !== session || record.targetId !== targetId) {
+      fail('the notification has no unique matching handler');
+      continue;
+    }
+    if (
+      !sequence(record.notified) ||
+      !sequence(record.finished) ||
+      record.finished < record.notified ||
+      (live && (record.notified < observer.from || record.finished > observer.until))
+    )
+      fail('the observer does not cover the finished handler');
+    for (const [index, [method, params]] of registrations.entries()) {
+      const step = record.steps?.[2 + index];
+      const reply = step?.reply;
+      if (
+        step?.method === method &&
+        isDeepStrictEqual(step.params, params) &&
+        Number.isSafeInteger(step.id) &&
+        step.id > 0 &&
+        reply?.id === step.id &&
+        reply.sessionId === session &&
+        !Object.hasOwn(reply, 'result') &&
+        reply.error?.code === -32000 &&
+        typeof reply.error.message === 'string' &&
+        reply.error.message.startsWith('slicc: refused: ')
+      ) {
+        refused += 1;
+      } else {
+        fail(`the handler has no matching refusal for ${method}`);
+      }
+    }
+  }
+  const methods = new Set(registrations.map(([method]) => method));
+  const witnessed = Array.isArray(observer?.commands)
+    ? observer.commands.filter((cmd) => sessions.has(cmd.sessionId) && methods.has(cmd.method))
+        .length
+    : 0;
+  const forwards = failures.length ? null : witnessed;
+  if (witnessed) fail('a matching registration was observed downstream');
+  return {
+    failures,
+    summary: {
+      id,
+      notifications: notifications.length + unclassified,
+      refused,
+      forwards,
+      ...(unclassified ? { unclassified } : {}),
+      ...(forwards === null && witnessed ? { observedAtLeast: witnessed } : {}),
+      observer: live ? 'attached' : 'incomplete',
+      read,
+      complete: failures.length === 0,
+    },
+  };
+}
+
+const LATE = Symbol('late');
+
+async function byDeadline(read, end) {
+  const left = end - performance.now();
+  if (left <= 0) return LATE;
+  let timer;
+  try {
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(LATE), left);
+    });
+    const value = await Promise.race([read(), timeout]);
+    return performance.now() >= end ? LATE : value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handledFor(guard, notifications, end) {
+  let records = [];
+  try {
+    for (;;) {
+      const next = await byDeadline(guard.handled, end);
+      if (next === LATE) break;
+      if (!Array.isArray(next)) return { records, read: 'unreadable' };
+      records = next;
+      if (
+        notifications.every(({ ordinal }) =>
+          matching(records, ordinal).some((r) => sequence(r.finished))
+        )
+      )
+        return { records, read: 'complete' };
+      const left = end - performance.now();
+      await new Promise((resolve) => setTimeout(resolve, Math.min(200, Math.max(0, left))));
+      if (left <= 200) break;
+    }
+    return { records, read: 'late' };
+  } catch {
+    return { records, read: 'unreadable' };
+  }
+}
+
+function throwFailures(failures, message) {
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, message, { cause: failures[0] });
+}
+
+export function assertDocumentEvents(id, url, later) {
+  assert.ok(
+    !JSON.stringify(later).includes(url),
+    `${id}: nothing naming the protected document reached the client`
+  );
+}
+
+export async function assertPopupEvents(guard, observer, row) {
+  const {
+    id,
+    detach,
+    to,
+    url,
+    before,
+    popup,
+    attached,
+    report,
+    attribute,
+    beacon,
+    registrations,
+    failures = [],
+    wait = 20000,
+  } = row;
+  let primary = failures.length ? `${id}: popup observation failed` : null;
+  const remember = (error, label) => {
+    primary ??= label;
+    failures.push(error);
+  };
+  const proof = assertPopupOutcome(id, popup, attached, report, attribute, beacon, remember);
+  const end = performance.now() + wait;
+  let later;
+  try {
+    const snapshot = await byDeadline(guard.events, end);
+    if (!Array.isArray(snapshot)) throw new Error();
+    later = snapshot.slice(before);
+  } catch {
+    observer?.stop();
+    const label = `${id}: could not read the event snapshot`;
+    remember(new Error(label), label);
+    throw new AggregateError(
+      failures,
+      `${primary}\n${id} registration evidence unavailable (event snapshot)`,
+      {
+        cause: failures[0],
+      }
+    );
+  }
+  try {
+    assertDocumentEvents(id, url, later);
+  } catch (error) {
+    remember(error, error.message);
+  }
+  const notifications = unexpectedAttachments('popup', popup, later, proof, before);
+  try {
+    assertChildEvents(id, 'popup', to, popup, later, proof, notifications);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (notifications.length) {
+    const classified = notifications.filter(
+      ({ event }) =>
+        proof !== undefined ||
+        !replacement(
+          'popup',
+          popup,
+          {
+            targetId: popup.targetId,
+            sessionId: attached.result?.sessionId ?? event.params?.sessionId,
+          },
+          event
+        )
+    );
+    const { records, read } = classified.length
+      ? await handledFor(guard, classified, end)
+      : { records: [], read: 'unavailable' };
+    const evidence = refusalEvidence(
+      id,
+      popup.targetId,
+      classified,
+      records,
+      observer?.stop(),
+      registrations,
+      read,
+      notifications.length - classified.length
+    );
+    const summary = { ...evidence.summary, detach };
+    const headline = [primary, neverAttached(id, 'popup')].filter(Boolean).join('\n');
+    throw new AggregateError(
+      [...failures, ...evidence.failures],
+      `${headline}\n${id} registration evidence ${JSON.stringify(summary)}`,
+      { cause: failures[0] }
+    );
+  }
+  throwFailures(failures, `${id}: row checks failed`);
+}
+
+export async function finishRow(failures, cleanup) {
+  for (const clean of cleanup) {
+    try {
+      await clean();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  throwFailures(failures, failures[0]?.message);
 }
