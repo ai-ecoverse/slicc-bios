@@ -2,6 +2,7 @@ import { createKernel as createSliccKernel } from '@ai-ecoverse/slicc-kernel';
 import { createKernelModel } from '@ai-ecoverse/slicc-spectrum/kernel';
 import * as spectrumUi from '@ai-ecoverse/slicc-spectrum/ui';
 import * as unkernel from 'unkernel';
+import { APPROVALS_LAYOUT, createApprovals } from './approvals.js';
 import { pickTransport } from './transport.js';
 import { hostCommands, opfsFs, terminalKernel } from './unkernel-host.js';
 import {
@@ -12,6 +13,7 @@ import {
   serveProxy,
   sevenBackend,
 } from './unkernel-net.js';
+import { sudoApprovals } from './unkernel-pam.js';
 
 const { surfaces } = spectrumUi;
 const status = document.getElementById('unkernel-status');
@@ -129,6 +131,9 @@ async function connectGuest(vm, root) {
   return Math.round(performance.now() - started);
 }
 
+const approvals = createApprovals({ channel: new BroadcastChannel('slicc-approvals-unkernel') });
+approvals.own();
+
 async function boot() {
   const support = await unkernel.checkSupport();
   if (!support.ok) throw new Error(support.problems.join('; '));
@@ -161,8 +166,17 @@ async function boot() {
   const booted = Math.round(performance.now() - started);
   const seven = sevenNet.proxy || sevenNet.backend ? await connectGuest(vm, root) : null;
   const via = seven === null ? said : `${said} (${sevenNet.kind}, setup ${seven} ms)`;
-  say(`unkernel: ${probe.stdout.trim()} up in ${booted} ms · ${via}`, 'ready');
-  return { vm, root, booted, distroName, worker, said: via, seven: sevenNet.kind };
+  const pam = await sudoApprovals(vm, {
+    root,
+    distro: distroName,
+    params,
+    approve: approvals.approve,
+    base: import.meta.url,
+    log: (line) => console.info(`[unkernel pam] ${line}`),
+  });
+  const sudo = pam.state === 'on' ? ' · sudo asks the browser' : '';
+  say(`unkernel: ${probe.stdout.trim()} up in ${booted} ms · ${via}${sudo}`, 'ready');
+  return { vm, root, booted, distroName, worker, said: via, seven: sevenNet.kind, pam };
 }
 
 const app = document.querySelector('slicc-app');
@@ -170,13 +184,14 @@ app.layoutKey = 'slicc-os.unkernel-layout';
 const layouts = {
   terminal: { side: 'center', open: ['phone', 'tablet', 'desktop'] },
   files: { side: 'left', open: ['tablet', 'desktop'] },
+  approvals: APPROVALS_LAYOUT,
 };
 app.surfaces = surfaces
   .filter((surface) => surface.id in layouts)
   .map((surface) => ({ ...surface, ...layouts[surface.id] }));
 
 try {
-  const { vm, root, ...info } = await boot();
+  const { vm, root, pam, ...info } = await boot();
   const kernel = terminalKernel(vm);
   const model = createKernelModel({
     kernel,
@@ -189,8 +204,8 @@ try {
       env: { SLICC_HOST: 'unkernel' },
     },
   });
-  app.model = model;
-  globalThis.sliccUnkernel = { vm, kernel, model, notes, info, net: sevenNet };
+  app.model = { ...model, approvals: approvals.port };
+  globalThis.sliccUnkernel = { vm, kernel, model, notes, info, net: sevenNet, pam, approvals };
 } catch (error) {
   console.error(error);
   say(`unkernel failed: ${error?.message ?? error}`, 'failed');

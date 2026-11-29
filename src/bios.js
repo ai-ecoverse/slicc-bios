@@ -312,6 +312,7 @@ await step('seed', async () => {
     'unkernel.js',
     'unkernel-host.js',
     'unkernel-net.js',
+    'unkernel-pam.js',
     'update.js',
     'updates.js',
     'usb.js',
