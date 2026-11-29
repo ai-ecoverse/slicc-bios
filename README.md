@@ -971,6 +971,106 @@ Seven certifies a gated package (slicc-kernel, slicc-cdp, slicc-audio, slicc-cap
 
 `@ai-ecoverse/slicc-bios` on npm carries only the manifests a consumer needs to test against what seven ships: `src/packages/package.json`, `package-lock.json`, `pnpm-lock.yaml` and `certs.json`, `src/packages/agent/package.json` and `pnpm-lock.yaml`, and `src/packages/optional/catalog.json`, `sources.json` and `exceptions.json`. It has no runtime code and no dependencies, and those paths stay where they are. `ci.yml` releases it from `main` only, after lint, through slicc-shared-web's pipeline: semantic-release reads the conventional commits, tags `v<version>`, writes the GitHub release and publishes to npm with provenance through npm's trusted publishing (`fledgling.workflow` is `ci.yml`). The same release job then publishes seven (see [Hosting](#hosting)).
 
+## Spike: kido (Darwin on wasm) under the SLICC UI
+
+Branch `spike/kido`. It answers the same question as `spike/unkernel`, for [kido](https://kido.sh)'s browser VMM ([kido-sh/kido-wasm](https://github.com/kido-sh/kido-wasm), live at [play.kido.sh](https://play.kido.sh)): can it run under SLICC's UI, and what would it take?
+
+### What kido-wasm is
+
+- **What it is:** an AArch64 system emulator written in Rust and compiled to one 2.2 MB `wasm32-unknown-unknown` module (`kido_wasm_entry.wasm`, Apache-2.0). It has a CPU interpreter (no JIT), an MMU, GICv3, a timer, PL011, PL031, and VirtIO-PCI block, net and Metal devices. It boots Apple's open-source XNU kernel with a PureDarwin-derived userland, *KidoDarwin* 26.5 (`Darwin 25.5.0 arm64`).
+- **User space:** unmodified macOS **arm64** command-line binaries, for example `curl`, `openssl` and `zsh`. Apple's own arm64e binaries, x86_64 binaries and GUI apps don't run.
+- **Disk and boot:** an 8 GiB sparse root disk packed into 256 KiB deflate chunks (674 present, 40 MB). The VMM fetches chunks on demand through one synchronous host import, `host_fetch_disk_chunk`. Writes go to a copy-on-write overlay in wasm memory. It boots in one of two ways:
+  - **warm:** restore a 31.7 MB snapshot taken at the `# ` prompt;
+  - **cold:** boot XNU from instruction 0 (a 162 kB loader and kernel image plus a 4.9 MB initrd).
+- **Host interface:** a raw C ABI of about 40 `vm_*` exports, with no JS SDK and no npm package. Only these reach the host:
+  - the serial console, as bytes in and out;
+  - networking: guest TCP, carried as a Wisp v1 mux in which each connection asks the host for a host name and port;
+  - Metal compute and graphics, sent to WebGPU through a 1.9k-line JS bridge.
+
+  There's no vsock, no 9p or virtio-fs, no ptys and no exec channel.
+- **Maturity:** the repository is a day old (created 2026-11-28), with five releases that day (v0.1.0 to v0.3.1), one contributor and 4 stars. The snapshot format is tied to the wasm build: the assets are `r4` and the matching wasm is v0.3.1.
+- **Distribution:** play.kido.sh's assets (`assets.play.kido.sh`), the kl package mirror (`kl.kido.sh`) and the Wisp relay (`wisp.play.kido.sh`) answer CORS and WebSocket requests only from `https://play.kido.sh`. Seven can't use any of them from its own origin.
+
+### What the spike does
+
+- **Assets:** seven has no source for them yet. The test downloads kido-wasm v0.3.1's release wasm, whose SHA-256 it checks, and the r4 assets, 76 MB with every chunk, into `node_modules/.cache/kido/` (`test/integration/kido-assets.mjs`). The harness serves them at `/opt/kido/`. The service worker finds nothing in OPFS there and passes the request on to the network.
+- **The worker:** `/os/kido-worker.js` is the spike's own driver for the raw ABI (about 440 lines), not kido's playground worker. It:
+  - instantiates the wasm and answers `host_fetch_disk_chunk` with a synchronous XHR;
+  - configures the disk from `disk.manifest.json`;
+  - restores the snapshot or cold-boots;
+  - steps the CPU in 250k-instruction batches, waiting 8 ms when the guest idles in WFI;
+  - passes console bytes to and from the page.
+
+  Metal isn't configured, so the guest sees the device as unavailable.
+- **Network, `net=fetch` (the default):** the worker plays the Wisp server.
+  - A CONNECT to port 80 of a listed host (npm, jsDelivr, GitHub raw/API, or `hosts=`) becomes an HTTP/1.1 exchange: the worker parses the request and answers with `fetch()` of the same path over https, to the same host only.
+  - Every other CONNECT is refused. That includes port 443: the guest's TLS ends inside the guest, as with unkernel.
+- **The page:** `/os/kido.html` (`src/seed/kido.js` and `kido-host.js`) gives `<slicc-app>` spectrum's kernel model with an adapter:
+  - `terminalKernel(hub)`: every Terminal panel attaches to the one serial console.
+  - `shell(hub)`: `exec(command)` writes `echo KIDO<n>''BEGIN; <command>; echo KIDO<n>''END$?` to the console. It takes the output and exit code from between the two markers, which the echoed input can't fake.
+  - `boot=cold` waits for zsh's `# ` prompt first.
+  - Options: `boot=instant|cold`, `net=fetch|off`, `hosts=`, `assets=`, `wasm=`.
+- **Test:** `test/integration/kido.test.mjs` boots the real BIOS, then the page. It checks:
+  - `uname -a`, `sw_vers` (KidoDarwin) and exit codes;
+  - the UI terminal (`kido says arm64`);
+  - a cold boot to a shell;
+  - `curl http://cdn.jsdelivr.net/…` through `fetch()`;
+  - that https and unlisted hosts are refused.
+
+  It also records the measurements below. All four tests pass, and `boot.test.mjs` passes with the new seed files.
+
+### Measurements
+
+Local Chrome for Testing 158, M-series Mac, assets served locally. The guest runs at 80–116 MIPS.
+
+| | slicc-kernel | unkernel inline | kido |
+| --- | --- | --- | --- |
+| boot to shell | n/a | 170–890 ms | 0.3–0.4 s warm (31.7 MB snapshot), 31 s cold |
+| 300 process spawns (`while … /bin/true`) | 21 s | 254 ms | 117 s |
+| `seq 100000 \| sort -r` | 121 ms | 1.1 s | 21 s |
+| `seq 250000 \| gzip \| gunzip` | n/a | 1.5 s | 15 s |
+| `curl` of a 2.7 kB file over `fetch()` | n/a | n/a | 11 s wall; curl's own clock said 1.8–7.6 s |
+
+What the numbers mean:
+- **Process creation:** a fork and exec costs about 0.4 s. That is about 460× unkernel and 5× slicc-kernel, because XNU's process setup and dyld run on an interpreter without a JIT.
+- **Compute:** CPU-bound work runs 10–20× slower than unkernel and more than 100× slower than slicc-kernel's native wasm tools.
+- **Guest clock:** time inside the guest doesn't keep to wall time, so the guest's own timings can't be trusted.
+
+### Where slicc-kernel's surface maps
+
+| seven uses (os.js) | kido-wasm | Gap |
+| --- | --- | --- |
+| The kernel's root is OPFS | A sparse disk from a URL; writes stay in wasm memory and are lost on reload, unless the whole VM is snapshotted (about 30 MB) | **Large.** No shared files at all: no 9p, no virtio-fs. The Files panel isn't connected. |
+| `openTerminal`, `run`, `connect` | One serial console | **Large.** One shared TTY, no ptys, no window size, no per-command stdout, stderr or exit code. The spike's marker `exec` shares the terminal. kido's native guest agent speaks vsock, which the wasm VMM doesn't have. |
+| JS commands from packages (`slicc.commands`) | — | **Large.** Nothing like unkernel's host commands; every call would need a console or network protocol. |
+| `network: { transport, uplink }`, the `sealed` fetch | Wisp CONNECT with the host name and port of each guest TCP connection | **Medium for plain HTTP, large for HTTPS.** The host sees every connection by name, a clean seam to route through seven's transport (the spike does plain HTTP). The guest's TLS (its own openssl) ends in the guest, so secret injection needs a seven CA in the guest's trust store and the host terminating TLS. |
+| The wasm tool base, packages | `kl`, KidoDarwin's signed package manager, from `kl.kido.sh` through a mirror at `10.0.2.2:8080` | **Large.** CORS-locked to play.kido.sh. |
+| users, `sudo` with approvals, `protect`, integrity | Single-user boot (`-s`) as root | **Large.** |
+| `cdp` hook, several tabs sharing one kernel | — | **Large.** One VM per worker, no SMP. |
+| GPU | Metal 3 compute and graphics over WebGPU (air2 compiles Metal to WGSL) | Not tried. It needs kido's 1.9k-line WebGPU bridge, which the spike leaves out. |
+
+### Findings
+
+1. **It boots, and that's the news.** Unmodified XNU and KidoDarwin run in seven's origin under its service worker and isolation headers, from a seed page and a driver of about 440 lines. The warm snapshot comes back in a third of a second, a cold boot takes 31 s, and `curl` reaches npm through seven's `fetch()`. It's the only way to run real macOS arm64 binaries in a browser today.
+2. **It isn't a kernel for seven.** The only host interface is a serial console and a Wisp mux: no file sharing, no exec channel, no ptys, no host commands. Every seam that made the unkernel spike's adapter small is missing, and so is everything that makes seven *seven*.
+3. **It's too slow to be a tool box.** At about 100 MIPS on an interpreter, a process spawn costs 0.4 s and a `sort` of 100k lines 21 s. unkernel's JIT is 10–460× faster on the same rows.
+4. **The network seam is the good part.** Wisp carries the host name and port of every connection, so seven could route the guest through its own transport, with the same TLS limits as unkernel.
+5. **Risk:** a day-old 0.x project with one contributor, a snapshot format tied to each wasm build, and no npm package. Shipping it would mean seven hosting about 76 MB of Darwin assets itself, under KidoDarwin's own licences (mostly APSL-2.0, plus BSD, Apache-2.0 and MPL-1.1; see [its `LICENSING.md`](https://github.com/kido-sh/darwin/blob/main/LICENSING.md)).
+6. **Recommendation:** don't pursue it as a slicc-kernel or unkernel alternative. Revisit it as an optional "Darwin box" in the catalog if all of these arrive:
+   - a JIT;
+   - a guest agent channel (vsock or virtio-console ports) with exec, ptys and a file share;
+   - an npm or CORS-open asset release.
+
+   Those are the issues to file upstream.
+
+### Spike shortcuts (not production)
+
+- Every terminal shares the one console. Resize does nothing, and Ctrl-C is sent as `\x03`. `exec` runs in that same shell, visibly, one command at a time.
+- The assets come from the test harness at `/opt/kido/`. Nothing installs them into OPFS, and the deployed seven has no source for them.
+- `net=fetch` covers a fixed host list and plain HTTP only. It buffers whole responses, and the guest gets `connection: close`.
+- No Metal, no snapshots or forks, no persistence: disk writes are lost on reload.
+- The page isn't linked from the UI: open `/os/kido.html` yourself.
+
 ## Develop
 
 ```sh
