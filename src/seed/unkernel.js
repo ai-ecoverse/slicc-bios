@@ -2,7 +2,16 @@ import { createKernel as createSliccKernel } from '@ai-ecoverse/slicc-kernel';
 import { createKernelModel } from '@ai-ecoverse/slicc-spectrum/kernel';
 import * as spectrumUi from '@ai-ecoverse/slicc-spectrum/ui';
 import * as unkernel from 'unkernel';
+import { pickTransport } from './transport.js';
 import { hostCommands, opfsFs, terminalKernel } from './unkernel-host.js';
+import {
+  guestScript,
+  guestTransport,
+  readCa,
+  SEVEN_PROXY_PORT,
+  serveProxy,
+  sevenBackend,
+} from './unkernel-net.js';
 
 const { surfaces } = spectrumUi;
 const status = document.getElementById('unkernel-status');
@@ -47,10 +56,21 @@ function dataDisk() {
   });
 }
 
+const sevenNet = { kind: null, backend: null, proxy: false };
+
 function network(worker) {
-  const mode = params.get('net') ?? (worker ? 'off' : 'fetch');
+  const mode = params.get('net') ?? 'seven';
   const wisp = params.get('wisp');
   if (mode === 'off') return { net: undefined, said: 'no network' };
+  if (mode === 'seven') {
+    sevenNet.proxy = worker || flag('proxy', false);
+    if (worker) return { net: undefined, said: 'seven proxy over vsock' };
+    sevenNet.backend = sevenBackend({ dial });
+    return {
+      net: sevenNet.backend,
+      said: sevenNet.proxy ? 'seven transparent + proxy over vsock' : 'seven transparent',
+    };
+  }
   if (mode === 'wisp') {
     if (!wisp) throw new Error('net=wisp needs wisp=wss://…');
     const routes = Object.fromEntries(FETCH_HOSTS.map((host) => [host, `https://${host}`]));
@@ -83,10 +103,30 @@ function notify(text) {
 
 let slicc;
 function sliccKernel() {
-  slicc ??= navigator.storage
-    .getDirectory()
-    .then((root) => createSliccKernel({ root, users: 'off' }));
+  slicc ??= (async () => {
+    const root = await navigator.storage.getDirectory();
+    const { kind, transport } = await pickTransport();
+    sevenNet.kind = kind;
+    const guest = kind === 'page' ? guestTransport(transport) : transport;
+    return createSliccKernel({ root, users: 'off', network: { transport: guest } });
+  })();
   return slicc;
+}
+
+async function dial() {
+  return (await sliccKernel()).dial({ port: SEVEN_PROXY_PORT });
+}
+
+async function connectGuest(vm, root) {
+  if (sevenNet.proxy) serveProxy(vm, { dial });
+  await sliccKernel();
+  const pem = await readCa(root);
+  const started = performance.now();
+  const setup = await vm.exec('sh', ['-c', guestScript({ pem, proxy: sevenNet.proxy })], {
+    user: 'root',
+  });
+  if (setup.exitCode !== 0) throw new Error(`guest network setup: ${setup.stderr.trim()}`);
+  return Math.round(performance.now() - started);
 }
 
 async function boot() {
@@ -119,8 +159,10 @@ async function boot() {
   void vm.exited.then((end) => say(`unkernel exited: ${JSON.stringify(end)}`, 'failed'));
   const probe = await vm.exec('uname', ['-srm']);
   const booted = Math.round(performance.now() - started);
-  say(`unkernel: ${probe.stdout.trim()} up in ${booted} ms · ${said}`, 'ready');
-  return { vm, root, booted, distroName, worker, said };
+  const seven = sevenNet.proxy || sevenNet.backend ? await connectGuest(vm, root) : null;
+  const via = seven === null ? said : `${said} (${sevenNet.kind}, setup ${seven} ms)`;
+  say(`unkernel: ${probe.stdout.trim()} up in ${booted} ms · ${via}`, 'ready');
+  return { vm, root, booted, distroName, worker, said: via, seven: sevenNet.kind };
 }
 
 const app = document.querySelector('slicc-app');
@@ -148,7 +190,7 @@ try {
     },
   });
   app.model = model;
-  globalThis.sliccUnkernel = { vm, kernel, model, notes, info };
+  globalThis.sliccUnkernel = { vm, kernel, model, notes, info, net: sevenNet };
 } catch (error) {
   console.error(error);
   say(`unkernel failed: ${error?.message ?? error}`, 'failed');
