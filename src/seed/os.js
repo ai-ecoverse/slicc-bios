@@ -63,6 +63,7 @@ import {
 import { createPackages, globalDir, loadCatalog, watchShadows, writeListing } from './packages.js';
 import { createPairing, PAIRED_CONTROL, takePairing } from './pair.js';
 import { createPolicySync, seedPolicies } from './policy.js';
+import { demoHook } from './polyglot-demo.js';
 import {
   biosHash,
   mirrorNetwork,
@@ -1081,7 +1082,9 @@ async function own() {
     );
   }
   exits.attach(kernel);
+  const demo = demoHook({ client: async () => attachKernel(await kernel.connect()), root });
   if (globalThis.sliccKernelDebug === true) {
+    globalThis.sliccPolyglotDemo = demo;
     globalThis.sliccKernelClient = async () => attachKernel(await kernel.connect());
     globalThis.sliccRequestsClient = async () => attachKernel(await kernel.connect({ requests }));
     globalThis.sliccAgentSource = () => {

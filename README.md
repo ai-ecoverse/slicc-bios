@@ -1207,6 +1207,51 @@ What stays a claim: the PAM user and tty, and the environment. Root in the guest
 - **Persistence:** the PAM setup is rewritten at every boot. On a persistent data disk, a module missing at the next boot still leaves sudo locked, not open.
 - **`passwd`:** it isn't wired, because changing a password needs the old one, and `user`'s is `*`.
 
+### Polyglot pipeline: one curl per emulator
+
+Branch `spike/polyglot` (`spike/unkernel-rosetta` with `spike/unkernel-net` and `spike/unkernel-pam` merged). One pipeline typed in seven's terminal, in which every curl is an unmodified foreign binary that slicc-kernel's `binfmt` rules dispatch by file magic:
+
+```sh
+cd /home/demo
+./curl-linux -s http://registry.npmjs.org/unkernel \
+  | jq -r '"url = \"http://registry.npmjs.org/unkernel/" + .["dist-tags"].latest + "\""' \
+  | ./curl.exe -s -K - \
+  | jq -r '"url = \"" + (.dist.tarball | sub("^https:"; "http:")) + "\""' \
+  | ./curl-macos -s -K - -o /dev/null -w '%{http_code} %{size_download} bytes\n'
+```
+
+| leg | binary | box | magic |
+| --- | --- | --- | --- |
+| 1 | `curl-linux`: stunnel/static-curl 8.23.0-1, `curl-linux-aarch64-musl` (static-pie) | unkernel, the Rosetta-style Linux box | ELF `7f 45 4c 46` |
+| 2 | `curl.exe` | Boxedwine | PE `MZ` |
+| 3 | `curl-macos` | kido | Mach-O 64 `cf fa ed fe` |
+
+`jq` is homescoop's wasm jq, installed among seven's tools.
+
+**The Linux box's network.** The warm unkernel VM that `linux-binfmt` uses (`src/seed/linux.js`) now reaches seven's network through `os.js`'s own kernel, not a second one:
+
+- `sliccLinux` gives the box `dial: () => kernel().dial({ port: 3128 })`, slicc-kernel's realm proxy.
+- In a worker (the default) the box serves that dial on vsock 3128 (`serveProxy`), runs `guestScript({ proxy: true })` as root after the bind mounts (about 65 ms on Alpine), and adds `proxyEnv()` to every program's environment, so `http_proxy` and the rest point at the guest's loopback forwarder. Inline (`worker: false`) it hands unkernel `sevenBackend({ dial })` and stays transparent, with no proxy variables.
+- `localStorage['slicc-os.linux']` takes `"net": false` to keep the box offline. Without a distro (`"distro": "none"`) there is no `nc`, so the box stays offline too.
+- On the page transport, `os.js` wraps its kernel's transport in `upgradeHttp`: plain `http://` on a default port becomes `https://`, because a page can neither fetch `http:` from an `https:` origin nor follow registry.npmjs.org's `301` without CORS. Loopback, `*.localhost`, IP literals and explicit ports are left alone. This applies to every program in seven, not only to guests.
+
+**The distro from OPFS.** `mirror.unkernel.dev` answers 403 ("Origin not allowed") for `v0.2.0-261127-3b71fa5`, the unkernel seven installs. It serves only the newest release. The box therefore uses `/opt/unkernel/v<version>/<name>.erofs` from OPFS when it is there, through a `blob:` URL, which answers unkernel's range requests. `"distro": "opfs:/path"` names another file. The tests fetch the image from the GitHub release (`test/integration/linux-assets.mjs`, pinned size and sha256) into `node_modules/.cache/unkernel/`. A distro read from OPFS also boots faster: about 0.3 s for the first exec, against 0.8 to 1.7 s from the mirror.
+
+**Assets.** Every binary is fetched at test time, with a pinned URL, size and sha256, into `node_modules/.cache/<box>/`. `node test/integration/polyglot-assets.mjs` collects them in `node_modules/.cache/polyglot/` with a `manifest.json` and `pipeline.sh`.
+
+**Seeding: `#demo=polyglot`.** `src/seed/polyglot-demo.js` runs when seven's URL has `#demo=polyglot`, at start or on `hashchange`. It reads `/opt/polyglot/manifest.json`, writes the distro images into OPFS (once), writes each binary into `/home/demo/` through a kernel client (`fs.writeFile`), and runs `chmod +x` through the kernel. Sizes and hashes are checked.
+
+**Live demo.**
+
+```sh
+node test/integration/polyglot-assets.mjs
+PORT=8347 SLICC_KERNEL_TARBALL=…/ai-ecoverse-slicc-kernel-1.193.1.tgz SLICC_PUBLIC_URL=https://<public origin>/ npm start
+```
+
+`npm start` serves `/opt/polyglot/` and `/opt/unkernel/` from the cache when they exist. With `SLICC_KERNEL_TARBALL` it also serves slicc-kernel's `spike/unkernel-rosetta` build (`npm pkg set version=1.193.1 && npm pack`) in place of the locked kernel, which has no `binfmt` hook. The lockfile's `resolved` then points at `SLICC_PUBLIC_URL`, or at the local URL by default. Open the origin and let the BIOS install its packages. Then open `/os/#demo=polyglot`, wait for `/home/demo` to show the binaries, and type the pipeline.
+
+**Test:** `test/integration/polyglot.test.mjs` (with `SLICC_KERNEL_TARBALL`) boots seven with its tools, seeds through `#demo=polyglot`, runs the pipeline twice through a kernel client with every leg timed (`lap`: `$EPOCHREALTIME` before and after each leg), then once in seven's UI terminal under `time`. It asserts the final line (`200 <n> bytes`), takes a screenshot and records a screencast as GIF and MP4 with ffmpeg. All of these go to `artifacts/polyglot/<test>/`, with `timings.json`. The variant with the Linux curl in all three legs runs now. The variants with the Windows and Darwin boxes are skipped until `windows-assets.mjs` and `darwin-assets.mjs` exist. `test/integration/linux-curl.test.mjs` checks leg 1 alone: `./curl-linux -s http://registry.npmjs.org/unkernel | jq -r .name` prints `unkernel`.
+
 ## Develop
 
 ```sh

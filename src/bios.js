@@ -275,6 +275,7 @@ await step('seed', async () => {
     'pair.js',
     'placeholders.js',
     'policy.js',
+    'polyglot-demo.js',
     'projects.js',
     'present.js',
     'profile.js',
