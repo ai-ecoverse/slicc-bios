@@ -1,4 +1,6 @@
+import { exitOf as linuxExit } from './linux.js';
 import { readTunnel, SEVEN_PROXY_PORT } from './unkernel-net.js';
+import { win64Box } from './windows64.js';
 
 export const WINDOWS_PORT = 7402;
 export const WINDOWS_COMMANDS = '/os/windows';
@@ -236,6 +238,49 @@ export function netBridge(network, post, log = () => {}) {
   };
 }
 
+async function drainTo(stream, write) {
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    write(value);
+  }
+}
+
+export function run64(win64, { argv, cwd = '/', env = {}, stdio = {}, stamp, signal }) {
+  let child = null;
+  let killed = null;
+  const kill = (name = 'SIGTERM') => {
+    killed = name;
+    child?.kill(name);
+  };
+  const promise = (async () => {
+    const began = performance.now();
+    const target = await win64.ready(stamp);
+    const [file, ...args] = argv;
+    const plan = win64.plan({ file, args, cwd, env }, target, stamp);
+    child = await target.vm.spawn(plan.file, plan.args, plan.options);
+    stdio.started?.({ pid: child.pid });
+    if (killed) kill(killed);
+    signal?.addEventListener?.('abort', () => kill('SIGTERM'), { once: true });
+    const pumps = [
+      drainTo(child.stdout, (bytes) => stdio.stdout?.(bytes)),
+      drainTo(child.stderr, (bytes) => stdio.stderr?.(bytes)),
+    ];
+    void (async () => {
+      const input = child.stdin.getWriter();
+      if (stdio.stdin) for await (const chunk of stdio.stdin) await input.write(chunk);
+      await input.close();
+    })().catch(() => {});
+    const end = await child.ended.catch((error) => ({ type: 'error', error }));
+    await Promise.all(pumps).catch(() => {});
+    if (end.type === 'error') throw end.error;
+    return { ...linuxExit(end), ms: Math.round(performance.now() - began), box: 'win64' };
+  })();
+  promise.kill = kill;
+  return promise;
+}
+
 export function createBox({
   kernel,
   root,
@@ -245,6 +290,7 @@ export function createBox({
   worker = () => new Worker(new URL('./windows-worker.js', import.meta.url)),
   log = () => {},
   now = () => performance.now(),
+  win64 = null,
 } = {}) {
   let started = null;
   let nextId = 1;
@@ -352,7 +398,11 @@ export function createBox({
         staged.set(stamp.path, stampKey(stamp));
   }
 
-  function run({ argv, cwd = '/', env = {}, stdio = {}, signal, files } = {}) {
+  function run({ argv, cwd = '/', env = {}, stdio = {}, signal, files, machine, stamp } = {}) {
+    if (machine === 'x86_64') {
+      if (!win64) return Promise.reject(new Error('this Windows box has no win64 support'));
+      return run64(win64, { argv, cwd, env, stdio, stamp, signal });
+    }
     let child = null;
     let killed = null;
     const kill = (name = 'SIGTERM') => {
@@ -395,7 +445,7 @@ export function createBox({
     if (runs.has(id)) post({ type: 'eof', id });
   }
 
-  return { info, start, run, staged };
+  return { info, start, run, staged, win64 };
 }
 
 function inputQueue() {
@@ -468,6 +518,8 @@ function session(box, stamp, onRun) {
       cwd: typeof hello.cwd === 'string' ? hello.cwd : '/',
       env: hello.env,
       uid: stamp?.uid,
+      stamp,
+      machine: hello.machine,
       files: files(Array.isArray(hello.stamps) ? hello.stamps : []),
       stdio: {
         stdin,
@@ -484,6 +536,7 @@ function session(box, stamp, onRun) {
       uid: stamp?.uid,
       file: hello.file,
       startedMs: state.startedMs,
+      machine: hello.machine ?? 'i386',
       stagedMs: end.stagedMs,
       guestMs: end.ms,
       totalMs: Math.round(now() - asked),
@@ -546,8 +599,9 @@ export function windowsFacade(box, { onRun = () => {} } = {}) {
   return (stamp) => session(box, stamp, onRun);
 }
 
-export function sliccWindows({ kernel, root, log }) {
-  const box = createBox({ kernel, root, log });
+export function sliccWindows({ kernel, attach, root, log }) {
+  const win64 = win64Box({ kernel, attach, root, log: (line) => log(`[win64] ${line}`) });
+  const box = createBox({ kernel, root, log, win64 });
   const runs = [];
   const hook = windowsFacade(box, { onRun: (run) => runs.push(run) });
   return { box, hook, runs };

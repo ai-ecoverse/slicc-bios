@@ -1266,9 +1266,9 @@ The legs run at the same time, so a leg's own time is from the end of the leg be
 
 ### Windows programs from seven's shell (Boxedwine)
 
-Branch `spike/polyglot-windows`, on `spike/polyglot`. A 32-bit Windows program in seven's file system runs from bash as if it were native: `./curl.exe -s http://registry.npmjs.org/unkernel`, `printf 'url = "…"\n' | ./curl.exe -s -K -`, `$?`, stdout and stderr apart. It runs in [Boxedwine](https://github.com/danoon2/Boxedwine) (GPL-2.0), a 32-bit Wine 11 on Boxedwine's own emulated Linux kernel and x86 CPU, built for wasm.
+Branch `spike/polyglot-windows`, on `spike/polyglot`. A Windows program in seven's file system runs from bash as if it were native: `./curl.exe -s http://registry.npmjs.org/unkernel`, `printf 'url = "…"\n' | ./curl.exe -s -K -`, `$?`, stdout and stderr apart. A 32-bit (i386) program runs in [Boxedwine](https://github.com/danoon2/Boxedwine) (GPL-2.0), a 32-bit Wine 11 on Boxedwine's own emulated Linux kernel and x86 CPU, built for wasm. A 64-bit (x86_64) program runs in a second unkernel box with Debian, through box64 and an x86_64 Wine 10 (see win64 below).
 
-- **Dispatch:** the package `src/seed/windows/slicc-windows/` is seeded into the commands root `/os/windows`, like `slicc-linux`. Its rule `pe-mz` (magic `4d5a`, mask `ffff`, `preserveArgv0`) sends every `MZ` file to `windows-binfmt`. `windows <program.exe> [args…]` runs one by path. `windows.mjs` reads the PE header: an `i386` image runs; `x86_64`, `arm64` and DOS programs get `windows: ./curl64.exe: a x86_64 Windows program; the Windows box runs 32-bit (i386) programs only` and 126.
+- **Dispatch:** the package `src/seed/windows/slicc-windows/` is seeded into the commands root `/os/windows`, like `slicc-linux`. Its rule `pe-mz` (magic `4d5a`, mask `ffff`, `preserveArgv0`) sends every `MZ` file to `windows-binfmt`. `windows <program.exe> [args…]` runs one by path. `windows.mjs` reads the PE header: an `i386` image goes to Boxedwine and an `x86_64` image to the win64 box; `arm64` programs get `windows: ./x.exe: a arm64 Windows program; the Windows box runs i386 and x86_64 programs only` and 126, and DOS programs and files that only start with `MZ` are refused the same way.
 - **The bridge:** `windows.mjs` connects to the page facade `windows` on port 7402 (`SLICC_WINDOWS_URL`), with the Linux box's frames (`HELLO`, `STDIN`, `EOF`, `SIGNAL`, `ACK`; `STARTED`, `STDOUT`, `STDERR`, `EXIT`, `ERROR`) and three more for files: `HELLO` carries the size and mtime of the program and of every regular file up to 1 MiB in the cwd (at most 64), the page answers `NEED` with the paths it doesn't hold at that stamp, the program sends them as `FILE` frames and `READY`, and after the run the page sends `PUT` for each file the program created or changed in its cwd, which `windows.mjs` writes with `ctx.fs.writeFile`. So files are read and written as the calling user, and slicc-kernel sees ordinary writes.
 - **The page side** (`src/seed/windows-box.js`, `createBox({ kernel, root, network })`, with `run({ argv, cwd, env, stdio, signal, files })` resolving to `{ code }` or `{ signal }`): one Boxedwine per kernel-owner tab, in a Web Worker (`src/seed/windows-worker.js`), booted on the first exec and kept warm.
   - The engine (`boxedwine.js` and `boxedwine.wasm`) loads from `/opt/windows/engine/` over the network: the service worker doesn't serve scripts from `/opt/`, so the worker fetches `boxedwine.js` and imports it from a `blob:` URL.
@@ -1288,10 +1288,10 @@ Branch `spike/polyglot-windows`, on `spike/polyglot`. A 32-bit Windows program i
   - The worker stubs `document`, `screen`, `AudioContext` and `setImmediate` (a `MessageChannel`), which Boxedwine's SDL and main loop expect on a page.
 - **Assets** (`test/integration/windows-assets.mjs`, exporting `windowsAssets()` for the polyglot harness), into `node_modules/.cache/windows/`, served at `/opt/windows/`:
   - `curl.exe`: the last official win32 build, curl 8.15.0_5 (`curl-8.15.0_5-win32-mingw.zip`, 8,131,851 bytes, sha256 `54980467bfc32b8bca5c01a34fd1b383caa90918968c7d292c5f5c905ed02aa5`, as published on curl.se/windows on 2025-08-27). curl.se dropped win32 builds after 8.15.0 and no longer serves that file, so it comes from the Wayback Machine's copy, checked against that hash. `curl.exe` is 3,592,296 bytes.
-  - `curl64.exe`: curl 8.23.0_10 win64 (sha256 `7157104332c15c80edba0359446584cb317c63f4c3cf5e569b76ecad5aa0e197`), for the refusal test.
+  - `curl64.exe`: curl 8.23.0_10 win64 from curl.se/windows (`curl-8.23.0_10-win64-mingw.zip`, sha256 `7157104332c15c80edba0359446584cb317c63f4c3cf5e569b76ecad5aa0e197`), and the win64 box's Debian image, `.deb`s and Wine, all pinned by size and sha256.
   - `TinyCore15Wine11.0-web.zip` v48 from boxedwine.org: 96,629,131 bytes (368 MB unpacked, 4,557 entries), sha256 `be55b078d6937d4ad5d0fb45d152307121b193a6e51c43d7cab3ae26e001d64e`, as pinned by Boxedwine's Jenkinsfile. The full `TinyCore15Wine11.0.zip` is 216,616,614 bytes. The web zip carries a ready prefix in `/home/username/.wine`, so there is no `wineboot`.
   - The engine: built from the pinned commit and the patch with emsdk 5.0.7 (`SLICC_EMSDK` or `EMSDK`; `make headless` takes about 25 s on an M-series Mac), or copied from `SLICC_BOXEDWINE_BUILD`. `boxedwine.wasm` is 4.4 MB and `boxedwine.js` 329 kB.
-- **Test:** `test/integration/windows-exec.test.mjs`, with `SLICC_KERNEL_TARBALL`: boot, `--version`, a GET, the config on stdin (`-K -`), exit status 2 for an unknown option, stderr apart from stdout, `-o latest.json` read back by seven's `jq`, a `file://` URL to a file seven just wrote, and the win64 refusal.
+- **Test:** `test/integration/windows-exec.test.mjs`, with `SLICC_KERNEL_TARBALL`: boot, `--version`, a GET, the config on stdin (`-K -`), exit status 2 for an unknown option, stderr apart from stdout, `-o latest.json` read back by seven's `jq`, a `file://` URL to a file seven just wrote, and the refusal of a file that only starts with `MZ`. A second test runs the win64 `curl.exe` (`curl64.exe`): the box's cold start, `--version`, `-K -` from stdin and an exit status. `windowsAssets().win64` has its file, images and roots, apart from the default images, so the polyglot demo seeds only what the win32 leg needs.
 
 | Chrome for Testing, M-series Mac | ms |
 | --- | --- |
@@ -1313,7 +1313,21 @@ Nearly all of a warm run is Wine starting a process: loading `ntdll`, `kernel32`
 
 **win64 (stretch):**
 - **(a) In Boxedwine: no.** Boxedwine's CPU is 32-bit x86 only (no long mode or REX decoding), its kernel loads ELF32 and implements the i386 syscall ABI, and its Wine is built with `i386-windows` DLLs only. Wine's WoW64 runs 32-bit PE in a 64-bit process, the other way round. An x86_64 PE would need a new CPU core, a 64-bit kernel ABI and a 64-bit Wine: a rewrite, not a patch.
-- **(b) In unkernel's aarch64 guest:** see the next section.
+- **(b) In unkernel's aarch64 guest: yes, with box64 and an x86_64 Wine.** This runs the official win64 curl (`curl-8.23.0_10-win64-mingw.zip`, `curl.exe` 3,959,912 bytes) from seven's bash (`src/seed/windows64.js`).
+  - Packages: Debian 13 has `box64` 0.3.4 (3,082,432 bytes, plus `libc6-amd64-cross`, `libgcc-s1-amd64-cross`, `libstdc++6-amd64-cross` and `gcc-14-cross-base`: 5.4 MB in all, 24 MB installed). Alpine has no box64 package (edge included) and no FEX. Wine is Kron4ek's `wine-10.0-amd64-wow64.tar.xz` (65,074,156 bytes, sha256 `aeebbbf239e548f0136f1cd72a2e109dd9a572a8f703da3c09fa40d74d5c255f`; 645 MB unpacked, 375 MB without the i386 parts, which an x86_64 program doesn't use). Wine 11.23 aborts under box64 0.3.4 (`set_mem_area_state: Assertion !(size & granularity_mask)`, because unkernel has a 48-bit address space where Wine expects 47), Wine 10.0 runs.
+  - Hangover 11.16 (arm64 Wine with FEX as ARM64EC DLLs for x86_64 code) would emulate only the PE code, but its Debian 13 package is 274 MB and installs 2.4 GB (1.8 GB of `aarch64-windows` DLLs), more than the guest's in-memory overlay. FEX's own RootFS images are larger still.
+  - The box is a `linuxBox` from `linux.js` with `distro: 'debian'` (from OPFS, `/opt/unkernel/v0.2.0-261127-3b71fa5/debian.erofs`, 77,819,904 bytes) and seven's network through `kernel.dial({ port: 3128 })`, separate from the Alpine Linux box. Its first start installs the `.deb`s from `/opt/windows/win64/` (OPFS, bind-mounted), unpacks Wine into `/var/lib/wine64`, and mounts a tmpfs on `/tmp`, because Wine's server socket lives in `/tmp/.wine-<uid>` and must be owned by the user. Per guest user it then starts `wineserver -p -f` and runs `wineboot -i` into `/var/lib/wine64/prefix-<user>`.
+  - Each run is `box64 /var/lib/wine64/…/bin/wine <path> args…` on pipes in the same cwd, with the proxy variables from `guestScript`, which curl honours. Paths are the Linux box's identity paths, so no staging is needed: the program reads and writes seven's files through 9p.
+  - Measured under Node (unkernel's SDK, before the page): `box64` runs a static x86_64 ELF in 80 ms; Wine's prefix takes 61–75 s, a warm `curl64.exe --version` 2.3–2.5 s, `-K -` with an http GET 3.2 s.
+
+| Chrome for Testing, M-series Mac, win64 box | ms |
+| --- | --- |
+| Debian box boot | 2,300 |
+| install: `dpkg -i`, unpack Wine | 27,500–30,200 |
+| prefix: `wineserver -p`, `wineboot -i` | 45,600–46,000 |
+| first `./curl64.exe --version` | 4,400–4,800 |
+| warm `./curl64.exe --version`, end to end from bash | 2,490–2,650 |
+| warm `printf … \| ./curl64.exe -s -K -` (GET through the proxy) | 6,070–6,310 |
 
 **Hacked for the spike:**
 - Files are staged, not shared: the program and the small files of its cwd are copied into the worker's memory (cached by size and mtime), and new or changed files in the cwd are copied back. Files elsewhere, subdirectories and files over 1 MiB aren't visible to the program, and its writes outside the cwd are lost.
@@ -1322,11 +1336,14 @@ Nearly all of a warm run is Wine starting a process: loading `ntdll`, `kernel32`
 - The stdout of the box isn't flow-controlled into the guest: the page holds what the program writes until the facade's credit allows it.
 - The Boxedwine patch is carried as a file and the engine is built locally; nothing is published.
 
+- The win64 box is a second unkernel VM (2 GB guest memory) next to the Linux box, and its Wine and prefix live in the guest's in-memory overlay: about 660 MB, rebuilt after each reload (about 76 s). Everyone in it runs as root or as `user`, like the Linux box.
+
 **For production:**
 - Upstream the host-exec API to Boxedwine (or carry it in a fork with CI), and ship the engine and the zip as an optional package with its command module, its rule and a page module.
 - A guest file system that is seven's view (a Boxedwine `FsNode` backed by a kernel client), instead of staging.
 - Snapshot the booted prefix (the worker's MEMFS and Boxedwine's state) in OPFS, or at least a pre-booted `/home/username/.wine` with `services.exe` running, to cut the 21 s boot.
 - Try the `multiThreadedJit` engine in a worker for programs with threads, and measure the JIT cache (`wasm_jit_import_from_file`) to cut each process's startup.
+- For win64: keep Wine and a booted prefix on a persistent unkernel data disk instead of unpacking them on every start, share one Debian box with the Linux box, and follow box64 for newer Wine releases.
 
 ## Develop
 

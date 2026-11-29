@@ -6,7 +6,10 @@ import { launch } from './chrome.mjs';
 import { windowsAssets } from './windows-assets.mjs';
 
 const assets = await windowsAssets();
-const chrome = await launch({ timeout: 600000, roots: [...assets.roots, ['/', 'src/']] });
+const chrome = await launch({
+  timeout: 900000,
+  roots: [...assets.roots, ...assets.win64.roots.slice(1), ['/', 'src/']],
+});
 after(() => chrome.close());
 
 const HOME = '/home/demo';
@@ -15,15 +18,15 @@ const jsonName = 'jq -r .name';
 
 const boxInfo = (page) => page.evaluate(() => globalThis.sliccWindows.box.info);
 
-async function bootSeven(t) {
+async function bootSeven(t, { win64 = false } = {}) {
   const page = await chrome.page(t);
   await page.init(debug);
   await patchedKernel(chrome);
   await boot(page);
   const seeded = await seed(page, [
-    ...assets.images.map((image) => [image.url, image.path]),
+    ...(win64 ? assets.win64.images : assets.images).map((image) => [image.url, image.path]),
     ['/opt/windows/curl.exe', `${HOME}/curl.exe`],
-    ...(assets.curl64 ? [['/opt/windows/curl64.exe', `${HOME}/curl64.exe`]] : []),
+    ['/opt/windows/curl64.exe', `${HOME}/curl64.exe`],
   ]);
   t.diagnostic(`seeded ${seeded.map((file) => `${file.path} ${file.size} B`).join(', ')}`);
   const chmod = await sh(page, `chmod 755 ${HOME}/curl*.exe`, HOME);
@@ -91,10 +94,54 @@ test('runs the official win32 curl.exe from bash in the Windows box', {
   );
   assert.equal(local.stdout, 'hello from seven\n', local.stderr);
 
-  if (assets.curl64) {
-    const x64 = await sh(page, './curl64.exe --version; echo "status=$?"', HOME);
-    assert.equal(x64.stdout, 'status=126\n');
-    assert.match(x64.stderr, /x86_64 Windows program; the Windows box runs 32-bit/);
-  }
+  const arm = await sh(
+    page,
+    'printf "MZ" > arm.exe && chmod +x arm.exe && ./arm.exe; echo "status=$?"',
+    HOME
+  );
+  assert.equal(arm.stdout, 'status=126\n');
+  assert.match(arm.stderr, /not a Windows program|DOS program/);
+  t.diagnostic(JSON.stringify(await page.evaluate(() => globalThis.sliccWindows.runs.slice(-3))));
+});
+
+test('runs the official win64 curl.exe through box64 and Wine in a Debian unkernel box', {
+  skip: NEEDS_TARBALL,
+}, async (t) => {
+  const page = await bootSeven(t, { win64: true });
+  const win64 = () => page.evaluate(() => globalThis.sliccWindows.box.win64.info);
+  const began = Date.now();
+  await page.evaluate(() => {
+    void globalThis.sliccWindows.box.win64.ready({ uid: 0 }).catch(() => {});
+  });
+  await page.within(1200000, () => {
+    const info = globalThis.sliccWindows.box.win64.info;
+    return info.state === 'failed' || info.prefixMs.root !== undefined;
+  });
+  t.diagnostic(`win64 box: ${Date.now() - began} ms ${JSON.stringify(await win64())}`);
+  assert.equal((await win64()).state, 'ready');
+
+  const version = await sh(page, './curl64.exe --version', HOME);
+  t.diagnostic(`first --version: ${version.ms} ms`);
+  assert.equal(version.status, 0, version.stderr);
+  assert.match(version.stdout, /^curl 8\.23\.0 \(x86_64-w64-mingw32\)/);
+
+  const warm = [];
+  for (let i = 0; i < 3; i++) warm.push((await sh(page, './curl64.exe --version', HOME)).ms);
+  t.diagnostic(`warm --version: ${warm.join(', ')} ms`);
+
+  const config = await sh(
+    page,
+    `printf 'url = "${URL_ONE}/latest"\\n' | ./curl64.exe -s -K - | jq -r .name`,
+    HOME
+  );
+  t.diagnostic(`-K - from stdin: ${config.ms} ms`);
+  assert.equal(config.stdout, 'unkernel\n', config.stderr);
+
+  const status = await sh(
+    page,
+    './curl64.exe --no-such-option 2>/dev/null; echo "status=$?"',
+    HOME
+  );
+  assert.equal(status.stdout, 'status=2\n');
   t.diagnostic(JSON.stringify(await page.evaluate(() => globalThis.sliccWindows.runs.slice(-3))));
 });

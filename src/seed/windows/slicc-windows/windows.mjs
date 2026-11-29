@@ -120,9 +120,9 @@ async function refusal(ctx, path, shown) {
   if (head instanceof Error) return `${shown}: ${head.message}`;
   const machine = machineOf(head);
   if (!machine) return `${shown}: not a Windows program`;
-  if (machine === 'i386') return null;
+  if (machine === 'i386' || machine === 'x86_64') return null;
   if (machine === 'dos') return `${shown}: a DOS program; the Windows box runs Win32 programs only`;
-  return `${shown}: a ${machine} Windows program; the Windows box runs 32-bit (i386) programs only`;
+  return `${shown}: a ${machine} Windows program; the Windows box runs i386 and x86_64 programs only`;
 }
 
 const stampOf = (path, stat) => ({
@@ -229,6 +229,7 @@ export default async function main(ctx) {
     return 2;
   }
   const file = ctx.resolve(asked.file);
+  const machine = await header(ctx, file).then(machineOf, () => null);
   const refusing = await refusal(ctx, file, asked.file);
   if (refusing) return refused(ctx, refusing);
   const facade = facadeOf(ctx.env);
@@ -244,7 +245,8 @@ export default async function main(ctx) {
       args: asked.args,
       cwd: ctx.cwd,
       env: ctx.env,
-      stamps: await stamps(ctx, file, ctx.cwd),
+      machine,
+      stamps: machine === 'x86_64' ? [] : await stamps(ctx, file, ctx.cwd),
     })
   );
   for (const name of FORWARDED) ctx.signals.on(name, () => out.send(SIGNAL, name));

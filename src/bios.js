@@ -322,6 +322,7 @@ await step('seed', async () => {
     'vault.js',
     'windows-box.js',
     'windows-worker.js',
+    'windows64.js',
     'windows/slicc-windows/package.json',
     'windows/slicc-windows/windows.mjs',
   ];

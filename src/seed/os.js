@@ -1021,6 +1021,7 @@ async function own() {
   if (globalThis.sliccKernelDebug === true) globalThis.sliccLinux = linux;
   const windows = sliccWindows({
     kernel: () => kernel,
+    attach: attachKernel,
     root,
     log: (line) => console.warn(`[windows] ${line}`),
   });
