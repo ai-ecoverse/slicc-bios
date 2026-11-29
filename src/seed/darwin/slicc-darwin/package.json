@@ -1,0 +1,35 @@
+{
+  "name": "slicc-darwin",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runs macOS arm64 Mach-O programs from seven's kernel in kido's Darwin box",
+  "slicc": {
+    "commands": {
+      "darwin": {
+        "abi": "js",
+        "module": "darwin.mjs"
+      },
+      "darwin-binfmt": {
+        "abi": "js",
+        "module": "darwin.mjs",
+        "args": [
+          "--binfmt"
+        ]
+      }
+    },
+    "binfmt": {
+      "macho-arm64": {
+        "magic": "cffaedfe0c000001",
+        "mask": "ffffffffffffffff",
+        "command": "darwin-binfmt",
+        "preserveArgv0": true
+      },
+      "macho-fat": {
+        "magic": "cafebabe00000000",
+        "mask": "ffffffffffffffe0",
+        "command": "darwin-binfmt",
+        "preserveArgv0": true
+      }
+    }
+  }
+}

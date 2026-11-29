@@ -21,6 +21,7 @@ const DROPPED = new Set([
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const loop = new MessageChannel();
+const sleeper = globalThis.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
 let wasm = null;
 let statsAt = 0;
@@ -31,6 +32,7 @@ let queued = false;
 let idleTimer = null;
 let statsTimer = null;
 let hosts = null;
+let relay = false;
 let insns = 0;
 let busy = 0;
 const streams = new Map();
@@ -213,6 +215,7 @@ function flush() {
         stream.out.length = 0;
         stream.done = false;
         streams.delete(stream.id);
+        if (stream.relay) self.postMessage({ type: 'net-close', id: stream.id });
         break;
       }
       const size = Math.min(SLICE, next.byteLength);
@@ -228,6 +231,35 @@ function flush() {
   }
 }
 
+function opened(id, view, payload) {
+  const port = view.getUint16(6, true);
+  const host = decoder.decode(payload.subarray(3)).replace(/\.$/, '').toLowerCase();
+  self.postMessage({ type: 'connect', host, port });
+  if (relay) {
+    streams.set(id, { id, host, relay: true, out: [], done: false });
+    push(credit(id));
+    self.postMessage({ type: 'net-open', id, host, port });
+    return;
+  }
+  if (port !== 80 || !hosts.includes(host)) {
+    push(frame(CLOSE, id, Uint8Array.of(BLOCKED)));
+    return;
+  }
+  streams.set(id, { id, host, request: [], out: [], started: false, done: false });
+  push(credit(id));
+}
+
+function sent(id, payload) {
+  const stream = streams.get(id);
+  if (!stream?.relay) {
+    if (stream) received(stream, payload);
+    return;
+  }
+  const data = payload.slice();
+  self.postMessage({ type: 'net-data', id, data }, [data.buffer]);
+  push(credit(id));
+}
+
 function drainNet() {
   for (let round = 0; round < 64; round++) {
     const size = wasm.vm_net_drain_wisp() >>> 0;
@@ -237,28 +269,25 @@ function drainNet() {
     const view = new DataView(bytes.buffer);
     const id = view.getUint32(1, true);
     const payload = bytes.subarray(5);
-    if (bytes[0] === CONNECT) {
-      const port = view.getUint16(6, true);
-      const host = decoder.decode(payload.subarray(3)).replace(/\.$/, '').toLowerCase();
-      self.postMessage({ type: 'connect', host, port });
-      if (port !== 80 || !hosts.includes(host)) {
-        push(frame(CLOSE, id, Uint8Array.of(BLOCKED)));
-        continue;
-      }
-      streams.set(id, { id, host, request: [], out: [], started: false, done: false });
-      push(credit(id));
-    } else if (bytes[0] === DATA) {
-      const stream = streams.get(id);
-      if (stream) received(stream, payload);
-    } else if (bytes[0] === CLOSE) {
+    if (bytes[0] === CONNECT) opened(id, view, payload);
+    else if (bytes[0] === DATA) sent(id, payload);
+    else if (bytes[0] === CLOSE) {
+      if (streams.get(id)?.relay) self.postMessage({ type: 'net-close', id });
       streams.delete(id);
     }
   }
 }
 
+function pending() {
+  for (const stream of streams.values()) if (stream.out.length || stream.done) return true;
+  return false;
+}
+
 function schedule(idle) {
   if (!running || queued || idleTimer !== null) return;
-  if (idle) {
+  if (idle && sleeper) {
+    Atomics.wait(sleeper, 0, 0, 8);
+  } else if (idle) {
     idleTimer = setTimeout(() => {
       idleTimer = null;
       pump();
@@ -280,14 +309,14 @@ function wake() {
 function pump() {
   if (!running) return;
   const started = performance.now();
-  if (hosts) wasm.vm_net_poll(started);
+  if (hosts || relay) wasm.vm_net_poll(started);
   const executed = wasm.vm_step_batch(BATCH) >>> 0;
   const spent = performance.now() - started;
   if (executed > 0 && spent > 0.05) {
     insns += executed;
     busy += spent;
   }
-  if (hosts) {
+  if (hosts || relay) {
     wasm.vm_net_poll(performance.now());
     drainNet();
     flush();
@@ -300,7 +329,7 @@ function pump() {
     self.postMessage({ type: 'halted', ...now });
     return;
   }
-  schedule(now.exitReason === IDLE);
+  schedule(now.exitReason === IDLE && !pending());
 }
 
 async function bytesOf(url) {
@@ -340,8 +369,10 @@ function configureDisk(disk) {
   if (rc !== 0) throw new Error(`kido: vm_configure_disk: ${lastError()}`);
 }
 
-async function restore(base, manifest) {
-  const snapshot = await bytesOf(new URL(manifest.snapshot.path, base));
+async function restore(base, manifest, given) {
+  const snapshot = given
+    ? new Uint8Array(given)
+    : await bytesOf(new URL(manifest.snapshot.path, base));
   const fetched = performance.now();
   const rc = held([snapshot], ([at, size]) => wasm.vm_restore_snapshot(at, size));
   if (rc !== 0) throw new Error(`kido: vm_restore_snapshot: ${lastError()}`);
@@ -376,7 +407,7 @@ async function coldBoot(base, manifest) {
   return { bytes: kernel.byteLength + initrd.byteLength, restoreMs: performance.now() - fetched };
 }
 
-async function boot({ wasmUrl, assets, mode, net }) {
+async function boot({ wasmUrl, assets, mode, net, snapshot }) {
   const started = performance.now();
   const base = new URL(assets, self.location.href);
   chunkBase = base;
@@ -388,9 +419,11 @@ async function boot({ wasmUrl, assets, mode, net }) {
   wasm = instance.exports;
   statsAt = wasm.wasm_alloc(64) >>> 0;
   configureDisk(disk);
-  const loaded = mode === 'cold' ? await coldBoot(base, manifest) : await restore(base, manifest);
-  hosts = net ? net.hosts : null;
-  if (hosts) {
+  const loaded =
+    mode === 'cold' ? await coldBoot(base, manifest) : await restore(base, manifest, snapshot);
+  hosts = net?.hosts ?? null;
+  relay = net?.relay === true;
+  if (hosts || relay) {
     wasm.vm_net_set_connected(1);
     push(credit(0));
   }
@@ -417,20 +450,45 @@ async function boot({ wasmUrl, assets, mode, net }) {
   schedule(false);
 }
 
-self.onmessage = async ({ data }) => {
-  if (data?.type === 'input' && running) {
-    const bytes = data.data instanceof Uint8Array ? data.data : encoder.encode(String(data.data));
-    if (!bytes.byteLength) return;
-    held([bytes], ([at, size]) => wasm.vm_push_console_input(at, size));
-    wake();
+function hostNet(data) {
+  const stream = streams.get(data.id);
+  if (!stream?.relay) return;
+  if (data.type === 'net-data') stream.out.push(new Uint8Array(data.data));
+  if (data.type === 'net-end') stream.done = true;
+  if (data.type === 'net-refuse') {
+    streams.delete(data.id);
+    push(frame(CLOSE, data.id, Uint8Array.of(data.reason ?? BLOCKED)));
+  }
+  wake();
+}
+
+function snapshot(data) {
+  const rc = wasm.vm_save_snapshot(COMPRESSION[data.compression ?? 'lz4']) | 0;
+  if (rc !== 0) {
+    self.postMessage({ type: 'snapshot', id: data.id, error: lastError() });
     return;
   }
-  if (data?.type === 'boot') {
-    try {
-      await boot(data);
-    } catch (error) {
-      running = false;
-      self.postMessage({ type: 'error', message: String(error?.stack ?? error) });
-    }
+  const bytes = copied(wasm.vm_snapshot_ptr(), wasm.vm_snapshot_len() >>> 0);
+  wasm.vm_snapshot_clear();
+  self.postMessage({ type: 'snapshot', id: data.id, bytes, stats: stats() }, [bytes.buffer]);
+}
+
+function input(data) {
+  const bytes = data.data instanceof Uint8Array ? data.data : encoder.encode(String(data.data));
+  if (!bytes.byteLength) return;
+  held([bytes], ([at, size]) => wasm.vm_push_console_input(at, size));
+  wake();
+}
+
+self.onmessage = async ({ data }) => {
+  if (data?.type === 'input' && running) return input(data);
+  if (data?.type?.startsWith('net-') && running) return hostNet(data);
+  if (data?.type === 'snapshot' && running) return snapshot(data);
+  if (data?.type !== 'boot') return;
+  try {
+    await boot(data);
+  } catch (error) {
+    running = false;
+    self.postMessage({ type: 'error', message: String(error?.stack ?? error) });
   }
 };

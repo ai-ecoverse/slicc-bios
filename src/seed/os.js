@@ -30,6 +30,7 @@ import { browserControl, browserHosts, linkedBrowsers } from './cdp.js';
 import { createCdpIn, SWITCH_KEY, SWITCH_LABEL } from './cdp-in.js';
 import { createClicks, withClicks } from './clicks.js';
 import { clipboardHook, clipboardWrite } from './clipboard.js';
+import { DARWIN_COMMANDS, DARWIN_PORT, sliccDarwin } from './darwin-box.js';
 import { denialLog, installCommand, watchProtected } from './denials.js';
 import { profileSchema } from './durable.js';
 import { createExitRouter } from './exits.js';
@@ -1017,6 +1018,12 @@ async function own() {
     log: (line) => console.warn(`[linux] ${line}`),
   });
   if (globalThis.sliccKernelDebug === true) globalThis.sliccLinux = linux;
+  const darwin = sliccDarwin({
+    kernel: () => kernel,
+    root,
+    log: (line) => console.warn(`[darwin] ${line}`),
+  });
+  if (globalThis.sliccKernelDebug === true) globalThis.sliccDarwin = darwin;
   kernel = await createKernel({
     root,
     users: 'off',
@@ -1031,11 +1038,18 @@ async function own() {
     requests,
     devices: serial.devices,
     commands: {
-      append: [TOOLS_MODULES, USER_MODULES, '/opt/slicc/pending/node_modules', LINUX_COMMANDS],
+      append: [
+        TOOLS_MODULES,
+        USER_MODULES,
+        '/opt/slicc/pending/node_modules',
+        LINUX_COMMANDS,
+        DARWIN_COMMANDS,
+      ],
     },
     facades: {
       link: { port: LINK_PORT, hook: link },
       linux: { port: LINUX_PORT, hook: linux.hook },
+      darwin: { port: DARWIN_PORT, hook: darwin.hook },
     },
     ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,

@@ -8,7 +8,9 @@ export const KIDO_WASM_SHA256 = 'c9077ef973a31b92685c78106fd2714637465dd3d5043b6
 export const KIDO_ASSETS = 'https://assets.play.kido.sh/r4/';
 const WASM = `https://github.com/kido-sh/kido-wasm/releases/download/${KIDO_RELEASE}/kido_wasm_entry.wasm`;
 
-export const kidoCache = fileURLToPath(new URL('../../node_modules/.cache/kido/', import.meta.url));
+export const kidoCache = fileURLToPath(
+  new URL('../../node_modules/.cache/darwin/', import.meta.url)
+);
 
 async function have(path, bytes) {
   const info = await stat(path).catch(() => null);
