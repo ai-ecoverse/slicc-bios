@@ -1,0 +1,357 @@
+From 858a91a4ec556c666f8c6ca53199709b1a19aa57 Mon Sep 17 00:00:00 2001
+From: Pi <pi@earendil.works>
+Date: Sun, 29 Nov 2026 21:44:28 +0100
+Subject: [PATCH] Headless host-exec build for embedding Boxedwine in a web
+ worker
+
+A 'headless' emscripten target (ST WASM JIT, WORKERFS, no SDL audio) and
+host exec exports: start guest processes in a running emulator with
+stdin/stdout/stderr on host channels, report exits, write files into the
+guest file system, and let a custom networking transport reach the
+library's socket table and heap.
+
+Signed-off-by: Lars Trieloff <lars@trieloff.net>
+---
+ project/emscripten/boxedwine-net.js |   9 +-
+ project/emscripten/makefile         |  13 +-
+ source/sdl/emscripten/hostexec.cpp  | 241 ++++++++++++++++++++++++++++
+ source/sdl/emscripten/mainloop.cpp  |   4 +
+ 4 files changed, 264 insertions(+), 3 deletions(-)
+ create mode 100644 source/sdl/emscripten/hostexec.cpp
+
+diff --git a/project/emscripten/boxedwine-net.js b/project/emscripten/boxedwine-net.js
+index 185eb5e0..7a0db1ed 100644
+--- a/project/emscripten/boxedwine-net.js
++++ b/project/emscripten/boxedwine-net.js
+@@ -62,7 +62,14 @@ addToLibrary({
+         return null;
+       }
+       if (config["transport"]) {
+-        return config["transport"];
++        var custom = config["transport"];
++        if (!custom.net) {
++          custom.net = BoxedWineNetwork;
++          custom.heap = function () {
++            return HEAPU8;
++          };
++        }
++        return custom;
+       }
+       if (config["gatewayUrl"]) {
+         if (!BoxedWineNetwork.cachedTransport || BoxedWineNetwork.cachedTransport.gatewayUrl !== config["gatewayUrl"]) {
+diff --git a/project/emscripten/makefile b/project/emscripten/makefile
+index 95ed1298..d0563ba3 100644
+--- a/project/emscripten/makefile
++++ b/project/emscripten/makefile
+@@ -1,6 +1,6 @@
+ ifndef BUILD_DIR
+ 
+-.PHONY: default all clean release test testMultiThreaded testMultiThreadedOpenGL multiThreaded jit automation automationMultiThreaded automationJit automationMultiThreadedJit testJit testMultiThreadedJit multiThreadedJit
++.PHONY: default all clean release headless test testMultiThreaded testMultiThreadedOpenGL multiThreaded jit automation automationMultiThreaded automationJit automationMultiThreadedJit testJit testMultiThreadedJit multiThreadedJit
+ 
+ ZIP_ASSET_FILES := $(wildcard *.zip)
+ RUNTIME_MEMORY_FLAGS := -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=3221225472
+@@ -55,6 +55,15 @@ jit: export SHELL_FILE := shell.html
+ # slot arrays patched into grouped cache modules.
+ jit: export EXTRA_LD_FLAGS := $(WASM_JIT_SIMD_FLAG) -sALLOW_TABLE_GROWTH $(RUNTIME_MEMORY_FLAGS) -sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,wasmTable,HEAPU32$(JIT_CCALL_EXPORTS) -sEXPORTED_FUNCTIONS=_main,_wasm_jit_import_from_file,_wasm_jit_set_persistence_active,_wasm_jit_set_record_active,_malloc,_free
+ jit: export ASSET_FILES := boxedwine.css fsfs.js boxedwine-shell.js $(ZIP_ASSET_FILES)
++# Headless worker build for embedding: ST WASM JIT, no window, no SDL audio,
++# stdio and exits on host channels (source/sdl/emscripten/hostexec.cpp) and
++# zip file systems read from File objects through WORKERFS.
++HOST_EXEC_EXPORTS := ,_boxedwine_host_spawn,_boxedwine_host_input,_boxedwine_host_end_input,_boxedwine_host_kill,_boxedwine_host_write
++headless: export BUILD_DIR := Build/Headless
++headless: export TARGET_EXEC := boxedwine.js
++headless: export EXTRA_CPP_FLAGS := -DBOXEDWINE_WASM_JIT -DBOXEDWINE_WEB_WORKER $(WASM_JIT_SIMD_FLAG)
++headless: export SHELL_FILE := shell.html
++headless: export EXTRA_LD_FLAGS := $(WASM_JIT_SIMD_FLAG) -lworkerfs.js -sENVIRONMENT=web,worker,node -sALLOW_TABLE_GROWTH $(RUNTIME_MEMORY_FLAGS) -sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,wasmTable,HEAPU32,HEAPU8,FS,WORKERFS,stringToUTF8,lengthBytesUTF8$(JIT_CCALL_EXPORTS) -sEXPORTED_FUNCTIONS=_main,_wasm_jit_import_from_file,_wasm_jit_set_persistence_active,_wasm_jit_set_record_active,_malloc,_free$(HOST_EXEC_EXPORTS)
+ # CI browser automation targets use the production runtime flags, plus recorder
+ # playback and --emrun so Jenkins can observe the browser exit status.
+ automation: export BUILD_DIR := Build/Automation
+@@ -110,7 +119,7 @@ ifneq ($(make_jobs),)
+ export MAKEFLAGS := -j $(make_jobs)
+ $(info MAKEFLAGS is $(MAKEFLAGS))
+ endif
+-release test testMultiThreaded testMultiThreadedOpenGL testJit testMultiThreadedJit multiThreaded jit automation automationMultiThreaded automationJit automationMultiThreadedJit multiThreadedJit:
++release headless test testMultiThreaded testMultiThreadedOpenGL testJit testMultiThreadedJit multiThreaded jit automation automationMultiThreaded automationJit automationMultiThreadedJit multiThreadedJit:
+ 	@$(MAKE) $(BUILD_PHASE)
+ 
+ clean:
+diff --git a/source/sdl/emscripten/hostexec.cpp b/source/sdl/emscripten/hostexec.cpp
+new file mode 100644
+index 00000000..d34e27bf
+--- /dev/null
++++ b/source/sdl/emscripten/hostexec.cpp
+@@ -0,0 +1,241 @@
++/*
++ *  Copyright (C) 2012-2025  The BoxedWine Team
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
++ */
++
++// Host exec: lets the embedding page start guest processes in a running
++// Boxedwine, with their stdin, stdout and stderr on host channels and their
++// exit status reported back, so one booted emulator can serve many runs.
++
++#ifdef __EMSCRIPTEN__
++#include <emscripten/emscripten.h>
++#include "boxedwine.h"
++#include "ksocket.h"
++#include "kunixsocket.h"
++#include "../../io/fsnode.h"
++#include "../../io/fsfilenode.h"
++
++#include <map>
++#include <vector>
++
++namespace {
++
++struct HostRun {
++    U32 id = 0;
++    KProcessPtr process;
++    std::shared_ptr<KUnixSocketObject> input;
++    std::shared_ptr<KUnixSocketObject> output;
++    std::shared_ptr<KUnixSocketObject> error;
++    std::vector<U8> pendingInput;
++    bool inputEnded = false;
++};
++
++std::map<U32, std::shared_ptr<HostRun>> runs;
++U8 hostBuffer[65536];
++
++void connectPair(std::shared_ptr<KUnixSocketObject>& host, std::shared_ptr<KUnixSocketObject>& guest) {
++    host = std::make_shared<KUnixSocketObject>(K_AF_UNIX, K_SOCK_STREAM, 0);
++    guest = std::make_shared<KUnixSocketObject>(K_AF_UNIX, K_SOCK_STREAM, 0);
++    host->connection = guest;
++    guest->connection = host;
++    host->connected = true;
++    guest->connected = true;
++    host->setBlocking(false);
++}
++
++std::vector<BString> splitStrings(const char* data, U32 count) {
++    std::vector<BString> out;
++    const char* at = data;
++    for (U32 i = 0; i < count; i++) {
++        out.push_back(BString::copy(at));
++        at += strlen(at) + 1;
++    }
++    return out;
++}
++
++void drain(const std::shared_ptr<HostRun>& run, const std::shared_ptr<KUnixSocketObject>& from, U32 fd) {
++    if (!from) {
++        return;
++    }
++    for (;;) {
++        U32 got = from->readNative(hostBuffer, sizeof(hostBuffer));
++        if ((S32)got <= 0) {
++            return;
++        }
++        EM_ASM({
++            var host = Module["boxedwineHost"];
++            if (host && host.output) host.output($0, $1, HEAPU8.slice($2, $2 + $3));
++        }, run->id, fd, hostBuffer, got);
++    }
++}
++
++void feed(const std::shared_ptr<HostRun>& run) {
++    if (!run->input) {
++        return;
++    }
++    if (!run->pendingInput.empty()) {
++        U32 wrote = run->input->writeNative(run->pendingInput.data(), (U32)run->pendingInput.size());
++        if ((S32)wrote > 0) {
++            run->pendingInput.erase(run->pendingInput.begin(), run->pendingInput.begin() + wrote);
++        } else if ((S32)wrote < 0) {
++            run->pendingInput.clear();
++        }
++    }
++    if (run->pendingInput.empty() && run->inputEnded) {
++        run->input = nullptr;
++    }
++}
++
++void finish(const std::shared_ptr<HostRun>& run) {
++    drain(run, run->output, 1);
++    drain(run, run->error, 2);
++    U32 code = run->process->exitCode;
++    U32 signal = run->process->signaled;
++    U32 pid = run->process->id;
++    run->input = nullptr;
++    run->output = nullptr;
++    run->error = nullptr;
++    run->process = nullptr;
++    KSystem::eraseProcess(pid);
++    EM_ASM({
++        var host = Module["boxedwineHost"];
++        if (host && host.exit) host.exit($0, $1, $2);
++    }, run->id, code, signal);
++}
++
++}
++
++void checkHostExecEvents() {
++    if (runs.empty()) {
++        return;
++    }
++    std::vector<std::shared_ptr<HostRun>> done;
++    for (auto& entry : runs) {
++        const std::shared_ptr<HostRun>& run = entry.second;
++        feed(run);
++        drain(run, run->output, 1);
++        drain(run, run->error, 2);
++        if (run->process->isTerminated()) {
++            done.push_back(run);
++        }
++    }
++    for (auto& run : done) {
++        runs.erase(run->id);
++        finish(run);
++    }
++}
++
++extern "C" {
++
++EMSCRIPTEN_KEEPALIVE int boxedwine_host_spawn(U32 id, const char* cwd, const char* argv, U32 argc, const char* env, U32 envc) {
++    std::vector<BString> args = splitStrings(argv, argc);
++    std::vector<BString> envValues = splitStrings(env, envc);
++    if (args.empty() || runs.count(id)) {
++        return -1;
++    }
++    auto run = std::make_shared<HostRun>();
++    run->id = id;
++    std::shared_ptr<KUnixSocketObject> guestInput;
++    std::shared_ptr<KUnixSocketObject> guestOutput;
++    std::shared_ptr<KUnixSocketObject> guestError;
++    connectPair(run->input, guestInput);
++    connectPair(run->output, guestOutput);
++    connectPair(run->error, guestError);
++    KProcessPtr process = KProcess::create();
++    process->allocFileDescriptor(guestInput, K_O_RDWR, 0, 0, 0);
++    process->allocFileDescriptor(guestOutput, K_O_RDWR, 0, 1, 0);
++    process->allocFileDescriptor(guestError, K_O_RDWR, 0, 2, 0);
++    KThread* previous = KThread::currentThread();
++    KThread* thread = process->startProcess(BString::copy(cwd), args, envValues, 1, 1, 1, 1);
++    KThread::setCurrentThread(previous);
++    if (!thread) {
++        KSystem::eraseProcess(process->id);
++        return -2;
++    }
++    run->process = process;
++    runs[id] = run;
++    return (int)process->id;
++}
++
++EMSCRIPTEN_KEEPALIVE void boxedwine_host_input(U32 id, const U8* data, U32 len) {
++    auto it = runs.find(id);
++    if (it == runs.end()) {
++        return;
++    }
++    it->second->pendingInput.insert(it->second->pendingInput.end(), data, data + len);
++    feed(it->second);
++}
++
++EMSCRIPTEN_KEEPALIVE void boxedwine_host_end_input(U32 id) {
++    auto it = runs.find(id);
++    if (it == runs.end()) {
++        return;
++    }
++    it->second->inputEnded = true;
++    feed(it->second);
++}
++
++EMSCRIPTEN_KEEPALIVE int boxedwine_host_kill(U32 id, U32 signal) {
++    auto it = runs.find(id);
++    if (it == runs.end() || !it->second->process) {
++        return -1;
++    }
++    return (int)KSystem::kill((S32)it->second->process->id, signal);
++}
++
++EMSCRIPTEN_KEEPALIVE int boxedwine_host_write(const char* path, const U8* data, U32 len) {
++    std::vector<BString> parts;
++    BString::copy(path).split('/', parts);
++    std::shared_ptr<FsNode> parent = Fs::getNodeFromLocalPath(B(""), B("/"), true);
++    BString at = B("");
++    for (U32 i = 0; i < parts.size(); i++) {
++        if (parts[i].isEmpty()) {
++            continue;
++        }
++        at = at + B("/") + parts[i];
++        bool last = i + 1 == parts.size();
++        std::shared_ptr<FsNode> node = Fs::getNodeFromLocalPath(B(""), at, true);
++        BString nativePath = node ? node->nativePath : Fs::getNativePathFromParentAndLocalFilename(parent, parts[i]);
++        if (!last) {
++            if (!node) {
++                Fs::makeNativeDirs(nativePath);
++                node = Fs::addFileNode(at, B(""), nativePath, true, parent);
++            }
++            if (!node->isDirectory()) {
++                return -1;
++            }
++            parent = node;
++            continue;
++        }
++        FILE* f = fopen(nativePath.c_str(), "wb");
++        if (!f) {
++            return -2;
++        }
++        if (len && fwrite(data, 1, len, f) != len) {
++            fclose(f);
++            return -3;
++        }
++        fclose(f);
++        if (!node) {
++            Fs::addFileNode(at, B(""), nativePath, false, parent);
++        }
++    }
++    return 0;
++}
++
++}
++
++#endif
+diff --git a/source/sdl/emscripten/mainloop.cpp b/source/sdl/emscripten/mainloop.cpp
+index b4916431..afa49b1e 100644
+--- a/source/sdl/emscripten/mainloop.cpp
++++ b/source/sdl/emscripten/mainloop.cpp
+@@ -23,6 +23,8 @@
+ #include "kbrowsersocket.h"
+ #include "knativesystem.h"
+ 
++void checkHostExecEvents();
++
+ #ifdef BOXEDWINE_MULTI_THREADED
+ #include "knativethread.h"
+ #include "../../x11/x11.h"
+@@ -56,6 +58,7 @@ extern int allocatedRamPages;
+ void mainloop() {
+     isMainThread = true;
+     checkBrowserSocketEvents();
++    checkHostExecEvents();
+     if (XServer* server = XServer::getServer(true)) {
+         // Direct X11 drawing can dirty a window without an XFlush (for example,
+         // MDK Perf's 8-bit GDI graph). Present it on the normal redraw cadence
+@@ -167,6 +170,7 @@ bool isMainthread() {
+ void mainloop() {
+     U64 startTime = KSystem::getMicroCounter();
+     checkBrowserSocketEvents();
++    checkHostExecEvents();
+     bool idle = false;
+     U32 t;
+     U32 count=0;
+-- 
+2.54.0 (Apple Git-157)
+

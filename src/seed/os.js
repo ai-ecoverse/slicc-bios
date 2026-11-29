@@ -64,6 +64,7 @@ import {
 import { createPackages, globalDir, loadCatalog, watchShadows, writeListing } from './packages.js';
 import { createPairing, PAIRED_CONTROL, takePairing } from './pair.js';
 import { createPolicySync, seedPolicies } from './policy.js';
+import { demoHook } from './polyglot-demo.js';
 import {
   biosHash,
   mirrorNetwork,
@@ -166,6 +167,7 @@ import {
   takesVault,
   vaultOrigin,
 } from './vault.js';
+import { sliccWindows, WINDOWS_COMMANDS, WINDOWS_PORT } from './windows-box.js';
 
 const { attachKernel, createKernel, serveHostfsPort } = kernelModule;
 const { confirm, surfaces } = spectrumUi;
@@ -989,6 +991,28 @@ async function rows() {
   await listOwn();
 }
 
+function foreignBoxes(kernel) {
+  const log = (name) => (line) => console.warn(`[${name}] ${line}`);
+  const boxes = {
+    linux: sliccLinux({
+      kernel,
+      attach: attachKernel,
+      root,
+      storage: localStorage,
+      log: log('linux'),
+    }),
+    windows: sliccWindows({ kernel, root, log: log('windows') }),
+    darwin: sliccDarwin({ kernel, root, log: log('darwin') }),
+  };
+  if (globalThis.sliccKernelDebug === true)
+    Object.assign(globalThis, {
+      sliccLinux: boxes.linux,
+      sliccWindows: boxes.windows,
+      sliccDarwin: boxes.darwin,
+    });
+  return boxes;
+}
+
 async function own() {
   folders = createFolders({
     storage: localStorage,
@@ -1010,20 +1034,7 @@ async function own() {
     refused: ({ pid, uid, tag }) =>
       denials({ pid, uid, tag, op: 'connect', path: LINK_URL, errno: 'EACCES' }),
   });
-  const linux = sliccLinux({
-    kernel: () => kernel,
-    attach: attachKernel,
-    root,
-    storage: localStorage,
-    log: (line) => console.warn(`[linux] ${line}`),
-  });
-  if (globalThis.sliccKernelDebug === true) globalThis.sliccLinux = linux;
-  const darwin = sliccDarwin({
-    kernel: () => kernel,
-    root,
-    log: (line) => console.warn(`[darwin] ${line}`),
-  });
-  if (globalThis.sliccKernelDebug === true) globalThis.sliccDarwin = darwin;
+  const { linux, windows, darwin } = foreignBoxes(() => kernel);
   kernel = await createKernel({
     root,
     users: 'off',
@@ -1043,12 +1054,14 @@ async function own() {
         USER_MODULES,
         '/opt/slicc/pending/node_modules',
         LINUX_COMMANDS,
+        WINDOWS_COMMANDS,
         DARWIN_COMMANDS,
       ],
     },
     facades: {
       link: { port: LINK_PORT, hook: link },
       linux: { port: LINUX_PORT, hook: linux.hook },
+      windows: { port: WINDOWS_PORT, hook: windows.hook },
       darwin: { port: DARWIN_PORT, hook: darwin.hook },
     },
     ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
@@ -1095,7 +1108,9 @@ async function own() {
     );
   }
   exits.attach(kernel);
+  const demo = demoHook({ client: async () => attachKernel(await kernel.connect()), root });
   if (globalThis.sliccKernelDebug === true) {
+    globalThis.sliccPolyglotDemo = demo;
     globalThis.sliccKernelClient = async () => attachKernel(await kernel.connect());
     globalThis.sliccRequestsClient = async () => attachKernel(await kernel.connect({ requests }));
     globalThis.sliccAgentSource = () => {

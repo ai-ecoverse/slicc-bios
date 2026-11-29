@@ -11,17 +11,23 @@ export function debug() {
   globalThis.sliccKernelDebug = true;
 }
 
-export async function patchedKernel(chrome) {
-  if (!TARBALL) return;
-  const tarball = await readFile(TARBALL);
+export async function kernelOverrides(base, tarballPath = TARBALL) {
+  if (!tarballPath) return [];
+  const tarball = await readFile(tarballPath);
   const lock = JSON.parse(
     await readFile(new URL('../../src/packages/package-lock.json', import.meta.url))
   );
-  lock.packages[KERNEL].resolved = new URL('/test-packages/slicc-kernel.tgz', chrome.url).href;
+  lock.packages[KERNEL].resolved = new URL('/test-packages/slicc-kernel.tgz', base).href;
   lock.packages[KERNEL].integrity =
     `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
-  chrome.overrides.set('/packages/package-lock.json', `${JSON.stringify(lock, null, 2)}\n`);
-  chrome.overrides.set('/test-packages/slicc-kernel.tgz', tarball);
+  return [
+    ['/packages/package-lock.json', `${JSON.stringify(lock, null, 2)}\n`],
+    ['/test-packages/slicc-kernel.tgz', tarball],
+  ];
+}
+
+export async function patchedKernel(chrome) {
+  for (const [path, body] of await kernelOverrides(chrome.url)) chrome.overrides.set(path, body);
 }
 
 export function linuxOptions(page, options) {

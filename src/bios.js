@@ -284,6 +284,7 @@ await step('seed', async () => {
     'pair.js',
     'placeholders.js',
     'policy.js',
+    'polyglot-demo.js',
     'projects.js',
     'present.js',
     'profile.js',
@@ -328,6 +329,10 @@ await step('seed', async () => {
     'user.js',
     'users.js',
     'vault.js',
+    'windows-box.js',
+    'windows-worker.js',
+    'windows/slicc-windows/package.json',
+    'windows/slicc-windows/windows.mjs',
   ];
   const from = new URL('seed/', import.meta.url).href;
   const {

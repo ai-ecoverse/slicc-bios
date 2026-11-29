@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { argv, env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { serve, launch as start } from '@ai-ecoverse/slicc-shared-web/harness';
+import { kernelOverrides } from './boxes.mjs';
 import { startFakeGitHub } from './fake-github.mjs';
 import { startFakeVault } from './fake-vault.mjs';
 
@@ -206,7 +207,20 @@ export async function launch({ agent = false, vault = true, tools = true, ...ove
   return chrome;
 }
 
+const DEMO_ROOTS = [
+  ['/opt/polyglot/', 'node_modules/.cache/polyglot/'],
+  ['/opt/unkernel/', 'node_modules/.cache/unkernel/'],
+  ['/opt/windows/', 'node_modules/.cache/windows/'],
+  ['/opt/darwin/', 'node_modules/.cache/darwin/'],
+  ['/opt/kido/', 'node_modules/.cache/kido/'],
+];
+
 if (argv[1] === fileURLToPath(import.meta.url)) {
-  const { url } = await serve({ ...options, port: Number(env.PORT ?? 8080) });
+  const demo = DEMO_ROOTS.filter(([, dir]) => existsSync(dir));
+  const roots = [...demo, ...options.roots];
+  const served = await serve({ ...options, roots, port: Number(env.PORT ?? 8080) });
+  const { url } = served;
+  for (const [path, body] of await kernelOverrides(env.SLICC_PUBLIC_URL ?? url))
+    served.overrides.set(path, body);
   console.log(`slicc-bios on ${url}`);
 }

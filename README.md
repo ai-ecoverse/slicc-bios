@@ -1207,6 +1207,127 @@ What stays a claim: the PAM user and tty, and the environment. Root in the guest
 - **Persistence:** the PAM setup is rewritten at every boot. On a persistent data disk, a module missing at the next boot still leaves sudo locked, not open.
 - **`passwd`:** it isn't wired, because changing a password needs the old one, and `user`'s is `*`.
 
+### Polyglot pipeline: one curl per emulator
+
+Branch `spike/polyglot` (`spike/unkernel-rosetta` with `spike/unkernel-net` and `spike/unkernel-pam` merged). One pipeline typed in seven's terminal, in which every curl is an unmodified foreign binary that slicc-kernel's `binfmt` rules dispatch by file magic:
+
+```sh
+cd /home/demo
+./curl-linux -s http://registry.npmjs.org/unkernel \
+  | jq -r '"url = \"http://registry.npmjs.org/unkernel/" + .["dist-tags"].latest + "\""' \
+  | ./curl.exe -s -K - \
+  | jq -r '"url = \"" + (.dist.tarball | sub("^https:"; "http:")) + "\""' \
+  | ./curl-macos -s -K - -o /dev/null -w '%{http_code} %{size_download} bytes\n'
+```
+
+| leg | binary | box | magic |
+| --- | --- | --- | --- |
+| 1 | `curl-linux`: stunnel/static-curl 8.23.0-1, `curl-linux-aarch64-musl` (static-pie) | unkernel, the Rosetta-style Linux box | ELF `7f 45 4c 46` |
+| 2 | `curl.exe`: curl.se's last official win32 build, 8.15.0_5 (Wayback copy, checked against curl.se's sha256) | Boxedwine (branch `spike/polyglot-windows`, merged) | PE `MZ` |
+| 3 | `curl-macos` | kido | Mach-O 64 `cf fa ed fe` |
+
+`jq` is homescoop's wasm jq, installed among seven's tools.
+
+**The Linux box's network.** The warm unkernel VM that `linux-binfmt` uses (`src/seed/linux.js`) now reaches seven's network through `os.js`'s own kernel, not a second one:
+
+- `sliccLinux` gives the box `dial: () => kernel().dial({ port: 3128 })`, slicc-kernel's realm proxy.
+- In a worker (the default) the box serves that dial on vsock 3128 (`serveProxy`), runs `guestScript({ proxy: true })` as root after the bind mounts (about 65 ms on Alpine), and adds `proxyEnv()` to every program's environment, so `http_proxy` and the rest point at the guest's loopback forwarder. Inline (`worker: false`) it hands unkernel `sevenBackend({ dial })` and stays transparent, with no proxy variables.
+- `localStorage['slicc-os.linux']` takes `"net": false` to keep the box offline. Without a distro (`"distro": "none"`) there is no `nc`, so the box stays offline too.
+- On the page transport, `os.js` wraps its kernel's transport in `upgradeHttp`: plain `http://` on a default port becomes `https://`, because a page can neither fetch `http:` from an `https:` origin nor follow registry.npmjs.org's `301` without CORS. Loopback, `*.localhost`, IP literals and explicit ports are left alone. This applies to every program in seven, not only to guests.
+
+**The distro from OPFS.** `mirror.unkernel.dev` answers 403 ("Origin not allowed") for `v0.2.0-261127-3b71fa5`, the unkernel seven installs. It serves only the newest release. The box therefore uses `/opt/unkernel/v<version>/<name>.erofs` from OPFS when it is there, through a `blob:` URL, which answers unkernel's range requests. `"distro": "opfs:/path"` names another file. The tests fetch the image from the GitHub release (`test/integration/linux-assets.mjs`, pinned size and sha256) into `node_modules/.cache/unkernel/`. A distro read from OPFS also boots faster: about 0.3 s for the first exec, against 0.8 to 1.7 s from the mirror.
+
+**Assets.** Every binary is fetched at test time, with a pinned URL, size and sha256, into `node_modules/.cache/<box>/`. `node test/integration/polyglot-assets.mjs` collects them in `node_modules/.cache/polyglot/` with a `manifest.json` and `pipeline.sh`.
+
+**Seeding: `#demo=polyglot`.** `src/seed/polyglot-demo.js` runs when seven's URL has `#demo=polyglot`, at start or on `hashchange`. It reads `/opt/polyglot/manifest.json`, writes the box images (Alpine's erofs, Boxedwine's 97 MB Wine file system) into OPFS once, writes each binary and `pipeline.sh` into `/home/demo/` through a kernel client (`fs.writeFile`), and runs `chmod +x` through the kernel. Sizes and hashes are checked.
+
+**Live demo.**
+
+```sh
+node test/integration/polyglot-assets.mjs
+PORT=8347 SLICC_KERNEL_TARBALL=…/ai-ecoverse-slicc-kernel-1.193.1.tgz SLICC_PUBLIC_URL=https://<public origin>/ npm start
+```
+
+`npm start` serves `/opt/polyglot/` and `/opt/unkernel/` from the cache when they exist. With `SLICC_KERNEL_TARBALL` it also serves slicc-kernel's `spike/unkernel-rosetta` build (`npm pkg set version=1.193.1 && npm pack`) in place of the locked kernel, which has no `binfmt` hook. The lockfile's `resolved` then points at `SLICC_PUBLIC_URL`, or at the local URL by default. Open the origin and let the BIOS install its packages. Then open `/os/#demo=polyglot`, wait for `/home/demo` to show the binaries, and type the pipeline.
+
+**Test:** `test/integration/polyglot.test.mjs` (with `SLICC_KERNEL_TARBALL`) boots seven with its tools, seeds through `#demo=polyglot`, runs the pipeline twice through a kernel client with every leg timed (`lap`: `$EPOCHREALTIME` before and after each leg), then once in seven's UI terminal under `time`. It asserts the final line (`200 <n> bytes`), takes a screenshot and records a screencast as GIF and MP4 with ffmpeg. All of these go to `artifacts/polyglot/<test>/`, with `timings.json`. The variant with the Linux curl in all three legs and the variant with Linux and Windows run now. The full one is skipped until `darwin-assets.mjs` exists.
+
+| Chrome for Testing, M-series Mac | cold (boxes boot) | warm |
+| --- | --- | --- |
+| leg 1, `curl-linux` | 0.5–0.9 s | 0.17–0.18 s |
+| leg 3, `curl-linux` | 0.2–0.3 s | 9 ms |
+| leg 3, `curl.exe` (Boxedwine) | 23.6 s | 1.96 s |
+| leg 5, `curl-linux`, 6.8 MB | 0.07–2.9 s | 76–83 ms |
+| each `jq` | 8–10 ms | 5–8 ms |
+| whole pipeline, Linux in every leg | 1.4–4.0 s | 0.49–0.51 s |
+| whole pipeline, Linux and Windows | 24.4 s | 2.4 s (2.17 s in the UI terminal) |
+
+The legs run at the same time, so a leg's own time is from the end of the leg before it to its own end. `test/integration/linux-curl.test.mjs` checks leg 1 alone: `./curl-linux -s http://registry.npmjs.org/unkernel | jq -r .name` prints `unkernel`.
+
+### Windows programs from seven's shell (Boxedwine)
+
+Branch `spike/polyglot-windows`, on `spike/polyglot`. A 32-bit Windows program in seven's file system runs from bash as if it were native: `./curl.exe -s http://registry.npmjs.org/unkernel`, `printf 'url = "…"\n' | ./curl.exe -s -K -`, `$?`, stdout and stderr apart. It runs in [Boxedwine](https://github.com/danoon2/Boxedwine) (GPL-2.0), a 32-bit Wine 11 on Boxedwine's own emulated Linux kernel and x86 CPU, built for wasm.
+
+- **Dispatch:** the package `src/seed/windows/slicc-windows/` is seeded into the commands root `/os/windows`, like `slicc-linux`. Its rule `pe-mz` (magic `4d5a`, mask `ffff`, `preserveArgv0`) sends every `MZ` file to `windows-binfmt`. `windows <program.exe> [args…]` runs one by path. `windows.mjs` reads the PE header: an `i386` image runs; `x86_64`, `arm64` and DOS programs get `windows: ./curl64.exe: a x86_64 Windows program; the Windows box runs 32-bit (i386) programs only` and 126.
+- **The bridge:** `windows.mjs` connects to the page facade `windows` on port 7402 (`SLICC_WINDOWS_URL`), with the Linux box's frames (`HELLO`, `STDIN`, `EOF`, `SIGNAL`, `ACK`; `STARTED`, `STDOUT`, `STDERR`, `EXIT`, `ERROR`) and three more for files: `HELLO` carries the size and mtime of the program and of every regular file up to 1 MiB in the cwd (at most 64), the page answers `NEED` with the paths it doesn't hold at that stamp, the program sends them as `FILE` frames and `READY`, and after the run the page sends `PUT` for each file the program created or changed in its cwd, which `windows.mjs` writes with `ctx.fs.writeFile`. So files are read and written as the calling user, and slicc-kernel sees ordinary writes.
+- **The page side** (`src/seed/windows-box.js`, `createBox({ kernel, root, network })`, with `run({ argv, cwd, env, stdio, signal, files })` resolving to `{ code }` or `{ signal }`): one Boxedwine per kernel-owner tab, in a Web Worker (`src/seed/windows-worker.js`), booted on the first exec and kept warm.
+  - The engine (`boxedwine.js` and `boxedwine.wasm`) loads from `/opt/windows/engine/` over the network: the service worker doesn't serve scripts from `/opt/`, so the worker fetches `boxedwine.js` and imports it from a `blob:` URL.
+  - The Wine file system is Boxedwine's `TinyCore15Wine11.0-web.zip` (v48), read from OPFS at `/opt/windows/v48/` through Emscripten's WORKERFS, without a copy. The guest root's writes stay in the worker's memory.
+  - The worker boots `wineserver -p -f` as the first process and keeps it, then runs `wine cmd /c exit 0` once, so the prefix (services, explorer, winedevice) is up before the first program and doesn't inherit its pipes.
+  - Each run is `/opt/wine/bin/wine <path> args…` in the same cwd: seven's `/home/demo/curl.exe` is `/home/demo/curl.exe` in the guest and `Z:\home\demo\curl.exe` in Wine. The guest gets a fixed environment (`HOME=/home/username`, `WINEDEBUG=-all`, `WINELOADERNOEXEC=1`, `WINEDLLOVERRIDES=winemenubuilder.exe=d`) plus the caller's variables, without `PATH`, `HOME`, `PWD`, `SHELL`, `TMPDIR`, `WINE*`, `SLICC_*` and `*_proxy`. Everyone runs as Boxedwine's `username` (uid 1).
+- **Stdio:** the guest process's fds 0, 1 and 2 are the far ends of three socketpairs, the same objects Boxedwine uses for pipes, so Wine sees pipes (no console, no conhost escapes) and `curl.exe` writes straight to fd 1. The worker drains them on every main-loop turn. EOF on stdin closes the pair. The exit code is the guest process's `exit_group` status; the run ends when the process ends, even if a Wine child still holds its pipes.
+- **Network:** Boxedwine's web build takes a custom socket transport (`Module.boxedwineNetworking.transport`). The worker's transport:
+  - answers DNS itself: a UDP query to port 53 gets an A record with a synthetic `198.18.x.y` that remembers the name, and no AAAA;
+  - keeps TCP to `127.0.0.1` inside the worker (curl's threaded resolver needs a loopback socketpair, without which it fails with `getaddrinfo() thread failed to start`);
+  - sends every other `connect()` to the page, which opens `network.dial(host, port)`: `kernel.dial({ port: 3128 })`, `CONNECT host:port`, and the bytes after the tunnel's answer (`kernelNetwork` in `windows-box.js`, with `readTunnel` from `unkernel-net.js`). With 1 MiB credit each way. `http://registry.npmjs.org` then goes out as https through the page transport's `upgradeHttp`.
+- **Boxedwine patches**, one commit on Boxedwine `0fa70a8` (`test/integration/fixtures/boxedwine/headless.patch`, branch `slicc-headless` of a local clone):
+  - `source/sdl/emscripten/hostexec.cpp`: `boxedwine_host_spawn` (a process with argv, env, cwd and its stdio on host socketpairs), `boxedwine_host_input`, `boxedwine_host_end_input`, `boxedwine_host_kill`, `boxedwine_host_write` (a file into the guest file system, nodes included), and `Module.boxedwineHost.output`/`.exit` callbacks, polled from the main loop;
+  - `mainloop.cpp`: one call to that poll per main-loop turn;
+  - `boxedwine-net.js`: a custom transport gets the library's socket table and heap (`transport.net`, `transport.heap()`);
+  - `makefile`: a `headless` target, the ST WASM JIT with `-DBOXEDWINE_WEB_WORKER` (no SDL audio), `-lworkerfs.js`, `ENVIRONMENT=web,worker,node` and the exports above.
+  - The worker stubs `document`, `screen`, `AudioContext` and `setImmediate` (a `MessageChannel`), which Boxedwine's SDL and main loop expect on a page.
+- **Assets** (`test/integration/windows-assets.mjs`, exporting `windowsAssets()` for the polyglot harness), into `node_modules/.cache/windows/`, served at `/opt/windows/`:
+  - `curl.exe`: the last official win32 build, curl 8.15.0_5 (`curl-8.15.0_5-win32-mingw.zip`, 8,131,851 bytes, sha256 `54980467bfc32b8bca5c01a34fd1b383caa90918968c7d292c5f5c905ed02aa5`, as published on curl.se/windows on 2025-08-27). curl.se dropped win32 builds after 8.15.0 and no longer serves that file, so it comes from the Wayback Machine's copy, checked against that hash. `curl.exe` is 3,592,296 bytes.
+  - `curl64.exe`: curl 8.23.0_10 win64 (sha256 `7157104332c15c80edba0359446584cb317c63f4c3cf5e569b76ecad5aa0e197`), for the refusal test.
+  - `TinyCore15Wine11.0-web.zip` v48 from boxedwine.org: 96,629,131 bytes (368 MB unpacked, 4,557 entries), sha256 `be55b078d6937d4ad5d0fb45d152307121b193a6e51c43d7cab3ae26e001d64e`, as pinned by Boxedwine's Jenkinsfile. The full `TinyCore15Wine11.0.zip` is 216,616,614 bytes. The web zip carries a ready prefix in `/home/username/.wine`, so there is no `wineboot`.
+  - The engine: built from the pinned commit and the patch with emsdk 5.0.7 (`SLICC_EMSDK` or `EMSDK`; `make headless` takes about 25 s on an M-series Mac), or copied from `SLICC_BOXEDWINE_BUILD`. `boxedwine.wasm` is 4.4 MB and `boxedwine.js` 329 kB.
+- **Test:** `test/integration/windows-exec.test.mjs`, with `SLICC_KERNEL_TARBALL`: boot, `--version`, a GET, the config on stdin (`-K -`), exit status 2 for an unknown option, stderr apart from stdout, `-o latest.json` read back by seven's `jq`, a `file://` URL to a file seven just wrote, and the win64 refusal.
+
+| Chrome for Testing, M-series Mac | ms |
+| --- | --- |
+| box boot: engine, zip directory and `wineserver` | 6,300–6,450 |
+| box boot: the prefix's first `wine cmd /c exit 0` | 15,000–15,400 |
+| box boot total, before the first program | 20,900–21,900 |
+| warm `./curl.exe --version`, end to end from bash | 2,020–2,150 |
+| warm `./curl.exe -s http://registry.npmjs.org/unkernel` | 2,150–2,560 |
+| warm `printf … \| ./curl.exe -s -K -` | 2,180–2,440 |
+| staging (stat of the cwd, cached files) | 0–2 |
+
+Nearly all of a warm run is Wine starting a process: loading `ntdll`, `kernel32` and `ucrtbase`, with fresh JIT blocks for each process. The same engine under Node (`ENVIRONMENT` includes `node`) runs a warm `curl.exe` in about 1.0–1.3 s and boots the prefix in about 6.5 s. Boxedwine's web build now has a WASM JIT (`jit` and `multiThreadedJit` targets, published as `SingleThreadedJit` and `MultiThreadedJit` at boxedwine.org/builds); the box uses the single-threaded one, so it needs neither threads nor `SharedArrayBuffer`.
+
+**Boxedwine's web build, in short:**
+- Prebuilt builds exist: Jenkins publishes `Web/{SingleThreaded,MultiThreaded,SingleThreadedJit,MultiThreadedJit}` in each build zip on [boxedwine.org/builds](https://boxedwine.org/builds/) (master `build-150.zip`, 63.8 MB, commit `0fa70a8`). They are UI builds that print to `console.log`, with every process on `/dev/tty0` and stdin always at EOF, so the box builds its own.
+- Command line: `-root`, `-zip` (several, the first wins), `-mount`, `-mount_drive`, `-w`, `-env`, `-novideo`, `-nosound`, `-uid`, then the guest program and its arguments (`commandLine.txt`). `-novideo` skips the window. The first process's stdio is `/dev/tty0`, which writes to the host's stdout, merged with stderr; the patch adds processes with their own stdio.
+- Sockets: `boxedwine-net.js` sends TCP and UDP to a WebSocket gateway (`network-gateway.mjs`) or to a custom transport object; there are no Emscripten sockets. DNS is the guest libc's, against `/etc/resolv.conf` (`8.8.8.8`), over that UDP.
+- Threads: the `multiThreaded*` targets use pthreads with `PROXY_TO_PTHREAD` and need COOP and COEP, which seven has. The audio worklet wants `SharedArrayBuffer` in every target.
+
+**win64 (stretch):**
+- **(a) In Boxedwine: no.** Boxedwine's CPU is 32-bit x86 only (no long mode or REX decoding), its kernel loads ELF32 and implements the i386 syscall ABI, and its Wine is built with `i386-windows` DLLs only. Wine's WoW64 runs 32-bit PE in a 64-bit process, the other way round. An x86_64 PE would need a new CPU core, a 64-bit kernel ABI and a 64-bit Wine: a rewrite, not a patch.
+- **(b) In unkernel's aarch64 guest:** see the next section.
+
+**Hacked for the spike:**
+- Files are staged, not shared: the program and the small files of its cwd are copied into the worker's memory (cached by size and mtime), and new or changed files in the cwd are copied back. Files elsewhere, subdirectories and files over 1 MiB aren't visible to the program, and its writes outside the cwd are lost.
+- No tty: stdin, stdout and stderr are always pipes, even on seven's terminal, so Ctrl-C reaches the program only as a forwarded `SIGINT`.
+- The guest root lives in the worker's memory: a reload starts from the zip again, and the prefix boots again (about 21 s).
+- The stdout of the box isn't flow-controlled into the guest: the page holds what the program writes until the facade's credit allows it.
+- The Boxedwine patch is carried as a file and the engine is built locally; nothing is published.
+
+**For production:**
+- Upstream the host-exec API to Boxedwine (or carry it in a fork with CI), and ship the engine and the zip as an optional package with its command module, its rule and a page module.
+- A guest file system that is seven's view (a Boxedwine `FsNode` backed by a kernel client), instead of staging.
+- Snapshot the booted prefix (the worker's MEMFS and Boxedwine's state) in OPFS, or at least a pre-booted `/home/username/.wine` with `services.exe` running, to cut the 21 s boot.
+- Try the `multiThreadedJit` engine in a worker for programs with threads, and measure the JIT cache (`wasm_jit_import_from_file`) to cut each process's startup.
+
 ## Spike: kido (Darwin on wasm) under the SLICC UI
 
 Branch `spike/kido`. It answers the same question as `spike/unkernel`, for [kido](https://kido.sh)'s browser VMM ([kido-sh/kido-wasm](https://github.com/kido-sh/kido-wasm), live at [play.kido.sh](https://play.kido.sh)): can it run under SLICC's UI, and what would it take?
