@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BLANKED, PROTECTED, SCRIPTS } from '../../src/seed/guard.js';
-import { assertChildEvents, assertPopupOutcome, popupReport } from './guard-popup.mjs';
+import {
+  assertChildEvents,
+  assertPopupEvents,
+  assertPopupOutcome,
+  downstream,
+  finishRow,
+  instrumentChildren,
+  popupReport,
+  refusalEvidence,
+} from './guard-popup.mjs';
 import { errorFrame, failed, flush, plainFrame, protocol } from './guard-state-fixture.mjs';
 
 async function blockedPopup(t) {
@@ -302,3 +311,598 @@ for (const state of [
     assert.throws(() => assertPopupOutcome('C3.popup', popup, attached, report, attribute, beacon));
   });
 }
+
+const INERT = 'inert-notified-child';
+const REGISTRATION = ['Page.addScriptToEvaluateOnNewDocument', { source: 'inert()' }];
+const notified = () => ({
+  method: 'Target.attachedToTarget',
+  params: {
+    sessionId: INERT,
+    targetInfo: {
+      targetId: 'popup-outcome',
+      type: 'page',
+      url: 'chrome-error://chromewebdata/',
+      title: 'chrome-error://chromewebdata/',
+    },
+    waitingForDebugger: false,
+  },
+});
+const refusal = (id, method) => ({
+  id,
+  sessionId: INERT,
+  error: { code: -32000, message: method === REGISTRATION[0] ? SCRIPTS : PROTECTED },
+});
+const handledRecord = () => {
+  const steps = [
+    ['Page.enable', {}],
+    ['Runtime.enable', {}],
+    REGISTRATION,
+    ['Runtime.runIfWaitingForDebugger', {}],
+  ].map(([method, params], index) => ({
+    method,
+    params,
+    id: index + 11,
+    reply: refusal(index + 11, method),
+  }));
+  return {
+    ordinal: 0,
+    child: INERT,
+    targetId: 'popup-outcome',
+    notified: 1010,
+    finished: 1020,
+    steps,
+  };
+};
+const observed = (commands = []) => ({
+  attached: true,
+  from: 1000,
+  until: 1030,
+  contiguous: true,
+  commands,
+});
+const fabricated = () => ({
+  notifications: [notified()],
+  handled: [handledRecord()],
+  observer: observed(),
+});
+const evidenceOf = ({ notifications, handled, observer }) =>
+  refusalEvidence(
+    'C3.popup',
+    'popup-outcome',
+    notifications.map((event, ordinal) => ({ event, ordinal })),
+    handled,
+    observer,
+    [REGISTRATION],
+    'complete'
+  );
+const leaksNothing = (evidence) => {
+  const text = JSON.stringify([evidence.summary, evidence.failures.map((error) => error.message)]);
+  for (const secret of [INERT, 'chrome-error', 'inert()', SCRIPTS])
+    assert.ok(!text.includes(secret), 'refusal evidence diagnostics stay minimal');
+};
+
+test('refusal evidence accepts a matched guard refusal with no downstream forward', {
+  timeout: 5000,
+}, () => {
+  const evidence = evidenceOf(fabricated());
+  assert.deepEqual(evidence.failures, []);
+  assert.deepEqual(evidence.summary, {
+    id: 'C3.popup',
+    notifications: 1,
+    refused: 1,
+    forwards: 0,
+    observer: 'attached',
+    read: 'complete',
+    complete: true,
+  });
+  leaksNothing(evidence);
+});
+
+test('refusal evidence counts a forward the downstream observer saw', { timeout: 5000 }, () => {
+  const observer = downstream([REGISTRATION[0]]);
+  observer.watch({ id: 1, method: 'Runtime.evaluate', sessionId: 'inert-opener' });
+  observer.watch({ id: 2, method: REGISTRATION[0], sessionId: 'inert-other-child' });
+  observer.watch({ id: 3, method: REGISTRATION[0], sessionId: INERT, params: REGISTRATION[1] });
+  const record = observer.stop();
+  observer.watch({ id: 4, method: REGISTRATION[0], sessionId: INERT });
+  assert.equal(observer.stop(), record);
+  assert.equal(record.until, 3);
+  assert.deepEqual(record.commands, [
+    { method: REGISTRATION[0], sessionId: 'inert-other-child' },
+    { method: REGISTRATION[0], sessionId: INERT },
+  ]);
+  const records = fabricated();
+  records.handled[0].notified = record.from;
+  records.handled[0].finished = record.until;
+  const evidence = evidenceOf({ ...records, observer: record });
+  assert.equal(evidence.summary.forwards, 1);
+  assert.equal(evidence.summary.complete, false);
+  leaksNothing(evidence);
+});
+
+const incomplete = {
+  'a missing refusal': (records) => {
+    records.handled[0].steps[2].reply = { id: 13, sessionId: INERT, result: { identifier: '1' } };
+  },
+  'a refusal from Chrome rather than the guard': (records) => {
+    records.handled[0].steps[2].reply.error.message = 'Session with given id not found';
+  },
+  'an empty reply': (records) => {
+    records.handled[0].steps[2].reply = { id: 13, sessionId: INERT };
+  },
+  'a missing reply': (records) => {
+    records.handled[0].steps[2].reply = null;
+  },
+  'a timed out reply': (records) => {
+    records.handled[0].steps[2].reply = { error: { message: `${REGISTRATION[0]} got no answer` } };
+  },
+  'a reply to another request': (records) => {
+    records.handled[0].steps[2].reply.id = 99;
+  },
+  'a request without an id': (records) => {
+    records.handled[0].steps[2].id = null;
+  },
+  'a reply on another session': (records) => {
+    records.handled[0].steps[2].reply.sessionId = 'inert-other-child';
+  },
+  'a missing request': (records) => {
+    records.handled[0].steps.splice(2, 1);
+  },
+  'a request with other params': (records) => {
+    records.handled[0].steps[2].params = { source: 'other()' };
+  },
+  'a missing step list': (records) => {
+    delete records.handled[0].steps;
+  },
+  'an unfinished handler': (records) => {
+    records.handled[0].finished = null;
+  },
+  'a missing handler record': (records) => {
+    records.handled = [];
+  },
+  'a handler record for another session': (records) => {
+    records.handled[0].child = 'inert-other-child';
+  },
+  'a notification without a session': (records) => {
+    delete records.notifications[0].params.sessionId;
+  },
+  'a handler record for another target': (records) => {
+    records.handled[0].targetId = 'other-target';
+  },
+  'a second unfinished record': (records) => {
+    records.handled.push({ ...handledRecord(), finished: null });
+  },
+  'a missing observer': (records) => {
+    records.observer = null;
+  },
+  'an observer that was never attached': (records) => {
+    records.observer.attached = false;
+  },
+  'an observer that never stopped': (records) => {
+    records.observer.until = null;
+  },
+  'an observer without a start': (records) => {
+    delete records.observer.from;
+  },
+  'an observer that stopped before it started': (records) => {
+    records.observer.until = 900;
+  },
+  'an observer that saw nothing': (records) => {
+    records.observer.until = records.observer.from;
+  },
+  'an observer without a command list': (records) => {
+    delete records.observer.commands;
+  },
+  'an observer attached after the notification': (records) => {
+    records.observer.from = 1015;
+  },
+  'an observer stopped before the handler finished': (records) => {
+    records.observer.until = 1015;
+  },
+  'a missing notification sequence': (records) => {
+    delete records.handled[0].notified;
+  },
+  'a nonfinite notification sequence': (records) => {
+    records.handled[0].notified = Infinity;
+  },
+  'an inverted handler interval': (records) => {
+    records.handled[0].finished = 1009;
+  },
+  'a skipped transport command': (records) => {
+    records.observer.contiguous = false;
+  },
+  'an error with a different code': (records) => {
+    records.handled[0].steps[2].reply.error.code = -1;
+  },
+  'a non-string refusal': (records) => {
+    records.handled[0].steps[2].reply.error.message = [SCRIPTS];
+  },
+  'a matching event substring on a different target': (records) => {
+    records.notifications[0].params.targetInfo.targetId = 'other';
+    records.notifications[0].params.marker = 'popup-outcome';
+    records.handled[0].targetId = 'other';
+  },
+  'an actual nonzero forward count': (records) => {
+    records.observer.commands = [
+      { method: REGISTRATION[0], sessionId: INERT },
+      { method: REGISTRATION[0], sessionId: INERT },
+    ];
+  },
+};
+
+for (const [state, mutate] of Object.entries(incomplete)) {
+  test(`refusal evidence is incomplete with ${state}`, { timeout: 5000 }, () => {
+    const records = fabricated();
+    mutate(records);
+    const evidence = evidenceOf(records);
+    assert.ok(evidence.failures.length > 0, `${state} is insufficient evidence`);
+    assert.equal(evidence.summary.complete, false);
+    assert.equal(evidence.summary.forwards, state === 'an actual nonzero forward count' ? 2 : null);
+    leaksNothing(evidence);
+  });
+}
+
+function onWindow(t, guarded) {
+  globalThis.window = { guarded, transportSequence: () => 1010 };
+  t.after(() => {
+    delete globalThis.window;
+  });
+}
+
+function fakeGuarded(answer) {
+  const asked = [];
+  let next = 40;
+  const guarded = {
+    handlers: new Set([() => {}]),
+    request(method, params, sessionId, wait) {
+      next += 1;
+      asked.push({ id: next, method, params, sessionId, wait });
+      return { id: next, reply: answer(next, method, sessionId) };
+    },
+  };
+  return { guarded, asked };
+}
+
+test('the existing handler keeps its requests and records each reply against its request', {
+  timeout: 5000,
+}, async (t) => {
+  const { guarded, asked } = fakeGuarded((id, method, sessionId) =>
+    Promise.resolve({
+      id,
+      sessionId,
+      error: { code: -32000, message: method === REGISTRATION[0] ? SCRIPTS : PROTECTED },
+    })
+  );
+  onWindow(t, guarded);
+  instrumentChildren([REGISTRATION]);
+  assert.deepEqual(guarded.handled, []);
+  const [handler] = guarded.handlers;
+  assert.equal(guarded.handlers.size, 1);
+  handler({ method: 'Target.detachedFromTarget', params: { sessionId: INERT } });
+  handler(notified(), 0);
+  assert.equal(guarded.handled.length, 1);
+  assert.equal(guarded.handled[0].finished, null);
+  for (let n = 0; n < 10 && guarded.handled[0].finished === null; n += 1) await flush();
+  const [record] = guarded.handled;
+  assert.deepEqual(
+    asked.map(({ method, params, sessionId, wait }) => [method, params, sessionId, wait]),
+    [
+      ['Page.enable', {}, INERT, 3000],
+      ['Runtime.enable', {}, INERT, 3000],
+      [...REGISTRATION, INERT, 3000],
+      ['Runtime.runIfWaitingForDebugger', {}, INERT, 3000],
+    ]
+  );
+  assert.equal(record.child, INERT);
+  assert.equal(record.targetId, 'popup-outcome');
+  assert.ok(Number.isFinite(record.notified) && record.finished >= record.notified);
+  assert.deepEqual(
+    record.steps.map(({ method, id, reply }) => [method, id, reply.id]),
+    [
+      ['Page.enable', 41, 41],
+      ['Runtime.enable', 42, 42],
+      [REGISTRATION[0], 43, 43],
+      ['Runtime.runIfWaitingForDebugger', 44, 44],
+    ]
+  );
+  const evidence = evidenceOf({ ...fabricated(), handled: guarded.handled });
+  assert.deepEqual(evidence.failures, []);
+  handler({ ...notified(), params: { sessionId: 'inert-bare' } });
+  assert.equal(guarded.handled[1].targetId, null);
+});
+
+test('the existing handler stays unfinished while a reply is outstanding', {
+  timeout: 5000,
+}, async (t) => {
+  const { guarded } = fakeGuarded(() => new Promise(() => {}));
+  onWindow(t, guarded);
+  instrumentChildren([REGISTRATION]);
+  const [handler] = guarded.handlers;
+  handler(notified(), 0);
+  await flush();
+  const [record] = guarded.handled;
+  assert.equal(record.finished, null);
+  assert.deepEqual(
+    record.steps.map(({ method, id, reply }) => [method, id, reply]),
+    [['Page.enable', 41, null]]
+  );
+  const evidence = evidenceOf({ ...fabricated(), handled: guarded.handled });
+  assert.equal(evidence.summary.forwards, null);
+  instrumentChildren(null);
+  assert.equal(guarded.handlers.size, 0);
+  assert.deepEqual(guarded.handled, []);
+});
+
+test('a witnessed forward survives a missing handler', () => {
+  const data = fabricated();
+  data.handled = [];
+  data.notifications.push(notified());
+  data.observer.commands = [
+    { method: REGISTRATION[0], sessionId: INERT },
+    { method: 'Runtime.enable', sessionId: INERT },
+    { method: REGISTRATION[0], sessionId: 'another' },
+  ];
+  const evidence = evidenceOf(data);
+  assert.equal(evidence.summary.observedAtLeast, 1);
+  assert.equal(evidence.summary.forwards, null);
+  assert.equal(evidence.summary.refused, 0);
+  assert.equal(evidence.summary.complete, false);
+  leaksNothing(evidence);
+});
+
+test('distinct deliveries on one session require distinct records', () => {
+  const data = fabricated();
+  data.notifications.push(notified());
+  data.observer.commands = [{ method: REGISTRATION[0], sessionId: INERT }];
+  const partial = evidenceOf(data).summary;
+  assert.equal(partial.refused, 1);
+  assert.equal(partial.forwards, null);
+  assert.equal(partial.observedAtLeast, 1);
+  data.handled.unshift({ ...handledRecord(), ordinal: 1 });
+  const both = evidenceOf(data).summary;
+  assert.equal(both.refused, 2);
+  assert.equal(both.forwards, 1);
+});
+
+function checkRow(guard, observer, events, options) {
+  return assertPopupEvents({ ...guard, events: () => events }, observer, {
+    id: 'C3.popup',
+    to: failed,
+    url: failed,
+    before: 0,
+    popup: { targetId: 'popup-outcome' },
+    attached: { error: { message: PROTECTED } },
+    attribute: { value: null },
+    beacon: false,
+    registrations: [REGISTRATION],
+    ...options,
+  });
+}
+
+const summaryOf = (error) => JSON.parse(error.message.split(' registration evidence ').at(-1));
+const strictFailure = /the protected popup was never attached to the client/;
+const observe = () => ({ stop: () => observed() });
+
+test('the snapshot positions attribute interleaved child records and keep the strict failure', async () => {
+  const other = notified();
+  other.params.sessionId = 'second';
+  const record = { ...handledRecord(), ordinal: 13, child: 'second' };
+  record.steps[2].reply.sessionId = 'second';
+  const guard = { handled: () => [record, { ...handledRecord(), ordinal: 11 }] };
+  const noop = { method: 'unused' };
+  await assert.rejects(
+    checkRow(guard, observe(), [...Array(10).fill(noop), noop, notified(), noop, other], {
+      before: 10,
+    }),
+    (error) => {
+      assert.match(error.cause.message, strictFailure);
+      assert.equal(error.errors[0], error.cause);
+      assert.ok(!error.message.includes(INERT));
+      assert.deepEqual(summaryOf(error), {
+        id: 'C3.popup',
+        notifications: 2,
+        refused: 2,
+        forwards: 0,
+        observer: 'attached',
+        read: 'complete',
+        complete: true,
+      });
+      return true;
+    }
+  );
+});
+
+test('one deadline keeps prior counts and the primary assertion when the next read never settles', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const observer = downstream([REGISTRATION[0]]);
+  observer.watch({ id: 1010, method: REGISTRATION[0], sessionId: INERT });
+  let calls = 0;
+  const guard = {
+    handled: () =>
+      ++calls === 1 ? [{ ...handledRecord(), finished: null }] : new Promise(() => {}),
+  };
+  let failure;
+  void checkRow(guard, observer, [notified()], { wait: 300 }).catch((error) => {
+    failure = error;
+  });
+  await flush();
+  now = 200;
+  t.mock.timers.tick(200);
+  await flush();
+  assert.equal(calls, 2);
+  now = 300;
+  t.mock.timers.tick(100);
+  await flush();
+  assert.ok(
+    failure instanceof AggregateError,
+    'the outstanding read returned at the original deadline'
+  );
+  assert.match(failure.cause.message, strictFailure);
+  assert.equal(failure.errors[0], failure.cause);
+  assert.deepEqual(summaryOf(failure), {
+    id: 'C3.popup',
+    notifications: 1,
+    refused: 1,
+    forwards: null,
+    observedAtLeast: 1,
+    observer: 'attached',
+    read: 'late',
+    complete: false,
+  });
+  observer.watch({ id: 1011, method: REGISTRATION[0], sessionId: INERT });
+  assert.equal(observer.stop().commands.length, 1);
+});
+
+test('a co-occurring attribute, beacon or protected-document failure keeps its place', async () => {
+  const guard = { handled: () => [handledRecord()] };
+  for (const primary of ['attribute', 'beacon', 'document']) {
+    const event = notified();
+    event.params.marker = failed;
+    await assert.rejects(
+      checkRow(guard, observe(), [event], {
+        attribute: { value: primary === 'attribute' ? 'unused-private-marker' : null },
+        beacon: primary === 'beacon',
+      }),
+      (error) => {
+        assert.match(error.cause.message, new RegExp(primary));
+        assert.match(error.message.split('\n')[0], new RegExp(primary));
+        assert.match(error.message, strictFailure);
+        assert.doesNotMatch(
+          error.message,
+          /chrome-error|inert-notified-child|unused-private-marker/
+        );
+        assert.equal(error.errors[0], error.cause);
+        assert.match(error.errors.at(-1).message, strictFailure);
+        assert.equal(summaryOf(error).refused, 1);
+        assert.equal(summaryOf(error).forwards, 0);
+        leaksNothing({ summary: summaryOf(error), failures: [] });
+        return true;
+      }
+    );
+  }
+});
+
+test('an unproved replacement retains the proof failure and reports unavailable evidence', async () => {
+  const event = notified();
+  Object.assign(event.params.targetInfo, { url: BLANKED, title: 'blocked' });
+  await assert.rejects(checkRow({}, observe(), [event], { attached: { result: {} } }), (error) => {
+    assert.match(error.cause.message, /successful attach has a session/);
+    assert.match(error.errors[1].message, strictFailure);
+    assert.equal(summaryOf(error).unclassified, 1);
+    assert.equal(summaryOf(error).forwards, null);
+    assert.equal(summaryOf(error).read, 'unavailable');
+    return true;
+  });
+});
+
+test('read failures report redacted incomplete evidence', async () => {
+  for (const handled of [() => undefined, () => Promise.reject(new Error(INERT))]) {
+    await assert.rejects(checkRow({ handled }, null, [notified()]), (error) => {
+      assert.match(error.cause.message, strictFailure);
+      assert.equal(summaryOf(error).read, 'unreadable');
+      assert.equal(summaryOf(error).forwards, null);
+      leaksNothing({ summary: summaryOf(error), failures: error.errors.slice(1) });
+      return true;
+    });
+  }
+});
+
+test('quiet snapshots skip the handler read and other strict failures still surface', async () => {
+  await checkRow({}, null, []);
+  await assert.rejects(
+    checkRow({}, null, [{ method: 'unused', params: { frame: 'popup-outcome' } }]),
+    /carry no url, title, frame or execution context/
+  );
+});
+
+test('row cleanup attempts every step and retains the primary assertion', async () => {
+  const primary = new Error('original');
+  const cleaned = [];
+  await assert.rejects(
+    finishRow(
+      [primary],
+      [
+        () => {
+          throw Error('shutdown');
+        },
+        () => cleaned.push('handler'),
+        () => cleaned.push('targets'),
+      ]
+    ),
+    (error) => {
+      assert.equal(error.cause, primary);
+      assert.equal(error.errors[0], primary);
+      return true;
+    }
+  );
+  assert.deepEqual(cleaned, ['handler', 'targets']);
+});
+
+test('a stalled event snapshot returns the earlier assertion with unavailable evidence', async () => {
+  let stopped = false;
+  const guard = { events: () => new Promise(() => {}) };
+  const observer = {
+    stop: () => {
+      stopped = true;
+    },
+  };
+  await assert.rejects(
+    assertPopupEvents(guard, observer, {
+      id: 'C3.popup',
+      popup: {},
+      attached: { error: { message: PROTECTED } },
+      attribute: { value: null },
+      beacon: true,
+      wait: 10,
+    }),
+    (error) => {
+      assert.match(error.cause.message, /no beacon/);
+      assert.match(error.message, /registration evidence unavailable/);
+      assert.equal(error.errors[0], error.cause);
+      assert.ok(stopped);
+      return true;
+    }
+  );
+});
+
+test('a late handler completion leaves the reported counts unchanged', async () => {
+  let finish;
+  const guard = {
+    handled: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  };
+  const start = performance.now();
+  const failure = await checkRow(guard, observe(), [notified()], { wait: 25 }).catch(
+    (error) => error
+  );
+  assert.match(failure.cause.message, strictFailure);
+  assert.equal(summaryOf(failure).read, 'late');
+  assert.equal(summaryOf(failure).forwards, null);
+  assert.ok(performance.now() - start < 1000);
+  finish([handledRecord()]);
+  await flush();
+  assert.equal(summaryOf(failure).refused, 0);
+});
+
+test('failed proof leaves a different child session attributable', async () => {
+  const candidate = notified();
+  Object.assign(candidate.params.targetInfo, { url: BLANKED, title: 'blocked' });
+  candidate.params.sessionId = 'unproved-session';
+  const other = structuredClone(candidate);
+  other.params.sessionId = INERT;
+  const observer = downstream([REGISTRATION[0]]);
+  observer.watch({ id: 1010, method: REGISTRATION[0], sessionId: INERT });
+  const guard = { handled: () => [{ ...handledRecord(), ordinal: 1 }] };
+  const error = await checkRow(guard, observer, [candidate, other], {
+    attached: { result: { sessionId: 'unproved-session' } },
+  }).catch((error) => error);
+  const summary = summaryOf(error);
+  assert.equal(summary.unclassified, 1);
+  assert.equal(summary.refused, 1);
+  assert.equal(summary.forwards, null);
+  assert.equal(summary.observedAtLeast, 1);
+});

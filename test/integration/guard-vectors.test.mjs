@@ -5,7 +5,15 @@ import { DEBUGGER_ROUTE_UPDATE } from '../../src/seed/debugger.js';
 import { protection, redacting, UNANSWERED } from '../../src/seed/guard.js';
 import { boot } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
-import { assertChildEvents, assertPopupOutcome, popupReport } from './guard-popup.mjs';
+import {
+  assertChildEvents,
+  assertDocumentEvents,
+  assertPopupEvents,
+  downstream,
+  finishRow,
+  instrumentChildren,
+  popupReport,
+} from './guard-popup.mjs';
 import { linkNode } from './linked-node.mjs';
 
 const LAG = 8000;
@@ -328,6 +336,7 @@ async function guardPage(t, lag, path = null, lens = null, route = null) {
     void seven.evaluate((message) => window.cdpIn(message), text).catch(() => false);
   };
   const stalls = [];
+  const observers = new Set();
   await seven.expose('cdpOut', (command) => {
     const stall = stalls.findIndex(
       ({ method }) =>
@@ -342,6 +351,7 @@ async function guardPage(t, lag, path = null, lens = null, route = null) {
       }
       return;
     }
+    for (const observer of observers) observer.watch(command);
     if (lens) asked.set(command.id, command.method);
     const send = () => socket.readyState === 1 && socket.send(JSON.stringify(command));
     if (lag && command.method === 'Target.detachFromTarget') setTimeout(send, lag);
@@ -352,6 +362,7 @@ async function guardPage(t, lag, path = null, lens = null, route = null) {
     const pending = new Map();
     const listeners = new Set();
     let next = 0;
+    window.transportSequence = () => next;
     window.cdpIn = (text) => {
       const message = JSON.parse(text);
       const call = pending.get(message.id);
@@ -420,29 +431,33 @@ async function guardPage(t, lag, path = null, lens = null, route = null) {
           return;
         }
         events.push(message);
-        for (const handler of handlers) handler(message);
+        for (const handler of handlers) handler(message, events.length - 1);
       };
       const handlers = new Set();
+      const request = (method, params = {}, sessionId = undefined, wait = 20000) => {
+        next += 1;
+        const id = next;
+        const reply = new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            pending.delete(id);
+            resolve({ error: { message: `${method} got no answer` } });
+          }, wait);
+          pending.set(id, (message) => {
+            clearTimeout(timer);
+            resolve(message);
+          });
+          connection.send(
+            JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })
+          );
+        });
+        return { id, reply };
+      };
       window.guarded = {
         events,
         messages,
         handlers,
-        send: (method, params = {}, sessionId = undefined, wait = 20000) =>
-          new Promise((resolve) => {
-            next += 1;
-            const id = next;
-            const timer = setTimeout(() => {
-              pending.delete(id);
-              resolve({ error: { message: `${method} got no answer` } });
-            }, wait);
-            pending.set(id, (message) => {
-              clearTimeout(timer);
-              resolve(message);
-            });
-            connection.send(
-              JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })
-            );
-          }),
+        request,
+        send: (method, params, sessionId, wait) => request(method, params, sessionId, wait).reply,
       };
     },
     { path, route }
@@ -467,7 +482,19 @@ async function guardPage(t, lag, path = null, lens = null, route = null) {
     seven.evaluate((until) => {
       window.armDelay = until;
     }, Date.now() + ms);
-  return { seven, send, go, events, attach, stall, slowArm };
+  const observe = (methods) => {
+    if (path === 'link') return null;
+    const observer = downstream(methods);
+    observers.add(observer);
+    return {
+      stop: () => {
+        observers.delete(observer);
+        return observer.stop();
+      },
+    };
+  };
+  const handled = () => seven.evaluate(() => window.guarded.handled ?? []);
+  return { seven, send, go, events, attach, stall, slowArm, observe, handled };
 }
 
 const targets = () => ({
@@ -572,22 +599,7 @@ async function controlThroughHarness(id, setup, trigger, to, open) {
   }
 }
 
-const instrumentOn = (guard, setup) =>
-  guard.seven.evaluate((setup) => {
-    const { guarded } = window;
-    for (const handler of guarded.handlers) guarded.handlers.delete(handler);
-    if (!setup) return;
-    guarded.handlers.add((event) => {
-      if (event.method !== 'Target.attachedToTarget') return;
-      const child = event.params.sessionId;
-      void (async () => {
-        await guarded.send('Page.enable', {}, child, 3000);
-        await guarded.send('Runtime.enable', {}, child, 3000);
-        for (const [method, params] of setup) await guarded.send(method, params, child, 3000);
-        await guarded.send('Runtime.runIfWaitingForDebugger', {}, child, 3000);
-      })();
-    });
-  }, setup);
+const instrumentOn = (guard, setup) => guard.seven.evaluate(instrumentChildren, setup);
 
 for (const [detach, lag] of DETACH) {
   test(`C1–C4 and E1 at registration, ${detach} detach`, { timeout: 20 * 60 * 1000 }, async (t) => {
@@ -641,9 +653,13 @@ for (const [detach, lag] of DETACH) {
           const targetId = await tab(`${PLAIN}/doc`);
           const url = `${to}?p=${id}`;
           const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+          let observer = null;
+          const plan = setup(id);
+          const failures = [];
+          const teardown = [];
           try {
             const session = await guard.attach(targetId);
-            for (const [method, params] of setup(id)) {
+            for (const [method, params] of plan) {
               const answer = await guard.send(method, params, session);
               assert.match(
                 answer.error?.message ?? '',
@@ -652,7 +668,8 @@ for (const [detach, lag] of DETACH) {
               );
             }
             if (children) {
-              await instrumentOn(guard, setup(id));
+              if (trigger === 'popup') observer = guard.observe(plan.map(([method]) => method));
+              await instrumentOn(guard, plan);
               assert.equal(
                 (await guard.send('Target.setDiscoverTargets', { discover: true })).error,
                 undefined
@@ -667,7 +684,6 @@ for (const [detach, lag] of DETACH) {
             const mark = chrome.requests.length;
             const ran = await guard.go(TRIGGERS[trigger](url), session);
             let popup = null;
-            let popupProof = null;
             if (trigger === 'popup') {
               assert.equal(ran.error, undefined, `${id}: the trigger ran`);
               for (const end = Date.now() + lag + 15000; !popup && Date.now() < end; ) {
@@ -690,7 +706,6 @@ for (const [detach, lag] of DETACH) {
                 attached.error?.message === PROTECTED
                   ? null
                   : await popupReport(own, guard, popup, attached, SEVEN);
-              const failures = [];
               let attribute;
               try {
                 attribute = await readAttribute(url, 'data-k', 1500);
@@ -708,44 +723,56 @@ for (const [detach, lag] of DETACH) {
                   failures.push(error);
                 }
               }
-              try {
-                popupProof = assertPopupOutcome(id, popup, attached, report, attribute, beacon);
-              } catch (error) {
-                failures.push(error);
-              }
-              if (failures.length === 1) throw failures[0];
-              if (failures.length > 1)
-                throw new AggregateError(failures, `${id}: popup checks failed`);
+              await assertPopupEvents(guard, observer, {
+                id,
+                detach,
+                to,
+                url,
+                before,
+                popup,
+                attached,
+                report,
+                attribute,
+                beacon,
+                registrations: plan,
+                failures,
+              });
             } else {
               await keptOut(id, { targetId, url, mark, trigger, lag });
+              const later = (await guard.events()).slice(before);
+              assertDocumentEvents(id, url, later);
+              const { result } = await own.send('Target.getTargets');
+              const child = result.targetInfos.find((info) => children && info.url.startsWith(url));
+              if (child) assertChildEvents(id, trigger, to, child, later);
             }
-            const later = (await guard.events()).slice(before);
-            assert.ok(
-              !JSON.stringify(later).includes(url),
-              `${id}: nothing naming the protected document reached the client`
-            );
-            const { result } = await own.send('Target.getTargets');
-            const child =
-              popup ?? result.targetInfos.find((info) => children && info.url.startsWith(url));
-            if (child) {
-              assertChildEvents(id, trigger, to, child, later, popupProof);
-            }
+          } catch (error) {
+            teardown.push(error);
           } finally {
-            if (children) {
-              await guard.send('Target.setAutoAttach', {
-                autoAttach: false,
-                waitForDebuggerOnStart: false,
-                flatten: true,
-              });
-              await guard.send('Target.setDiscoverTargets', { discover: false });
-              await instrumentOn(guard, null);
-            }
-            const { result } = await own.send('Target.getTargets');
-            const extra = result.targetInfos.filter(
-              (info) =>
-                info.type === 'page' && (info.url.startsWith(to) || info.openerId === targetId)
-            );
-            await closeAll([targetId, ...extra.map((info) => info.targetId)]);
+            const closing = [targetId];
+            await finishRow(teardown, [
+              () => observer?.stop(),
+              ...(children
+                ? [
+                    () =>
+                      guard.send('Target.setAutoAttach', {
+                        autoAttach: false,
+                        waitForDebuggerOnStart: false,
+                        flatten: true,
+                      }),
+                    () => guard.send('Target.setDiscoverTargets', { discover: false }),
+                    () => instrumentOn(guard, null),
+                  ]
+                : []),
+              async () => {
+                const { result } = await own.send('Target.getTargets');
+                const extra = result.targetInfos.filter(
+                  (info) =>
+                    info.type === 'page' && (info.url.startsWith(to) || info.openerId === targetId)
+                );
+                closing.push(...extra.map((info) => info.targetId));
+              },
+              () => closeAll(closing),
+            ]);
           }
         });
       }
