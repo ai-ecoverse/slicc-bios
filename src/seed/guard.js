@@ -1226,6 +1226,7 @@ class Guard {
     this.hints = new Map();
     this.shots = new Set();
     this.gone = new Set();
+    this.detachedSessions = new Set();
     this.pages = new Set();
     this.frames = new Map();
     this.errorFrames = new Set();
@@ -2160,7 +2161,7 @@ class Guard {
       return;
     }
     const info = message.params?.targetInfo ?? {};
-    if (await this.watch(item.sessionId, info.targetId, parent))
+    if (await this.watch(item.sessionId, info.targetId, parent, info))
       await this.showAttachment(message, info);
     else void this.reprove(message);
   }
@@ -3636,37 +3637,25 @@ class Guard {
     return Boolean(loaderAtStart && loaderNow && loaderAtStart !== loaderNow);
   }
 
-  errorHistoryFailed(history) {
-    if (!history || history.error) return undefined;
-    const { entries = [], currentIndex = 0 } = history.result ?? {};
-    for (const entry of [entries[currentIndex], ...entries].filter(Boolean)) {
-      for (const field of [entry.userTypedURL, entry.url]) {
-        if (typeof field === 'string' && field && !this.errorPageUrl(field) && URL.canParse(field))
-          return field;
-      }
-    }
-    return undefined;
+  errorFailedSame(targetId, frame) {
+    const record = this.errorFailedRecord(this.errored.get(targetId));
+    return record && frame.loaderId && record.loader === frame.loaderId ? record.url : undefined;
   }
 
   async errorFailedUrl(targetId) {
     const root = this.frameRoots.get(targetId);
     const loaderAtStart = root ? this.frameLoaders.get(root) : undefined;
     const session = this.navs.get(targetId)?.session;
-    if (!session) return this.errorFailedKnown(targetId);
+    if (!session) return undefined;
     const tree = await this.answered(this.call('Page.getFrameTree', {}, session));
     const frame = tree?.result?.frameTree?.frame;
-    if (this.errorLoaderMoved(root, loaderAtStart)) return undefined;
-    if (typeof frame?.unreachableUrl === 'string' && frame.unreachableUrl) {
+    if (this.errorLoaderMoved(root, loaderAtStart) || !this.errorPageUrl(frame?.url))
+      return undefined;
+    if (typeof frame.unreachableUrl === 'string' && frame.unreachableUrl) {
       this.rememberFailedUrl(targetId, frame.unreachableUrl, frame.id, frame.loaderId);
       return frame.unreachableUrl;
     }
-    const field = this.errorHistoryFailed(
-      await this.answered(this.call('Page.getNavigationHistory', {}, session))
-    );
-    if (!field) return this.errorFailedKnown(targetId);
-    if (this.errorLoaderMoved(root, loaderAtStart)) return undefined;
-    this.rememberFailedUrl(targetId, field, frame?.id, frame?.loaderId ?? loaderAtStart);
-    return field;
+    return this.errorFailedSame(targetId, frame);
   }
 
   popupShaped(info, targetId = info?.targetId) {
@@ -4888,6 +4877,7 @@ class Guard {
       )
         return this.uncertainProof(targetId);
     }
+    if (!(await this.attachAdmissible(sessionId, targetId))) return false;
     this.failedProof.delete(targetId);
     if (estimate) this.estimated.add(targetId);
     this.blocked.delete(sessionId);
@@ -4902,9 +4892,86 @@ class Guard {
     return true;
   }
 
-  watch(sessionId, targetId, parent) {
+  async attachAdmissible(sessionId, targetId) {
+    const entry = this.sessions.get(sessionId);
+    if (entry?.attachInfo && (await this.errorUnproven(entry.attachInfo, targetId))) {
+      if (!(await this.healthyNow(targetId))) return false;
+      entry.attachInfo = undefined;
+    }
+    return Boolean(
+      entry &&
+        this.sessions.get(sessionId) === entry &&
+        entry.targetId === targetId &&
+        !this.detachedSessions.has(sessionId)
+    );
+  }
+
+  async healthyNow(targetId) {
+    const session = this.navs.get(targetId)?.session;
+    if (!session) return false;
+    const tree = await this.answered(this.call('Page.getFrameTree', {}, session));
+    const frame = tree?.result?.frameTree?.frame;
+    const url = frame && this.framed(frame);
+    return frame &&
+      !frame.parentId &&
+      /^https?:/i.test(url) &&
+      !this.protectedFrame(frame) &&
+      !this.is.url(url)
+      ? url
+      : undefined;
+  }
+
+  async publishable(info) {
+    if (!this.errorPageUrl(info.url)) return info;
+    if (!(await this.errorUnproven(info, info.targetId)) && (await this.errorNow(info.targetId)))
+      return info;
+    const healthy = await this.healthyNow(info.targetId);
+    if (!healthy) return null;
+    const answer = await this.answered(
+      this.call('Target.getTargetInfo', { targetId: info.targetId })
+    );
+    const fresh = answer?.result?.targetInfo;
+    if (fresh?.targetId === info.targetId && /^https?:/i.test(fresh.url)) return fresh;
+    return { ...info, url: healthy, title: healthy };
+  }
+
+  async errorNow(targetId) {
+    const session = this.navs.get(targetId)?.session;
+    if (!session) return false;
+    const tree = await this.answered(this.call('Page.getFrameTree', {}, session));
+    return this.errorPageUrl(tree?.result?.frameTree?.frame?.url);
+  }
+
+  undoAdmission(sessionId, targetId, entry) {
+    this.shown.delete(sessionId);
+    this.watching.delete(sessionId);
+    if (entry) entry.announced = false;
+    if (
+      [...this.sessions].some(
+        ([id, other]) =>
+          id !== sessionId &&
+          other.targetId === targetId &&
+          this.shown.has(id) &&
+          !this.blocked.has(id)
+      )
+    )
+      return;
+    const nav = this.navs.get(targetId);
+    if (nav) nav.admitted = false;
+    const record = this.tabs.get(targetId);
+    if (record) record.admitted = false;
+  }
+
+  heldAttachInfo(targetId, sessionId) {
+    const held = this.pendingClientAttaches.get(targetId)?.held ?? [];
+    return held.find((item) => item.sessionId === sessionId)?.message.params?.targetInfo;
+  }
+
+  watch(sessionId, targetId, parent, attachInfo) {
     this.gone.delete(sessionId);
     if (!this.sessions.has(sessionId)) this.sessions.set(sessionId, { targetId, parent });
+    if (attachInfo && !this.clientAttached.has(sessionId))
+      this.sessions.get(sessionId).attachInfo = attachInfo;
     if (this.pendingTarget(targetId)) {
       this.cut(sessionId, parent, false);
       return Promise.resolve(false);
@@ -4972,15 +5039,14 @@ class Guard {
       )
     )
       return;
-    if (await this.watch(sessionId, info.targetId, parent)) {
+    if (await this.watch(sessionId, info.targetId, parent, targetInfo)) {
       const guarded = await this.target(info.targetId);
       if (guarded || nav?.taken || nav?.failed || (await this.errorUnproven(info, info.targetId)))
         return this.cut(sessionId, parent);
       if (nav) nav.held = false;
-      this.shownTarget(
-        { ...message, params: { ...params, waitingForDebugger: false } },
-        info,
-        message
+      await this.showAttachment(
+        { ...message, params: { ...params, targetInfo: info, waitingForDebugger: false } },
+        info
       );
     } else {
       void this.reprove({
@@ -5595,7 +5661,8 @@ class Guard {
         pending = true;
         this.startHint(id, ticket);
       }
-      if (!pending && !unproven) this.shownTarget(message, info);
+      const current = !this.errorPageUrl(info?.url) || this.hints.get(targetId) === message;
+      if (!pending && !unproven && current) this.shownTarget(message, info);
       return;
     }
     for (const [id, entry] of this.sessions) {
@@ -5631,7 +5698,7 @@ class Guard {
       }
       this.learn(info);
       if (this.suppressReplacedBlankAttach(params.sessionId, info, sessionId, message)) return true;
-      if (await this.watch(params.sessionId, info.targetId, sessionId))
+      if (await this.watch(params.sessionId, info.targetId, sessionId, info))
         await this.showAttachment(message, info);
       else void this.reprove(message);
       return true;
@@ -5657,6 +5724,7 @@ class Guard {
       return this.targets.get(params.targetId)?.guarded === true;
     }
     if (method === 'Target.detachedFromTarget') {
+      this.detachedSessions.delete(params.sessionId);
       this.discardPending(params.sessionId);
       this.watching.delete(params.sessionId);
       this.worlds.delete(params.sessionId);
@@ -5679,16 +5747,32 @@ class Guard {
   }
 
   async showAttachment(message, info) {
-    const entry = this.sessions.get(message.params.sessionId);
+    const { sessionId } = message.params;
+    const entry = this.sessions.get(sessionId);
     if (entry?.announced) return;
     if (entry) entry.announced = true;
     this.touch(info.targetId);
-    if (await this.errorUnproven(info, info.targetId)) {
-      void this.reprove(message);
+    const shown = await this.publishable(info);
+    const proof = shown && this.is.url(shown.url) ? await this.stranded(shown.targetId) : null;
+    if (!shown || !this.publishing(sessionId, info.targetId, entry)) {
+      if (this.clientAttached.has(sessionId)) return;
+      this.undoAdmission(sessionId, info.targetId, entry);
+      if (!shown && this.live(sessionId, info.targetId)) void this.reprove(message);
       return;
     }
-    const proof = this.is.url(info.url) ? await this.stranded(info.targetId) : null;
-    this.shownTarget(message, info, message, proof);
+    const published =
+      message.params.targetInfo === shown
+        ? message
+        : { ...message, params: { ...message.params, targetInfo: shown } };
+    this.shownTarget(published, shown, published, proof);
+  }
+
+  publishing(sessionId, targetId, entry) {
+    return (
+      this.live(sessionId, targetId) &&
+      this.sessions.get(sessionId) === entry &&
+      !this.detachedSessions.has(sessionId)
+    );
   }
 
   live(sessionId, targetId) {
@@ -5760,7 +5844,7 @@ class Guard {
       if (!signalled && !(await this.readable(targetId))) continue;
       if (!this.undecided(sessionId, targetId)) return;
       if (this.retiredTargets.has(targetId)) continue;
-      if (await this.watch(sessionId, targetId, parent))
+      if (await this.watch(sessionId, targetId, parent, params.targetInfo))
         return this.reproved(message, sessionId, targetId, parent);
       failures += 1;
       poll = failures < PROBE_TRIES;
@@ -7371,7 +7455,12 @@ class Guard {
     this.noteDomAnswerMarkers(method, was.sessionId, params, result);
     this.worldReply(was, result);
     if (method === 'Target.attachToTarget' && result?.sessionId) {
-      const ok = await this.watch(result.sessionId, params.targetId);
+      const ok = await this.watch(
+        result.sessionId,
+        params.targetId,
+        undefined,
+        this.heldAttachInfo(params.targetId, result.sessionId)
+      );
       if (!ok) return this.refuse(was);
       this.touch(params.targetId);
       this.clientAttached.add(result.sessionId);
@@ -8690,6 +8779,13 @@ class Guard {
     if (message.id === undefined) this.listedEvents++;
   }
 
+  detachReceived(sessionId) {
+    this.quarantined.delete(sessionId);
+    this.blocked.add(sessionId);
+    this.detachedSessions.add(sessionId);
+    this.discardPending(sessionId);
+  }
+
   received(text) {
     const message = parse(text);
     this.noteTurn(message);
@@ -8747,11 +8843,8 @@ class Guard {
       this.internal.delete(message.id);
       return resolve(message);
     }
-    if (message.method === 'Target.detachedFromTarget' && message.params?.sessionId) {
-      this.quarantined.delete(message.params.sessionId);
-      this.blocked.add(message.params.sessionId);
-      this.discardPending(message.params.sessionId);
-    }
+    if (message.method === 'Target.detachedFromTarget' && message.params?.sessionId)
+      this.detachReceived(message.params.sessionId);
     const key = requestKey(message);
     if (message.id !== undefined && !this.asked.has(key)) return;
     const was = message.id === undefined ? undefined : this.asked.get(key);
