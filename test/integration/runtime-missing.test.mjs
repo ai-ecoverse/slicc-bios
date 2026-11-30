@@ -35,6 +35,12 @@ test('running a binary without its runtime says what to install', {
   skip: NEEDS_TARBALL,
 }, async (t) => {
   const page = await seven(t);
+  for (const id of ['elf-aarch64', 'elf-x86-64', 'pe-mz', 'macho-arm64', 'macho-fat']) {
+    const rule = await sh(page, `cat /proc/sys/fs/binfmt_misc/${id}`);
+    assert.equal(rule.status, 0, rule.stderr);
+    assert.match(rule.stdout, /^enabled$/m, rule.stdout);
+    assert.match(rule.stdout, /^package \/os\/runtimes\/slicc-runtime-missing$/m, rule.stdout);
+  }
   for (const name of Object.keys(PROGRAMS)) {
     const run = await sh(page, `./${name} --flag`);
     assert.equal(run.status, 126, `${name}: ${run.stderr}`);
