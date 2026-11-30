@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { boot } from './bios.mjs';
-import { debug, missingText, NEEDS_TARBALL, PROGRAMS, patchedKernel, place, sh } from './boxes.mjs';
+import {
+  debug,
+  installFiles,
+  missingText,
+  NEEDS_TARBALL,
+  PROGRAMS,
+  patchedKernel,
+  place,
+  removeFiles,
+  sh,
+} from './boxes.mjs';
 import { launch } from './chrome.mjs';
 
 const chrome = await launch({ tools: false });
@@ -92,30 +102,14 @@ const DEP = {
 };
 
 async function install(page, version) {
-  const files = {
+  await installFiles(page, {
     [`${TOP}/fake-runtime/package.json`]: JSON.stringify(manifest(version)),
     [`${TOP}/fake-runtime/launcher.mjs`]: LAUNCHER,
     [`${TOP}/fake-runtime/page/index.mjs`]: PAGE(version),
     [`${TOP}/fake-runtime/data/blob.bin`]: '0123456789',
     [`${TOP}/fake-dep/package.json`]: DEP['package.json'],
     [`${TOP}/fake-dep/index.js`]: DEP['index.js'],
-  };
-  const staged = await page.evaluate(async (files) => {
-    globalThis.sliccTestInstaller ??= await globalThis.sliccInstallerClient();
-    const client = globalThis.sliccTestInstaller;
-    const lines = ['set -e', 'rm -rf /tmp/runtime-stage'];
-    for (const [path, body] of Object.entries(files)) {
-      const at = `/tmp/runtime-stage${path}`;
-      lines.push(`mkdir -p ${at.slice(0, at.lastIndexOf('/'))}`);
-      lines.push(`printf '%s' '${btoa(body)}' | base64 -d > ${at}`);
-    }
-    lines.push(
-      'mkdir -p /opt/slicc/runtimes',
-      'cp -R /tmp/runtime-stage/opt/slicc/runtimes/. /opt/slicc/runtimes/'
-    );
-    return client.run(['bash', '-c', lines.join('\n')], { cwd: '/' });
-  }, files);
-  assert.equal(staged.status, 0, staged.stderr);
+  });
 }
 
 const refresh = (page) =>
@@ -181,11 +175,7 @@ test('activates an installed runtime, serves its files and its facade', async (t
   const again = await sh(page, 'fake-run three');
   assert.equal(JSON.parse(again.stdout).version, '1.1.0', again.stderr);
 
-  const removed = await page.evaluate(
-    (top) => globalThis.sliccTestInstaller.run(['rm', '-rf', top], { cwd: '/' }),
-    TOP
-  );
-  assert.equal(removed.status, 0, removed.stderr);
+  await removeFiles(page, TOP);
   const third = await refresh(page);
   assert.deepEqual(third.active, {});
   assert.equal(third.seen.stopped, true);

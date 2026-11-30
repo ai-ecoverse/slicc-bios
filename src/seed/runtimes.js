@@ -62,10 +62,12 @@ export async function installed(root) {
   return list;
 }
 
-export function inside(path) {
-  const parts = String(path).replace(/^\.\//, '').split('/');
-  if (!parts.length || parts.some((part) => !part || part === '.' || part === '..')) return null;
-  return parts.join('/');
+export function inside(path, folder = false) {
+  const asked = String(path).replace(/^\.\//, '');
+  const dir = folder && asked.endsWith('/');
+  const parts = (dir ? asked.slice(0, -1) : asked).split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) return null;
+  return `${parts.join('/')}${dir ? '/' : ''}`;
 }
 
 export function pageOf(info) {
@@ -202,7 +204,7 @@ export function createRuntimes({
       network: { dial },
       runtimes: () => installed(root),
       files(pkg, path) {
-        const file = inside(path);
+        const file = inside(path, true);
         if (!file || !(SCOPE.test(pkg.split('/')[0]) || PACKAGE.test(pkg)))
           throw new TypeError(`${info.name}: ${pkg}/${path} isn't a package file`);
         return new URL(`${MODULES}/${pkg}/${file}`, origin);

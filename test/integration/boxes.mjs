@@ -59,6 +59,34 @@ export function place(page, path, bytes) {
   );
 }
 
+export async function installFiles(page, files) {
+  const staged = await page.evaluate(async (files) => {
+    globalThis.sliccTestInstaller ??= await globalThis.sliccInstallerClient();
+    const stage = `/tmp/runtime-stage-${crypto.randomUUID()}`;
+    const lines = ['set -e'];
+    for (const [path, body] of Object.entries(files)) {
+      const at = `${stage}${path}`;
+      lines.push(`mkdir -p ${at.slice(0, at.lastIndexOf('/'))}`);
+      lines.push(`printf '%s' '${btoa(body)}' | base64 -d > ${at}`);
+    }
+    lines.push(
+      'mkdir -p /opt/slicc/runtimes',
+      `cp -R ${stage}/opt/slicc/runtimes/. /opt/slicc/runtimes/`
+    );
+    lines.push(`rm -rf ${stage}`);
+    return globalThis.sliccTestInstaller.run(['bash', '-c', lines.join('\n')], { cwd: '/' });
+  }, files);
+  if (staged.status) throw new Error(`installing the files failed: ${staged.stderr}`);
+}
+
+export async function removeFiles(page, path) {
+  const removed = await page.evaluate(async (path) => {
+    globalThis.sliccTestInstaller ??= await globalThis.sliccInstallerClient();
+    return globalThis.sliccTestInstaller.run(['rm', '-rf', path], { cwd: '/' });
+  }, path);
+  if (removed.status) throw new Error(`removing ${path} failed: ${removed.stderr}`);
+}
+
 export function sh(page, script, cwd = '/home') {
   return page.evaluate(
     async (script, cwd) => {

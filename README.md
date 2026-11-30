@@ -78,7 +78,7 @@ A runtime package says how bios hosts it in `slicc.runtime` (Contract v0 on #197
 - **gives it a `RuntimeHost`:**
   - `kernel()`: an attached client of seven's kernel, one per runtime, closed when it stops;
   - `root`: the OPFS root;
-  - `files(pkg, path)`: the `URL` of an installed package's file, whose pathname is its OPFS path (`/opt/slicc/runtimes/node_modules/<pkg>/<path>`), so a runtime can open it straight from OPFS too;
+  - `files(pkg, path)`: the `URL` of an installed package's file (or folder, with a trailing `/`), whose pathname is its OPFS path (`/opt/slicc/runtimes/node_modules/<pkg>/<path>`), so a runtime can open it straight from OPFS too;
   - `network.dial(host, port)`: a `CONNECT` tunnel through the kernel's proxy on `127.0.0.1:3128`, `{ readable, writable, close() }`;
   - `serveFacade(name, hook)`: serves the runtime's own facade (the `name` in its `slicc.runtime.facade`, nothing else) with slicc-kernel's facade hook, through its client;
   - `approve(request, { signal })`: seven's sudo route, the same approvals a `sudo` in the shell asks, for a guest's own sudo;
@@ -87,7 +87,7 @@ A runtime package says how bios hosts it in `slicc.runtime` (Contract v0 on #197
 
 **Facades** are declared when the kernel starts, so bios declares the three of Contract v0 every time, without a hook until their runtime serves them: `linux` on 7401, `windows` on 7402 and `darwin` on 7403 (`SLICC_LINUX_URL`, `SLICC_WINDOWS_URL`, `SLICC_DARWIN_URL`). Those ports are reserved for the runtimes; a connection while no runtime serves its facade is closed at once, which the launchers report. A runtime installed while seven runs starts at once. One that declares another facade name and port gets it declared at the next boot, so it needs one reload after its install; until then its `serveFacade` fails with *reload seven*. A port another facade has (the link's 7400, the CDP facade's 9222, the proxy's 3128) is never declared.
 
-**Served live:** the service worker serves `/opt/slicc/runtimes/` like `/opt/agent/`, as seven's own code: cross-origin isolated, with bare imports resolved inside that project. It also answers `HEAD` there and `Range: bytes=…` requests (206 with `Content-Range`, 416 for a range past the end), since unkernel reads root images and layers lazily by range, and answers 404 for a file that isn't installed instead of asking the network. pnpm writes the project through the kernel, whose writes don't always move a file's modification time, so a script there is transformed again whenever its text differs from the last one, not when its time does.
+**Served live:** the service worker serves `/opt/slicc/runtimes/` like `/opt/agent/`, as seven's own code: cross-origin isolated, with bare imports resolved inside that project. It also answers `HEAD` there and `Range: bytes=…` requests (206 with `Content-Range`, 416 for a range past the end), since unkernel reads root images and layers lazily by range, and answers 404 for a file that isn't installed instead of asking the network. Scripts there get their bare imports resolved but are never wrapped as CommonJS, so Emscripten glue and classic worker scripts (`importScripts`) run as published. pnpm writes the project through the kernel, whose writes don't always move a file's modification time, so a script there is transformed again whenever its text differs from the last one, not when its time does.
 
 ### When the runtime isn't installed
 

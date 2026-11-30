@@ -265,7 +265,12 @@ async function rewrite(path, file, base, run) {
   if (same) return { text: cached.text, timing: CACHED };
   const suffix = (target) => (target.startsWith(AGENT) ? query : '');
   const started = performance.now();
-  const text = await transform(path, source ?? (await file.text()), { resolve, base, suffix });
+  const text = await transform(path, source ?? (await file.text()), {
+    resolve,
+    base,
+    suffix,
+    commonJs: tree !== 'runtimes',
+  });
   transformed.set(key, { stamp: file.lastModified, source, text });
   return { text, timing: `transform;dur=${(performance.now() - started).toFixed(1)}` };
 }
