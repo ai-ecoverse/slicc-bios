@@ -205,3 +205,25 @@ test('an installed runtime wins its binfmt rule over the stub', {
   assert.equal(stub.status, 126);
   assert.equal(stub.stderr, missingText('./hello-x86_64', 'hello-x86_64'));
 });
+
+test('the stub names only the runtime packages that are still missing', async (t) => {
+  const page = await seven(t);
+  await installFiles(page, {
+    '/opt/slicc/runtimes/node_modules/@ai-ecoverse/slicc-linux/package.json': JSON.stringify({
+      name: '@ai-ecoverse/slicc-linux',
+      version: '1.0.0',
+    }),
+  });
+  await place(page, '/home/hello-x86_64', PROGRAMS['hello-x86_64'].bytes);
+  const run = await sh(page, 'slicc-runtime-missing ./hello-x86_64');
+  assert.equal(run.status, 126);
+  assert.equal(
+    run.stderr,
+    [
+      './hello-x86_64: a Linux program (ELF 64-bit x86-64, static). Seven can run it with Debian Linux root image and x86-64 Linux (box64):',
+      '  Install / Update → Optional packages → Debian Linux root image, or: pnpm add -g @ai-ecoverse/slicc-debian',
+      '  Install / Update → Optional packages → x86-64 Linux (box64), or: pnpm add -g @ai-ecoverse/slicc-box64',
+      '',
+    ].join('\n')
+  );
+});
