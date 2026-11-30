@@ -1072,6 +1072,9 @@ async function own() {
     storage: localStorage,
   });
   void runtimes.refresh();
+  void connect()
+    .then((client) => runtimes.watch(client))
+    .catch((error) => console.warn(`runtimes watch: ${error.message}`));
   const cone = await addCone(kernel);
   await deviceGroups(kernel).catch((error) => console.warn(`device groups: ${error.message}`));
   serial.nodes(kernel);

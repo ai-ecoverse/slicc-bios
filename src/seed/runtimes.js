@@ -10,6 +10,9 @@ const FACADE = /^[a-z][a-z0-9-]*$/;
 const SCOPE = /^@[a-z0-9][\w.-]*$/;
 const PACKAGE = /^[a-z0-9][\w.-]*$/;
 const PAGE = /\.m?js$/;
+const NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/;
+export const WAIT_MS = 60000;
+export const SETTLE_MS = 300;
 const CONNECT_MAX = 16384;
 const PROXY_PORT = 3128;
 const encoder = new TextEncoder();
@@ -169,7 +172,13 @@ export function proxyPort(connect) {
   let client = null;
   return async () => {
     client ??= connect();
-    return (await client).dial({ port: PROXY_PORT });
+    const current = client;
+    try {
+      return await (await current).dial({ port: PROXY_PORT });
+    } catch (error) {
+      if (client === current) client = null;
+      throw error;
+    }
   };
 }
 
@@ -183,6 +192,8 @@ export function proxyDial(open) {
   };
 }
 
+export const touches = (path) => path === `/${FOLDER}` || path.startsWith(`/${FOLDER}/`);
+
 export function createRuntimes({
   root,
   client,
@@ -193,6 +204,7 @@ export function createRuntimes({
   storage,
   log = (line) => console.warn(line),
   load = (url) => import(url),
+  wait = WAIT_MS,
 }) {
   const active = new Map();
   const errors = new Map();
@@ -200,6 +212,20 @@ export function createRuntimes({
   let queue = Promise.resolve();
 
   const say = (name) => (line) => log(`${name}: ${line}`);
+
+  function waited(asker, pkg) {
+    const found = modules.get(pkg);
+    if (!found) return Promise.reject(new Error(`${pkg} isn't a runtime that seven runs`));
+    if (pkg === asker) return Promise.reject(new Error(`${pkg} can't wait for itself`));
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${pkg} didn't start within ${wait / 1000} s`)),
+        wait
+      );
+    });
+    return Promise.race([found, late]).finally(() => clearTimeout(timer));
+  }
 
   function host(info, own) {
     const facade = facadeOf(info);
@@ -215,11 +241,10 @@ export function createRuntimes({
       log: say(info.name),
       network: { dial },
       runtimes: () => installed(root),
-      module: (pkg) =>
-        modules.get(pkg) ?? Promise.reject(new Error(`${pkg} isn't a runtime that seven runs`)),
+      module: (pkg) => waited(info.name, pkg),
       files(pkg, path) {
         const file = inside(path, true);
-        if (!file || !(SCOPE.test(pkg.split('/')[0]) || PACKAGE.test(pkg)))
+        if (!file || !NAME.test(String(pkg)))
           throw new TypeError(`${info.name}: ${pkg}/${path} isn't a package file`);
         return new URL(`${MODULES}/${pkg}/${file}`, origin);
       },
@@ -305,10 +330,25 @@ export function createRuntimes({
     return queue;
   }
 
+  let timer = null;
+  function changed() {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      refresh().catch((error) => log(`runtimes: ${error.message}`));
+    }, SETTLE_MS);
+  }
+
+  async function watch(kernel) {
+    return kernel.fs.watch(['/opt'], { recursive: true }, ({ paths: hit = [], overflow }) => {
+      if (overflow || hit.some(touches)) changed();
+    });
+  }
+
   const status = () => ({
     active: Object.fromEntries([...active].map(([name, { version }]) => [name, version])),
     errors: Object.fromEntries(errors),
   });
 
-  return { refresh, status, installed: () => installed(root) };
+  return { refresh, status, watch, installed: () => installed(root) };
 }
