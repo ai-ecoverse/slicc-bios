@@ -1028,7 +1028,9 @@ async function own() {
     clipboard: clipboardHook(),
     requests,
     devices: serial.devices,
-    commands: { append: [TOOLS_MODULES, USER_MODULES, '/opt/slicc/pending/node_modules'] },
+    commands: {
+      append: [TOOLS_MODULES, USER_MODULES, '/opt/slicc/pending/node_modules', '/os/runtimes'],
+    },
     facades: { link: { port: LINK_PORT, hook: link } },
     ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,

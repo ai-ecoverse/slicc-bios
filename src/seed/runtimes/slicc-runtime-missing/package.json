@@ -1,0 +1,54 @@
+{
+  "name": "slicc-runtime-missing",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Says which optional runtime runs a Linux, Windows or macOS program when none is installed",
+  "slicc": {
+    "commands": {
+      "slicc-runtime-missing": {
+        "abi": "js",
+        "module": "missing.mjs",
+        "args": [
+          "--binfmt"
+        ]
+      }
+    },
+    "binfmt": {
+      "elf-aarch64": {
+        "magic": "7f454c460201010000000000000000000200b700",
+        "mask": "ffffffffffffff000000000000000000feffffff",
+        "offset": 0,
+        "command": "slicc-runtime-missing",
+        "preserveArgv0": true
+      },
+      "elf-x86-64": {
+        "magic": "7f454c4602010100000000000000000002003e00",
+        "mask": "ffffffffffffff000000000000000000feffffff",
+        "offset": 0,
+        "command": "slicc-runtime-missing",
+        "preserveArgv0": true
+      },
+      "pe-mz": {
+        "magic": "4d5a",
+        "mask": "ffff",
+        "offset": 0,
+        "command": "slicc-runtime-missing",
+        "preserveArgv0": true
+      },
+      "macho-arm64": {
+        "magic": "cffaedfe0c000001",
+        "mask": "ffffffffffffffff",
+        "offset": 0,
+        "command": "slicc-runtime-missing",
+        "preserveArgv0": true
+      },
+      "macho-fat": {
+        "magic": "cafebabe00000000",
+        "mask": "ffffffffffffffe0",
+        "offset": 0,
+        "command": "slicc-runtime-missing",
+        "preserveArgv0": true
+      }
+    }
+  }
+}
