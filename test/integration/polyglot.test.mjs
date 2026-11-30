@@ -19,6 +19,7 @@ import {
 
 const LINUX = '@ai-ecoverse/slicc-linux';
 const UNKERNEL = '@ai-ecoverse/wasm-unkernel';
+const UNRELEASED = '0.0.1-e2e';
 const WIN64 = env.SLICC_POLYGLOT_WIN64 === '1';
 const ROWS = [
   '@ai-ecoverse/slicc-linux',
@@ -55,12 +56,18 @@ if (!NEEDS) {
   const loaded = await Promise.all(files.map((file) => readFile(file)));
   const manifests = await Promise.all(loaded.map(manifestOf));
   const engine = manifests.find((manifest) => manifest.name === UNKERNEL);
-  const wants = (manifest) =>
-    manifest.name === LINUX && engine && !manifest.dependencies?.[UNKERNEL];
+  const needs = (manifest) =>
+    manifest.name === LINUX && engine && !manifest.dependencies?.[UNKERNEL]
+      ? { [UNKERNEL]: engine.version }
+      : {};
   const bytes = await Promise.all(
-    loaded.map((tarball, at) =>
-      wants(manifests[at]) ? withDependencies(tarball, { [UNKERNEL]: engine.version }) : tarball
-    )
+    loaded.map((tarball, at) => {
+      const manifest = manifests[at];
+      const deps = needs(manifest);
+      const placeholder = manifest.version === '0.0.0';
+      if (!placeholder && !Object.keys(deps).length) return tarball;
+      return withDependencies(tarball, deps, placeholder ? { version: UNRELEASED } : {});
+    })
   );
   const { large } = await runtimeRegistry(chrome, bytes);
   after(() => large.close());

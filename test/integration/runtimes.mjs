@@ -111,12 +111,13 @@ export async function manifestOf(tarball) {
   return JSON.parse(new TextDecoder().decode(manifest.data));
 }
 
-export async function withDependencies(tarball, dependencies) {
+export async function withDependencies(tarball, dependencies, fields = {}) {
   const entries = await unpackTar(gunzipSync(tarball));
   const encoder = new TextEncoder();
   const out = entries.map(({ header, data }) => {
     if (header.name !== 'package/package.json') return { header, data };
     const manifest = JSON.parse(new TextDecoder().decode(data));
+    Object.assign(manifest, fields);
     manifest.dependencies = { ...manifest.dependencies, ...dependencies };
     const body = encoder.encode(`${JSON.stringify(manifest, null, 2)}\n`);
     return { header: { ...header, size: body.byteLength }, data: body };
