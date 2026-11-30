@@ -11,6 +11,7 @@ import { guardRoute } from './guard-route.mjs';
 
 const RUNS = Number(process.env.BF_RUNS ?? 8);
 const READ_LAG = 2500;
+const NAVIGATED = 'Inspected target navigated or closed';
 const CASES = [
   ['seven', 'back'],
   ['seven', 'forward'],
@@ -177,7 +178,7 @@ async function historyTo(targetId, sessionId, expression, url) {
     { expression, userGesture: true, returnByValue: true },
     sessionId
   );
-  if (answer.error) throw new Error(answer.error.message);
+  if (answer.error && answer.error.message !== NAVIGATED) throw new Error(answer.error.message);
   await waitUrl(targetId, url);
   return { heard: heard.length - from, pages: chrome.requests.length - pages };
 }
