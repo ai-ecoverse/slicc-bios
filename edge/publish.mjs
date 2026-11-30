@@ -11,7 +11,8 @@ import {
   realpathSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { argv, env, stderr, stdout } from 'node:process';
+import process, { argv, env, stderr, stdout } from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { AwsClient } from 'aws4fetch';
@@ -206,6 +207,21 @@ export async function publishSeven({
 
 export const ROUTE = 'https://seven.sliccy.ai/api/publish';
 export const AUDIENCE = 'https://sliccy.ai';
+export const RETRY_DELAYS = Object.freeze([1_000, 3_000]);
+
+class Transient extends Error {}
+
+async function retried(attempt, sleep) {
+  for (let tried = 1; ; tried += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof Transient)) throw error;
+      if (tried > RETRY_DELAYS.length) throw new Error(`${error.message} after ${tried} attempts`);
+      await sleep(RETRY_DELAYS[tried - 1]);
+    }
+  }
+}
 
 export async function oidc(fetcher = fetch) {
   const url = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
@@ -219,22 +235,31 @@ export async function oidc(fetcher = fetch) {
 
 export async function publishBranch(
   branch,
-  { fetcher = fetch, token, parallel = 8, root: dir = root } = {}
+  { fetcher = fetch, token, parallel = 8, root: dir = root, sleep = delay } = {}
 ) {
   const width = lanes(parallel);
   const upload = checked(dir);
   label(branch);
   const current = upload.map(({ file }) => file);
   const authorization = `Bearer ${token ?? (await oidc(fetcher))}`;
-  const call = async (path, init = {}) => {
-    const response = await fetcher(`${ROUTE}/${path}`, {
-      ...init,
-      headers: { authorization, ...init.headers },
-    });
+  const once = async (path, init) => {
+    let response;
+    try {
+      response = await fetcher(`${ROUTE}/${path}`, {
+        ...init,
+        headers: { authorization, ...init.headers },
+      });
+    } catch (error) {
+      if (error instanceof TypeError) throw new Transient(`${path}: ${error.message}`);
+      throw error;
+    }
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(`${path}: ${response.status} ${body.error ?? ''}`.trim());
-    return body;
+    if (response.ok) return body;
+    const { status } = response;
+    const Failure = status === 429 || status >= 500 ? Transient : Error;
+    throw new Failure(`${path}: ${status} ${body.error ?? ''}`.trim());
   };
+  const call = (path, init = {}) => retried(() => once(path, init), sleep);
   const { files: before } = await call('manifest');
   listed(before, "the preview's manifest");
   const pending = [...new Set([...before, ...current])].sort();
@@ -277,7 +302,7 @@ export async function preview(vars = env, options = {}) {
   } catch (error) {
     if (error instanceof Refused) return { refused: `preview refused: ${error.reason}` };
     const secrets = [options.token, env.ACTIONS_ID_TOKEN_REQUEST_TOKEN];
-    return { skipped: `preview failed: ${masked(`${error.message}`, secrets)}` };
+    return { failed: `preview failed: ${masked(`${error.message}`, secrets)}` };
   }
 }
 
@@ -285,12 +310,13 @@ if (argv[1] === fileURLToPath(import.meta.url)) {
   const mode = argv[2];
   if (mode === 'main') stdout.write(`${await publishSeven()}\n`);
   else if (mode === 'preview') {
-    const { url, skipped, refused } = await preview();
-    const reason = refused ?? skipped;
+    const { url, skipped, refused, failed } = await preview();
+    const reason = failed ?? refused ?? skipped;
     if (reason) {
       stdout.write(`${reason}\n`);
       const data = reason.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-      stderr.write(`::${refused ? 'error' : 'warning'} title=preview::${data}\n`);
+      stderr.write(`::${skipped ? 'warning' : 'error'} title=preview::${data}\n`);
+      if (failed) process.exitCode = 1;
     } else {
       appendFileSync(env.GITHUB_OUTPUT, `url=${url}\n`);
       stdout.write(`${url}\n`);

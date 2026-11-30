@@ -321,10 +321,19 @@ const modules = fileURLToPath(new URL('../../node_modules', import.meta.url));
 const PRELOAD = `import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-const { PUBLISH_TEST_REQUESTS: log, PUBLISH_TEST_ANY: any, PUBLISH_TEST_FIFO: fifo } = process.env;
+const {
+  PUBLISH_TEST_REQUESTS: log,
+  PUBLISH_TEST_ANY: any,
+  PUBLISH_TEST_FIFO: fifo,
+  PUBLISH_TEST_ROUTE: route,
+  ACTIONS_ID_TOKEN_REQUEST_URL: issuer,
+} = process.env;
 globalThis.fetch = async (input) => {
-  fs.appendFileSync(log, \`\${input?.url ?? input}\\n\`);
-  throw new Error('this test sends no request');
+  const url = \`\${input?.url ?? input}\`;
+  fs.appendFileSync(log, \`\${url}\\n\`);
+  if (!route) throw new Error('this test sends no request');
+  if (issuer && url.startsWith(issuer)) return Response.json({ value: 'oidc-token' });
+  return new Response(null, { status: Number(route) });
 };
 if (any) {
   process.env = new Proxy(process.env, {
@@ -360,7 +369,7 @@ export async function checkout(t, layout, options) {
   return { ...made, dir, src: join(dir, 'src') };
 }
 
-export async function step(made, command, { vars = {}, any, fifo } = {}) {
+export async function step(made, command, { vars = {}, any, fifo, route } = {}) {
   const files = Object.fromEntries(
     ['requests', 'summary', 'output'].map((name) => [name, join(made.dir, `${name}.txt`)])
   );
@@ -376,6 +385,7 @@ export async function step(made, command, { vars = {}, any, fifo } = {}) {
       PUBLISH_TEST_REQUESTS: files.requests,
       ...(any && { PUBLISH_TEST_ANY: any }),
       ...(fifo && { PUBLISH_TEST_FIFO: fifo }),
+      ...(route && { PUBLISH_TEST_ROUTE: String(route) }),
       ...vars,
     },
   });
