@@ -14,6 +14,7 @@ import {
   runtimeRegistry,
   runtimesStatus,
   seven,
+  warmed,
   withDependencies,
 } from './runtimes.mjs';
 
@@ -69,6 +70,7 @@ if (!NEEDS) {
       return withDependencies(tarball, deps, placeholder ? { version: UNRELEASED } : {});
     })
   );
+  await warmed(manifests, manifests, ROWS);
   const { large } = await runtimeRegistry(chrome, bytes);
   after(() => large.close());
 }

@@ -124,3 +124,32 @@ export async function withDependencies(tarball, dependencies, fields = {}) {
   });
   return gzipSync(await packTar(out));
 }
+
+const CDN = new URL('../../node_modules/.cache/slicc-harness/cdn/', import.meta.url);
+const SLOW = 10 * 60 * 1000;
+
+export async function warmed(manifests, local, names = []) {
+  const { mkdir, writeFile, stat } = await import('node:fs/promises');
+  const { fetched } = await import(
+    '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs'
+  );
+  const have = new Set(local.map((manifest) => manifest.name));
+  const wanted = [
+    ...manifests.flatMap((manifest) => Object.entries(manifest.dependencies ?? {})),
+    ...names.map((name) => [name, 'latest']),
+  ].filter(([name]) => !have.has(name));
+  const done = [];
+  for (const [name, spec] of wanted) {
+    const tag = /^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(spec) ? spec : 'latest';
+    const doc = JSON.parse(
+      (await fetched(`https://registry.npmjs.org/${name}/${encodeURIComponent(tag)}`)).toString()
+    );
+    const url = new URL(doc.dist.tarball);
+    const file = new URL(`./${url.host}${url.pathname}`, CDN);
+    if (await stat(file).catch(() => null)) continue;
+    await mkdir(new URL('./', file), { recursive: true });
+    await writeFile(file, await fetched(url.href, { ms: SLOW }));
+    done.push(`${name}@${doc.version}`);
+  }
+  return done;
+}
