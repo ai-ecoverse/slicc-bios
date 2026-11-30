@@ -21,8 +21,10 @@ concurrency:
 
 jobs:
   ci:
-    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v2.20.0
-    secrets: inherit
+    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.0.0
+    secrets:
+      AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+      PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: "26"
       test-glob: test/integration/*.test.mjs

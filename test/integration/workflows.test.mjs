@@ -9,6 +9,9 @@ const ci = await read('.github/workflows/ci.yml');
 const pkg = JSON.parse(await read('package.json'));
 const input = (name) => ci.match(new RegExp(`\\n {6}${name}: (.+)\\n`))?.[1];
 const block = (name) => ci.match(new RegExp(`\\n {6}${name}: \\|\\n((?: {8}.*\\n)+)`))?.[1];
+const secrets = ['AWS_BEARER_TOKEN_BEDROCK', 'PIPELINE_RELEASE_SECRET_1']
+  .map((name) => `      ${name}: \${{ secrets.${name} }}\n`)
+  .join('');
 
 test('CI uses the pinned shared pipeline; lease interop and vault drift have independent workflows', async () => {
   assert.deepEqual(await readdir(new URL('../../.github/workflows/', import.meta.url)), [
@@ -18,12 +21,12 @@ test('CI uses the pinned shared pipeline; lease interop and vault drift have ind
   ]);
   assert.deepEqual(await readdir(new URL('../../.github/', import.meta.url)), ['workflows']);
   const version = pkg.devDependencies['@ai-ecoverse/slicc-shared-web'];
-  assert.match(version, /^2\.\d+\.\d+$/);
-  assert.match(
-    ci,
-    new RegExp(
-      `\\njobs:\\n {2}ci:\\n {4}uses: ai-ecoverse/slicc-shared-web/\\.github/workflows/pipeline\\.yml@v${version.replaceAll('.', '\\.')}\\n {4}secrets: inherit\\n {4}with:\\n`
-    )
+  assert.match(version, /^3\.\d+\.\d+$/);
+  assert.ok(
+    ci.includes(
+      `\njobs:\n  ci:\n    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v${version}\n    secrets:\n${secrets}    with:\n`
+    ),
+    'the ci job calls the pipeline at the package version and passes it only the reviewers’ Bedrock token and release slot 1, each under its own name'
   );
   assert.deepEqual(ci.split('\njobs:\n')[1].match(/^ {2}[a-z-]+:$/gm), ['  ci:']);
 });
@@ -165,7 +168,7 @@ test('seven is published only after a release, from the production environment, 
   assert.match(after, /\$RELEASE_VERSION/);
   assert.match(after, /: "\$\{SLICC_BIOS_DEPLOY_TOKEN:\?/);
   assert.match(after, /\n {8}node edge\/publish\.mjs main >> "\$GITHUB_STEP_SUMMARY"\n$/);
-  assert.doesNotMatch(ci, /secrets\.|CLOUDFLARE_API_TOKEN=|wrangler/);
+  assert.doesNotMatch(ci.replace(secrets, ''), /secrets\.|CLOUDFLARE_API_TOKEN=|wrangler/);
 });
 
 test('a pull request publishes its preview through the OIDC route in the pipeline’s deploy job, which gets no secret', () => {
