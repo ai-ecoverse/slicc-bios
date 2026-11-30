@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { scanImports } from '../../src/sw/scan.js';
 import { seedFiles as installed, seedPlan } from './seed.mjs';
 
@@ -15,7 +17,11 @@ function local(specifier, from) {
 }
 
 test('the BIOS installs every file in src/seed, and nothing else', async () => {
-  assert.deepEqual((await installed()).sort(), (await readdir(seed)).sort());
+  const found = await readdir(seed, { recursive: true, withFileTypes: true });
+  const files = found
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(fileURLToPath(seed), join(entry.parentPath, entry.name)));
+  assert.deepEqual((await installed()).sort(), files.sort());
 });
 
 test('every page, script and import the seed reaches is installed with it', async () => {
