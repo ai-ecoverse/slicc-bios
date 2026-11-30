@@ -5,6 +5,7 @@ export const MODULES = `/${FOLDER}/node_modules`;
 export const STUBS = '/os/runtimes';
 export const PORTS = Object.freeze({ linux: 7401, windows: 7402, darwin: 7403 });
 export const FIELDS = ['runtime', 'rootfs', 'layer', 'unkernel'];
+export const HOST = '1.0.0';
 const FACADE = /^[a-z][a-z0-9-]*$/;
 const SCOPE = /^@[a-z0-9][\w.-]*$/;
 const PACKAGE = /^[a-z0-9][\w.-]*$/;
@@ -68,6 +69,16 @@ export function inside(path, folder = false) {
   const parts = (dir ? asked.slice(0, -1) : asked).split('/');
   if (parts.some((part) => !part || part === '.' || part === '..')) return null;
   return `${parts.join('/')}${dir ? '/' : ''}`;
+}
+
+export function hosts(range, version = HOST) {
+  const asked = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(String(range).trim());
+  if (!asked) return false;
+  const want = asked.slice(1).map(Number);
+  const have = version.split('.').map(Number);
+  if (have[0] !== want[0] || (want[0] === 0 && have[1] !== want[1])) return false;
+  for (let at = 0; at < 3; at++) if (have[at] !== want[at]) return have[at] > want[at];
+  return true;
 }
 
 export function pageOf(info) {
@@ -229,6 +240,9 @@ export function createRuntimes({
   async function start(info) {
     const page = pageOf(info);
     if (!page) throw new Error(`its slicc.runtime.page isn't a script in the package`);
+    const range = info.runtime.engines?.['slicc-runtime'];
+    if (range !== undefined && !hosts(range))
+      throw new Error(`it needs slicc-runtime ${range}, and this seven hosts ${HOST}`);
     const url = new URL(`${page}?v=${encodeURIComponent(info.version)}`, origin).href;
     const module = await load(url);
     if (typeof module.activate !== 'function') throw new Error(`${page} exports no activate()`);
