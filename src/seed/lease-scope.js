@@ -1,3 +1,5 @@
+import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
+import { credentials, protection } from './guard.js';
 import { fields, refusal } from './lease-wire.js';
 
 export const id = (s) => typeof s === 'string' && /^[\w-]{1,128}$/.test(s);
@@ -40,6 +42,73 @@ function rule(value) {
   fail('E_UNSUPPORTED');
 }
 
+const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const list = (values, valid) => Array.isArray(values) && [...values].every(valid);
+const scheme = (s) => typeof s === 'string' && /^[a-z][a-z0-9+.-]*$/.test(s);
+const host = (h) =>
+  typeof h === 'string' &&
+  h.length <= 253 &&
+  h.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+  URL.parse(`https://${h}`)?.hostname === h;
+const domain = (h) => host(h) && h.includes('.');
+const origin = (s) => {
+  const u = typeof s === 'string' && URL.parse(s);
+  return u && host(u.hostname) && s === `https://${u.hostname}`;
+};
+const exception = (s) => {
+  const parts = typeof s === 'string' && s.split('://');
+  return Boolean(parts && parts.length === 2 && scheme(parts[0]) && host(parts[1]));
+};
+
+function checkedOrigins() {
+  const p = catalog.protectedOrigins,
+    c = catalog.credentialOrigins;
+  if (
+    !record(p) ||
+    !record(c) ||
+    !list(p.domains, domain) ||
+    !p.domains.length ||
+    !list(p.hosts, domain) ||
+    !list(p.schemes, scheme) ||
+    !p.schemes.includes('http') ||
+    !p.schemes.includes('https') ||
+    ![p.innerSchemes, p.anySchemes, p.protectedSchemes].every((v) => list(v, scheme)) ||
+    !list(p.schemeExceptions, exception) ||
+    !scheme(p.aboutScheme) ||
+    !list(p.inheriting, (v) => typeof v === 'string' && /^about:[a-z]+$/.test(v)) ||
+    p.unparseable !== 'protected' ||
+    ('keptOrigins' in p && !list(p.keptOrigins, origin)) ||
+    !list(c.origins, (s) => origin(s) && domain(new URL(s).hostname)) ||
+    !c.origins.length
+  )
+    fail('E_UNAVAILABLE');
+  return c.origins;
+}
+
+function checkRules(rules) {
+  let blocked = false;
+  try {
+    const origins = checkedOrigins();
+    const page = protection(globalThis.location?.origin, { cut: true });
+    const credential = credentials(origins);
+    for (const { url } of rules) {
+      const a = page.url(url),
+        b = credential.url(url);
+      if (typeof a !== 'boolean' || typeof b !== 'boolean') fail('E_UNAVAILABLE');
+      blocked ||= a || b;
+    }
+  } catch {
+    fail('E_UNAVAILABLE');
+  }
+  if (blocked) fail('E_SCOPE');
+}
+
+export function retainedOffer(offer) {
+  const allow = offer.allow.map((r) => Object.freeze(rule(r)));
+  checkRules(allow);
+  return Object.freeze({ ...offer, allow: Object.freeze(allow) });
+}
+
 const same = (a, b) => a.kind === b.kind && a.url === b.url;
 const inside = (r, u) => (r.kind === 'origin' ? r.url === u.origin : r.url === u.href);
 
@@ -66,6 +135,8 @@ export function proposal(p, parent) {
     fail('E_UNSUPPORTED');
   if (!parent && (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 86400))
     fail('E_UNSUPPORTED');
+  if (parent) checkRules([...parent.allow, r]);
+  else checkRules([r]);
   return {
     mode: 'request',
     allow: [r],
@@ -86,6 +157,7 @@ export function grantFor(jwt, jkt, offer, parent, now) {
     fail('E_UNAVAILABLE');
   if (exp <= now / 1000) fail('E_EXPIRED');
   const rules = allow.map(rule);
+  checkRules(rules);
   if (parent) {
     const approved = [...parent.allow, ...offer.allow];
     if (

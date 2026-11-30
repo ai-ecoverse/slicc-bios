@@ -1,5 +1,5 @@
 import { requireLeaseBuild } from './lease-peer.js';
-import { actionFor, fail, grantFor, id, proposal, shape } from './lease-scope.js';
+import { actionFor, fail, grantFor, id, proposal, retainedOffer, shape } from './lease-scope.js';
 import { expect, holderKey, openLease, refusal } from './lease-wire.js';
 import { createLeaseTray } from './tray.js';
 
@@ -64,7 +64,8 @@ function dataLane() {
 }
 
 function repeat(existing, offer, expansion) {
-  if (JSON.stringify(offer) !== JSON.stringify(existing.offer)) fail('E_UNSUPPORTED');
+  if (JSON.stringify(offer) !== JSON.stringify(retainedOffer(existing.offer)))
+    fail('E_UNSUPPORTED');
   if (expansion && !existing.broker) fail('E_PENDING');
   return { ...existing.local, ...(existing.broker ? { request: existing.broker } : {}) };
 }
@@ -135,7 +136,7 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
     ]);
     const close = () => stream?.close();
     try {
-      stream = await openLease(current.session, key, request.offer, signal);
+      stream = await openLease(current.session, key, retainedOffer(request.offer), signal);
       signal.throwIfAborted();
       signal.addEventListener('abort', close, { once: true });
       const ack = expect(await stream.read(), 'pending');
@@ -186,9 +187,10 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
       const offer = proposal(params, parent);
       if (pending || (active && !expansion)) return repeat(pending ?? active, offer, expansion);
       if (expansion && !route) fail('E_UNAVAILABLE');
+      const stored = retainedOffer(offer);
       const local = { request: crypto.randomUUID(), lease: crypto.randomUUID(), jkt: key.jkt };
       const ack = expansion ? Promise.withResolvers() : null;
-      const request = { parent, local, offer, ack, stop: new AbortController() };
+      const request = { parent, local, offer: stored, ack, stop: new AbortController() };
       pending = request;
       void register(route, request);
       changed();

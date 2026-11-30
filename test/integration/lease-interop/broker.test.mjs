@@ -231,6 +231,19 @@ async function scenario(t, { app, job, owner, original, start }) {
     }
     assert.equal((await broker.call('list')).pending.length, 0);
   });
+  await step('refuse a protected site before registration', async () => {
+    await job.request(
+      'protected',
+      [{ kind: 'origin', url: 'https://seven.sliccy.ai' }],
+      null,
+      'E_SCOPE'
+    );
+    const list = await broker.call('list');
+    assert.equal(list.pending.length, 0);
+    assert.equal(list.active.length, 0);
+    assert.equal(owner.pages().length, 1);
+    n.refused++;
+  });
   await issue('first', origin);
   assert.equal(owner.pages().length, 1);
   await step('2048-byte goto and scoped snapshot', () => drive('first', longBilling), {
@@ -316,7 +329,7 @@ async function scenario(t, { app, job, owner, original, start }) {
     ...readPage,
   });
   await step('revoke fresh grant', () => revoke('fresh'));
-  assert.deepEqual(n, { approve: 4, deny: 1, revoke: 2, created: 3, closed: 3, refused: 9 });
+  assert.deepEqual(n, { approve: 4, deny: 1, revoke: 2, created: 3, closed: 3, refused: 10 });
   assert.equal(app.submitted(), 0);
   t.diagnostic(
     `owner observations=${JSON.stringify(n)}; wire totals=${JSON.stringify(await job.counts())}`

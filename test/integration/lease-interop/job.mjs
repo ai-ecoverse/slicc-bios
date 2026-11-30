@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { serve } from '@ai-ecoverse/slicc-shared-web/harness';
 import { chromium } from 'playwright-core';
 import { startHub } from '../fake-hub.mjs';
-import { leaseTestBuild } from '../lease-test-build.mjs';
+import { leaseFixturePage } from '../lease-test-build.mjs';
 
 async function install({ origin, broker }) {
   const { createLeaseTray } = await import('/seed/tray.js');
@@ -124,8 +124,7 @@ export async function localLeader(t, chrome) {
     ],
   });
   t.after(() => web.close());
-  web.overrides.set('/seed/lease-build.js', leaseTestBuild);
-  web.overrides.set('/blank.html', '<!doctype html><title>Isolated job fixture</title>');
+  await leaseFixturePage(web);
   const browser = await chromium.launch({ executablePath: chrome, headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();

@@ -4,7 +4,7 @@ import { findBrowser } from '@ai-ecoverse/slicc-cdp';
 import { serve } from '@ai-ecoverse/slicc-shared-web/harness';
 import { chromium } from 'playwright-core';
 import { startHub } from './fake-hub.mjs';
-import { leaseTestBuild } from './lease-test-build.mjs';
+import { leaseFixturePage } from './lease-test-build.mjs';
 
 export async function localJob(t, { dist, wasm }) {
   const hub = await startHub();
@@ -18,9 +18,8 @@ export async function localJob(t, { dist, wasm }) {
     ],
   });
   t.after(() => web.close());
-  web.overrides.set('/seed/lease-build.js', leaseTestBuild);
+  await leaseFixturePage(web);
   web.overrides.set('/candidate.wasm', await readFile(wasm));
-  web.overrides.set('/blank.html', '<!doctype html><title>Job kernel fixture</title>');
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH ?? (await findBrowser())?.executable,
     headless: true,
