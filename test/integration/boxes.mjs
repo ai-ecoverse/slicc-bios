@@ -4,8 +4,19 @@ import { env } from 'node:process';
 
 const KERNEL = 'node_modules/@ai-ecoverse/slicc-kernel';
 export const TARBALL = env.SLICC_KERNEL_TARBALL;
+const PINNED = JSON.parse(
+  await readFile(new URL('../../src/packages/package-lock.json', import.meta.url))
+).packages[KERNEL].version;
+const BINFMT = [1, 195, 0];
+const hasBinfmt = (version) => {
+  const parts = version.split(/[.-]/).slice(0, 3).map(Number);
+  for (let at = 0; at < 3; at++) if (parts[at] !== BINFMT[at]) return parts[at] > BINFMT[at];
+  return true;
+};
 export const NEEDS_TARBALL =
-  !TARBALL && 'needs SLICC_KERNEL_TARBALL, a slicc-kernel with binfmt rules by magic bytes';
+  !TARBALL &&
+  !hasBinfmt(PINNED) &&
+  `needs SLICC_KERNEL_TARBALL, a slicc-kernel with binfmt rules by magic bytes (1.195.0 or later; seven pins ${PINNED})`;
 
 export function debug() {
   globalThis.sliccKernelDebug = true;
