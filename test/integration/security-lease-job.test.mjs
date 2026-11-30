@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core';
 import { grantFor, proposal as makeProposal } from '../../src/seed/lease-scope.js';
 import { fields, proofBytes, records } from '../../src/seed/lease-wire.js';
 import { startHub } from './fake-hub.mjs';
-import { leaseTestBuild } from './lease-test-build.mjs';
+import { leaseFixturePage } from './lease-test-build.mjs';
 
 const site = 'https://billing.example';
 const proposal = { allow: [{ kind: 'origin', url: site }], ttlSeconds: 3600 };
@@ -24,8 +24,7 @@ test('real local WebRTC: pending is not access, peer pin and holder proof, site/
     ],
   });
   t.after(() => local.close());
-  local.overrides.set('/seed/lease-build.js', leaseTestBuild);
-  local.overrides.set('/blank.html', '<!doctype html><title>Isolated fixture</title>');
+  await leaseFixturePage(local);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH ?? (await findBrowser())?.executable,
     headless: true,
@@ -161,6 +160,39 @@ test('real local WebRTC: pending is not access, peer pin and holder proof, site/
     'request',
     'data',
   ]);
+  const refused = await page.evaluate(() => ask());
+  await owner.evaluate(() => fixtureBroker.pending);
+  const counters = () =>
+    owner.evaluate(() => ({
+      opens: { ...fixtureBroker.opens },
+      actions: fixtureBroker.actions.length,
+      verified: fixtureBroker.verified,
+    }));
+  const before = await counters();
+  await owner.evaluate(({ exp, url }) => fixtureBroker.approve(exp, [{ kind: 'exact', url }]), {
+    exp: start.exp,
+    url: `${site}/invoice?redirect_uri=https://www.sliccy.ai/auth/callback`,
+  });
+  await page.waitForFunction((handle) => state().denied === handle, refused.lease);
+  assert.equal(await page.evaluate(() => state().active), null);
+  assert.equal((await action('snapshot', {}, refused.lease)).reason, 'E_SCOPE');
+  assert.deepEqual(await counters(), { ...before, verified: before.verified + 1 });
+  assert.deepEqual(
+    before.opens,
+    { request: 2, data: 1 },
+    'one request OPEN and no data OPEN for the refused grant'
+  );
+  assert.deepEqual(await owner.evaluate(() => fixtureBroker.nonces.map((n) => n.mode)), [
+    'request',
+    'data',
+    'request',
+  ]);
+  await page.evaluate(() => {
+    globalThis.attached = Promise.withResolvers();
+  });
+  await owner.evaluate(() => fixtureBroker.disconnect());
+  assert.deepEqual(await connect(), ['cdp-lease-v1']);
+  await page.evaluate(() => attached.promise);
   const next = await page.evaluate(() => ask());
   assert.notEqual(next.lease, start.lease);
   await owner.evaluate(() => fixtureBroker.pending);
@@ -170,9 +202,9 @@ test('real local WebRTC: pending is not access, peer pin and holder proof, site/
   const nonces = await owner.evaluate(() => fixtureBroker.nonces);
   assert.deepEqual(
     nonces.map((n) => n.mode),
-    ['request', 'data', 'request', 'data']
+    ['request', 'data', 'request', 'request', 'data']
   );
-  assert.equal(new Set(nonces.map((n) => n.nonce)).size, 4);
+  assert.equal(new Set(nonces.map((n) => n.nonce)).size, 5);
   await page.evaluate((exp) => {
     globalThis.clock = exp * 1000;
   }, start.exp);

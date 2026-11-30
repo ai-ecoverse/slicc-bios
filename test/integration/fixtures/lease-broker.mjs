@@ -21,6 +21,8 @@ export async function broker() {
   });
   let approval = round();
   let connected, issued, exp, expected, allowed, pinned, pc;
+  const opens = { request: 0, data: 0 };
+  let verified = 0;
   const nonces = [],
     actions = [];
   async function accept(meta) {
@@ -29,6 +31,7 @@ export async function broker() {
       throw new Error('Unpaired Seven');
     if (meta.kind !== 'cdp-lease-v1' || !['request', 'data'].includes(meta.mode))
       throw new Error('unsupported');
+    opens[meta.mode]++;
     const { decision, delivered, pending } = approval;
     return {
       handle: async (s) => {
@@ -63,7 +66,7 @@ export async function broker() {
           if (meta.mode === 'request') {
             await wire.write({ type: 'pending', request: 'R1' });
             pending.resolve();
-            await decision.promise;
+            const rules = await decision.promise;
             allowed = meta.allow[0].url;
             const claims = {
               iss: 'urn:fixture:broker',
@@ -72,10 +75,14 @@ export async function broker() {
               exp,
               cnf: { jkt },
               browser_session: 'disposable',
-              allow: meta.allow,
+              allow: rules ?? meta.allow,
             };
             const input = `${packed({ typ: 'slicc-cdp-lease+jwt', alg: 'Ed25519' })}.${packed(claims)}`;
-            issued = `${input}.${b64(await crypto.subtle.sign('Ed25519', issuer.privateKey, utf8(input)))}`;
+            const sig = await crypto.subtle.sign('Ed25519', issuer.privateKey, utf8(input));
+            if (!(await crypto.subtle.verify('Ed25519', issuer.publicKey, sig, utf8(input))))
+              throw new Error('invalid fixture signature');
+            verified++;
+            issued = `${input}.${b64(sig)}`;
             await wire.write({ type: 'grant', request: 'R1', jwt: issued });
             s.closeWrite();
             delivered.resolve(s.settled);
@@ -106,14 +113,18 @@ export async function broker() {
   }
   return {
     fingerprint,
+    opens,
+    get verified() {
+      return verified;
+    },
     nonces,
     actions,
     get pending() {
       return approval.pending.promise;
     },
-    approve(until) {
+    approve(until, rules) {
       exp = until;
-      approval.decision.resolve();
+      approval.decision.resolve(rules);
       return approval.delivered.promise.then(() => undefined);
     },
     async connect(url, jkt, leader, caps = ['cdp-lease-v1']) {
