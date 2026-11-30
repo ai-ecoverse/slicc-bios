@@ -972,6 +972,7 @@ function offerPackages() {
       });
       await packages.refresh();
       void packages.move().catch((error) => console.warn(`optional packages: ${error.message}`));
+      void packages.adopt().catch((error) => console.warn(`runtimes: ${error.message}`));
       return packages;
     })
     .catch((error) => {
@@ -1175,9 +1176,6 @@ async function own() {
   });
   if (await agentStartable()) void startOnce();
   optional = offerPackages();
-  void optional
-    .then((packages) => packages?.adopt())
-    .catch((error) => console.warn(`runtimes: ${error.message}`));
   document.addEventListener('visibilitychange', () => {
     if (visible()) void check();
   });
