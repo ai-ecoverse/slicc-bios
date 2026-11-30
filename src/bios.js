@@ -284,6 +284,8 @@ await step('seed', async () => {
     'releases.js',
     'remote.js',
     'requests.js',
+    'runtimes/slicc-runtime-missing/missing.mjs',
+    'runtimes/slicc-runtime-missing/package.json',
     'scrub-receipts.js',
     'secrets.js',
     'serial.js',

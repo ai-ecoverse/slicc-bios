@@ -62,6 +62,28 @@ Skills in `/usr/share/skills` that SLICC 6's upskill installed (or `upskill` sin
 - **Bins:** the package's `slicc.commands` are a JS command that runs its bash `upskill`, so they also work from a user's own `pnpm add -g`, whose pnpm shim a script command can't answer. Seven installs it in `/opt/slicc/tools` and writes no shim.
 - **Tests:** `upskill.test.mjs` boots seven with gh-upskill from npm (or `SLICC_UPSKILL_TGZ`, a packed tarball, served as a release from gh-upskill's `ci.yml`) and a fake GitHub API at the network level, and checks the cone's `upskill --version`, `upskill outdated`, that the cone can't update `/usr/share/skills` without sudo, and an approved `sudo upskill update`.
 
+## Runtimes for Linux, Windows and macOS programs
+
+Seven can run Linux, Windows and macOS binaries from its shell through optional runtimes, none of which it ships by default ([#1970](https://github.com/ai-ecoverse/slicc-bios/issues/1970)). slicc-kernel picks the runtime by the file's first bytes, as Linux's `binfmt_misc` does: a package's `slicc.binfmt` names a rule (`elf-aarch64`, `elf-x86-64`, `pe-mz`, `macho-arm64`, `macho-fat`) with its `magic`, `mask` and `offset`, and the command that runs the file. Command roots are scanned in the kernel's order, and the first root that defines a rule id wins it.
+
+### When the runtime isn't installed
+
+The seed ships a command root of its own, `/os/runtimes`, which the kernel scans last, after `/opt/slicc/pending/node_modules`. Its one package, `slicc-runtime-missing` (`src/seed/runtimes/`), defines every rule id above, so any root that installs a real runtime wins those ids and the stub only answers what nothing else claims. Like the rest of `/os`, it's root's and protected, and the service worker checks it against the seed's hashes.
+
+Running such a binary runs `slicc-runtime-missing` (with `preserveArgv0`, so it gets the name the program was run by). It's a self-contained JS command: it reads the file's header (4 KiB, and the ELF program headers for `PT_INTERP`), says what the file is and what seven needs to run it, and exits 126, the shell's *cannot execute*:
+
+```
+./hello: a Linux program (ELF 64-bit aarch64, dynamic, musl). Seven can run it with Linux and Alpine Linux root image:
+  Install / Update → Optional packages → Linux, or: pnpm add -g @ai-ecoverse/slicc-linux
+  Install / Update → Optional packages → Alpine Linux root image, or: pnpm add -g @ai-ecoverse/slicc-alpine
+```
+
+- **What each file needs:** a static aarch64 ELF, Linux; a dynamic one, Linux and the root image its `PT_INTERP` names (`ld-musl-*`, Alpine; `ld-linux-*`, Debian); an x86-64 ELF, Linux, Debian and box64; a PE32 (i386), Windows; a PE32+ (x86-64), Windows, Linux, Debian, box64 and Wine; a Mach-O arm64 or universal file with an arm64 slice, macOS.
+- **What it can't run** gets one line and no install line: `./ls: a macOS program (Mach-O 64-bit arm64e). Seven can't run it: arm64e is Apple's own ABI, which only Apple's system binaries use.` The same goes for 32-bit or other-architecture ELFs, MS-DOS programs, and Windows programs for other machines.
+- **Only what's missing:** it lists only the packages that aren't in `/opt/slicc/runtimes/node_modules` (an x86-64 ELF with Linux installed asks for Debian and box64), and all of them when it finds them all, which happens only while a runtime is still being installed.
+- **The wording** is slicc-runtime's `explain()` with nothing installed, labels and packages included (its `PACKAGES` table). The stub carries its own copy, since the base seed can't depend on an optional package; `runtime-missing.test.mjs` runs it for each format, and, given `SLICC_KERNEL_TARBALL` (a slicc-kernel with rules by magic bytes), runs the binaries themselves, by path and by name on `PATH`.
+- `slicc-runtime-missing <file>` runs the same check by hand.
+
 ## What the service worker serves
 
 The kernel's root is the OPFS root, so any file a kernel process writes, such as `/home/x.html`, has a URL on seven's origin. The service worker serves only BIOS-managed code as live same-origin content:
