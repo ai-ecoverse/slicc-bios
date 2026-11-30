@@ -309,9 +309,13 @@ export default async function main(ctx) {
     await ctx.write(2, USAGE);
     return 2;
   }
-  const info = await inspect(ctx, ctx.resolve(asked.file)).catch((error) => error);
+  const path = ctx.resolve(asked.file);
+  const info = await inspect(ctx, path).catch((error) => error);
   if (info instanceof Error) {
-    await ctx.write(2, `${asked.argv0}: ${info.message}\n`);
+    const why = info.message.startsWith(`${path}: `)
+      ? info.message.slice(path.length + 2)
+      : info.message;
+    await ctx.write(2, `${asked.argv0}: ${why}\n`);
     return 126;
   }
   await ctx.write(2, explain(asked.argv0, info, await installedIn(ctx)));
