@@ -285,6 +285,7 @@ await step('seed', async () => {
     'remote.js',
     'requests.js',
     'runtime-net.js',
+    'runtime-project.js',
     'runtimes.js',
     'runtimes/slicc-runtime-missing/missing.mjs',
     'runtimes/slicc-runtime-missing/package.json',

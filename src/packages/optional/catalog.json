@@ -172,5 +172,65 @@
       "serve DIR publishes a folder at a public URL through seven's tray hub while it runs; seven asks first unless you typed it in a terminal.",
       "Visitors get GET requests only, without the query string."
     ]
+  },
+  "@ai-ecoverse/slicc-linux": {
+    "id": "linux",
+    "label": "Linux",
+    "kind": "runtime",
+    "notes": [
+      "Runs 64-bit aarch64 Linux programs in unkernel's Linux box; x86-64 ones also need the Debian root image and box64.",
+      "Brings unkernel (wasm-unkernel, about 11 MB unpacked). unkernel's Linux kernel is GPL-2.0, so seven doesn't ship it by default.",
+      "Dynamic programs need a root image: Alpine for musl, Debian for glibc."
+    ]
+  },
+  "@ai-ecoverse/slicc-alpine": {
+    "id": "alpine",
+    "label": "Alpine Linux root image",
+    "kind": "runtime",
+    "requires": ["linux"],
+    "notes": ["About 4 MB, read lazily. Its packages keep their own licenses (GPL among them)."]
+  },
+  "@ai-ecoverse/slicc-debian": {
+    "id": "debian",
+    "label": "Debian Linux root image",
+    "kind": "runtime",
+    "requires": ["linux"],
+    "notes": ["About 78 MB, read lazily. Its packages keep their own licenses (GPL among them)."]
+  },
+  "@ai-ecoverse/slicc-box64": {
+    "id": "box64",
+    "label": "x86-64 Linux (box64)",
+    "kind": "runtime",
+    "requires": ["linux", "debian"],
+    "notes": [
+      "Debian's box64 and its x86-64 libraries, about 24 MB installed (MIT, with GPL and LGPL libraries)."
+    ]
+  },
+  "@ai-ecoverse/slicc-windows": {
+    "id": "windows",
+    "label": "Windows",
+    "kind": "runtime",
+    "notes": [
+      "Runs 32-bit (i386) Windows programs in Boxedwine; 64-bit ones also need 64-bit Windows (Wine).",
+      "Brings Boxedwine (GPL-2.0) and its Wine file system (LGPL-2.1), about 97 MB to download and 368 MB unpacked."
+    ]
+  },
+  "@ai-ecoverse/wine64-fs": {
+    "id": "wine64",
+    "label": "64-bit Windows (Wine)",
+    "kind": "runtime",
+    "requires": ["windows", "linux", "debian", "box64"],
+    "notes": [
+      "Wine 10 for x86-64 (LGPL-2.1), run by box64 in the Debian guest. Its prefix is built again after each reload (about a minute)."
+    ]
+  },
+  "@ai-ecoverse/slicc-darwin": {
+    "id": "macos",
+    "label": "macOS",
+    "kind": "runtime",
+    "notes": [
+      "Runs arm64 macOS programs in kido (Apache-2.0) on KidoDarwin, a PureDarwin build (mostly APSL-2.0), about 33 MB to download.",
+      "No Apple system binaries: arm64e programs don't run."
+    ]
   }
 }

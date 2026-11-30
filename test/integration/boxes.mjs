@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { env } from 'node:process';
+import { gunzipSync } from 'node:zlib';
+import { unpackTar } from 'modern-tar';
 
 const KERNEL = 'node_modules/@ai-ecoverse/slicc-kernel';
 export const TARBALL = env.SLICC_KERNEL_TARBALL;
@@ -22,6 +24,12 @@ export function debug() {
   globalThis.sliccKernelDebug = true;
 }
 
+async function versionOf(tarball) {
+  const entries = await unpackTar(gunzipSync(tarball));
+  const manifest = entries.find(({ header }) => header.name === 'package/package.json');
+  return manifest ? JSON.parse(new TextDecoder().decode(manifest.data)).version : null;
+}
+
 export async function kernelOverrides(base, tarballPath = TARBALL) {
   if (!tarballPath) return [];
   const tarball = await readFile(tarballPath);
@@ -29,6 +37,7 @@ export async function kernelOverrides(base, tarballPath = TARBALL) {
     await readFile(new URL('../../src/packages/package-lock.json', import.meta.url))
   );
   lock.packages[KERNEL].resolved = new URL('/test-packages/slicc-kernel.tgz', base).href;
+  lock.packages[KERNEL].version = (await versionOf(tarball)) ?? lock.packages[KERNEL].version;
   lock.packages[KERNEL].integrity =
     `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
   return [

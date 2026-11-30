@@ -8,6 +8,8 @@ import {
   projectVersion,
   removeProject,
 } from './projects.js';
+import { changeRuntimes, runtimeVersion } from './runtime-project.js';
+import { FOLDER as RUNTIMES } from './runtimes.js';
 import { BIOS } from './site.js';
 import { linkSkills, unlinkSkills } from './skills.js';
 import { fetchText, pnpm, pnpmAs, text, write } from './update.js';
@@ -817,7 +819,7 @@ export function passPerHome({ look, pass, report }) {
   };
 }
 
-export async function watchShadows({ root, kernel, attach, global, wait = 50, report }) {
+export async function watchShadows({ root, kernel, attach, global, wait = 50, report, adopt }) {
   const system = binDir(global).slice(0, -'/bin'.length);
   const client = await attach(await kernel.connect());
   const timers = new Map();
@@ -829,7 +831,11 @@ export async function watchShadows({ root, kernel, attach, global, wait = 50, re
         home,
         global: home === system ? global : `${home.slice(1)}/global/v11`,
       }),
-    pass: (home) => shellUnshadow({ root, kernel, global, home }),
+    pass: (home) => {
+      if (home === system && adopt)
+        void adopt().catch((error) => report(`runtimes in ${home}: ${error.message}`));
+      return shellUnshadow({ root, kernel, global, home });
+    },
     report,
   });
   const pass = (home) => {
@@ -1005,12 +1011,21 @@ async function panelVersions({ root, kernel, entries, retired, found }) {
     const version = await projectVersion(root, entry.id);
     if (version) installed.set(entry.package, version);
   }
+  for (const entry of [...entries, ...retired].filter((entry) => entry.kind === 'runtime')) {
+    const version = await runtimeVersion(root, entry.package);
+    if (version) installed.set(entry.package, version);
+    else installed.delete(entry.package);
+  }
   return installed;
 }
 
 export function installsOf(entry, { installed, owned, global }) {
   const where =
-    entry.kind === 'project' ? `/${folder(entry.id)}` : `/${global.replace(/\/global\/v\d+$/, '')}`;
+    entry.kind === 'project'
+      ? `/${folder(entry.id)}`
+      : entry.kind === 'runtime'
+        ? `/${RUNTIMES}`
+        : `/${global.replace(/\/global\/v\d+$/, '')}`;
   return [
     ...(installed.has(entry.package)
       ? [{ version: installed.get(entry.package), where, manager: 'panel' }]
@@ -1225,7 +1240,101 @@ export function replacer(attempt, run, live, changed) {
   };
 }
 
-export function createPackages({ catalog, root, kernel, ask, emit, global = GLOBAL }) {
+async function requirements(entry, byId, installed, attempt) {
+  for (const id of entry.requires) {
+    const needed = byId.get(id);
+    if (!needed) continue;
+    const step = needs(entry, needed, installed);
+    if (!step) continue;
+    if (step === 'unknown')
+      throw Object.assign(new Error(`${needed.package} has no offer`), {
+        plain: `Couldn't check ${needed.label}'s version on npm, which ${entry.label} needs. Retry.`,
+      });
+    await attempt(needed, step).catch((error) => {
+      throw Object.assign(error, {
+        plain: `Couldn't ${step} ${needed.label}, which ${entry.label} needs. Retry.`,
+      });
+    });
+  }
+}
+
+export const ADOPTED = 'moved to /opt/slicc/runtimes';
+
+function reporting(live, changed) {
+  return (entry, action) =>
+    ({ progress, log }) => {
+      live.set(entry.id, {
+        state: RUNNING[action],
+        progress: progress && (progress.total > 1 || progress.bytes) ? progress : null,
+        log: `${entry.package}@${entry.offered}\n${log}`,
+      });
+      changed();
+    };
+}
+
+function adopter({ ready, refresh, runtime, live, moved, state, ...ctx }) {
+  return async () => {
+    await ready();
+    const said = await navigator.locks.request('slicc-optional', async () => {
+      await refresh();
+      const step = (entry, action, version) =>
+        runtime(entry, action, version).finally(() => live.delete(entry.id));
+      return adoptRuntimes({ ...ctx, runtime: step, entries: state.entries });
+    });
+    for (const { entry, line } of said) moved.set(entry.id, line);
+    if (said.length) await refresh();
+  };
+}
+
+export async function adoptRuntimes({ root, global, kernel, entries, have, runtime, notify }) {
+  const runtimes = new Map(
+    entries.filter((entry) => entry.kind === 'runtime').map((entry) => [entry.package, entry])
+  );
+  const found = (await globals(root, global)).filter(({ name }) => runtimes.has(name));
+  const said = [];
+  for (const { name, version } of found) {
+    const entry = runtimes.get(name);
+    const was = have(name);
+    let line = `${name}@${version} ${ADOPTED}`;
+    let body = `${entry.label} ${version} is in /opt/slicc/runtimes now, where seven runs runtimes; pnpm add -g doesn't install them.`;
+    try {
+      if (!was || compare(version, was) > 0)
+        await runtime(entry, was ? 'update' : 'install', version);
+    } catch (error) {
+      const why = error.plain ?? error.message;
+      line = `${name}@${version} wasn't moved to /opt/slicc/runtimes: ${why}`;
+      body = `Seven removed ${entry.label} ${version} from pnpm's global packages and didn't install it: ${why}`;
+    }
+    await pnpm(kernel, '/home', () => {}, null, ['pnpm', 'remove', '-g', name], false).catch(
+      (error) => console.warn(`optional packages: pnpm remove -g ${name}: ${error.message}`)
+    );
+    said.push({ entry, line });
+    notify({
+      id: `runtime-moved:${name}@${version}`,
+      tone: 'info',
+      title: `${entry.label} moved`,
+      body,
+      actions: [],
+    });
+  }
+  return said;
+}
+
+export async function runtimeStep(ctx, entry, action, version) {
+  const key = `${entry.package}@${version}`;
+  const refused = await changeRuntimes({
+    root: ctx.root,
+    kernel: ctx.kernel,
+    report: ctx.report,
+    set: { [entry.package]: action === 'remove' ? null : version },
+    gate: action === 'remove' ? null : async (lock) => ctx.npm.gate(installedLock(lock), key),
+  });
+  await ctx.onRuntimes();
+  if (refused) throw refusedError(key, refused, entry.label, ctx.previous);
+}
+
+export function createPackages({ catalog, root, kernel, ask, emit, global = GLOBAL, ...hooks }) {
+  const { onRuntimes = () => {}, notify = () => {} } = hooks;
   const { retired = [], npm } = catalog;
   const { state, ready, check } = npmListing({ catalog, root, changed: () => changed() });
   const live = new Map();
@@ -1234,6 +1343,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
   const present = (name) => installed.has(name) || owned.has(name);
 
   const missing = (entry) => missingOf(entry, state.byId, installed, owned);
+  const moved = new Map();
   const item = (entry) => {
     const described = describe(
       entry,
@@ -1242,7 +1352,8 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
       installsOf(entry, { installed, owned, global })
     );
     const warnings = described.version === null ? [] : missing(entry);
-    return warnings.length ? { ...described, warnings } : described;
+    const log = described.log ?? moved.get(entry.id);
+    return { ...described, ...(warnings.length ? { warnings } : {}), ...(log ? { log } : {}) };
   };
 
   const list = () => [
@@ -1261,16 +1372,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     return globalsFound;
   }
 
-  const reporter =
-    (entry, action) =>
-    ({ progress, log }) => {
-      live.set(entry.id, {
-        state: RUNNING[action],
-        progress: progress && (progress.total > 1 || progress.bytes) ? progress : null,
-        log: `${entry.package}@${entry.offered}\n${log}`,
-      });
-      changed();
-    };
+  const reporter = reporting(live, () => changed());
 
   async function run(entry, action, argv) {
     live.set(entry.id, { state: RUNNING[action], progress: null, log: '' });
@@ -1291,6 +1393,15 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
       to: entry.offered,
     });
   }
+
+  const runtime = (entry, action, version = entry.offered) => {
+    live.set(entry.id, { state: RUNNING[action], progress: null, log: '' });
+    changed();
+    const report = reporter(entry, action);
+    const previous = installed.get(entry.package) ?? null;
+    const ctx = { root, kernel, npm, report, previous, onRuntimes };
+    return runtimeStep(ctx, entry, action, version);
+  };
 
   async function add(entry, action) {
     const previous = action === 'update' ? (installed.get(entry.package) ?? null) : null;
@@ -1317,7 +1428,8 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
 
   async function perform(listed, action) {
     const entry = await freshFor(npm, listed, action);
-    if (action === 'update' && entry.kind !== 'project' && !installed.has(entry.package)) {
+    const own = { project, runtime }[entry.kind];
+    if (action === 'update' && !own && !installed.has(entry.package)) {
       const start = () => {
         live.set(entry.id, { state: RUNNING.update, progress: null, log: '' });
         changed();
@@ -1326,27 +1438,13 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
       const rescan = () => refresh().then(() => owned);
       return swap(entry, () => updateFor({ kernel, entry, gate: npm.gate, owned, start, rescan }));
     }
-    if (entry.kind === 'project' && action === 'remove') return project(entry, action);
+    if (own && action === 'remove') return own(entry, action);
     if (action === 'remove') {
       await run(entry, action, ['pnpm', 'remove', '-g', entry.package]);
       return unlinkSkills({ kernel, entry });
     }
-    for (const id of entry.requires) {
-      const needed = state.byId.get(id);
-      if (!needed) continue;
-      const step = needs(entry, needed, installed);
-      if (!step) continue;
-      if (step === 'unknown')
-        throw Object.assign(new Error(`${needed.package} has no offer`), {
-          plain: `Couldn't check ${needed.label}'s version on npm, which ${entry.label} needs. Retry.`,
-        });
-      await attempt(needed, step).catch((error) => {
-        throw Object.assign(error, {
-          plain: `Couldn't ${step} ${needed.label}, which ${entry.label} needs. Retry.`,
-        });
-      });
-    }
-    if (entry.kind === 'project') return project(entry, action);
+    await requirements(entry, state.byId, installed, attempt);
+    if (own) return own(entry, action);
     await swap(entry, () => add(entry, action));
   }
 
@@ -1399,7 +1497,11 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     if (failed) throw new Error(live.get(id).error);
   }
 
-  const api = { list, refresh, act, check };
+  const have = (name) => installed.get(name);
+  const self = { root, global, kernel, notify, ready, refresh, runtime, live, moved, state, have };
+  const adopt = adopter(self);
+
+  const api = { list, refresh, act, check, adopt };
   const move = (legacy) =>
     check().then(() => moveFrom({ root, global, entries: state.entries, packages: api, legacy }));
   return { ...api, move };
