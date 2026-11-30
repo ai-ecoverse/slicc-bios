@@ -1240,7 +1240,15 @@ cd /home/demo
 
 **Assets.** Every binary is fetched at test time, with a pinned URL, size and sha256, into `node_modules/.cache/<box>/`. `node test/integration/polyglot-assets.mjs` collects them in `node_modules/.cache/polyglot/` with a `manifest.json` and `pipeline.sh`.
 
-**Seeding: `#demo=polyglot`.** `src/seed/polyglot-demo.js` runs when seven's URL has `#demo=polyglot`, at start or on `hashchange`. It reads `/opt/polyglot/manifest.json`, writes the box images (Alpine's erofs, Boxedwine's 97 MB Wine file system) into OPFS once, writes each binary and `pipeline.sh` into `/home/demo/` through a kernel client (`fs.writeFile`), and runs `chmod +x` through the kernel. Sizes and hashes are checked.
+**Seeding: `#demo=polyglot`.** `src/seed/polyglot-demo.js` runs when seven's URL has `#demo=polyglot`, at start or on `hashchange`. It reads `/opt/polyglot/manifest.json`, writes the box images (Alpine's erofs, Boxedwine's 97 MB Wine file system) into OPFS once, writes each binary, `pipeline.sh`, `demo.sh`, `SOURCES` and `SHA256SUMS` into `/home/demo/` through a kernel client (`fs.writeFile`), and runs `chmod +x` through the kernel. Sizes and hashes are checked.
+
+**The show-your-work run: `bash demo.sh`.** It narrates each step before running it:
+1. `uname -a`, then `-r`, `-m` and `-o`. The kernel name says Linux for POSIX's sake, but the release is `6.0.0-slicc`, the machine `wasm32` and the OS `Emscripten`: slicc-kernel in a browser tab.
+2. `file` and `xxd -l 16` on the three curls: ELF aarch64, PE32 i386 and Mach-O arm64. It installs homescoop's `@ai-ecoverse/wasm-xxd` and `@ai-ecoverse/wasm-file` with `pnpm add -g` when they're missing.
+3. `cat SOURCES` and `sha256sum -c SHA256SUMS`. `SOURCES` names each upstream archive, the archive's sha256 (GitHub's release digest for stunnel/static-curl, curl.se's published hash for the win32 zip) and the member's sha256; `SHA256SUMS` checks the seeded binaries against those members.
+4. The magic-byte dispatch table, `cat pipeline.sh` and `time bash pipeline.sh`.
+
+`DEMO_PAUSE=0` drops the one-second pauses.
 
 **Live demo.**
 
