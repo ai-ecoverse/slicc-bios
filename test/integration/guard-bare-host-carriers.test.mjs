@@ -24,8 +24,8 @@ const routes = [
 const MUTANTS = {
   'skip-carrier-blanking': [
     'guard.js',
-    "            ...(typeof shown.name === 'string' ? { name: '' } : {}),",
-    "            ...(typeof shown.name === 'string' ? { name: shown.name } : {}),",
+    "  url: ERROR_PAGE,\n  securityOrigin: '://',\n});\n\nconst painted",
+    "  url: ERROR_PAGE,\n  securityOrigin: '://',\n  ...(typeof frame.name === 'string' ? { name: frame.name } : {}),\n});\n\nconst painted",
     "    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };",
     '    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: entry.title };',
     "      if (Object.hasOwn(value, key) && typeof value[key] === 'string') safe[key] = '';",

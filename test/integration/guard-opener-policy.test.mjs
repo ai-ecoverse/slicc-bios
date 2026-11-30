@@ -92,7 +92,11 @@ test('opener policy admits a cross-origin page before and after opener closure a
 });
 
 for (const reason of ['protected frame', 'protected commit', 'explicit hold', 'protected type']) {
-  test(`opener policy retains ${reason} on a cross-origin page after opener closure`, async (t) => {
+  const title =
+    reason === 'protected frame'
+      ? 'refuses only the protected frame on a cross-origin page after opener closure'
+      : `retains ${reason} on a cross-origin page after opener closure`;
+  test(`opener policy ${title}`, async (t) => {
     const wire = protocol(t);
     const id = `other-reason-${reason}`;
     page(wire, `${id}-seven`, seven);
@@ -127,7 +131,15 @@ for (const reason of ['protected frame', 'protected commit', 'explicit hold', 'p
       delete child.info.openerId;
       child.info.canAccessOpener = false;
     }
-    refused(await attach(wire, id));
+    if (reason !== 'protected frame') return refused(await attach(wire, id));
+    const attached = await attach(wire, id);
+    assert.equal(attached.error, undefined, JSON.stringify(attached));
+    await flush();
+    const session = attached.result.sessionId;
+    const read = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
+    assert.equal(read.error, undefined, JSON.stringify(read));
+    for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
+      refused(await wire.send(method, {}, session));
   });
 }
 

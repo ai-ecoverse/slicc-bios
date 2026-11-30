@@ -31,11 +31,22 @@ for (const method of ['Page.getFrameTree', 'Page.getNavigationHistory']) {
     const shot = await wire.send('Page.captureScreenshot', {}, session);
     assert.equal(shot.error, undefined);
     assert.equal(shot.result.data, 'c3ludGhldGlj');
+    assert.deepEqual(
+      wire.clients(mark).map((message) => message.method),
+      ['Page.captureScreenshot']
+    );
     assert.equal(
       (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
         ?.message,
       PROTECTED
     );
+    entry.tree.frame.securityOrigin = protectedOrigin;
+    const later = wire.sent.length;
+    assert.equal(
+      (await wire.send('Page.captureScreenshot', {}, session)).error?.message,
+      PROTECTED
+    );
+    assert.equal(wire.clients(later).length, 0);
   });
 }
 

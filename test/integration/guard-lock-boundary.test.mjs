@@ -100,7 +100,7 @@ for (const previous of ['ordinary', 'protected']) {
   });
 }
 
-test('an unplaced swapped child stays closed while its owner is still observed', async (t) => {
+test('an unplaced swapped child leaves its owner open while it is still observed', async (t) => {
   const wire = protocol(t);
   const entry = wire.target('unplaced-swap-owner', 'page', plainFrame('unplaced-swap-root'));
   const session = await wire.attach('unplaced-swap-owner');
@@ -123,6 +123,9 @@ test('an unplaced swapped child stays closed while its owner is still observed',
   });
   await flush();
   const sent = wire.sent.length;
-  assert.equal((await wire.send('Page.captureScreenshot', {}, session)).error?.message, PROTECTED);
-  assert.deepEqual(wire.clients(sent), []);
+  assert.equal((await wire.send('Page.captureScreenshot', {}, session)).error, undefined);
+  assert.deepEqual(
+    wire.clients(sent).map(({ method }) => method),
+    ['Page.captureScreenshot']
+  );
 });

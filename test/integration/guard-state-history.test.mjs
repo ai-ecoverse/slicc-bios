@@ -32,8 +32,8 @@ for (const [kind, url] of [
         };
       const listing = await wire.send('Page.getNavigationHistory', {}, session);
       assert.equal(listing.error, undefined);
-      assert.equal(listing.result.entries[0].url, 'chrome-error://chromewebdata/');
-      assert.equal(listing.result.entries[0].title, '');
+      assert.deepEqual(listing.result.entries[0].url, url);
+      assert.equal(listing.result.entries[1].url, ordinary);
       wire.hold(
         (message) => message.id < 2 ** 30 && message.method === 'Page.navigateToHistoryEntry'
       );

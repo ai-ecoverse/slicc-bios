@@ -2129,10 +2129,27 @@ for (const [detach, lag] of DETACH) {
         await pause(lag + 2000);
         const later = (await guard.events()).slice(before);
         assert.deepEqual(
-          later.filter((event) => event.method === 'Target.attachedToTarget'),
+          later.filter(
+            (event) =>
+              event.method === 'Target.attachedToTarget' &&
+              JSON.stringify(event).includes(new URL(VAULT).host)
+          ),
           [],
-          'no attachedToTarget for the vault popup'
+          'no attachedToTarget for the vault popup’s document'
         );
+        for (const shown of later.filter(
+          (event) =>
+            event.method === 'Target.attachedToTarget' &&
+            event.params.targetInfo.targetId === vaultPopup.targetId
+        ))
+          assert.ok(
+            later.some(
+              (event) =>
+                event.method === 'Target.detachedFromTarget' &&
+                event.params.sessionId === shown.params.sessionId
+            ),
+            'a session the client got on the popup’s ordinary interim document ends with the vault commit'
+          );
         assert.ok(
           !JSON.stringify(later).includes(direct),
           'nothing naming the vault popup’s document reached the client'
@@ -2222,25 +2239,32 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test('a popup that never gets a URL is never shown', async () => {
-      const id = tag('hang');
-      const opener = await touched(id);
-      const before = (await guard.events()).length;
-      await guard.go(TRIGGERS.popup(`${PLAIN}/hang?${id}`), opener.session);
-      const popup = await popupOf(opener.targetId, 5000);
-      assert.ok(popup, 'the popup exists, found through the harness’s own CDP');
-      await pause(12000);
-      assert.ok(
-        !(await guard.events())
-          .slice(before)
-          .some(
-            (event) =>
-              event.method === 'Target.attachedToTarget' &&
-              event.params.targetInfo.targetId === popup.targetId
-          ),
-        'the client never got a session to a popup without a URL'
-      );
-    });
+    await t.test(
+      'a popup that never gets a URL is ordinary and carries nothing protected',
+      async () => {
+        const id = tag('hang');
+        const opener = await touched(id);
+        const before = (await guard.events()).length;
+        await guard.go(TRIGGERS.popup(`${PLAIN}/hang?${id}`), opener.session);
+        const popup = await popupOf(opener.targetId, 5000);
+        assert.ok(popup, 'the popup exists, found through the harness’s own CDP');
+        await pause(12000);
+        const later = (await guard.events()).slice(before);
+        for (const shown of later.filter(
+          (event) =>
+            event.method === 'Target.attachedToTarget' &&
+            event.params.targetInfo.targetId === popup.targetId
+        ))
+          assert.ok(
+            !/sliccy\.ai|vault/.test(shown.params.targetInfo.url),
+            'a popup without a URL is shown only with its own ordinary URL'
+          );
+        assert.ok(
+          !JSON.stringify(later).includes(new URL(VAULT).host),
+          'nothing protected reached the client'
+        );
+      }
+    );
     await t.test(
       'a canary in a protected page’s localStorage, IndexedDB and cookies is out of reach of a guarded session',
       async () => {

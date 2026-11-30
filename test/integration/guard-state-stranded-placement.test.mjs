@@ -19,7 +19,7 @@ async function owner(t) {
 }
 
 async function error(state) {
-  state.entry.tree.frame = errorFrame('placed-recovery');
+  state.entry.tree.frame = { ...errorFrame('placed-recovery'), loaderId: 'failed' };
   state.entry.info.url = failed;
   state.wire.emit({
     method: 'Page.frameNavigated',
@@ -30,7 +30,7 @@ async function error(state) {
   await flush();
 }
 
-test('stranded proof retains the whole-page lock when a DOM owner is absent from the frame tree', async (t) => {
+test('an error document whose DOM owner is absent from the frame tree leaves its page drivable', async (t) => {
   const state = await owner(t);
   state.wire.hold((message) => {
     if (message.method !== 'DOM.getDocument' || message.sessionId !== 'guard-placed-recovery')
@@ -57,13 +57,13 @@ test('stranded proof retains the whole-page lock when a DOM owner is absent from
   });
   await error(state);
   const sent = state.wire.sent.length;
-  assert.equal((await state.wire.send('Page.reload', {}, state.session)).error?.message, PROTECTED);
+  assert.equal((await state.wire.send('Page.reload', {}, state.session)).error, undefined);
   assert.equal(
     (await state.wire.send('Target.attachToTarget', { targetId: 'placed-recovery', flatten: true }))
-      .error?.message,
-    PROTECTED
+      .error,
+    undefined
   );
-  assert.deepEqual(state.wire.clients(sent), []);
+  assert.ok(state.wire.clients(sent).some((message) => message.method === 'Page.reload'));
 });
 
 test('stranded proof cannot omit a separately placed protected child', async (t) => {
@@ -97,6 +97,7 @@ test('stranded scope keeps a protected committed document sticky through its lat
   state.entry.tree.frame = {
     ...plainFrame('placed-recovery'),
     url: failed,
+    loaderId: 'protected',
     securityOrigin: protectedOrigin,
   };
   state.wire.emit({
@@ -110,7 +111,7 @@ test('stranded scope keeps a protected committed document sticky through its lat
     PROTECTED
   );
   assert.equal((await state.wire.send('Target.getTargets')).result.targetInfos.length, 0);
-  state.entry.tree.frame = plainFrame('placed-recovery');
+  state.entry.tree.frame = { ...plainFrame('placed-recovery'), loaderId: 'ordinary' };
   state.entry.info.url = ordinary;
   state.wire.emit({
     method: 'Page.frameNavigated',
@@ -161,7 +162,7 @@ test('stranded a superseded protected proof cannot relock an ordinary committed 
   await flush();
   const proof = state.wire.held[0];
   assert.ok(proof);
-  state.entry.tree.frame = plainFrame('placed-recovery');
+  state.entry.tree.frame = { ...plainFrame('placed-recovery'), loaderId: 'ordinary' };
   state.entry.info.url = ordinary;
   state.wire.emit({
     method: 'Page.frameNavigated',
@@ -173,7 +174,12 @@ test('stranded a superseded protected proof cannot relock an ordinary committed 
   state.wire.release(proof, {
     result: {
       frameTree: {
-        frame: { ...plainFrame('placed-recovery'), url: failed, securityOrigin: protectedOrigin },
+        frame: {
+          ...plainFrame('placed-recovery'),
+          loaderId: 'failed',
+          url: failed,
+          securityOrigin: protectedOrigin,
+        },
       },
     },
   });

@@ -331,6 +331,25 @@ function assertNoChromeErrorAttach(wire, from, label) {
   );
 }
 
+async function assertRedactedAttach(wire, targetId, failed, label, { refused = false } = {}) {
+  const again = await wire.send('Target.attachToTarget', { targetId, flatten: true });
+  if (refused) {
+    assert.match(again.error?.message ?? '', /^slicc: refused:/, `${label}: attach is refused`);
+    assert.equal(again.result, undefined, label);
+    return;
+  }
+  assert.equal(again.error, undefined, `${label}: the error document is attachable`);
+  const info = await wire.send('Target.getTargetInfo', { targetId });
+  const tree = await wire.send('Page.getFrameTree', {}, again.result.sessionId);
+  const history = await wire.send('Page.getNavigationHistory', {}, again.result.sessionId);
+  const host = new URL(failed).host;
+  const blob = JSON.stringify({ info, tree, history });
+  assert.equal(info.result.targetInfo.url, errorPage, `${label}: url stays on the error page`);
+  assert.equal(blob.includes(failed), false, `${label}: no failed url`);
+  assert.equal(blob.includes(`${host}/`), false, `${label}: no failed path`);
+  assert.equal(history.result.entries[0].title, '', `${label}: history title is blank`);
+}
+
 for (const [hostName, own] of hosts) {
   const failed = `${own}/doc?popup=chrome-error`;
   for (const [routeName, route] of routes) {
@@ -384,7 +403,7 @@ for (const [hostName, own] of hosts) {
       assertNoChromeErrorAttach(wire, from, `B/${hostName}/${routeName}`);
     });
 
-    test(`C attach already on chrome-error with pause lost (${hostName}, ${routeName})`, {
+    test(`C attach already on chrome-error with pause lost is announced masked (${hostName}, ${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -405,7 +424,16 @@ for (const [hostName, own] of hosts) {
       autoAttach(wire, entry, `client-c-${hostName}-${routeName}`, false);
       await wire.drain(20);
       await wire.tick(t.mock.timers, 1000);
-      assertNoChromeErrorAttach(wire, from, `C/${hostName}/${routeName}`);
+      const announced = wire.chromeErrorAttaches(from);
+      assert.equal(announced.length, 1, 'the unknown-destination error popup is announced');
+      assertMaskedChromeError(announced[0].params.targetInfo, `C/${hostName}/${routeName}`);
+      const history = await wire.send(
+        'Page.getNavigationHistory',
+        {},
+        announced[0].params.sessionId
+      );
+      assert.equal(JSON.stringify(history).includes(failed), false, 'history hides the failed url');
+      assert.equal(history.result.entries[0].title, '');
     });
 
     test(`D missed Fetch pause for the protected Document (${hostName}, ${routeName})`, {
@@ -491,13 +519,13 @@ for (const [hostName, own] of hosts) {
         }
         for (const event of events) {
           assert.equal(event.params.targetInfo.url, errorPage);
-          assert.equal(event.params.targetInfo.title, '');
+          assert.equal(event.params.targetInfo.title, errorPage);
         }
         assert.equal(info.result.targetInfo.url, errorPage);
-        assert.equal(info.result.targetInfo.title, '');
+        assert.equal(info.result.targetInfo.title, errorPage);
         const row = listed.result.targetInfos.find((item) => item.targetId === entry.info.targetId);
         assert.equal(row.url, errorPage);
-        assert.equal(row.title, '');
+        assert.equal(row.title, errorPage);
       });
     }
   }
@@ -545,7 +573,7 @@ for (const [hostName, own] of hosts) {
       assert.equal(JSON.stringify(tree).includes(hostOnly), false);
     });
 
-    test(`D1 blank popup attach then client navigate to ${hostName} stays held (${routeName})`, {
+    test(`D1 blank popup attach then client navigate to ${hostName} is attachable with redaction (${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -576,11 +604,7 @@ for (const [hostName, own] of hosts) {
       await wire.drain(10);
       await wire.tick(t.mock.timers, 3000);
       assertNoChromeErrorAttach(wire, from, `D1/${hostName}/${routeName}`);
-      const again = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(again.error === undefined, false, 'popup must not be re-admitted as own');
+      await assertRedactedAttach(wire, entry.info.targetId, failed, `D1/${hostName}/${routeName}`);
     });
 
     test(`R4 noopener chrome-error is attachable with origin-only surface (${hostName}, ${routeName})`, {
@@ -773,7 +797,7 @@ for (const [hostName, own] of hosts) {
       assert.equal(blob.includes(failed), false);
     });
 
-    test(`W1b unproven failed load blanks windowName and dialog names (${hostName}, ${routeName})`, {
+    test(`W1b unproven failed load keeps windowName and dialog names (${hostName}, ${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -833,12 +857,12 @@ for (const [hostName, own] of hosts) {
         .slice(from)
         .find((message) => message.method === 'Page.javascriptDialogClosed');
       assert.ok(opened);
-      assert.equal(opened.params.windowName, '');
+      assert.equal(opened.params.windowName, 'ordinary-window');
       assert.ok(dialog);
-      assert.equal(dialog.params.message, '');
-      assert.equal(dialog.params.defaultPrompt, '');
+      assert.equal(dialog.params.message, 'ordinary-dialog');
+      assert.equal(dialog.params.defaultPrompt, 'ordinary-default');
       assert.ok(closed);
-      assert.equal(closed.params.userInput, '');
+      assert.equal(closed.params.userInput, 'ordinary-input');
       assert.equal(JSON.stringify({ opened, dialog, closed }).includes(unproven), false);
     });
 
@@ -954,7 +978,7 @@ for (const [hostName, own] of hosts) {
       assert.equal(JSON.stringify(download).includes(failed), false);
     });
 
-    test(`D1b unproven failed load blanks suggestedFilename (${hostName}, ${routeName})`, {
+    test(`D1b unproven failed load keeps suggestedFilename (${hostName}, ${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -992,7 +1016,7 @@ for (const [hostName, own] of hosts) {
         .slice(from)
         .find((message) => message.method === 'Page.downloadWillBegin');
       assert.ok(download);
-      assert.equal(download.params.suggestedFilename, '');
+      assert.equal(download.params.suggestedFilename, 'ordinary-download.bin');
       assert.equal(JSON.stringify(download).includes(unproven), false);
     });
 
@@ -1345,11 +1369,7 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       const listed = await wire.send('Target.getTargets');
       const row = listed.result.targetInfos.find((info) => info.targetId === entry.info.targetId);
       assertMaskedChromeError(row, `P1 listed/${routeName}`);
-      const again = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(again.error === undefined, false, 'protected second load stays refused');
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P1/${routeName}`);
     });
 
     test(`P2 protected then ordinary failed load on the same popup (${routeName})`, {
@@ -1375,11 +1395,9 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       await wire.drain(10);
       await wire.tick(t.mock.timers, 2000);
       assertNoChromeErrorAttach(wire, from, `P2 protected/${routeName}`);
-      const refused = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P2/${routeName}`, {
+        refused: routeName !== 'link',
       });
-      assert.equal(refused.error === undefined, false, 'protected first load stays refused');
       entry.info.url = 'about:blank';
       entry.info.title = '';
       entry.tree.frame = blankFrame(entry.info.targetId);
@@ -1454,11 +1472,9 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
           'protected markers never reach the client'
         );
       }
-      const again = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P3/${routeName}`, {
+        refused: routeName !== 'link',
       });
-      assert.equal(again.error === undefined, false, 'final protected document stays refused');
     });
 
     test(`P4 stale ordinary proof must not apply after a new navigation (${routeName})`, {
@@ -1552,7 +1568,15 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       });
       await wire.drain(10);
       await wire.tick(t.mock.timers, 3000);
-      assert.equal(wire.chromeErrorAttaches(from).length, 1);
+      assert.ok(
+        wire.clientAttaches(from).length <= 1,
+        'the popup is announced at most once while its blank document is still being proven'
+      );
+      const admitted = await wire.send('Target.attachToTarget', {
+        targetId: entry.info.targetId,
+        flatten: true,
+      });
+      assert.equal(admitted.error, undefined, 'the ordinary error popup is attachable');
       settleChromeError(entry, protectedFail, { tree: 'error' });
       entry.info.title = 'vault.sliccy.ai';
       entry.tree.frame.loaderId = `p5-${routeName}-protected`;
@@ -1750,7 +1774,7 @@ describe('createTarget provenance races', { concurrency: false }, () => {
       assert.equal(again.error, undefined, 'createTarget tab is not over-held');
     });
 
-    test(`C8e later opener on createTarget-claimed page chrome-error stays held (${routeName})`, {
+    test(`C8e later opener on createTarget-claimed page chrome-error is only exposed redacted (${routeName})`, {
       timeout: 15000,
     }, async (t) => {
       const wire = protocol(t, ownOrigin, route);
@@ -1791,11 +1815,15 @@ describe('createTarget provenance races', { concurrency: false }, () => {
       await wire.drain(8);
       await wire.tick(t.mock.timers, 11000);
       assertNoChromeErrorAttach(wire, from, `C8e/${routeName}`);
-      const refused = await wire.send('Target.attachToTarget', {
+      await assertRedactedAttach(
+        wire,
         targetId,
-        flatten: true,
-      });
-      assert.ok(refused.error, 'later opener holds chrome-error on a createTarget page');
+        `${ownOrigin}/doc?c8e-${routeName}`,
+        `C8e/${routeName}`,
+        {
+          refused: routeName === 'extension',
+        }
+      );
     });
   }
 
@@ -2223,16 +2251,21 @@ describe('listing cleanup and opener classify', { concurrency: false }, () => {
     assert.equal(wire.calls.getTargets, 1, 'next judgement lists afresh');
   });
 
-  test('undefined and unknown opener classify the same for a non-blank URL', () => {
+  test('undefined and unknown opener classify the same for non-blank and blank URLs', () => {
     assert.equal(
       ordinaryIs.target({ url: ordinary, opener: undefined }),
       ordinaryIs.target({ url: ordinary, opener: 'unknown' })
     );
     assert.equal(ordinaryIs.target({ url: ordinary, opener: undefined }), false);
-    assert.notEqual(
-      ordinaryIs.target({ url: 'about:blank', previous: false, opener: undefined }),
+    assert.equal(
       ordinaryIs.target({ url: 'about:blank', previous: false, opener: 'unknown' }),
-      'inheriting blank: unknown holds, undefined does not'
+      false,
+      'inheriting blank: an unknown opener is ordinary'
+    );
+    assert.equal(
+      ordinaryIs.target({ url: 'about:blank', previous: false, opener: 'protected' }),
+      true,
+      'inheriting blank: a protected opener still holds'
     );
   });
 });

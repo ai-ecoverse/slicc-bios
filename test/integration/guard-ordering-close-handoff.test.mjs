@@ -60,7 +60,7 @@ for (const outcome of [
         if (outcome === 'owned refusal') throw new Error('owned tree unavailable');
         return outcome === 'owned ordinary' ? ordinaryTree : current.tree;
       }
-      return ordinaryTree;
+      return current.info.url === failed ? ordinaryTree : current.tree;
     });
     t.mock.timers.enable({ apis: ['setTimeout'] });
     wire.blocked(id, false);
@@ -132,6 +132,14 @@ for (const outcome of [
     }
     assert.equal(info.error, undefined);
     assert.equal(info.result.targetInfo.url, protectedOrigin);
+    const peer = await wire.connect();
+    const remembered = await peer.send('Target.getTargetInfo', { targetId: id });
+    assert.equal(
+      remembered.result?.targetInfo.url,
+      protectedOrigin,
+      'the stale predecessor did not erase the handoff'
+    );
+    peer.close();
     const recovered = await next.attach(id);
     assert.equal((await next.send('Runtime.evaluate', {}, recovered)).error?.message, PROTECTED);
     const destination = `${ordinary}?after=handoff`;

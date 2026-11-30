@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { errorFrame, flush, ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
+import { errorFrame, flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOuterHTML']) {
   test(method === 'Runtime.evaluate'
@@ -35,6 +35,14 @@ for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOute
     wire.release(tree, { result: { frameTree: entry.tree } });
     await flush();
     await flush();
+    const pin = wire.inner().errorUrlLoaders;
+    assert.equal(pin.get('stale-child'), 'error-loader');
+    wire.emit({
+      method: 'Page.frameNavigated',
+      sessionId: 'guard-stale-owner',
+      params: { frame: oldChild },
+    });
+    assert.equal(pin.get('stale-child'), 'error-loader');
     const mark = wire.sent.length;
     const answer = await wire.send(
       method,
@@ -65,7 +73,7 @@ for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOute
 }
 
 for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOuterHTML']) {
-  test(`residual a client-only ordinary receipt cannot clear protected error state ${method}`, async (t) => {
+  test(`residual an independently verified ordinary replacement restores ${method}`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('receipt-owner');
     const session = await wire.attach('receipt-owner');
@@ -84,9 +92,8 @@ for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOute
     await flush();
     const mark = wire.sent.length;
     const answer = await wire.send(method, { expression: '1', nodeId: 1 }, session);
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
-    assert.deepEqual(wire.clients(mark), []);
+    assert.equal(answer.error, undefined);
+    assert.ok(wire.clients(mark).some((m) => m.method === method));
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-receipt-owner',
@@ -100,7 +107,7 @@ for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOute
   });
 }
 
-test('residual an error iframe target preserves only its ordinary parent runtime', async (t) => {
+test('residual an error iframe target for a protected destination leaves its ordinary parent drivable and refuses itself', async (t) => {
   const wire = protocol(t);
   const parent = wire.target('parent-target', 'page', plainFrame('parent-root'));
   const parentSession = await wire.attach('parent-target');
@@ -150,12 +157,12 @@ test('residual an error iframe target preserves only its ordinary parent runtime
   );
   for (const method of ['Page.captureScreenshot', 'DOM.getOuterHTML', 'Input.dispatchMouseEvent']) {
     const before = wire.sent.length;
-    assert.match(
+    assert.equal(
       (await wire.send(method, { nodeId: 1, type: 'mousePressed', x: 1, y: 1 }, parentSession))
-        .error?.message ?? '',
-      /^slicc: refused:/
+        .error,
+      undefined
     );
-    assert.deepEqual(wire.clients(before), []);
+    assert.ok(wire.clients(before).some((message) => message.method === method));
   }
   for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOuterHTML']) {
     const before = wire.sent.length;
@@ -168,7 +175,7 @@ test('residual an error iframe target preserves only its ordinary parent runtime
 });
 
 for (const type of ['worker', 'service_worker', 'shared_worker']) {
-  test(`residual an unclassified ${type} with no URL stays closed`, async (t) => {
+  test(`residual an unclassified ${type} with no URL is ordinary`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('unknown-worker', type);
     entry.info.url = '';
@@ -176,16 +183,15 @@ for (const type of ['worker', 'service_worker', 'shared_worker']) {
       targetId: 'unknown-worker',
       flatten: true,
     });
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
+    assert.equal(answer.error, undefined);
+    assert.equal(answer.result?.sessionId, 'client-unknown-worker');
     assert.equal(
       wire.clients().some((message) => message.method === 'Target.attachToTarget'),
-      false
+      true
     );
-    entry.info.url = ordinary;
-    const session = await wire.attach('unknown-worker');
+    await flush();
     assert.equal(
-      (await wire.send('Runtime.evaluate', { expression: '1' }, session)).error,
+      (await wire.send('Runtime.evaluate', { expression: '1' }, answer.result.sessionId)).error,
       undefined
     );
   });

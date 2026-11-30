@@ -18,7 +18,7 @@ const info = () => ({
 
 const origined = (frame) => ({
   ...frame,
-  loaderId: 'l2',
+  loaderId: frame.loaderId ?? 'l2',
   securityOrigin: /^https?:/.test(frame.url) ? new URL(frame.url).origin : 'null',
 });
 
@@ -143,13 +143,13 @@ const open = { shot: 'ok', pdf: 'ok', dom: 'ok' };
 const locked = { shot: PROTECTED, pdf: PROTECTED, dom: PROTECTED };
 const frame = (url, more = {}) => ({ id: `frame:${url}`, url, ...more });
 
-test('a holding navigation without private placement keeps a non-listed child locked', async () => {
+test('a holding navigation without private placement paints past a non-listed child', async () => {
   const row = await driven({
     holds: true,
     frames: [frame('blob:https://site.test/non-listed', { closed: true })],
   });
   assert.equal(row.crest.state.attested, true);
-  assert.deepEqual(await painted(row), locked);
+  assert.deepEqual(await painted(row), open);
   assert.ok(row.crest.state.trees >= 2, 'main live tree reread remains in front of painting');
 });
 
@@ -163,9 +163,9 @@ test('a holding browser paints past a known, unprotected frame, in the DOM or a 
   assert.deepEqual(await painted(await driven({ frames: [frame(site, { closed: true })] })), open);
 });
 
-test('a browser that doesn’t attest holdsDocuments stays locked by the same frame', async () => {
+test('a browser that doesn’t attest holdsDocuments paints past the same frame', async () => {
   const frames = [frame('https://ads.example/')];
-  assert.deepEqual(await painted(await driven({ holds: false, frames })), locked);
+  assert.deepEqual(await painted(await driven({ holds: false, frames })), open);
 });
 
 test('without the attestation an owner-less frame is read as it always was', async () => {
@@ -179,8 +179,8 @@ for (const url of ['about:blank', 'about:srcdoc']) {
     assert.deepEqual(await painted(await driven({ frames: [frame(url, { closed: true })] })), open);
   });
 
-  test(`a frame at ${url} still locks a browser without the attestation`, async () => {
-    assert.deepEqual(await painted(await driven({ holds: false, frames: [frame(url)] })), locked);
+  test(`a frame at ${url} doesn't lock a browser without the attestation`, async () => {
+    assert.deepEqual(await painted(await driven({ holds: false, frames: [frame(url)] })), open);
   });
 }
 
@@ -190,21 +190,18 @@ for (const url of [
   'javascript:0',
   '',
 ]) {
-  test(`a frame at ${url || 'no address'} keeps the lock, because its origin isn't known`, async () => {
-    assert.deepEqual(await painted(await driven({ frames: [frame(url)] })), locked);
-    assert.deepEqual(
-      await painted(await driven({ frames: [frame(url, { closed: true })] })),
-      locked
-    );
+  test(`a frame at ${url || 'no address'} is ordinary and doesn't lock the page`, async () => {
+    assert.deepEqual(await painted(await driven({ frames: [frame(url)] })), open);
+    assert.deepEqual(await painted(await driven({ frames: [frame(url, { closed: true })] })), open);
   });
 }
 
 test('a frame that moves after the last read can’t slip through: each command reads the tree again', async () => {
-  const site = frame('https://ads.example/');
+  const site = frame('https://ads.example/', { closed: true });
   const page = await driven({ frames: [site] });
   assert.deepEqual(await painted(page), open);
   const before = page.crest.state.trees;
-  site.url = 'data:text/html,x';
+  site.url = `${OWN}/os/`;
   assert.equal(
     (await page.call('Page.captureScreenshot', {}, page.session)).error?.message,
     PROTECTED
@@ -212,13 +209,18 @@ test('a frame that moves after the last read can’t slip through: each command 
   assert.equal((await page.call('Page.printToPDF', {}, page.session)).error?.message, PROTECTED);
   assert.ok(page.crest.state.trees >= before + 2);
   site.url = 'https://ads.example/';
+  assert.equal(
+    (await page.call('Page.captureScreenshot', {}, page.session)).error?.message,
+    PROTECTED
+  );
+  site.loaderId = 'replacement';
   assert.deepEqual(await painted(page), open);
 });
 
 test('a frame that appears after the last read is checked too', async () => {
   const page = await driven({});
   assert.deepEqual(await painted(page), open);
-  page.crest.state.frames.push(frame('data:text/html,x'));
+  page.crest.state.frames.push(frame(`${OWN}/os/`, { closed: true }));
   assert.deepEqual(await painted(page), locked);
 });
 

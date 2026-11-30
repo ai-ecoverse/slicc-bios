@@ -78,7 +78,7 @@ function navigateChild(p, child, url) {
   });
 }
 
-test('protected child navigation after placement refuses parent page reads', async (t) => {
+test('protected child navigation after placement refuses the child and leaves parent page reads open', async (t) => {
   let list = snapshot(['child']);
   const { p, session } = await placed(t, async () => structuredClone(list));
   const child = await attachChild(p);
@@ -86,15 +86,19 @@ test('protected child navigation after placement refuses parent page reads', asy
   list = snapshot(['child'], 'protected', 1);
   navigateChild(p, child, protectedChild);
   await flush();
-  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error?.message, PROTECTED);
   assert.equal(
-    (await p.send('Page.captureSnapshot', { format: 'mhtml' }, session)).error?.message,
+    (await p.send('Runtime.evaluate', { expression: '1' }, 'client-child')).error?.message,
     PROTECTED
+  );
+  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error, undefined);
+  assert.equal(
+    (await p.send('Page.captureSnapshot', { format: 'mhtml' }, session)).error,
+    undefined
   );
   assert.equal((await p.send('Debugger.enable', {}, session)).error?.message, PROTECTED);
 });
 
-test('ordinary child navigation after placement still admits parent after re-placement', async (t) => {
+test('ordinary child navigation after placement re-places the parent and still admits it', async (t) => {
   let list = snapshot(['child']);
   let reads = 0;
   const { p, session } = await placed(t, async () => {
@@ -165,7 +169,7 @@ test('child detached after placement re-checks the parent', async (t) => {
   assert.equal((await p.send('Debugger.enable', {}, session)).error, undefined);
 });
 
-test('protected child that never navigated stays refused', async (t) => {
+test('a protected cross-process child that never navigated leaves its parent page drivable and refuses the debugger', async (t) => {
   const list = snapshot(['child'], 'protected');
   const p = protocol(t, (raw, own) =>
     guardProtected(raw, own, new Map(), route, async () => structuredClone(list))
@@ -174,5 +178,5 @@ test('protected child that never navigated stays refused', async (t) => {
   root.dom = dom(['child']);
   const session = await p.attach('root');
   assert.equal((await p.send('Debugger.enable', {}, session)).error?.message, PROTECTED);
-  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error?.message, PROTECTED);
+  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error, undefined);
 });

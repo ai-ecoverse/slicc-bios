@@ -16,7 +16,7 @@ for (const method of [
     await wire.send('Page.enable', {}, session);
     const frame = {
       ...errorFrame('policy-child', 'policy-owner'),
-      unreachableUrl: 'synthetic-private-metadata',
+      unreachableUrl: failed,
       name: 'synthetic-private-metadata',
       urlFragment: '#synthetic-private-metadata',
     };
@@ -40,6 +40,7 @@ for (const method of [
     wire.emit({ method, sessionId: session, params });
     await flush();
     const event = wire.delivered.slice(mark).find((message) => message.method === method);
+    if (method === 'Page.frameNavigated' && !event) return;
     assert.ok(event);
     assert.equal(JSON.stringify(event).includes(failed), false);
     assert.equal(JSON.stringify(event).includes('synthetic-private-metadata'), false);

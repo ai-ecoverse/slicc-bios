@@ -82,7 +82,7 @@ export function protocol(t, protect = guardProtected) {
     const targetId = params.targetId ?? sessions.get(sessionId);
     const target = targets.get(targetId);
     let result = {};
-    if (method === 'Target.getTargetInfo') result = { targetInfo: target.info };
+    if (method === 'Target.getTargetInfo') result = { targetInfo: target?.info };
     if (method === 'Target.getTargets')
       result = { targetInfos: [...targets.values()].map((entry) => entry.info) };
     if (method === 'Target.attachToTarget') {
@@ -90,18 +90,25 @@ export function protocol(t, protect = guardProtected) {
       sessions.set(attached, targetId);
       result = { sessionId: attached };
     }
-    if (method === 'Page.getFrameTree') result = { frameTree: target.tree };
+    if (method === 'Page.getFrameTree') result = { frameTree: target?.tree };
     if (method === 'Page.getNavigationHistory')
-      result = target.history ?? {
+      result = target?.history ?? {
         currentIndex: 0,
-        entries: [{ id: 1, url: target.info.url, title: 'ordinary' }],
+        entries: [{ id: 1, url: target?.info.url, title: 'ordinary' }],
       };
     if (method === 'Runtime.evaluate')
       result = { result: { type: 'string', value: 'synthetic-content' } };
     if (method === 'DOM.getDocument')
       result = { root: { nodeId: 1, nodeName: '#document', children: [] } };
     if (method === 'Page.captureScreenshot') result = { data: 'c3ludGhldGlj' };
-    const answer = payload ?? { result };
+    const missing =
+      target === undefined &&
+      ['Target.getTargetInfo', 'Page.getNavigationHistory', 'Page.getFrameTree'].includes(method);
+    const answer =
+      payload ??
+      (missing
+        ? { error: { code: -32602, message: 'No target with given id found' } }
+        : { result });
     if (live) {
       inflate = (parsed) => {
         const next = { ...parsed };

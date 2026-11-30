@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { protection } from '../../src/seed/guard.js';
 
 const vectors = JSON.parse(
@@ -16,6 +17,21 @@ const UNMAPPED = {
   unreachableURL: ERROR_PAGE,
   navigating: ERROR_PAGE,
 };
+
+const BLANK_UNKNOWN_OPENER =
+  'bios: a blank document with an unknown opener is ordinary until the other guarded clients release the same change';
+const DEVIATIONS = [
+  { row: { url: 'about:blank', opener: 'unknown' }, reason: BLANK_UNKNOWN_OPENER },
+  {
+    row: { url: 'about:blank', contextOrigin: 'about://', opener: 'unknown' },
+    reason: BLANK_UNKNOWN_OPENER,
+  },
+];
+const descriptor = ({ protected: _, ...rest }) => rest;
+const deviation = (row) =>
+  row.protected === true
+    ? DEVIATIONS.find((entry) => isDeepStrictEqual(descriptor(row), entry.row))
+    : undefined;
 
 const unmapped = (row) => Object.keys(row).filter((field) => Object.hasOwn(UNMAPPED, field));
 const label = (row, index) => `targets[${index}] ${JSON.stringify(row)}`;
@@ -49,8 +65,15 @@ for (const route of ROUTES)
     const rows = vectors.targets
       .map((row, index) => ({ row, index }))
       .filter(({ row }) => unmapped(row).length === 0);
+    const deviated = rows.filter(({ row }) => deviation(row));
+    assert.deepEqual(
+      deviated.map(({ row }) => deviation(row).row),
+      DEVIATIONS.map((entry) => entry.row)
+    );
+    for (const { row, index } of deviated)
+      console.log(`GUARD-TARGET-DEVIATION ${label(row, index)}: ${deviation(row).reason}`);
     const disagreements = rows
-      .filter(({ row }) => judged(is, row) !== row.protected)
+      .filter(({ row }) => judged(is, row) !== (deviation(row) ? !row.protected : row.protected))
       .map(({ row, index }) => `${label(row, index)}: bios says ${judged(is, row)}`);
     console.log(
       `ROW-OBSERVED protected-targets ${JSON.stringify({

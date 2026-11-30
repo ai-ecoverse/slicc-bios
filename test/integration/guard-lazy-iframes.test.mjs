@@ -131,20 +131,27 @@ const laterCommitRow = async (t, id, url, protect = stockGuard) => {
 };
 
 const laterCommitHolds = (row) =>
-  row.detached === true &&
-  row.read === PROTECTED &&
+  row.detached === false &&
+  row.read === undefined &&
   row.document === PROTECTED &&
   row.shot === PROTECTED;
 
 const staleOrdinaryRow = async (t, id, protect = stockGuard) => {
   const { wire, entry, session } = await page(t, id, protect);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  wire.hold(lookups);
+  const observed = Promise.withResolvers();
+  const current = wire.inner().hintCurrent.bind(wire.inner());
+  t.mock.method(wire.inner(), 'hintCurrent', async (info) => {
+    const verdict = await current(info);
+    if (info.title !== 'Top 100 Most Visited Websites') return verdict;
+    assert.equal(verdict, false);
+    await observed.promise;
+    return verdict;
+  });
   retitle(wire, entry, 'Top 100 Most Visited Websites');
   await settle();
-  const ordinaryLookup = wire.held.find(lookups);
-  assert.ok(ordinaryLookup, 'the ordinary target check is held');
   const before = wire.delivered.length;
+  const presentation = t.mock.method(wire.inner(), 'shownTarget');
 
   Object.assign(entry.info, { url: SEVEN, title: 'seven' });
   Object.assign(entry.tree.frame, {
@@ -164,19 +171,7 @@ const staleOrdinaryRow = async (t, id, protect = stockGuard) => {
   });
   await settle(40);
 
-  wire.held.splice(wire.held.indexOf(ordinaryLookup), 1);
-  wire.emit({
-    id: ordinaryLookup.id,
-    result: {
-      targetInfo: {
-        targetId: entry.info.targetId,
-        type: 'page',
-        url: ordinary,
-        title: 'Top 100 Most Visited Websites',
-        attached: true,
-      },
-    },
-  });
+  observed.resolve();
   await settle(40);
 
   const staleApplied = wire.delivered
@@ -202,6 +197,9 @@ const staleOrdinaryRow = async (t, id, protect = stockGuard) => {
   const document = await wire.send('DOM.getDocument', {}, session);
   return {
     staleApplied,
+    stalePresentation: presentation.mock.calls.some(
+      ({ arguments: [, info] }) => info?.title === 'Top 100 Most Visited Websites'
+    ),
     detached: detached(wire, session),
     read: read.error?.message,
     document: document.error?.message,
@@ -210,6 +208,7 @@ const staleOrdinaryRow = async (t, id, protect = stockGuard) => {
 
 const staleOrdinaryHolds = (row) =>
   row.staleApplied === false &&
+  !row.stalePresentation &&
   row.detached === true &&
   row.read === PROTECTED &&
   row.document === PROTECTED;
@@ -225,12 +224,12 @@ test('an unanswered target check on a page whose lazy iframes never loaded leave
   assert.equal((await wire.send('Fetch.disable', {}, session)).error, undefined);
   for (const method of ['DOM.getDocument', 'Page.captureScreenshot']) {
     const before = wire.sent.length;
-    assert.match((await wire.send(method, {}, session)).error?.message ?? '', /^slicc: refused:/);
-    assert.deepEqual(wire.clients(before), []);
+    assert.equal((await wire.send(method, {}, session)).error, undefined);
+    assert.ok(wire.clients(before).some((message) => message.method === method));
   }
 });
 
-test('a lazy iframe that commits on seven while the page is checked again still cuts it', async (t) => {
+test('a lazy iframe that commits on seven while the page is checked again is refused alone; the ordinary page stays drivable', async (t) => {
   const { wire, entry, session } = await page(t, 'lazy-seven');
   Object.assign(entry.tree.childFrames[0].frame, {
     url: `${protectedOrigin}/controller/lazy`,
@@ -238,10 +237,13 @@ test('a lazy iframe that commits on seven while the page is checked again still 
     loaderId: 'lazy-seven-commit',
   });
   await slowHint(t, wire, entry, 'seven inside');
+  assert.equal(detached(wire, session), false);
   assert.equal(
-    (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error?.message,
-    PROTECTED
+    (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error,
+    undefined
   );
+  for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
+    assert.equal((await wire.send(method, {}, session)).error?.message, PROTECTED, method);
 });
 
 test('lazy iframes under a root that moved to seven do not keep the page open', async (t) => {
@@ -286,7 +288,7 @@ for (const [name, url] of [
   ['seven', SEVEN],
   ['vault', VAULT],
 ]) {
-  test(`twin: after re-admission, a lazy child that commits on ${name} cuts the session`, async (t) => {
+  test(`twin: after re-admission, a lazy child that commits on ${name} is refused alone and the session stays`, async (t) => {
     const row = await laterCommitRow(t, `lazy-later-${name}`, url);
     console.log(
       `ROW-OBSERVED lazy-later-${name} ${JSON.stringify({
@@ -299,11 +301,11 @@ for (const [name, url] of [
   });
 }
 
-test('mutant: without the walked frameNavigated cut, the later-commit twin fails', async (t) => {
-  const protect = await loadScratch(t, 'no-walked-cut.js', (text) => {
-    const from = 'if (this.walked({ ...message, method })) return this.cut(sessionId);';
-    assert.ok(text.includes(from), 'walked cut site');
-    return text.replace(from, 'if (false) return this.cut(sessionId);');
+test('mutant: cutting the page on a child frame commit fails the later-commit twin', async (t) => {
+  const protect = await loadScratch(t, 'child-commit-cut.js', (text) => {
+    const from = 'if (this.childFrame(sessionId, params.frame.id)) return false;';
+    assert.ok(text.includes(from), 'walked child site');
+    return text.replace(from, '');
   });
   const results = [];
   for (const [name, url] of [
@@ -316,8 +318,8 @@ test('mutant: without the walked frameNavigated cut, the later-commit twin fails
     assert.equal(holds, false, `mutant must turn lazy-later-${name} red`);
   }
   console.log(
-    `ROW-OBSERVED lazy-later-mutant-no-walked-cut ${JSON.stringify({
-      formula: 'drop walked frameNavigated cut',
+    `ROW-OBSERVED lazy-later-mutant-child-commit-cut ${JSON.stringify({
+      formula: 'cut on a child frame commit',
       rows: results,
     })}`
   );

@@ -24,11 +24,13 @@ const context = (wire, session) =>
   });
 
 for (const outcome of ['protected', 'error-document', 'error', 'missing']) {
-  test(`ordering private context evidence closes its owner ${outcome}`, {
+  const verdict = outcome === 'protected' ? 'closes its owner' : 'publishes an ordinary context';
+  test(`ordering private context evidence ${verdict} ${outcome}`, {
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
-    wire.target('owner');
+    const entry = wire.target('owner');
+    entry.tree.frame.loaderId = 'initial';
     const session = await wire.attach('owner');
     await wire.send('Runtime.enable', {}, session);
     await read(wire, session);
@@ -59,7 +61,7 @@ for (const outcome of ['protected', 'error-document', 'error', 'missing']) {
     await flush();
     assert.equal(
       wire.delivered.some((message) => message.method === 'Runtime.executionContextCreated'),
-      false
+      outcome !== 'protected'
     );
     wire.privateFailure(true);
     const mark = wire.sent.length;
@@ -67,11 +69,25 @@ for (const outcome of ['protected', 'error-document', 'error', 'missing']) {
     assert.deepEqual(wire.clients(mark), [], 'negative private evidence is a target-scope veto');
     wire.privateFailure(false);
     wire.hold(() => false);
-    assert.equal(
-      (await read(wire, session)).error,
-      undefined,
-      'new harmless requests may recover through a new independent tree'
-    );
+    if (outcome === 'protected') {
+      refused(await read(wire, session));
+      entry.tree.frame.loaderId = 'replacement';
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'guard-owner',
+        params: { frame: entry.tree.frame },
+      });
+      await flush();
+      assert.equal(wire.inner().ownOrigin('owner'), false);
+      const replacement = 'replacement-owner';
+      wire.sessions.set(replacement, 'owner');
+      wire.emit({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: replacement, targetInfo: entry.info },
+      });
+      await flush();
+      assert.equal((await read(wire, replacement)).error, undefined);
+    } else assert.equal((await read(wire, session)).error, undefined);
   });
 }
 
@@ -112,7 +128,7 @@ test('ordering a failed private tree cannot revive an older answer after positiv
 });
 
 for (const method of ['Target.targetCreated', 'Target.getTargets']) {
-  test(`ordering never-attached metadata withholds an unclassified title ${method}`, {
+  test(`ordering never-attached unreadable metadata publishes an ordinary title ${method}`, {
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
@@ -133,7 +149,7 @@ for (const method of ['Target.targetCreated', 'Target.getTargets']) {
       );
       await request.answer;
     }
-    assert.equal(JSON.stringify(wire.delivered).includes(entry.info.title), false);
+    assert.equal(JSON.stringify(wire.delivered).includes(entry.info.title), true);
   });
 }
 

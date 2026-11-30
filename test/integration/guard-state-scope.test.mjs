@@ -7,12 +7,14 @@ const refused = (a) => /^slicc: refused:/.test(a.error?.message ?? '');
 
 for (const order of ['ancestor-first', 'leaf-first']) {
   for (const recovery of ['remove', 'ordinary-commit']) {
-    test(`state linked scope ${order}/${recovery}`, { timeout: 5000 }, async (t) => {
+    test(`state linked scope ${order}/${recovery}: a protected error child target leaves new parent prints admitted`, {
+      timeout: 5000,
+    }, async (t) => {
       const w = protocol(t);
       w.target('parent', 'page', plainFrame('parent-root'));
       w.target('child', 'iframe', plainFrame('child-root'));
       const s = await w.attach('parent');
-      await w.attach('child');
+      const child = await w.attach('child');
       w.hold((m) => m.id < 2 ** 30 && m.method === 'Page.printToPDF');
       const q = w.request('Page.printToPDF', {}, s);
       await flush();
@@ -40,7 +42,7 @@ for (const order of ['ancestor-first', 'leaf-first']) {
         params: { frame: plainFrame('middle', 'parent-root') },
       });
       await flush();
-      assert.ok(refused(await w.send('Page.printToPDF', {}, s)));
+      assert.ok(refused(await w.send('Runtime.evaluate', { expression: '1' }, child)));
       if (recovery === 'remove')
         w.emit({
           method: 'Page.frameDetached',

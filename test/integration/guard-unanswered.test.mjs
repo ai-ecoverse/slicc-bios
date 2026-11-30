@@ -153,7 +153,7 @@ test('an ordinary tab still loading an ordinary page while its Page.enable is he
 });
 
 for (const how of ['errors', 'times out']) {
-  test(`an ordinary-looking tab whose fresh target read ${how} after its setup went unanswered is refused as protected, never as not answering`, {
+  test(`an ordinary-looking tab whose fresh target read ${how} after its setup went unanswered is refused as not answering, not as protected`, {
     timeout: 30000,
   }, async (t) => {
     const p = protocol(t);
@@ -171,7 +171,7 @@ for (const how of ['errors', 'times out']) {
     assert.ok(reads.length, 'the guard read the target again before answering');
     if (how === 'errors')
       p.release(reads[0], { error: { code: -32000, message: 'synthetic read failure' } });
-    assert.equal((await attaching).error, PROTECTED);
+    assert.equal((await attaching).error, UNANSWERED);
   });
 }
 
@@ -215,15 +215,15 @@ test('setup answered after the timer leaves the next nav unmarked, and the tab a
   p.target('ordinary', 'page', at('ordinary', ordinary));
   p.hold(setup);
   assert.equal((await attachTimed(p, 'ordinary')).error, UNANSWERED);
-  const stale = p.inner().navs.get('ordinary');
-  assert.equal(stale.unanswered, true);
+  assert.equal(p.inner().navs.has('ordinary'), false);
+  assert.equal(p.inner().reloadCandidates.get('ordinary').unanswered, true);
   p.hold(() => false);
   p.release(p.held[0]);
   for (let n = 0; n < 50; n += 1) await flush();
   const again = await attachTimed(p, 'ordinary');
   assert.equal(again.error, undefined, JSON.stringify(again));
   const fresh = p.inner().navs.get('ordinary');
-  assert.notEqual(fresh, stale);
+  assert.ok(fresh);
   assert.equal(fresh.unanswered, undefined);
 });
 

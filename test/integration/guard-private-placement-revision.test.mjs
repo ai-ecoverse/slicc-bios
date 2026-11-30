@@ -125,7 +125,7 @@ test('when frames() settles just before the page read, the read gets #document a
   assert.ok(reads() >= 2, 'frames() must run again after the revision moved');
 });
 
-test('the same revision race with a protected iframe still refuses the page read', async (t) => {
+test('the same revision race with a protected iframe answers the page read after placement', async (t) => {
   const { p, session, release } = await openLate(t, snapshot(['remote'], 'protected', 1));
   const pending = p.request('DOM.getDocument', { depth: 1 }, session);
   await settle();
@@ -137,10 +137,12 @@ test('the same revision race with a protected iframe still refuses the page read
   bump(p);
   release();
   await settle();
-  assert.equal((await pending.answer).error?.message, PROTECTED);
+  const answer = await pending.answer;
+  assert.equal(answer.error, undefined, JSON.stringify(answer));
+  assert.equal(answer.result?.root?.nodeName, '#document');
 });
 
-test('the same revision race with an unproven iframe still refuses the page read', async (t) => {
+test('the same revision race with an unproven iframe answers the page read after placement', async (t) => {
   const { p, session, release } = await openLate(t, snapshot(['remote'], 'unknown', 1));
   const pending = p.request('DOM.getDocument', { depth: 1 }, session);
   await settle();
@@ -152,7 +154,9 @@ test('the same revision race with an unproven iframe still refuses the page read
   bump(p);
   release();
   await settle();
-  assert.equal((await pending.answer).error?.message, PROTECTED);
+  const answer = await pending.answer;
+  assert.equal(answer.error, undefined, JSON.stringify(answer));
+  assert.equal(answer.result?.root?.nodeName, '#document');
 });
 
 test('when every frames() answers after the PROBE_WAIT envelope the page read is refused inside the bound', async (t) => {
@@ -206,5 +210,54 @@ test('when every frames() answers after the PROBE_WAIT envelope the page read is
   assert.ok(
     reads - placedReads <= 3,
     `at most three placeOne attempts inside the envelope, got ${reads - placedReads}`
+  );
+});
+
+test('a debugger lease taken before a protected cross-process frame appears is revoked while its ordinary page stays readable', async (t) => {
+  let list = snapshot([]);
+  const { p, root } = fixture(t, async () => structuredClone(list));
+  const session = await p.attach('root');
+  await settle();
+  assert.equal((await p.send('Debugger.enable', {}, session)).error, undefined);
+  list = snapshot(['remote'], 'protected', 1);
+  root.dom = dom(['remote']);
+  p.emit({
+    sessionId: session,
+    method: 'Page.frameAttached',
+    params: { frameId: 'remote', parentFrameId: 'root' },
+  });
+  await settle();
+  bump(p);
+  await settle();
+  const before = p.clients().filter(({ method }) => method === 'Debugger.enable').length;
+  const answer = await p.send('Debugger.enable', {}, session);
+  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(
+    p.clients().filter(({ method }) => method === 'Debugger.enable').length,
+    before,
+    'the revoked lease keeps the debugger command off the page'
+  );
+  const read = await p.send('DOM.getDocument', { depth: 1 }, session);
+  assert.equal(read.error, undefined, JSON.stringify(read));
+  list = snapshot(['remote'], 'ordinary', 2);
+  p.emit({
+    sessionId: session,
+    method: 'Page.frameNavigated',
+    params: {
+      frame: {
+        id: 'remote',
+        parentId: 'root',
+        loaderId: 'child-loader',
+        url: 'https://ordinary-cross.test/',
+        securityOrigin: 'https://ordinary-cross.test',
+      },
+    },
+  });
+  await settle();
+  assert.equal((await p.send('Debugger.enable', {}, session)).error?.message, PROTECTED);
+  assert.equal(
+    p.clients().filter(({ method }) => method === 'Debugger.enable').length,
+    before,
+    'an ordinary re-placement of the same document does not lift a revoked lease'
   );
 });

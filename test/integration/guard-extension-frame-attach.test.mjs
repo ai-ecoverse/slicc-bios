@@ -125,7 +125,7 @@ test('a tab that moved to the vault while the frame blocked it stays refused on 
   assert.equal(wire.clients().filter((m) => m.method === 'Target.attachToTarget').length, 0);
 });
 
-test('a retried nav that finds a vault frame in the tab keeps the tab refused', async (t) => {
+test('a retried nav that finds a vault frame in the tab admits the tab and refuses that frame', async (t) => {
   const { wire, state, attach } = framed(t);
   const entry = wire.target('tab');
   state.cause = EXTENSION_FRAME;
@@ -145,8 +145,12 @@ test('a retried nav that finds a vault frame in the tab keeps the tab refused', 
   };
   state.cause = null;
   const retried = await attach('tab');
-  assert.match(retried.error?.message ?? '', /^slicc: refused:/, JSON.stringify(retried));
-  assert.equal(retried.result, undefined);
+  assert.equal(retried.error, undefined, JSON.stringify(retried));
+  const session = retried.result.sessionId;
+  const read = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
+  assert.equal(read.error, undefined, JSON.stringify(read));
+  for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
+    assert.match((await wire.send(method, {}, session)).error?.message ?? '', /^slicc: refused:/);
 });
 
 for (const cause of [PROTECTED, catalog.protectedOrigins.refusal]) {
@@ -173,31 +177,52 @@ test('an ordinary tab next to a framed one is unaffected', async (t) => {
   assert.equal(other.error, undefined, JSON.stringify(other));
 });
 
+test('a retained backend refusal needs a verified replacement, not a URL hint', async (t) => {
+  const { wire, state, attach, privateAttaches } = framed(t);
+  const entry = wire.target('tab');
+  entry.tree.frame.loaderId = 'before-refusal';
+  state.cause = PROTECTED;
+  assert.equal((await attach('tab')).error?.message, UNGUARDED);
+  state.cause = null;
+  entry.info.url = `${ordinary}?replacement`;
+  assert.equal((await attach('tab')).error?.message, UNGUARDED);
+  assert.equal(privateAttaches().length, 2);
+  entry.tree.frame = { ...plainFrame('tab'), url: entry.info.url, loaderId: 'replacement' };
+  const replaced = await attach('tab');
+  assert.equal(await read(wire, replaced.result.sessionId), 'synthetic-content');
+});
+
 test('a nav whose Fetch arm failed is detached and armed again at the next attach', async (t) => {
   const wire = protocol(t);
   wire.target('armed');
   let refuse = true;
   wire.hold((message) => {
+    if (refuse && message.method === 'Target.detachFromTarget') return true;
     if (!refuse || message.method !== 'Fetch.enable' || message.id < PRIVATE) return false;
     queueMicrotask(() =>
       wire.release(message, { error: { code: -32000, message: 'synthetic arm failure' } })
     );
     return true;
   });
-  const failed = await wire.send('Target.attachToTarget', { targetId: 'armed', flatten: true });
-  assert.equal(failed.error?.message, UNGUARDED);
+  const failed = wire.request('Target.attachToTarget', { targetId: 'armed', flatten: true });
+  await flush();
+  const detach = wire.held.find((message) => message.method === 'Target.detachFromTarget');
+  assert.equal(detach?.params.sessionId, 'guard-armed');
+  assert.equal(
+    wire.delivered.some((message) => message.id === failed.id),
+    false
+  );
+  wire.release(detach);
+  assert.equal((await failed.answer).error?.message, UNGUARDED);
   refuse = false;
   const since = wire.sent.length;
   const attached = await wire.send('Target.attachToTarget', { targetId: 'armed', flatten: true });
   assert.equal(attached.error, undefined, JSON.stringify(attached));
-  assert.ok(
-    wire.sent
-      .slice(since)
-      .some(
-        (message) =>
-          message.method === 'Target.detachFromTarget' && message.params.sessionId === 'guard-armed'
-      )
+  const later = wire.sent.slice(since);
+  const arm = later.findIndex(
+    (message) => message.method === 'Fetch.enable' && message.sessionId === 'guard-armed'
   );
+  assert.ok(arm >= 0 && arm < later.findIndex((message) => message.id === attached.id));
 });
 
 test('a client session whose private watch was lost is refused until it attaches again', async (t) => {

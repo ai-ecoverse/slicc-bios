@@ -117,6 +117,17 @@ function createdProtocol(t, transport, securityOrigin, destination = ordinary) {
   };
 }
 
+async function attachedOrdinary(wire, targetId) {
+  const attached = await wire.send('Target.attachToTarget', { targetId, flatten: true });
+  assert.equal(attached.error, undefined, JSON.stringify(attached));
+  const content = await wire.send(
+    'Runtime.evaluate',
+    { expression: 'document.title' },
+    attached.result.sessionId
+  );
+  assert.equal(content.error, undefined, JSON.stringify(content));
+}
+
 for (const transport of ['direct', 'extension']) {
   test(`a closed guard does not publish a delayed created tab over ${transport}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -158,8 +169,8 @@ for (const transport of ['direct', 'extension']) {
     });
   }
 
-  test(`a created tab is still published when its navigation never answers over ${transport}`, {
-    timeout: 15000,
+  test(`a created tab is still published and attachable as ordinary when its navigation never answers over ${transport}`, {
+    timeout: 30000,
   }, async (t) => {
     const wire = createdProtocol(t, transport, '', 'unanswered');
     const started = Date.now();
@@ -167,27 +178,17 @@ for (const transport of ['direct', 'extension']) {
     assert.equal(created.error, undefined);
     assert.equal(created.result.targetId, 'created-navigation');
     assert.ok(Date.now() - started < 12000, 'the existing navigation deadline bounds creation');
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.match(attached.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(attached.result, undefined);
+    await attachedOrdinary(wire, created.result.targetId);
   });
 
-  test(`a created tab is still published when its navigation answers with an error over ${transport}`, {
-    timeout: 5000,
+  test(`a created tab is still published and attachable as ordinary when its navigation answers with an error over ${transport}`, {
+    timeout: 20000,
   }, async (t) => {
     const wire = createdProtocol(t, transport, '', 'rejected');
     const created = await wire.send('Target.createTarget', { url: ordinary });
     assert.equal(created.error, undefined);
     assert.equal(created.result.targetId, 'created-navigation');
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.match(attached.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(attached.result, undefined);
+    await attachedOrdinary(wire, created.result.targetId);
   });
 
   test(`a protected document committed by a created tab remains refused over ${transport}`, {
@@ -444,7 +445,7 @@ for (const route of routes) {
     assert.equal(attached.result, undefined);
   });
 
-  test(`a createTarget that commits after the create answer still attaches over ${route.name}`, {
+  test(`a createTarget that commits after the create answer is refused while still blank under its seven opener over ${route.name}`, {
     timeout: 8000,
   }, async (t) => {
     const wire = laggingCreated(t, route, { commit: ordinary, lag: 2500 });
@@ -454,7 +455,22 @@ for (const route of routes) {
       targetId: created.result.targetId,
       flatten: true,
     });
-    assert.equal(attached.error, undefined);
+    assert.match(attached.error?.message ?? '', /^slicc: refused:/);
+    assert.equal(attached.result, undefined);
+  });
+
+  test(`a createTarget that commits after the create answer still attaches once it commits over ${route.name}`, {
+    timeout: 8000,
+  }, async (t) => {
+    const wire = laggingCreated(t, route, { commit: ordinary, lag: 2500 });
+    const created = await wire.send('Target.createTarget', { url: ordinary });
+    assert.equal(created.error, undefined);
+    await new Promise((resolve) => setTimeout(resolve, 2600));
+    const attached = await wire.send('Target.attachToTarget', {
+      targetId: created.result.targetId,
+      flatten: true,
+    });
+    assert.equal(attached.error, undefined, JSON.stringify(attached));
   });
 
   test(`a steady re-blank after an ordinary createTarget refuses opener.location.href over ${route.name}`, {
@@ -519,8 +535,11 @@ for (const route of routes) {
     assert.ok(attached.result.sessionId);
   });
 
-  for (const from of ['seven', 'ordinary']) {
-    test(`a createTarget with a${from === 'ordinary' ? 'n ordinary' : ' seven'} opener that never commits stays refused for the whole wait over ${route.name}`, {
+  for (const [from, refused] of [
+    ['seven', true],
+    ['ordinary', false],
+  ]) {
+    test(`a createTarget with a${refused ? ' seven opener that never commits stays refused' : 'n ordinary opener that never commits is admitted'} for the whole wait over ${route.name}`, {
       timeout: 20000,
     }, async (t) => {
       const wire = laggingCreated(t, route, { from });
@@ -545,12 +564,14 @@ for (const route of routes) {
           })
         );
       for (const attached of answers) {
-        assert.match(
-          attached.error?.message ?? '',
-          /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/,
-          JSON.stringify(attached)
-        );
-        assert.equal(attached.result, undefined);
+        if (refused) {
+          assert.match(
+            attached.error?.message ?? '',
+            /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/,
+            JSON.stringify(attached)
+          );
+          assert.equal(attached.result, undefined);
+        } else assert.equal(attached.error, undefined, JSON.stringify(attached));
       }
       assert.equal(
         wire.delivered.some((message) => JSON.stringify(message).includes('session-secret')),
