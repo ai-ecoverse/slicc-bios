@@ -97,12 +97,12 @@ import {
   personal,
   plugged,
 } from './requests.js';
+import { createRelay, guestTransport } from './runtime-net.js';
 import {
   createRuntimes,
   installed as installedRuntimes,
   kernelConnect,
   proxyDial,
-  proxyPort,
   MODULES as RUNTIME_MODULES,
   STUBS as RUNTIME_STUBS,
   facades as runtimeFacades,
@@ -1030,13 +1030,17 @@ async function own() {
     refused: ({ pid, uid, tag }) =>
       denials({ pid, uid, tag, op: 'connect', path: LINK_URL, errno: 'EACCES' }),
   });
+  const relay = createRelay({ client: () => kernelConnect(kernel, attachKernel)() });
   const declared = runtimeFacades(await installedRuntimes(root).catch(() => []), [LINK_PORT]);
   kernel = await createKernel({
     root,
     users: 'off',
     env: { PYTHONPATH: `/${PYTHON}`, FNOX_CONFIG_DIR: FNOX_DIR, ...kernelPort.env() },
     ...protection(),
-    network: { transport, uplink: exits.uplink },
+    network: {
+      transport: kind === 'page' ? guestTransport(transport, relay.guest) : transport,
+      uplink: exits.uplink,
+    },
     cdp: control.hook,
     clipboard: clipboardHook(),
     requests,
@@ -1067,7 +1071,7 @@ async function own() {
     client: connect,
     origin: location.origin,
     declared,
-    dial: proxyDial(proxyPort(connect)),
+    dial: proxyDial(relay.open),
     approve: sudo,
     storage: localStorage,
   });

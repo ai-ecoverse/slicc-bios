@@ -168,20 +168,6 @@ export function kernelConnect(kernel, attach, options) {
   return async () => attach(await kernel.connect(options));
 }
 
-export function proxyPort(connect) {
-  let client = null;
-  return async () => {
-    client ??= connect();
-    const current = client;
-    try {
-      return await (await current).dial({ port: PROXY_PORT });
-    } catch (error) {
-      if (client === current) client = null;
-      throw error;
-    }
-  };
-}
-
 export function proxyDial(open) {
   return async (host, port) => {
     if (typeof host !== 'string' || !host || /[\s/@]/.test(host))

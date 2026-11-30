@@ -1,0 +1,14 @@
+{
+  "name": "slicc-runtime-net",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Relays an optional runtime's guest connections into the kernel's proxy, so seven knows they are the guest's",
+  "slicc": {
+    "commands": {
+      "slicc-runtime-net": {
+        "abi": "js",
+        "module": "net.mjs"
+      }
+    }
+  }
+}
