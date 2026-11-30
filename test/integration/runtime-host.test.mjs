@@ -145,6 +145,7 @@ export async function activate(host) {
     };
     return conn;
   });
+  seen.ready = true;
   return {
     stop() {
       seen.stopped = true;
@@ -204,8 +205,9 @@ const DEP = {
   'index.js': "export const greeting = 'hello from a dependency';\n",
 };
 
-async function install(page, version) {
+async function install(page, version, more = {}) {
   await installFiles(page, {
+    ...more,
     [`${TOP}/fake-runtime/package.json`]: JSON.stringify(manifest(version)),
     [`${TOP}/fake-runtime/launcher.mjs`]: LAUNCHER,
     [`${TOP}/fake-runtime/page/index.mjs`]: PAGE(version),
@@ -238,7 +240,10 @@ async function seven(t) {
 test('activates an installed runtime, serves its files and its facade', async (t) => {
   const page = await seven(t);
   await install(page, '1.0.0');
-  const first = await settled(page, (now) => now.active['@test/fake-runtime'] === '1.0.0');
+  const first = await settled(
+    page,
+    (now) => now.active['@test/fake-runtime'] === '1.0.0' && now.seen?.ready
+  );
   assert.deepEqual(first.active, { '@test/fake-runtime': '1.0.0' });
   assert.deepEqual(first.errors, {});
   const { seen } = first;
@@ -294,7 +299,10 @@ test('activates an installed runtime, serves its files and its facade', async (t
   assert.equal(JSON.parse(run.stdout).version, '1.0.0');
 
   await install(page, '1.1.0');
-  const second = await settled(page, (now) => now.active['@test/fake-runtime'] === '1.1.0');
+  const second = await settled(
+    page,
+    (now) => now.active['@test/fake-runtime'] === '1.1.0' && now.seen?.version === '1.1.0'
+  );
   assert.deepEqual(second.active, { '@test/fake-runtime': '1.1.0' });
   assert.equal(second.seen.version, '1.1.0');
   const again = await sh(page, 'fake-run three');
@@ -355,8 +363,7 @@ test('the stub names only the runtime packages that are still missing', async (t
 
 test("a runtime waits for another's module, and one for another contract doesn't start", async (t) => {
   const page = await seven(t);
-  await installFiles(page, extras);
-  await install(page, '1.0.0');
+  await install(page, '1.0.0', extras);
   const now = await settled(
     page,
     (now) =>

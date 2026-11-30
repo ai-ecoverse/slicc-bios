@@ -272,9 +272,11 @@ export function createRuntimes({
     const module = await load(url);
     if (typeof module.activate !== 'function') throw new Error(`${page} exports no activate()`);
     const own = { served: new Set(), client: null };
-    active.set(info.name, { version: info.version, instance: null, own });
+    const running = { version: info.version, instance: null, own, started: false };
+    active.set(info.name, running);
     try {
-      active.get(info.name).instance = await module.activate(host(info, own));
+      running.instance = await module.activate(host(info, own));
+      running.started = true;
     } catch (error) {
       await stop(info.name);
       throw error;
@@ -301,6 +303,7 @@ export function createRuntimes({
     }
     for (const name of [...errors.keys()]) if (!wanted.has(name)) errors.delete(name);
     const starting = list.filter((info) => !active.has(info.name));
+    for (const info of starting) errors.delete(info.name);
     const pending = starting.map((info) => {
       let settled;
       const promise = new Promise((resolve, reject) => {
@@ -314,7 +317,6 @@ export function createRuntimes({
       starting.map(async (info, at) => {
         try {
           pending[at].resolve(await start(info));
-          errors.delete(info.name);
         } catch (error) {
           modules.delete(info.name);
           pending[at].reject(error);
@@ -346,7 +348,10 @@ export function createRuntimes({
   }
 
   const status = () => ({
-    active: Object.fromEntries([...active].map(([name, { version }]) => [name, version])),
+    active: Object.fromEntries(
+      [...active].filter(([, one]) => one.started).map(([name, { version }]) => [name, version])
+    ),
+    starting: [...active].filter(([, one]) => !one.started).map(([name]) => name),
     errors: Object.fromEntries(errors),
   });
 
