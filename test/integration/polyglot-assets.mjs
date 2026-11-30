@@ -114,37 +114,87 @@ export function sums(files) {
   return files.map(({ name, sha256 }) => `${sha256}  ${name}`).join('\n');
 }
 
-export function demo(bins) {
-  const names = [...new Set(bins)];
-  const list = names.join(' ');
-  const boxes = names.map((name) => `${name.padEnd(11)} ${BOXES[name]}`).join('\n');
-  return `#!/bin/bash
-cd ${DEMO}
-say() { printf '\\n\\033[1;36m# %s\\033[0m\\n' "$*"; sleep "\${DEMO_PAUSE:-1}"; }
-run() { printf '\\033[1;33m$\\033[0m \\033[1m%s\\033[0m\\n' "$*"; eval "$*"; }
-say "Where does this shell run? Ask the kernel."
-run 'uname -a'
-say "It says Linux for POSIX's sake. Look closer: release, machine and OS."
-run 'uname -r; uname -m; uname -o'
-say "slicc-kernel: a wasm32 kernel (Emscripten) running in this browser tab. Not Windows, not Linux, not macOS."
-if ! command -v xxd >/dev/null || ! command -v file >/dev/null; then
-  say "Installing xxd and file: homescoop's wasm builds, from npm"
-  run 'pnpm add -g @ai-ecoverse/wasm-xxd @ai-ecoverse/wasm-file >/dev/null 2>&1'
-fi
-say "Three curl binaries, one per operating system"
-run 'ls -l ${list}'
-run 'file ${list}'
-say "Their first bytes are each OS's executable format"
-${names.map((name) => `run 'xxd -l 16 ${name}'`).join('\n')}
-say "Unmodified: each is byte for byte the file in its upstream release archive"
-run 'cat SOURCES'
-run 'sha256sum -c SHA256SUMS'
-say "seven's kernel picks an emulator by those magic bytes (binfmt_misc style):"
-printf '%s\\n' "${boxes}"
-say "The pipeline: curl | jq | curl | jq | curl, each curl from a different OS"
-run 'cat pipeline.sh'
-run 'time bash pipeline.sh'
-`;
+const WAYBACK = 'https://web.archive.org/web/20260104161912id_/';
+const CURL_SE_INDEX = 'https://web.archive.org/web/20250827065116id_/https://curl.se/windows/';
+const LINUX_TGZ = 'curl-linux-aarch64-musl-8.23.0-1.tar.xz';
+const MACOS_TGZ = 'curl-macos-arm64-8.23.0-1.tar.xz';
+const WIN_ZIP = 'curl-8.15.0_5-win32-mingw.zip';
+const STATIC = 'https://github.com/stunnel/static-curl/releases/download/8.23.0-1';
+const STAGE = '/home/show';
+
+function q(text) {
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+export function showPipeline() {
+  const tag = (os) => `'%{stderr}  [${os} curl] %{http_code}, %{size_download} bytes\\n'`;
+  return [
+    `./curl-linux -sS -w ${tag('Linux  ')} ${URL_ONE}`,
+    `jq -r '${FILTER_ONE}' | tee /dev/stderr`,
+    `./curl.exe -sS -K - -w ${tag('Windows')}`,
+    `jq -r '${FILTER_TWO}' | tee /dev/stderr`,
+    `./curl-macos -sS -K - -o /dev/null -w '%{stderr}  [macOS   curl] %{http_code}, %{size_download} bytes\\n%{stdout}%{http_code} %{size_download} bytes\\n'`,
+  ].join(' \\\n  | ');
+}
+
+export function demo() {
+  const pipe = showPipeline();
+  const lines = [
+    '#!/bin/bash',
+    'P=${DEMO_PAUSE:-2}',
+    'act() { printf \'\\n\\033[1;35m== %s ==\\033[0m\\n\' "$*"; sleep "$P"; }',
+    'say() { printf \'\\033[36m# %s\\033[0m\\n\' "$*"; sleep "$P"; }',
+    'run() { printf \'\\033[1;33m$\\033[0m \\033[1m%s\\033[0m\\n\' "$*"; eval "$*"; sleep 1; }',
+    'clear',
+    'act "1. The ordinary world"',
+    'say "A shell. Nothing special about it."',
+    "run 'uname -a'",
+    "run 'whoami'",
+    "run 'uptime'",
+    `run ${q(`curl -s https://registry.npmjs.org/unkernel | jq -r '.name + " " + .["dist-tags"].latest + ": " + .description'`)}`,
+    'act "2. The props"',
+    'say "Three curls, from three operating systems, straight from their publishers"',
+    `run ${q(`rm -rf ${STAGE} && mkdir -p ${STAGE} && cd ${STAGE}`)}`,
+    `run ${q(`curl -sSLO -w '%{filename_effective}: %{size_download} bytes\\n' ${STATIC}/${LINUX_TGZ}`)}`,
+    `run ${q(`curl -sSLO -w '%{filename_effective}: %{size_download} bytes\\n' ${STATIC}/${MACOS_TGZ}`)}`,
+    'say "curl.se no longer serves its win32 build, so this one comes from the Internet Archive"',
+    `run ${q(`curl -sSL -o ${WIN_ZIP} -w '%{filename_effective}: %{size_download} bytes\\n' ${WAYBACK}https://curl.se/windows/dl-8.15.0_5/${WIN_ZIP}`)}`,
+    `run ${q(`tar -xof ${LINUX_TGZ} curl && mv curl curl-linux`)}`,
+    `run ${q(`tar -xof ${MACOS_TGZ} curl && mv curl curl-macos`)}`,
+    `run ${q(`unzip -jq ${WIN_ZIP} curl-8.15.0_5-win32-mingw/bin/curl.exe`)}`,
+    `run ${q('chmod +x curl-linux curl.exe curl-macos && ls -l curl-linux curl.exe curl-macos')}`,
+    'act "3. Inspect the props"',
+    "run 'file curl-linux curl.exe curl-macos'",
+    "run 'xxd -l 16 curl-linux'",
+    "run 'xxd -l 16 curl.exe'",
+    "run 'xxd -l 16 curl-macos'",
+    'say "Unmodified? Hash the downloads, and ask each publisher what they should be"',
+    `run ${q(`sha256sum ${LINUX_TGZ} ${MACOS_TGZ} ${WIN_ZIP}`)}`,
+    `run ${q(`curl -s https://github.com/stunnel/static-curl/releases/expanded_assets/8.23.0-1 | grep -oE 'sha256:[0-9a-f]{64}" aria-label="Copy to clipboard digest for curl-(linux-aarch64-musl|macos-arm64)-8[^"]*' | sed 's/" aria-label="Copy to clipboard digest for /  /'`)}`,
+    `run ${q(`curl -s ${CURL_SE_INDEX} | grep -o '${WIN_ZIP}.txt">sha256</a>: [0-9a-f]*'`)}`,
+    `run ${q(`rm ${LINUX_TGZ} ${MACOS_TGZ} ${WIN_ZIP}`)}`,
+    'act "4. The trick"',
+    'say "curl | jq | curl | jq | curl, with a different curl in each place"',
+    `run ${q(pipe)}`,
+    'act "5. Wait, what?"',
+    'say "What exactly did we just run?"',
+    "run './curl-linux --version | head -1'",
+    "run './curl.exe --version | head -1'",
+    "run './curl-macos --version | head -1'",
+    'say "A Linux curl, a Windows curl and a macOS curl, on a machine that is none of the three:"',
+    "run 'uname -srmo'",
+    'act "6. Once more, with time"',
+    'say "The one trick we allow ourselves: the emulators are warm now"',
+    `run ${q(`time ( ${pipe} )`)}`,
+    'act "7. The reveal"',
+    'say "seven reads the first bytes of every program it starts, and picks a runtime:"',
+    "printf '  %-8s %s\\n' 'ELF' 'unkernel: a real Linux kernel compiled to WebAssembly, aarch64 emulated' 'PE (MZ)' 'Boxedwine: Wine on an emulated x86 Linux, compiled to WebAssembly' 'Mach-O' 'kido: the XNU kernel compiled to WebAssembly, arm64 emulated'",
+    'sleep "$P"',
+    'say "Each runtime reaches the network through seven, and seven\'s bash pipes them together"',
+    'say "So where is all of this running?"',
+    'sleep 4',
+  ];
+  return `${lines.join('\n')}\n`;
 }
 
 export async function boxAssets() {
@@ -194,7 +244,7 @@ export async function prepare() {
   const script = Buffer.from(`cd ${DEMO}\n${pipeline(bins).join(' \\\n  | ')}\n`);
   const extra = [
     ['pipeline.sh', script],
-    ['demo.sh', Buffer.from(demo(bins))],
+    ['demo.sh', Buffer.from(demo())],
     ['SOURCES', Buffer.from(`${sources(files)}\n`)],
     ['SHA256SUMS', Buffer.from(`${sums(files)}\n`)],
   ];
