@@ -115,6 +115,7 @@ const INTEGRITY = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
 const ABBREVIATED = 'application/vnd.npm.install-v1+json';
 const MAIN = ['refs/heads/main'];
 export const WALK = 5;
+export const PLACEHOLDER = '0.0.0';
 const ENTRY_KEYS = new Set([
   'package',
   'versions',
@@ -393,6 +394,7 @@ export async function look(entry, ctx) {
   const found = await chosen(entry, ctx.npm);
   if (found?.none) return { version: null, withheld: found.none };
   const doc = checked(entry.package, found);
+  if (doc.version === PLACEHOLDER) return { version: null, withheld: `npm has only a placeholder` };
   const refused = await refusedFor(entry, doc, ctx);
   if (!refused) return infoOf(entry, doc);
   const fallback = await older(entry, doc.version, ctx).catch(() => null);

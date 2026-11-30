@@ -675,6 +675,9 @@ test('the Install / Update panel offers the catalog, in every state', async (t) 
       'zip available',
       'xxd available',
       'serve available',
+      ...['linux', 'alpine', 'debian', 'box64', 'windows', 'wine64', 'macos'].map(
+        (id) => `${id} available`
+      ),
     ]
   );
 
