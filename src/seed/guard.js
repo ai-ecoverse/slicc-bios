@@ -1,6 +1,6 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
-import { IMS_ORIGINS, RELAY, SIGN_IN_CLIENTS } from './adobe.js';
+import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
 import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
 
@@ -462,29 +462,28 @@ const COOKIES = new Set([
   'Storage.getCookies',
   'Page.getCookies',
 ]);
-const CREDENTIALS = catalog.credentialOrigins;
-export const CREDENTIAL = CREDENTIALS?.refusal ?? PROTECTED;
-const CREDENTIAL_DOMAINS = [
-  'Storage.',
-  'IndexedDB.',
-  'CacheStorage.',
-  'DOMStorage.',
-  'FileSystem.',
-];
+const AFFECTED = 'Storage.getAffectedUrlsForThirdPartyCookieMetadata';
+const STORAGE_DOMAINS = ['Storage.', 'IndexedDB.', 'CacheStorage.', 'DOMStorage.', 'FileSystem.'];
 const COOKIE_WRITES = new Set([
   'Network.setCookie',
   'Network.setCookies',
   'Network.deleteCookies',
   'Page.deleteCookie',
 ]);
-const AFFECTED = 'Storage.getAffectedUrlsForThirdPartyCookieMetadata';
 const SITES = new Set(['topLevelSite', 'ownerSite', 'partitionKey']);
+const storageDomain = (method) => STORAGE_DOMAINS.some((domain) => method.startsWith(domain));
+const hostlessSite = (text) =>
+  typeof text === 'string' &&
+  text !== '' &&
+  text !== 'null' &&
+  !(URL.canParse(text) && new URL(text).hostname);
+const hostlessPartition = (key) =>
+  typeof key === 'string' ? hostlessSite(key) : hostlessSite(key?.topLevelSite ?? 'null');
 const COOKIE_HEADERS = new Set(['cookie', 'set-cookie', 'cookie2', 'set-cookie2']);
 const HEADER_MAPS = new Set(['headers', 'requestHeaders', 'responseHeaders']);
 const HEADER_TEXTS = new Set(['headersText', 'requestHeadersText']);
 const COOKIE_LISTS = new Set(['associatedCookies', 'blockedCookies', 'exemptedCookies']);
 const COOKIE_LINE = /^(?:set-)?cookie2?\s*:/i;
-const credentialDomain = (method) => CREDENTIAL_DOMAINS.some((domain) => method.startsWith(domain));
 const cookieHeader = (name) => typeof name === 'string' && COOKIE_HEADERS.has(name.toLowerCase());
 const withoutCookies = (headers) => {
   if (Array.isArray(headers)) return headers.filter((entry) => !cookieHeader(entry?.name));
@@ -1105,69 +1104,6 @@ export function ordinaryFailedUrl(failed, is) {
   return !is.url(failed);
 }
 
-const registrable = (host) => host.split('.').slice(-2).join('.');
-
-export function credentials(listed = CREDENTIALS?.origins ?? []) {
-  const sound =
-    Array.isArray(listed) &&
-    listed.every((origin) => typeof origin === 'string' && URL.canParse(origin));
-  const hosts = (sound ? [...listed, ...IMS_ORIGINS] : []).map((origin) =>
-    new URL(origin).hostname.toLowerCase().replace(/\.$/, '')
-  );
-  const matcher = protectedOrigins(
-    {
-      ...catalog.protectedOrigins,
-      domains: [],
-      zones: [],
-      hosts,
-      anySchemes: [],
-      protectedSchemes: [],
-      unparseable: 'open',
-    },
-    []
-  );
-  const hostOf = (text) =>
-    typeof text === 'string' && URL.canParse(text)
-      ? new URL(text).hostname.toLowerCase().replace(/\.$/, '')
-      : '';
-  const url = (text) =>
-    typeof text === 'string' && matcher.url(text.replace(/^ws(s?):/i, 'http$1:'));
-  const named = (text) => url(text) || (typeof text === 'string' && matcher.unparseable(text));
-  const site = (text) => {
-    if (typeof text !== 'string' || text === '' || text === 'null') return false;
-    const host = hostOf(text);
-    return host === '' || matcher.cookieDomain(host);
-  };
-  const storageKey = (key) => {
-    const [first, ...rest] = key.split('^');
-    return named(first) || rest.some((part) => part.startsWith('0') && site(part.slice(1)));
-  };
-  const partition = (key) =>
-    typeof key === 'string' ? site(key) : site(key?.topLevelSite ?? 'null');
-  const cookie = (item) =>
-    typeof item?.domain !== 'string' ||
-    matcher.cookieDomain(item.domain) ||
-    url(item.url) ||
-    partition(item.partitionKey);
-  const nearby = (text) => {
-    const host = hostOf(text);
-    return host !== '' && hosts.some((entry) => registrable(entry) === registrable(host));
-  };
-  if (!sound) {
-    const every = () => true;
-    return {
-      url: every,
-      named: every,
-      site: every,
-      storageKey: every,
-      cookieDomain: every,
-      cookie: every,
-      nearby: every,
-    };
-  }
-  return { url, named, site, storageKey, cookieDomain: matcher.cookieDomain, cookie, nearby };
-}
-
 class Guard {
   constructor(connection, own, tabs, route, privateFrames, caller) {
     this.device = caller?.kind === 'device';
@@ -1182,15 +1118,9 @@ class Guard {
     this.closing = false;
     this.closed = false;
     this.is = protection(own, { cut: this.route === 'link' });
-    this.covers = [
-      (domain) => this.is.cookieDomain(domain),
-      (domain) => this.credential.cookieDomain(domain),
-    ];
     this.ownUrl = protectedOrigins(catalog.protectedOrigins, owned(own)).url;
     this.redact = redacting(this.is);
-    this.credential = credentials();
-    this.cookieSites = new Map();
-    this.credentialRequests = new Map();
+    this.cookieUrls = new Set();
     this.redirected = new Set();
     this.continued = new Set();
     this.delivered = new Set();
@@ -7104,7 +7034,7 @@ class Guard {
     if (this.walked({ ...message, method })) return this.cut(sessionId);
     if (sessionId && method.startsWith('Runtime.') && !this.runtimes.has(sessionId)) return;
     if (await this.swallowed(message)) return;
-    if (this.credentialStored(message)) return;
+    if (this.unreadableStored(message)) return;
     if (this.stored(message)) return;
     if (sessionId && this.naming({ ...message, method })) return;
     if (sessionId && method.startsWith('Page.') && !this.pages.has(sessionId)) return;
@@ -7500,7 +7430,7 @@ class Guard {
       return { ...message, result: { ...result, cookies } };
     }
     if (AFFECTED === method && Array.isArray(result?.matchedUrls)) {
-      const matchedUrls = result.matchedUrls.filter((url) => !this.credential.named(url));
+      const matchedUrls = result.matchedUrls.filter((url) => !this.is.unparseable(url));
       return { ...message, result: { ...result, matchedUrls } };
     }
     return message;
@@ -7534,10 +7464,11 @@ class Guard {
 
   cookie(item) {
     return (
-      this.credential.cookie(item) ||
-      (typeof item?.domain === 'string' && this.is.cookieDomain(item.domain)) ||
+      typeof item?.domain !== 'string' ||
+      this.is.cookieDomain(item.domain) ||
       this.is.url(item?.url) ||
-      this.is.url(item?.partitionKey?.topLevelSite)
+      this.is.url(item?.partitionKey?.topLevelSite) ||
+      hostlessPartition(item?.partitionKey)
     );
   }
 
@@ -7545,7 +7476,7 @@ class Guard {
     if (!WRITES.has(method)) return false;
     const lines = cookieLines(params);
     if (!lines) return true;
-    if (lines.length && this.credentialRequests.get(params.requestId) !== false) return true;
+    if (lines.length && !this.cookieUrls.has(params.requestId)) return true;
     return lines.some((line) => this.lineDomains(line) === true);
   }
 
@@ -7565,34 +7496,36 @@ class Guard {
     return false;
   }
 
-  credentialKeyed(key, value) {
-    const { credential } = this;
+  unreadableKey(key) {
+    const [first, ...rest] = key.split('^');
+    return (
+      this.is.unparseable(first) ||
+      rest.some((part) => part.startsWith('0') && hostlessSite(part.slice(1)))
+    );
+  }
+
+  unreadableKeyed(key, value) {
     if (typeof value !== 'string') return false;
-    if (SITES.has(key)) return credential.site(value);
-    if (ORIGINS.has(key)) return credential.named(value);
-    if (key === 'storageKey') return credential.storageKey(value);
-    if (key === 'cacheId') return credential.storageKey(value.split('|')[0]);
-    if (key === 'domain') return credential.cookieDomain(value);
+    if (SITES.has(key)) return hostlessSite(value);
+    if (ORIGINS.has(key)) return this.is.unparseable(value);
+    if (key === 'storageKey') return this.unreadableKey(value);
+    if (key === 'cacheId') return this.unreadableKey(value.split('|')[0]);
     return false;
   }
 
-  credentialValued(params, depth = 0) {
+  unreadable(params, depth = 0) {
     if (!params || typeof params !== 'object') return false;
     if (depth > 6) return true;
     return Object.entries(params).some(
       ([key, value]) =>
         !FREE.has(key) &&
-        (this.credentialKeyed(key, value) ||
-          (typeof value === 'object' && this.credentialValued(value, depth + 1)))
+        (this.unreadableKeyed(key, value) ||
+          (typeof value === 'object' && this.unreadable(value, depth + 1)))
     );
   }
 
-  credentialed(method, params) {
-    return (credentialDomain(method) || COOKIE_WRITES.has(method)) && this.credentialValued(params);
-  }
-
-  credentialStored({ method = '', params }) {
-    return credentialDomain(method) && this.credentialValued(params);
+  unreadableStored({ method = '', params }) {
+    return storageDomain(method) && this.unreadable(params);
   }
 
   noteCookieSite({ id, method, params }) {
@@ -7604,15 +7537,8 @@ class Guard {
       params.url,
     ];
     if (!urls.some((url) => typeof url === 'string')) return;
-    const near = urls.some((url) => this.credential.nearby(url));
-    const named = urls.some((url) => this.credential.url(url));
-    for (const key of [params.requestId, params.networkId]) {
-      if (key === undefined) continue;
-      this.cookieSites.set(key, near || this.cookieSites.get(key) === true);
-      this.credentialRequests.set(key, named || this.credentialRequests.get(key) === true);
-      for (const seen of [this.cookieSites, this.credentialRequests])
-        if (seen.size > REMEMBERED) seen.delete(seen.keys().next().value);
-    }
+    for (const key of [params.requestId, params.networkId])
+      if (key !== undefined) kept(this.cookieUrls, key);
   }
 
   cookiesOut(value, near) {
@@ -7624,20 +7550,20 @@ class Guard {
       else if (near && HEADER_TEXTS.has(key) && typeof item === 'string')
         out[key] = cookieless(item);
       else if (COOKIE_LISTS.has(key) && Array.isArray(item))
-        out[key] = near ? [] : item.filter((entry) => !this.credentialCookie(entry));
+        out[key] = near ? [] : item.filter((entry) => !this.protectedCookieEntry(entry));
       else out[key] = this.cookiesOut(item, near);
     }
     return out;
   }
 
-  credentialCookie(entry) {
+  protectedCookieEntry(entry) {
     if (entry?.cookie !== undefined && this.cookie(entry.cookie)) return true;
     if (typeof entry?.cookieLine === 'string') return this.lineDomains(entry.cookieLine) === true;
     return entry?.cookie === undefined;
   }
 
   cookieDomainNamed(text) {
-    return typeof text === 'string' && this.covers.some((covered) => covered(text));
+    return typeof text === 'string' && this.is.cookieDomain(text);
   }
 
   lineDomains(line) {
@@ -7656,17 +7582,14 @@ class Guard {
     }
     if (!/^(?:Network|Fetch)\./.test(method ?? '')) return message;
     const keys = [params.requestId, params.networkId].filter((key) => key !== undefined);
-    const near = !keys.length || keys.some((key) => this.cookieSites.get(key) !== false);
+    const near = !keys.length || keys.some((key) => !this.cookieUrls.has(key));
     return { ...message, params: this.cookiesOut(params, near) };
   }
 
   cookieIssue(details) {
-    const url = (text) =>
-      typeof text === 'string' && (this.is.url(text) || this.credential.named(text));
+    const url = (text) => typeof text === 'string' && this.is.url(text);
     const { cookie, cookieUrl, rawCookieLine, request } = details;
     if (url(cookieUrl) || url(request?.url) || this.cookieDomainNamed(cookie?.domain)) return true;
-    if (request?.requestId !== undefined && this.cookieSites.get(request.requestId) === true)
-      return true;
     if (typeof rawCookieLine !== 'string') return false;
     const named = this.lineDomains(rawCookieLine);
     if (named !== null) return named;
@@ -7731,7 +7654,9 @@ class Guard {
 
   plainRefusal(method, params, sessionId) {
     if (this.plainly(method, params, sessionId)) return PROTECTED;
-    return this.credentialed(method, params) ? CREDENTIAL : null;
+    return (storageDomain(method) || COOKIE_WRITES.has(method)) && this.unreadable(params)
+      ? PROTECTED
+      : null;
   }
 
   plainly(method, params, sessionId) {
