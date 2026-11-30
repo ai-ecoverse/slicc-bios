@@ -97,6 +97,16 @@ import {
   personal,
   plugged,
 } from './requests.js';
+import {
+  createRuntimes,
+  installed as installedRuntimes,
+  kernelConnect,
+  proxyDial,
+  proxyPort,
+  MODULES as RUNTIME_MODULES,
+  STUBS as RUNTIME_STUBS,
+  facades as runtimeFacades,
+} from './runtimes.js';
 import { entersInFrame, showsSecrets, withSecrets } from './secrets.js';
 import { serialPorts } from './serial.js';
 import { publicPreviews, serveHubBase } from './serve.js';
@@ -139,6 +149,7 @@ import {
   update,
   useKernelFiles,
   versions,
+  WRITER,
   write,
 } from './update.js';
 import { count, createUpdates, owners } from './updates.js';
@@ -491,6 +502,7 @@ let files = null;
 const composer = holdComposer(launching ? LAUNCHING : null);
 let presentation = null;
 let kernel = null;
+let runtimes = null;
 const requests = pageRequests({
   show: confirm,
   handlers: {
@@ -1018,6 +1030,7 @@ async function own() {
     refused: ({ pid, uid, tag }) =>
       denials({ pid, uid, tag, op: 'connect', path: LINK_URL, errno: 'EACCES' }),
   });
+  const declared = runtimeFacades(await installedRuntimes(root).catch(() => []), [LINK_PORT]);
   kernel = await createKernel({
     root,
     users: 'off',
@@ -1029,9 +1042,15 @@ async function own() {
     requests,
     devices: serial.devices,
     commands: {
-      append: [TOOLS_MODULES, USER_MODULES, '/opt/slicc/pending/node_modules', '/os/runtimes'],
+      append: [
+        TOOLS_MODULES,
+        USER_MODULES,
+        '/opt/slicc/pending/node_modules',
+        RUNTIME_MODULES,
+        RUNTIME_STUBS,
+      ],
     },
-    facades: { link: { port: LINK_PORT, hook: link } },
+    facades: { link: { port: LINK_PORT, hook: link }, ...declared },
     ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,
       fetch: forwarder,
@@ -1042,6 +1061,17 @@ async function own() {
   useKernelFiles(await kernelFiles(kernel, attachKernel));
   catalogs = loadCatalog();
   void startTools();
+  const connect = kernelConnect(kernel, attachKernel);
+  runtimes = createRuntimes({
+    root,
+    client: connect,
+    origin: location.origin,
+    declared,
+    dial: proxyDial(proxyPort(connect)),
+    approve: sudo,
+    storage: localStorage,
+  });
+  void runtimes.refresh();
   const cone = await addCone(kernel);
   await deviceGroups(kernel).catch((error) => console.warn(`device groups: ${error.message}`));
   serial.nodes(kernel);
@@ -1084,6 +1114,8 @@ async function own() {
       return { ...source, client: async (options) => attachKernel(await source.connect(options)) };
     };
     globalThis.sliccLinkedBrowsers = () => linkedBrowsers(() => links);
+    globalThis.sliccRuntimes = runtimes;
+    globalThis.sliccInstallerClient = kernelConnect(kernel, attachKernel, { tag: WRITER });
   }
   policy?.close();
   if (typeof kernel.attest === 'function' && typeof kernel.watch === 'function') {

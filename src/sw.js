@@ -8,6 +8,7 @@ import { nodeStub } from './sw/stubs.js';
 import { transform } from './sw/transform.js';
 
 import { BROWSERS, freshPin, releaseLock } from './sw/lock.js';
+import { ranged } from './sw/range.js';
 import { AGENT, agentRefused, MCP_CALLBACK } from './sw/seven-agent.js';
 import { onSite, validPolicy } from './sw/seven-rule.js';
 
@@ -57,7 +58,8 @@ const code = new Set([
   'paintworklet',
   'xslt',
 ]);
-const live = ['/os/', '/node_modules/', '/opt/agent/'];
+const RUNTIMES = '/opt/slicc/runtimes/';
+const live = ['/os/', '/node_modules/', '/opt/agent/', RUNTIMES];
 const PANEL_PAGE = '/os/index.html';
 const PANEL_FRAME = {
   'content-security-policy':
@@ -92,6 +94,7 @@ function kind(path) {
 const markers = {
   base: ['/var/lib/slicc/pnpm-lock.yaml', '/node_modules/.modules.yaml'],
   agent: ['/var/lib/slicc/agent/pnpm-lock.yaml', '/opt/agent/node_modules/.modules.yaml'],
+  runtimes: [`${RUNTIMES}pnpm-lock.yaml`, `${RUNTIMES}node_modules/.modules.yaml`],
 };
 
 const read = opfsReader();
@@ -210,8 +213,8 @@ const opfs = {
     ),
 };
 
-const stamps = { base: null, agent: null };
-const resolvers = { base: null, agent: null };
+const stamps = { base: null, agent: null, runtimes: null };
+const resolvers = { base: null, agent: null, runtimes: null };
 const transformed = new Map();
 
 const currentResolvers = joined(freshResolvers);
@@ -229,29 +232,41 @@ async function stamp(list) {
 }
 
 async function freshResolvers() {
-  const [base, agent] = await Promise.all([stamp(markers.base), stamp(markers.agent)]);
+  const [base, agent, runtimes] = await Promise.all(
+    [markers.base, markers.agent, markers.runtimes].map(stamp)
+  );
   if (base !== stamps.base) {
     resolvers.base = createResolver(opfs);
     resolvers.agent = createResolver(opfs);
+    resolvers.runtimes = createResolver(opfs);
     transformed.clear();
-  } else if (agent !== stamps.agent) {
-    resolvers.agent = createResolver(opfs);
-    for (const key of transformed.keys()) if (key.startsWith(AGENT)) transformed.delete(key);
+  } else {
+    if (agent !== stamps.agent) {
+      resolvers.agent = createResolver(opfs);
+      for (const key of transformed.keys()) if (key.startsWith(AGENT)) transformed.delete(key);
+    }
+    if (runtimes !== stamps.runtimes) {
+      resolvers.runtimes = createResolver(opfs);
+      for (const key of transformed.keys()) if (key.startsWith(RUNTIMES)) transformed.delete(key);
+    }
   }
-  Object.assign(stamps, { base, agent });
+  Object.assign(stamps, { base, agent, runtimes });
   return resolvers;
 }
 
 async function rewrite(path, file, base, run) {
-  const resolve = (await currentResolvers())[path.startsWith(AGENT) ? 'agent' : 'base'];
+  const tree = path.startsWith(AGENT) ? 'agent' : path.startsWith(RUNTIMES) ? 'runtimes' : 'base';
+  const resolve = (await currentResolvers())[tree];
   const query = run ? `?run=${encodeURIComponent(run)}` : '';
   const key = `${path}${query}`;
   const cached = transformed.get(key);
-  if (cached?.stamp === file.lastModified) return { text: cached.text, timing: CACHED };
+  const source = tree === 'runtimes' ? await file.text() : null;
+  const same = source === null ? cached?.stamp === file.lastModified : cached?.source === source;
+  if (same) return { text: cached.text, timing: CACHED };
   const suffix = (target) => (target.startsWith(AGENT) ? query : '');
   const started = performance.now();
-  const text = await transform(path, await file.text(), { resolve, base, suffix });
-  transformed.set(key, { stamp: file.lastModified, text });
+  const text = await transform(path, source ?? (await file.text()), { resolve, base, suffix });
+  transformed.set(key, { stamp: file.lastModified, source, text });
   return { text, timing: `transform;dur=${(performance.now() - started).toFixed(1)}` };
 }
 
@@ -508,6 +523,24 @@ const passes = (asked) => passed.has(asked) || passedDirs.some((dir) => asked.st
 const toOs = async (asked, request) =>
   SHARED && asked === '/' && request.mode === 'navigate' && retired(self.cookieStore);
 
+async function absent({ served, path, at, request, scope, network }) {
+  if (path.startsWith(RUNTIMES)) return failed(404, `sw: ${path} isn't installed`);
+  const gone =
+    served === 'live'
+      ? await missing(at).then(
+          () => null,
+          (error) => error
+        )
+      : null;
+  return gone ? refuse(gone, request, scope) : network();
+}
+
+function plainFile(request, path, at, file, type) {
+  if (!path.startsWith(RUNTIMES)) return respond(file, type, 'opfs', 200, framing(at));
+  const { status, body, headers } = ranged(request, file);
+  return respond(body, type, 'opfs', status, headers);
+}
+
 async function serve(request, controller, client) {
   const scope = new URL(self.registration.scope).pathname;
   const url = new URL(request.url);
@@ -542,14 +575,7 @@ async function serve(request, controller, client) {
   try {
     file = await read(path);
   } catch {
-    const gone =
-      served === 'live'
-        ? await missing(at).then(
-            () => null,
-            (error) => error
-          )
-        : null;
-    return gone ? refuse(gone, request, scope) : network();
+    return absent({ served, path, at, request, scope, network });
   }
   const extension = file.name.split('.').pop();
   if (asCode) return notCode();
@@ -559,13 +585,21 @@ async function serve(request, controller, client) {
   const type = types[extension] ?? 'application/octet-stream';
   try {
     file = await checked(at, file);
-    if (!script.test(file.name)) return respond(file, type, 'opfs', 200, framing(at));
+    if (!script.test(file.name)) return plainFile(request, path, at, file, type);
     const run = path.startsWith(AGENT) ? url.searchParams.get('run') : null;
     const { text, timing } = await rewrite(path, file, base, run);
     return respond(text, type, 'opfs', 200, { 'server-timing': timing });
   } catch (error) {
     return refuse(error, request, scope);
   }
+}
+
+function servable(request) {
+  const { scope } = self.registration;
+  if (!request.url.startsWith(scope)) return false;
+  if (request.method === 'GET') return true;
+  const asked = `/${new URL(request.url).pathname.slice(new URL(scope).pathname.length)}`;
+  return request.method === 'HEAD' && asked.startsWith(RUNTIMES);
 }
 
 self.addEventListener('install', (event) => route(event, self.registration.scope, BIOS_URL));
@@ -589,7 +623,7 @@ self.addEventListener('fetch', (event) => {
         ` from kernel port ${port}`
       )
     );
-  } else if (request.method === 'GET' && request.url.startsWith(self.registration.scope)) {
+  } else if (servable(request)) {
     const client = clientId || event.resultingClientId;
     event.respondWith(answer(request, (asked, controller) => serve(asked, controller, client)));
   }

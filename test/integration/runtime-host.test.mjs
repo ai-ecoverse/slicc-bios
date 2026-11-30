@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { boot } from './bios.mjs';
+import { debug, missingText, NEEDS_TARBALL, PROGRAMS, patchedKernel, place, sh } from './boxes.mjs';
+import { launch } from './chrome.mjs';
+
+const chrome = await launch({ tools: false });
+after(() => chrome.close());
+
+const TOP = '/opt/slicc/runtimes/node_modules/@test';
+const RULE = {
+  magic: '7f454c460201010000000000000000000200b700',
+  mask: 'ffffffffffffff000000000000000000feffffff',
+  offset: 0,
+  command: 'fake-binfmt',
+  preserveArgv0: true,
+};
+
+const manifest = (version) => ({
+  name: '@test/fake-runtime',
+  version,
+  type: 'module',
+  dependencies: { '@test/fake-dep': '1.0.0' },
+  slicc: {
+    commands: {
+      'fake-run': { abi: 'js', module: 'launcher.mjs' },
+      'fake-binfmt': { abi: 'js', module: 'launcher.mjs', args: ['--binfmt'] },
+    },
+    binfmt: { 'elf-aarch64': RULE },
+    runtime: {
+      id: 'fake',
+      label: 'Fake',
+      page: './page/index.mjs',
+      facade: { name: 'linux', port: 7401 },
+    },
+  },
+});
+
+const LAUNCHER = `
+export default async function main(ctx) {
+  const port = Number(/:(\\d+)$/.exec(ctx.env.SLICC_LINUX_URL ?? '')?.[1]);
+  const conn = await ctx.net.connect({ host: '127.0.0.1', port });
+  const writer = conn.writable.getWriter();
+  await writer.write(new TextEncoder().encode(JSON.stringify(ctx.argv.slice(1)) + '\\n'));
+  const reader = conn.readable.getReader();
+  let text = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += new TextDecoder().decode(value);
+  }
+  await ctx.write(1, text + '\\n');
+  return text ? 0 : 1;
+}
+`;
+
+const PAGE = (version) => `
+import { greeting } from '@test/fake-dep';
+export async function activate(host) {
+  const seen = { version: ${JSON.stringify(version)}, stopped: false, greeting };
+  globalThis.fakeRuntime = seen;
+  seen.files = host.files('@test/fake-runtime', 'data/blob.bin').href;
+  seen.runtimes = await host.runtimes();
+  seen.refused = await host.serveFacade('windows', () => null).then(
+    () => 'served',
+    (error) => error.message
+  );
+  seen.kernel = typeof (await host.kernel()).run;
+  await host.serveFacade('linux', (stamp) => {
+    let got = '';
+    const conn = { onmessage: null, onclose: null, close() {} };
+    conn.send = (bytes) => {
+      got += new TextDecoder().decode(bytes);
+      if (!got.endsWith('\\n')) return;
+      const reply = { version: seen.version, pid: stamp.pid, argv: JSON.parse(got) };
+      conn.onmessage(new TextEncoder().encode(JSON.stringify(reply)));
+      conn.onclose();
+    };
+    return conn;
+  });
+  return {
+    stop() {
+      seen.stopped = true;
+    },
+  };
+}
+`;
+
+const DEP = {
+  'package.json': JSON.stringify({ name: '@test/fake-dep', version: '1.0.0', main: 'index.js' }),
+  'index.js': "export const greeting = 'hello from a dependency';\n",
+};
+
+async function install(page, version) {
+  const files = {
+    [`${TOP}/fake-runtime/package.json`]: JSON.stringify(manifest(version)),
+    [`${TOP}/fake-runtime/launcher.mjs`]: LAUNCHER,
+    [`${TOP}/fake-runtime/page/index.mjs`]: PAGE(version),
+    [`${TOP}/fake-runtime/data/blob.bin`]: '0123456789',
+    [`${TOP}/fake-dep/package.json`]: DEP['package.json'],
+    [`${TOP}/fake-dep/index.js`]: DEP['index.js'],
+  };
+  const staged = await page.evaluate(async (files) => {
+    globalThis.sliccTestInstaller ??= await globalThis.sliccInstallerClient();
+    const client = globalThis.sliccTestInstaller;
+    const lines = ['set -e', 'rm -rf /tmp/runtime-stage'];
+    for (const [path, body] of Object.entries(files)) {
+      const at = `/tmp/runtime-stage${path}`;
+      lines.push(`mkdir -p ${at.slice(0, at.lastIndexOf('/'))}`);
+      lines.push(`printf '%s' '${btoa(body)}' | base64 -d > ${at}`);
+    }
+    lines.push(
+      'mkdir -p /opt/slicc/runtimes',
+      'cp -R /tmp/runtime-stage/opt/slicc/runtimes/. /opt/slicc/runtimes/'
+    );
+    return client.run(['bash', '-c', lines.join('\n')], { cwd: '/' });
+  }, files);
+  assert.equal(staged.status, 0, staged.stderr);
+}
+
+const refresh = (page) =>
+  page.evaluate(async () => {
+    await globalThis.sliccRuntimes.refresh();
+    return { ...globalThis.sliccRuntimes.status(), seen: globalThis.fakeRuntime ?? null };
+  });
+
+async function seven(t) {
+  const page = await chrome.page(t);
+  await page.init(debug);
+  await patchedKernel(chrome);
+  await boot(page);
+  return page;
+}
+
+test('activates an installed runtime, serves its files and its facade', async (t) => {
+  const page = await seven(t);
+  await install(page, '1.0.0');
+  const first = await refresh(page);
+  assert.deepEqual(first.active, { '@test/fake-runtime': '1.0.0' });
+  assert.deepEqual(first.errors, {});
+  const { seen } = first;
+  assert.equal(seen.greeting, 'hello from a dependency');
+  assert.equal(seen.kernel, 'function');
+  assert.match(seen.refused, /declares no facade named windows/);
+  assert.equal(
+    new URL(seen.files).pathname,
+    '/opt/slicc/runtimes/node_modules/@test/fake-runtime/data/blob.bin'
+  );
+  assert.deepEqual(
+    seen.runtimes.map(({ name, version, dir, runtime }) => [name, version, dir, runtime.id]),
+    [['@test/fake-runtime', '1.0.0', '/opt/slicc/runtimes/node_modules/@test/fake-runtime', 'fake']]
+  );
+
+  const served = await page.evaluate(async (url) => {
+    const part = await fetch(url, { headers: { range: 'bytes=2-5' } });
+    const head = await fetch(url, { method: 'HEAD' });
+    const gone = await fetch(url.replace('fake-runtime', 'not-installed'));
+    return {
+      part: [part.status, part.headers.get('content-range'), await part.text()],
+      coep: part.headers.get('cross-origin-embedder-policy'),
+      head: [head.status, head.headers.get('content-length'), head.headers.get('accept-ranges')],
+      gone: gone.status,
+    };
+  }, seen.files);
+  assert.deepEqual(served, {
+    part: [206, 'bytes 2-5/10', '2345'],
+    coep: 'require-corp',
+    head: [200, '10', 'bytes'],
+    gone: 404,
+  });
+
+  const run = await sh(page, 'fake-run one two');
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout).argv, ['one', 'two']);
+  assert.equal(JSON.parse(run.stdout).version, '1.0.0');
+
+  await install(page, '1.1.0');
+  const second = await refresh(page);
+  assert.deepEqual(second.active, { '@test/fake-runtime': '1.1.0' });
+  assert.equal(second.seen.version, '1.1.0');
+  const again = await sh(page, 'fake-run three');
+  assert.equal(JSON.parse(again.stdout).version, '1.1.0', again.stderr);
+
+  const removed = await page.evaluate(
+    (top) => globalThis.sliccTestInstaller.run(['rm', '-rf', top], { cwd: '/' }),
+    TOP
+  );
+  assert.equal(removed.status, 0, removed.stderr);
+  const third = await refresh(page);
+  assert.deepEqual(third.active, {});
+  assert.equal(third.seen.stopped, true);
+});
+
+test('an installed runtime wins its binfmt rule over the stub', {
+  skip: NEEDS_TARBALL,
+}, async (t) => {
+  const page = await seven(t);
+  await install(page, '1.0.0');
+  await refresh(page);
+  await place(page, '/home/hello-aarch64', PROGRAMS['hello-aarch64'].bytes);
+  await place(page, '/home/hello-x86_64', PROGRAMS['hello-x86_64'].bytes);
+  await sh(page, 'chmod 755 hello-aarch64 hello-x86_64');
+  const rule = await sh(page, 'cat /proc/sys/fs/binfmt_misc/elf-aarch64');
+  assert.match(rule.stdout, /^package \/opt\/slicc\/runtimes\/node_modules\/@test\/fake-runtime$/m);
+  const ran = await sh(page, './hello-aarch64 x y');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(JSON.parse(ran.stdout).argv, [
+    '--binfmt',
+    './hello-aarch64',
+    './hello-aarch64',
+    'x',
+    'y',
+  ]);
+  const stub = await sh(page, './hello-x86_64');
+  assert.equal(stub.status, 126);
+  assert.equal(stub.stderr, missingText('./hello-x86_64', 'hello-x86_64'));
+});
