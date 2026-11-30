@@ -1,0 +1,1322 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import { extensionConnection as stockConnection } from '../../src/seed/cdp.js';
+import { guardProtected, PROTECTED } from '../../src/seed/guard.js';
+
+const SEED = new URL('../../src/seed/', import.meta.url);
+const FIRST = 'https://ordinary.invalid/first';
+const NEXT = 'https://ordinary.invalid/next';
+const EVERY = 200;
+const PAGES = {
+  autoAttach: true,
+  waitForDebuggerOnStart: false,
+  flatten: true,
+  filter: [{ type: 'page' }],
+};
+
+const MUTANTS = {
+  'seen-kept': [['      seen.delete(targetId);\n', '']],
+  'parent-untracked': [
+    [
+      '    if (tracked && detach) sessions.delete(event.params?.sessionId);',
+      '    if (tracked && detach) sessions.delete(event.sessionId);',
+    ],
+  ],
+  'announce-detached': [['    if (!pages.announced(sessionId, read)) return undefined;\n', '']],
+  'flat-kept': [['    live: (sessionId) => !ended.has(sessionId),', '    live: () => true,']],
+  'descendants-kept': [
+    [
+      `    for (const [child, parent] of parentOf)
+      if (parent === sessionId) {
+        parentOf.delete(child);
+        end(child, gone);
+      }
+`,
+      '',
+    ],
+  ],
+  'dead-replayed': [
+    [
+      `            if (attachment.dead.has(result.sessionId)) {
+              deliver({ ...envelope, error: { code: -32000, message: PROTECTED } });
+              return;
+            }
+            admit(attachment, result.sessionId);`,
+      '            admit(attachment, result.sessionId);',
+    ],
+  ],
+  'reply-detach-kept': [
+    ['            attached(params.sessionId, -1);\n            retire(params.sessionId);\n', ''],
+  ],
+  'reuse-unchecked': [
+    ['      return Boolean(targetId && known && known !== targetId);', '      return false;'],
+  ],
+  'tab-child-announced': [['  if (pages.abandon(sessionId)) return null;\n', '']],
+  'tab-child-kept': [
+    ['      parents.delete(child);\n      attached(child, -1);', '      attached(child, -1);'],
+  ],
+  'synthetic-dead-announced': [['    if (attempt.dead.has(sessionId)) return undefined;\n', '']],
+  'synthetic-dead-targetless': [
+    [
+      '    if (!targetId || attempt.targetId === targetId) attempt.dead.add(sessionId);',
+      '    if (!targetId) attempt.dead.add(sessionId);',
+    ],
+  ],
+  'tab-enable-doubled': [
+    ['        tab.attaching ??= attachPage(', '        tab.attaching = attachPage('],
+  ],
+  'mismatched-metadata': [
+    [
+      '        targetInfo: { ...(read ?? info), attached: true },',
+      '        targetInfo: { ...(fresh ?? info), attached: true },',
+    ],
+  ],
+  'tab-descendants-kept': [
+    ['  attached(sessionId, -1);\n  ended(sessionId);\n', '  attached(sessionId, -1);\n'],
+  ],
+  'drop-descendants-kept': [['      ended(child);', '      if (child !== tab.page) ended(child);']],
+  'announcing-descendants-kept': [
+    [
+      '      attached(sessionId, -1);\n      ended(sessionId);\n      if (!announcing',
+      '      attached(sessionId, -1);\n      if (!announcing',
+    ],
+  ],
+  'release-descendants-kept': [
+    ['      ended(child);', '      if (child === tab.page) ended(child);'],
+  ],
+  'listed-only': [['    if (read) pages.listed(read);\n', '']],
+  'tab-attach-unowned': [['    if (closed() || !owned()) {', '    if (closed()) {']],
+  'tab-read-unowned': [['    if (!owned()) return undefined;\n', '']],
+  'page-not-recorded': [['    if (tab) tab.page = sessionId;\n', '']],
+  'detach-published-only': [
+    ['      if (child !== tab.closing)', '      if (child === tab.page && child !== tab.closing)'],
+  ],
+  'id-only-alive': [
+    [
+      '    if (entry.events.delete(sessionId) || !targetId || entry.targetId === targetId)',
+      '    if (entry.events.delete(sessionId) || (targetId && entry.targetId === targetId))',
+    ],
+  ],
+  'dead-returned': [
+    [
+      `            if (attachment.dead.has(result.sessionId)) {
+              deliver({ ...envelope, error: { code: -32000, message: PROTECTED } });
+              return;
+            }
+            admit(attachment, result.sessionId);`,
+      '            if (!attachment.dead.has(result.sessionId)) admit(attachment, result.sessionId);',
+    ],
+  ],
+  'stale-delivered': [
+    ["    if (event.method === 'Target.detachedFromTarget' && !detach) return;\n", ''],
+  ],
+  'descendant-counts-kept': [
+    [
+      '    for (const descendant of lines.detached(sessionId).slice(1)) sessions.delete(descendant);',
+      '    lines.detached(sessionId);',
+    ],
+  ],
+  'refused-stale-url': [
+    [
+      "      if (info && refused.has(info.targetId)) refused.set(info.targetId, info.url ?? '');\n",
+      '',
+    ],
+  ],
+};
+
+registerHooks({
+  load(url, context, next) {
+    const mutant = URL.parse(url)?.searchParams.get('mutant');
+    const loaded = next(url, context);
+    if (!mutant || !MUTANTS[mutant] || !url.split('?')[0].endsWith('/cdp.js')) return loaded;
+    let source = String(loaded.source);
+    for (const [from, to] of MUTANTS[mutant]) {
+      assert.ok(source.includes(from), `mutant ${mutant}: patch site missing`);
+      source = source.replace(from, to);
+    }
+    return { ...loaded, source };
+  },
+});
+
+const loadConnection = async (mutant) =>
+  mutant
+    ? (await import(`${new URL('cdp.js', SEED).href}?mutant=${mutant}`)).extensionConnection
+    : stockConnection;
+
+const WAIT_MS = 5000;
+
+function observeClient(client, sent, received, held) {
+  const checks = new Set();
+  const changed = () => {
+    for (const check of checks) check();
+  };
+  const recent = (messages) =>
+    messages
+      .slice(-5)
+      .map(({ id, method, sessionId, params }) => [
+        method ?? id,
+        sessionId,
+        params?.targetId ?? params?.sessionId,
+      ]);
+  const waitFor = (wanted, read) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        checks.delete(check);
+        const saw = { sent: recent(sent), received: recent(received), held: held.length };
+        reject(new Error(`Waited ${WAIT_MS} ms for ${wanted}; saw ${JSON.stringify(saw)}`));
+      }, WAIT_MS);
+      function check() {
+        const value = read();
+        if (!value) return;
+        clearTimeout(timer);
+        checks.delete(check);
+        resolve(value);
+      }
+      checks.add(check);
+      check();
+    });
+  client.onmessage = (text) => {
+    received.push(JSON.parse(text));
+    changed();
+  };
+  let next = 0;
+  const start = (method, params = {}, sessionId) => {
+    const id = ++next;
+    client.send(JSON.stringify({ id, method, params, sessionId }));
+    return () =>
+      waitFor(`${method} reply #${id} on ${sessionId ?? 'root'}`, () =>
+        received.find((message) => message.id === id)
+      );
+  };
+  return { changed, waitFor, start, request: (...args) => start(...args)() };
+}
+
+function extension(t, connect) {
+  const listeners = new Set();
+  const sent = [];
+  const held = [];
+  const delivered = [];
+  const targets = new Map([
+    ['page-1', { targetId: 'page-1', type: 'page', url: FIRST, title: '' }],
+  ]);
+  let hold = () => false;
+  let reuse;
+  let fresh;
+  let announced;
+  let sessions = 0;
+  const answer = (method, params) => {
+    if (method === 'Target.attachToTarget') return { sessionId: reuse ?? `session-${++sessions}` };
+    if (method === 'Target.getTargetInfo')
+      return { targetInfo: { ...targets.get(params.targetId), ...(fresh ?? {}) } };
+    if (method === 'Target.getTargets')
+      return { targetInfos: [...targets.values()].map((info) => ({ ...info })) };
+    return {};
+  };
+  const cdp = {
+    on(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    send(method, params = {}, sessionId) {
+      sent.push({ method, params, sessionId });
+      if (hold({ method, params, sessionId }))
+        return new Promise((resolve) => {
+          held.push({ method, resume: () => resolve(answer(method, params)) });
+          observed.changed();
+        });
+      observed.changed();
+      return Promise.resolve().then(() => answer(method, params));
+    },
+  };
+  const transport = connect(cdp, EVERY);
+  const observed = observeClient(transport, sent, delivered, held);
+  const receive = transport.onmessage;
+  transport.onmessage = (text) => {
+    receive(text);
+    const message = delivered.at(-1);
+    if (message.method === 'Target.attachedToTarget') announced?.(message);
+  };
+  t.after(() => transport.close());
+  return {
+    targets,
+    sent,
+    held,
+    delivered,
+    emit(event) {
+      for (const listener of listeners) listener(event);
+    },
+    hold(fn) {
+      hold = fn;
+    },
+    reuse(id) {
+      reuse = id;
+    },
+    fresh(info) {
+      fresh = info;
+    },
+    release() {
+      hold = () => false;
+      for (const entry of held.splice(0)) entry.resume();
+    },
+    onAnnouncement(fn) {
+      announced = fn;
+    },
+    ...observed,
+    waitHeld: (method) =>
+      observed.waitFor('held ' + method, () => held.some((entry) => entry.method === method)),
+    attaches: () =>
+      delivered
+        .filter((message) => message.method === 'Target.attachedToTarget')
+        .map((message) => message.params.sessionId),
+  };
+}
+
+async function refresh(t, fake, config = PAGES) {
+  const count = () => fake.sent.filter(({ method }) => method === 'Target.getTargets').length;
+  const before = count();
+  t.mock.timers.tick(EVERY);
+  await fake.waitFor('the next interval Target.getTargets request', () => count() > before);
+  await fake.request('Target.setAutoAttach', config);
+}
+
+const CASES = {
+  'a released page is attached again once it commits a new document': async (t, connect) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', PAGES);
+    await refresh(t, fake);
+    const first = [...fake.attaches()];
+    await fake.request('Target.detachFromTarget', { sessionId: first[0] });
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: first[0], targetId: 'page-1' },
+    });
+    await refresh(t, fake);
+    const unchanged = [...fake.attaches()];
+    fake.targets.get('page-1').url = NEXT;
+    await refresh(t, fake);
+    const after = fake.attaches();
+    return () => {
+      assert.deepEqual(first, ['session-1']);
+      assert.deepEqual(unchanged, ['session-1'], 'the same document is not attached again');
+      assert.deepEqual(after, ['session-1', 'session-2'], 'the new document is attached');
+    };
+  },
+  'a nested detach keeps the parent session tracked': async (t, connect) => {
+    const fake = extension(t, connect);
+    const parent = (
+      await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true })
+    ).result.sessionId;
+    fake.emit({
+      method: 'Target.attachedToTarget',
+      sessionId: parent,
+      params: {
+        sessionId: 'nested',
+        targetInfo: { targetId: 'frame-1', type: 'iframe', url: FIRST },
+        waitingForDebugger: false,
+      },
+    });
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      sessionId: parent,
+      params: { sessionId: 'nested', targetId: 'frame-1' },
+    });
+    fake.emit({
+      method: 'Page.frameStoppedLoading',
+      sessionId: parent,
+      params: { frameId: 'page-1' },
+    });
+    fake.emit({
+      method: 'Page.frameStoppedLoading',
+      sessionId: 'nested',
+      params: { frameId: 'frame-1' },
+    });
+    const stopped = fake.delivered
+      .filter((message) => message.method === 'Page.frameStoppedLoading')
+      .map((message) => message.sessionId);
+    return () =>
+      assert.deepEqual(stopped, [parent], 'the parent still delivers, the detached child does not');
+  },
+  'a page detached before its announcement is never announced': async (t, connect) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const fake = extension(t, connect);
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    const answered = fake.start('Target.setAutoAttach', PAGES);
+    await fake.waitHeld('Target.getTargetInfo');
+    const session =
+      fake.sent.find((entry) => entry.method === 'Target.attachToTarget') && 'session-1';
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: session, targetId: 'page-1' },
+    });
+    fake.release();
+    await answered();
+    const about = fake.delivered.filter((message) => message.params?.sessionId === session);
+    return () =>
+      assert.deepEqual(
+        about.map((message) => message.method),
+        [],
+        'nothing about it reaches the client'
+      );
+  },
+};
+
+for (const [name, run] of Object.entries(CASES))
+  test(`extension sessions: ${name}`, { timeout: 30000 }, async (t) => {
+    (await run(t, stockConnection))();
+  });
+
+const MUTANT_ROWS = [
+  [
+    'seen-kept',
+    'a released page is attached again once it commits a new document',
+    /the new document is attached/,
+  ],
+  [
+    'parent-untracked',
+    'a nested detach keeps the parent session tracked',
+    /the parent still delivers/,
+  ],
+  [
+    'announce-detached',
+    'a page detached before its announcement is never announced',
+    /nothing about it reaches the client/,
+  ],
+];
+
+for (const [mutant, name, reason] of MUTANT_ROWS)
+  test(`extension sessions mutant: ${mutant}`, { timeout: 30000 }, async (t) => {
+    const check = await CASES[name](t, await loadConnection(mutant));
+    assert.throws(check, reason);
+  });
+
+const stopped = (fake, sessionId) =>
+  fake.delivered.filter(
+    (message) => message.method === 'Page.frameStoppedLoading' && message.sessionId === sessionId
+  ).length;
+const stop = (fake, sessionId) =>
+  fake.emit({ method: 'Page.frameStoppedLoading', sessionId, params: { frameId: 'page-1' } });
+const TABS = { ...PAGES, filter: [{ type: 'tab' }] };
+
+const descend = (fake, parent) =>
+  fake.emit({
+    method: 'Target.attachedToTarget',
+    sessionId: parent,
+    params: {
+      sessionId: 'descendant',
+      targetInfo: { targetId: 'frame-1', type: 'iframe', url: FIRST },
+      waitingForDebugger: false,
+    },
+  });
+const evict = (fake) => {
+  for (let n = 0; n < 1100; n++)
+    fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId: `other-${n}` } });
+};
+
+const ROUND = {
+  'a browser-root detach ends a flat session': async (t, connect) => {
+    const fake = extension(t, connect);
+    const { sessionId } = (
+      await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true })
+    ).result;
+    fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: 'page-1' } });
+    stop(fake, sessionId);
+    return () => assert.equal(stopped(fake, sessionId), 0, 'an ended session delivers nothing');
+  },
+  'a detaching session ends its descendants': async (t, connect) => {
+    const fake = extension(t, connect);
+    const { sessionId } = (
+      await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true })
+    ).result;
+    fake.emit({
+      method: 'Target.attachedToTarget',
+      sessionId,
+      params: {
+        sessionId: 'descendant',
+        targetInfo: { targetId: 'frame-1', type: 'iframe', url: FIRST },
+        waitingForDebugger: false,
+      },
+    });
+    fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: 'page-1' } });
+    stop(fake, 'descendant');
+    return () => assert.equal(stopped(fake, 'descendant'), 0, 'a descendant delivers nothing');
+  },
+  'a detach before the attach result keeps the dead session untracked': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.hold(({ method }) => method === 'Target.attachToTarget');
+    const reply = fake.start('Target.attachToTarget', { targetId: 'page-1', flatten: true });
+    await fake.waitHeld('Target.attachToTarget');
+    fake.emit({
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId: 'session-1',
+        targetInfo: { targetId: 'page-1', type: 'page', url: FIRST },
+        waitingForDebugger: false,
+      },
+    });
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    fake.release();
+    await reply();
+    stop(fake, 'session-1');
+    return () => {
+      assert.deepEqual(fake.attaches(), [], 'the dead attachment is not replayed');
+      assert.equal(stopped(fake, 'session-1'), 0, 'the dead session delivers nothing');
+    };
+  },
+  'a detach answered without an event ends the session': async (t, connect) => {
+    const fake = extension(t, connect);
+    const { sessionId } = (
+      await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true })
+    ).result;
+    await fake.request('Target.detachFromTarget', { sessionId });
+    stop(fake, sessionId);
+    return () => {
+      assert.ok(
+        fake.sent.some(
+          (entry) =>
+            entry.method === 'Target.detachFromTarget' && entry.params.sessionId === sessionId
+        ),
+        'the detach reaches the browser'
+      );
+      assert.equal(stopped(fake, sessionId), 0, 'a detached session delivers nothing');
+    };
+  },
+  'a stale detach leaves a reused session id attached': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.targets.set('page-2', { targetId: 'page-2', type: 'page', url: NEXT, title: '' });
+    fake.reuse('reused');
+    await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true });
+    await fake.request('Target.detachFromTarget', { sessionId: 'reused' });
+    await fake.request('Target.attachToTarget', { targetId: 'page-2', flatten: true });
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'reused', targetId: 'page-1' },
+    });
+    stop(fake, 'reused');
+    return () => assert.equal(stopped(fake, 'reused'), 1, 'the newer attachment still delivers');
+  },
+  'a tab child that detaches during its announcement is never announced': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    const answered = fake.start('Target.setAutoAttach', PAGES, tab);
+    await fake.waitHeld('Target.getTargetInfo');
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    fake.release();
+    await answered();
+    const about = fake.delivered.filter((message) => message.params?.sessionId === 'session-1');
+    return () =>
+      assert.deepEqual(
+        about.map((message) => message.method),
+        [],
+        'nothing about the child reaches the client'
+      );
+  },
+  'an announced child accepts a detach on its tab': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    let reply;
+    fake.onAnnouncement(({ sessionId, params }) => {
+      if (sessionId === tab)
+        reply = fake.start('Target.detachFromTarget', { sessionId: params.sessionId }, tab);
+    });
+    await fake.request('Target.setAutoAttach', PAGES, tab);
+    const answer = await reply?.();
+    return () =>
+      assert.deepEqual(answer?.result, {}, 'the announced child accepts a tab-scoped detach');
+  },
+  'removing a listed tab releases its pending child in the browser': async (t, connect) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    const enable = fake.start('Target.setAutoAttach', PAGES, tab);
+    await fake.waitHeld('Target.getTargetInfo');
+    fake.targets.delete('page-1');
+    await refresh(t, fake, TABS);
+    const detached = fake.sent.filter(
+      ({ method, params }) =>
+        method === 'Target.detachFromTarget' && params.sessionId === 'session-1'
+    );
+    fake.release();
+    await enable();
+    return () =>
+      assert.equal(detached.length, 1, 'removing the listed tab detaches its pending child once');
+  },
+  'a native child detach is routed to its tab before the tab detach completes': async (
+    t,
+    connect
+  ) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    await fake.request('Target.setAutoAttach', PAGES, tab);
+    fake.hold(({ method }) => method === 'Target.detachFromTarget');
+    const done = fake.start('Target.detachFromTarget', { sessionId: tab });
+    await fake.waitHeld('Target.detachFromTarget');
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    fake.release();
+    await done();
+    const notices = fake.delivered.filter(({ method }) => method === 'Target.detachedFromTarget');
+    return () =>
+      assert.deepEqual(
+        notices.map(({ params, sessionId }) => [params.sessionId, sessionId]),
+        [
+          ['session-1', tab],
+          [tab, undefined],
+        ],
+        'the child detach precedes the tab detach'
+      );
+  },
+  'dropping a tab releases its page child': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    await fake.request('Target.setAutoAttach', PAGES, tab);
+    await fake.request('Target.detachFromTarget', { sessionId: tab });
+    const mark = fake.delivered.length;
+    stop(fake, 'session-1');
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    return () => {
+      assert.equal(stopped(fake, 'session-1'), 0, 'a released child delivers no events');
+      assert.ok(
+        fake.sent.some(
+          (entry) =>
+            entry.method === 'Target.detachFromTarget' && entry.params.sessionId === 'session-1'
+        ),
+        'the page child is detached in the browser'
+      );
+      assert.deepEqual(
+        fake.delivered.slice(mark).filter((message) => message.sessionId === tab),
+        [],
+        'a dropped tab gets no late child detach'
+      );
+    };
+  },
+  'a tab dropped during its page attach does not register the page': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    fake.hold(({ method }) => method === 'Target.attachToTarget');
+    const answered = fake.start('Target.setAutoAttach', PAGES, tab);
+    await fake.waitHeld('Target.attachToTarget');
+    await fake.request('Target.detachFromTarget', { sessionId: tab });
+    const before = fake.sent.length;
+    fake.release();
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    await fake.waitFor(
+      'the next browser command after the page attach returns',
+      () => fake.sent.length > before
+    );
+    stop(fake, 'session-1');
+    fake.release();
+    await answered();
+    return () => {
+      assert.ok(
+        fake.sent.some(
+          (entry) =>
+            entry.method === 'Target.detachFromTarget' && entry.params.sessionId === 'session-1'
+        ),
+        'the late page attachment is detached in the browser'
+      );
+      assert.deepEqual(
+        fake.delivered.filter(
+          (message) =>
+            message.params?.sessionId === 'session-1' || message.sessionId === 'session-1'
+        ),
+        [],
+        'the page of a dropped tab is not registered'
+      );
+    };
+  },
+  'a tab dropped during its page read does not announce the page': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    const answered = fake.start('Target.setAutoAttach', PAGES, tab);
+    await fake.waitHeld('Target.getTargetInfo');
+    await fake.request('Target.detachFromTarget', { sessionId: tab });
+    fake.release();
+    await answered();
+    stop(fake, 'session-1');
+    return () => {
+      assert.deepEqual(
+        fake.delivered.filter(
+          (message) =>
+            message.params?.sessionId === 'session-1' || message.sessionId === 'session-1'
+        ),
+        [],
+        'the page of a dropped tab is not announced'
+      );
+      assert.ok(
+        fake.sent.some(
+          (entry) =>
+            entry.method === 'Target.detachFromTarget' && entry.params.sessionId === 'session-1'
+        ),
+        'the page of a dropped tab is detached'
+      );
+    };
+  },
+  'an id-only detach before the attach result ends the attachment': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.hold(({ method }) => method === 'Target.attachToTarget');
+    const reply = fake.start('Target.attachToTarget', { targetId: 'page-1', flatten: true });
+    await fake.waitHeld('Target.attachToTarget');
+    fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId: 'session-1' } });
+    fake.release();
+    const answered = await reply();
+    stop(fake, 'session-1');
+    return () => {
+      assert.equal(stopped(fake, 'session-1'), 0, 'the dead session delivers nothing');
+      assert.deepEqual(
+        answered.error,
+        { code: -32000, message: PROTECTED },
+        'the dead attachment is refused'
+      );
+    };
+  },
+  'a stale detach does not reach the client': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.targets.set('page-2', { targetId: 'page-2', type: 'page', url: NEXT, title: '' });
+    fake.reuse('reused');
+    await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true });
+    await fake.request('Target.detachFromTarget', { sessionId: 'reused' });
+    await fake.request('Target.attachToTarget', { targetId: 'page-2', flatten: true });
+    const mark = fake.delivered.length;
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'reused', targetId: 'page-1' },
+    });
+    return () =>
+      assert.deepEqual(fake.delivered.slice(mark), [], 'the stale detach is not delivered');
+  },
+  'an ended descendant stays ended after its marker is evicted': async (t, connect) => {
+    const fake = extension(t, connect);
+    const { sessionId } = (
+      await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true })
+    ).result;
+    fake.emit({
+      method: 'Target.attachedToTarget',
+      sessionId,
+      params: {
+        sessionId: 'descendant',
+        targetInfo: { targetId: 'frame-1', type: 'iframe', url: FIRST },
+        waitingForDebugger: false,
+      },
+    });
+    fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: 'page-1' } });
+    for (let n = 0; n < 1100; n++)
+      fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId: `other-${n}` } });
+    stop(fake, 'descendant');
+    return () =>
+      assert.equal(stopped(fake, 'descendant'), 0, 'the ended descendant delivers nothing');
+  },
+  'a detach during the page read refuses the document it read': async (t, connect) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const fake = extension(t, connect);
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    const answered = fake.start('Target.setAutoAttach', PAGES);
+    await fake.waitHeld('Target.getTargetInfo');
+    fake.targets.get('page-1').url = NEXT;
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    fake.release();
+    await answered();
+    await refresh(t, fake);
+    const attaching = fake.sent.filter((entry) => entry.method === 'Target.attachToTarget');
+    return () =>
+      assert.equal(attaching.length, 1, 'the document cut during its read is not attached again');
+  },
+  'an ended session stays silent while another reference remains': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.reuse('twice');
+    await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true });
+    await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true });
+    await fake.request('Target.detachFromTarget', { sessionId: 'twice' });
+    stop(fake, 'twice');
+    return () => assert.equal(stopped(fake, 'twice'), 0, 'an ended session delivers nothing');
+  },
+  'a native detach before a synthetic attach returns is never announced': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.hold(({ method }) => method === 'Target.attachToTarget');
+    const answered = fake.start('Target.setAutoAttach', PAGES);
+    await fake.waitHeld('Target.attachToTarget');
+    fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId: 'session-1' } });
+    fake.release();
+    await answered();
+    stop(fake, 'session-1');
+    return () =>
+      assert.deepEqual(
+        [fake.attaches(), stopped(fake, 'session-1')],
+        [[], 0],
+        'the dead synthetic page is neither announced nor registered'
+      );
+  },
+  'a native detach naming the page before its synthetic attach returns ends it': async (
+    t,
+    connect
+  ) => {
+    const fake = extension(t, connect);
+    fake.hold(({ method }) => method === 'Target.attachToTarget');
+    const answered = fake.start('Target.setAutoAttach', PAGES);
+    await fake.waitHeld('Target.attachToTarget');
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    fake.release();
+    await answered();
+    return () => assert.deepEqual(fake.attaches(), [], 'the named dead page is not announced');
+  },
+  'two page enables on one tab attach one page': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    fake.hold(({ method }) => method === 'Target.attachToTarget');
+    const first = fake.start('Target.setAutoAttach', PAGES, tab);
+    const second = fake.start('Target.setAutoAttach', PAGES, tab);
+    await fake.waitHeld('Target.attachToTarget');
+    await fake.request('Browser.getVersion');
+    fake.release();
+    await Promise.all([first(), second()]);
+    const attaching = fake.sent.filter((entry) => entry.method === 'Target.attachToTarget');
+    return () => assert.equal(attaching.length, 1, 'one page child per tab');
+  },
+  'a mismatched page read does not supply the announcement': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.fresh({ targetId: 'other', url: NEXT });
+    await fake.request('Target.setAutoAttach', PAGES);
+    const announced = fake.delivered.find(
+      (message) => message.method === 'Target.attachedToTarget'
+    );
+    return () =>
+      assert.deepEqual(
+        [announced?.params.targetInfo.targetId, announced?.params.targetInfo.url],
+        ['page-1', FIRST],
+        'the announcement keeps the listed page'
+      );
+  },
+  'a detached tab child ends its descendants': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    await fake.request('Target.setAutoAttach', PAGES, tab);
+    descend(fake, 'session-1');
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    evict(fake);
+    stop(fake, 'descendant');
+    return () => assert.equal(stopped(fake, 'descendant'), 0, 'the descendant delivers nothing');
+  },
+  'a dropped tab ends its child descendants': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    await fake.request('Target.setAutoAttach', PAGES, tab);
+    descend(fake, 'session-1');
+    await fake.request('Target.detachFromTarget', { sessionId: tab });
+    evict(fake);
+    stop(fake, 'descendant');
+    return () => assert.equal(stopped(fake, 'descendant'), 0, 'the descendant delivers nothing');
+  },
+  'a page detached during its announcement ends its descendants': async (t, connect) => {
+    const fake = extension(t, connect);
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    const answered = fake.start('Target.setAutoAttach', PAGES);
+    await fake.waitHeld('Target.getTargetInfo');
+    descend(fake, 'session-1');
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'session-1', targetId: 'page-1' },
+    });
+    fake.release();
+    await answered();
+    evict(fake);
+    stop(fake, 'descendant');
+    return () => assert.equal(stopped(fake, 'descendant'), 0, 'the descendant delivers nothing');
+  },
+  'a tab dropped during its page read ends the page descendants': async (t, connect) => {
+    const fake = extension(t, connect);
+    await fake.request('Target.setAutoAttach', TABS);
+    const [tab] = fake.attaches();
+    fake.hold(({ method }) => method === 'Target.getTargetInfo');
+    const answered = fake.start('Target.setAutoAttach', PAGES, tab);
+    await fake.waitHeld('Target.getTargetInfo');
+    descend(fake, 'session-1');
+    await fake.request('Target.detachFromTarget', { sessionId: tab });
+    fake.release();
+    await answered();
+    evict(fake);
+    stop(fake, 'descendant');
+    return () => assert.equal(stopped(fake, 'descendant'), 0, 'the descendant delivers nothing');
+  },
+  'the refused document is the newest one known': async (t, connect) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const fake = extension(t, connect);
+    fake.fresh({ url: NEXT });
+    await fake.request('Target.setAutoAttach', PAGES);
+    const [first] = fake.attaches();
+    fake.targets.get('page-1').url = NEXT;
+    await fake.request('Target.detachFromTarget', { sessionId: first });
+    fake.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: first, targetId: 'page-1' },
+    });
+    await refresh(t, fake);
+    return () =>
+      assert.deepEqual(fake.attaches(), [first], 'the cut document is not attached again');
+  },
+};
+
+for (const [name, run] of Object.entries(ROUND))
+  test(`extension sessions: ${name}`, { timeout: 30000 }, async (t) => {
+    (await run(t, stockConnection))();
+  });
+
+const ROUND_MUTANTS = [
+  [
+    'page-not-recorded',
+    'an announced child accepts a detach on its tab',
+    /the announced child accepts a tab-scoped detach/,
+  ],
+  [
+    'detach-published-only',
+    'removing a listed tab releases its pending child in the browser',
+    /removing the listed tab detaches its pending child once/,
+  ],
+  [
+    'synthetic-dead-announced',
+    'a native detach before a synthetic attach returns is never announced',
+    /the dead synthetic page is neither announced nor registered/,
+  ],
+  [
+    'synthetic-dead-targetless',
+    'a native detach naming the page before its synthetic attach returns ends it',
+    /the named dead page is not announced/,
+  ],
+  ['tab-enable-doubled', 'two page enables on one tab attach one page', /one page child per tab/],
+  [
+    'mismatched-metadata',
+    'a mismatched page read does not supply the announcement',
+    /the announcement keeps the listed page/,
+  ],
+  [
+    'tab-descendants-kept',
+    'a detached tab child ends its descendants',
+    /the descendant delivers nothing/,
+  ],
+  [
+    'drop-descendants-kept',
+    'a dropped tab ends its child descendants',
+    /the descendant delivers nothing/,
+  ],
+  [
+    'announcing-descendants-kept',
+    'a page detached during its announcement ends its descendants',
+    /the descendant delivers nothing/,
+  ],
+  [
+    'release-descendants-kept',
+    'a tab dropped during its page read ends the page descendants',
+    /the descendant delivers nothing/,
+  ],
+  [
+    'tab-attach-unowned',
+    'a tab dropped during its page attach does not register the page',
+    /the late page attachment is detached in the browser/,
+  ],
+  [
+    'tab-read-unowned',
+    'a tab dropped during its page read does not announce the page',
+    /the page of a dropped tab is not announced/,
+  ],
+  [
+    'id-only-alive',
+    'an id-only detach before the attach result ends the attachment',
+    /the dead session delivers nothing/,
+  ],
+  [
+    'dead-returned',
+    'an id-only detach before the attach result ends the attachment',
+    /the dead attachment is refused/,
+  ],
+  [
+    'stale-delivered',
+    'a stale detach does not reach the client',
+    /the stale detach is not delivered/,
+  ],
+  [
+    'descendant-counts-kept',
+    'an ended descendant stays ended after its marker is evicted',
+    /the ended descendant delivers nothing/,
+  ],
+  [
+    'refused-stale-url',
+    'a detach during the page read refuses the document it read',
+    /the document cut during its read is not attached again/,
+  ],
+  [
+    'flat-kept',
+    'an ended session stays silent while another reference remains',
+    /an ended session delivers nothing/,
+  ],
+  ['descendants-kept', 'a detaching session ends its descendants', /a descendant delivers nothing/],
+  [
+    'dead-replayed',
+    'a detach before the attach result keeps the dead session untracked',
+    /the dead session delivers nothing/,
+  ],
+  [
+    'reply-detach-kept',
+    'a detach answered without an event ends the session',
+    /a detached session delivers nothing/,
+  ],
+  [
+    'reuse-unchecked',
+    'a stale detach leaves a reused session id attached',
+    /the newer attachment still delivers/,
+  ],
+  [
+    'tab-child-announced',
+    'a tab child that detaches during its announcement is never announced',
+    /nothing about the child reaches the client/,
+  ],
+  [
+    'tab-child-kept',
+    'dropping a tab releases its page child',
+    /a dropped tab gets no late child detach/,
+  ],
+  [
+    'listed-only',
+    'the refused document is the newest one known',
+    /the cut document is not attached again/,
+  ],
+];
+
+for (const [mutant, name, reason] of ROUND_MUTANTS)
+  test(`extension sessions mutant: ${mutant}`, { timeout: 30000 }, async (t) => {
+    const check = await ROUND[name](t, await loadConnection(mutant));
+    assert.throws(check, reason);
+  });
+
+function guardedBrowser(t, connect) {
+  const listeners = new Set();
+  const sent = [];
+  const held = [];
+  const targets = new Map([
+    ['page-1', { targetId: 'page-1', type: 'page', url: FIRST, title: '' }],
+    ['page-2', { targetId: 'page-2', type: 'page', url: NEXT, title: '' }],
+  ]);
+  const owners = new Map();
+  let hold = () => false;
+  let sessions = 0;
+  let lastAttached;
+  const answer = (method, params, sessionId) => {
+    if (method === 'Target.attachToTarget') {
+      lastAttached = `session-${++sessions}`;
+      owners.set(lastAttached, params.targetId);
+      return { sessionId: lastAttached };
+    }
+    const info = targets.get(params.targetId ?? owners.get(sessionId)) ?? targets.get('page-1');
+    if (method === 'Target.getTargetInfo') return { targetInfo: { ...info, attached: true } };
+    if (method === 'Target.getTargets')
+      return { targetInfos: [...targets.values()].map((entry) => ({ ...entry })) };
+    if (method === 'Browser.getVersion') return { product: 'Chrome/157', protocolVersion: '1.3' };
+    if (method === 'Page.getFrameTree')
+      return {
+        frameTree: {
+          frame: {
+            id: info.targetId,
+            loaderId: `loader-${info.targetId}`,
+            url: info.url,
+            securityOrigin: new URL(info.url).origin,
+          },
+        },
+      };
+    if (method === 'Page.getNavigationHistory')
+      return {
+        currentIndex: 0,
+        entries: [{ id: 0, url: info.url, userTypedURL: info.url, title: '' }],
+      };
+    if (method === 'DOM.getDocument')
+      return { root: { nodeId: 1, nodeName: '#document', children: [] } };
+    if (method === 'DOMSnapshot.captureSnapshot') return { documents: [], strings: [] };
+    if (method === 'Runtime.evaluate') return { result: { value: info.url } };
+    return {};
+  };
+  const cdp = {
+    on(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    send(method, params = {}, sessionId) {
+      sent.push({ method, params, sessionId });
+      if (hold({ method, params, sessionId }))
+        return new Promise((resolve) => {
+          held.push(() => resolve(answer(method, params, sessionId)));
+          observed.changed();
+        });
+      return Promise.resolve().then(() => answer(method, params, sessionId));
+    },
+  };
+  const client = guardProtected(connect(cdp, EVERY), ['https://protected.invalid'], new Map(), {
+    kind: 'extension',
+    version: '8.0.0',
+  });
+  const got = [];
+  const observed = observeClient(client, sent, got, held);
+  t.after(() => client.close());
+  return {
+    sent,
+    got,
+    held,
+    attached: () => lastAttached,
+    emit(event) {
+      for (const listener of listeners) listener(event);
+    },
+    hold(fn) {
+      hold = fn;
+    },
+    release() {
+      hold = () => false;
+      for (const resume of held.splice(0)) resume();
+    },
+    ...observed,
+    announced: (sessionId) =>
+      got.filter(
+        (message) =>
+          message.method === 'Target.attachedToTarget' && message.params?.sessionId === sessionId
+      ),
+  };
+}
+
+const heldRead = (browser) => {
+  let reading = false;
+  browser.hold(({ method, params }) => {
+    if (method === 'Target.attachToTarget') reading = true;
+    return reading && method === 'Target.getTargetInfo' && params.targetId === 'page-1';
+  });
+  return () => browser.waitFor('held Target.getTargetInfo for page-1', () => browser.held.length);
+};
+
+const GUARDED = {
+  'through the guard a nested detach keeps the parent tracked and ends the child': async (
+    t,
+    connect
+  ) => {
+    const browser = guardedBrowser(t, connect);
+    const page = (
+      await browser.request('Target.attachToTarget', { targetId: 'page-1', flatten: true })
+    ).result?.sessionId;
+    await browser.request('Page.enable', {}, page);
+    browser.emit({
+      method: 'Target.attachedToTarget',
+      sessionId: page,
+      params: {
+        sessionId: 'nested-child',
+        targetInfo: { targetId: 'frame-1', type: 'iframe', url: FIRST },
+        waitingForDebugger: false,
+      },
+    });
+    browser.emit({
+      method: 'Target.detachedFromTarget',
+      sessionId: page,
+      params: { sessionId: 'nested-child', targetId: 'frame-1' },
+    });
+    await browser.request('Page.enable', {}, page);
+    const mark = browser.got.length;
+    browser.emit({
+      method: 'Page.frameStoppedLoading',
+      sessionId: page,
+      params: { frameId: 'page-1' },
+    });
+    browser.emit({
+      method: 'Page.frameStoppedLoading',
+      sessionId: 'nested-child',
+      params: { frameId: 'frame-1' },
+    });
+    await browser.request('Page.enable', {}, page);
+    const after = browser.got
+      .slice(mark)
+      .filter((message) => message.method === 'Page.frameStoppedLoading')
+      .map((message) => message.sessionId);
+    return () => {
+      assert.ok(page, 'the client holds the page session');
+      assert.deepEqual(after, [page], 'the parent still delivers and the ended child does not');
+    };
+  },
+  'through the guard an attach whose session died before the reply is refused': async (
+    t,
+    connect
+  ) => {
+    const browser = guardedBrowser(t, connect);
+    await browser.request('Browser.getVersion');
+    browser.hold(({ method }) => method === 'Target.attachToTarget');
+    const reply = browser.start('Target.attachToTarget', { targetId: 'page-1', flatten: true });
+    await browser.waitFor('held Target.attachToTarget for page-1', () => browser.held.length);
+    browser.emit({ method: 'Target.detachedFromTarget', params: { sessionId: 'session-1' } });
+    browser.release();
+    const answered = await reply();
+    return () =>
+      assert.deepEqual(
+        [Boolean(answered?.error), answered?.result?.sessionId],
+        [true, undefined],
+        'the client gets a refusal and no session for a dead attachment'
+      );
+  },
+  'through the guard a tab child that detaches during its announcement is never announced': async (
+    t,
+    connect
+  ) => {
+    const browser = guardedBrowser(t, connect);
+    await browser.request('Target.setAutoAttach', TABS);
+    const announcement = await browser.waitFor('synthetic tab announcement', () =>
+      browser.got.find(
+        (message) =>
+          message.method === 'Target.attachedToTarget' && message.params.targetInfo.type === 'tab'
+      )
+    );
+    const tab = announcement.params.sessionId;
+    const reading = heldRead(browser);
+    const answered = browser.start('Target.setAutoAttach', PAGES, tab);
+    await reading();
+    const child = browser.attached();
+    browser.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: child, targetId: 'page-1' },
+    });
+    browser.release();
+    await answered();
+    await browser.request('Target.getTargetInfo', {}, tab);
+    await browser.request('Browser.getVersion');
+    return () => {
+      assert.ok(tab && child, 'the tab and its child exist');
+      assert.deepEqual(browser.announced(child), [], 'the dead tab child is never announced');
+    };
+  },
+  'through the guard a page that detaches during its announcement is never announced': async (
+    t,
+    connect
+  ) => {
+    const browser = guardedBrowser(t, connect);
+    const reading = heldRead(browser);
+    const answered = browser.start('Target.setAutoAttach', PAGES);
+    await reading();
+    const page = browser.attached();
+    browser.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: page, targetId: 'page-1' },
+    });
+    browser.release();
+    await answered();
+    await browser.request('Browser.getVersion');
+    return () => {
+      assert.ok(page, 'the page was attached');
+      assert.deepEqual(browser.announced(page), [], 'the dead page is never announced');
+    };
+  },
+  'through the guard a stale detach naming another target does not reach the client': async (
+    t,
+    connect
+  ) => {
+    const browser = guardedBrowser(t, connect);
+    const page = (
+      await browser.request('Target.attachToTarget', { targetId: 'page-2', flatten: true })
+    ).result?.sessionId;
+    await browser.request('Browser.getVersion');
+    const mark = browser.got.length;
+    browser.emit({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: page, targetId: 'page-1' },
+    });
+    await browser.request('Browser.getVersion');
+    const detached = browser.got
+      .slice(mark)
+      .filter((message) => message.method === 'Target.detachedFromTarget');
+    return () => {
+      assert.ok(page, 'the client holds the page session');
+      assert.deepEqual(detached, [], 'the stale detach does not reach the client');
+    };
+  },
+};
+
+for (const [name, run] of Object.entries(GUARDED))
+  test(`extension sessions: ${name}`, { timeout: 30000 }, async (t) => {
+    (await run(t, stockConnection))();
+  });
+
+const GUARDED_MUTANTS = [
+  [
+    'parent-untracked',
+    'through the guard a nested detach keeps the parent tracked and ends the child',
+    /the parent still delivers and the ended child does not/,
+  ],
+  [
+    'dead-returned',
+    'through the guard an attach whose session died before the reply is refused',
+    /the client gets a refusal and no session for a dead attachment/,
+  ],
+  [
+    'tab-child-announced',
+    'through the guard a tab child that detaches during its announcement is never announced',
+    /the dead tab child is never announced/,
+  ],
+  [
+    'announce-detached',
+    'through the guard a page that detaches during its announcement is never announced',
+    /the dead page is never announced/,
+  ],
+  [
+    'stale-delivered',
+    'through the guard a stale detach naming another target does not reach the client',
+    /the stale detach does not reach the client/,
+  ],
+];
+
+for (const [mutant, name, reason] of GUARDED_MUTANTS)
+  test(`extension sessions guarded mutant: ${mutant}`, { timeout: 30000 }, async (t) => {
+    const check = await GUARDED[name](t, await loadConnection(mutant));
+    assert.throws(check, reason);
+  });
+
+test('extension sessions: a command queued before a detach is still sent by the adapter alone', {
+  timeout: 30000,
+}, async (t) => {
+  const fake = extension(t, stockConnection);
+  const { sessionId } = (
+    await fake.request('Target.attachToTarget', { targetId: 'page-1', flatten: true })
+  ).result;
+  fake.hold(({ method }) => method === 'Target.getTargets');
+  const gate = fake.request('Target.getTargets');
+  const queued = fake.request('Runtime.evaluate', { expression: '1' }, sessionId);
+  fake.emit({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: 'page-1' } });
+  fake.release();
+  await gate;
+  await queued;
+  assert.equal(
+    fake.sent.some((entry) => entry.method === 'Runtime.evaluate' && entry.sessionId === sessionId),
+    true,
+    'the adapter alone still sends a command queued before the detach'
+  );
+});
