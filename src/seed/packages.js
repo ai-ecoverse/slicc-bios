@@ -1300,6 +1300,10 @@ export async function adoptRuntimes({ root, global, kernel, entries, have, runti
     let line = `${name}@${version} ${ADOPTED}`;
     let body = `${entry.label} ${version} is in /opt/slicc/runtimes now, where seven runs runtimes; pnpm add -g doesn't install them.`;
     try {
+      if (version === PLACEHOLDER)
+        throw Object.assign(new Error('placeholder'), {
+          plain: `Not offered: ${version} is npm's placeholder, not a release.`,
+        });
       if (!was || compare(version, was) > 0)
         await runtime(entry, was ? 'update' : 'install', version);
     } catch (error) {

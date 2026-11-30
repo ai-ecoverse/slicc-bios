@@ -90,25 +90,29 @@ const engine = await pack({
   }),
   'engine.txt': 'the fake engine',
 });
-await runtimeRegistry(chrome, [linux, engine]);
+const DARWIN = '@ai-ecoverse/slicc-darwin';
+const placeholder = await pack({
+  'package.json': JSON.stringify({ name: DARWIN, version: '0.0.0' }),
+});
+await runtimeRegistry(chrome, [linux, engine, placeholder]);
 
 async function ready(t) {
-  await catalogOf(chrome, [LINUX]);
+  await catalogOf(chrome, [LINUX, DARWIN]);
   const page = await seven(chrome, t);
   await place(page, '/home/hello', PROGRAMS['hello-aarch64'].bytes);
   await sh(page, 'chmod 755 /home/hello');
   return page;
 }
 
-test('Install / Update installs a runtime into /opt/slicc/runtimes and seven runs it', {
-  skip: NEEDS_TARBALL,
-}, async (t) => {
-  const page = await ready(t);
-  const before = await sh(page, './hello a');
-  assert.equal(before.status, 126);
-  assert.equal(before.stderr, missingText('./hello', 'hello-aarch64'));
-  assert.equal((await row(page, 'linux')).state, 'available');
+const projectOf = (page) =>
+  sh(
+    page,
+    'cat /opt/slicc/runtimes/package.json; ls /opt/slicc/runtimes/node_modules/@ai-ecoverse'
+  );
 
+test('Install / Update installs a runtime into /opt/slicc/runtimes and Remove takes it out', async (t) => {
+  const page = await ready(t);
+  assert.equal((await row(page, 'linux')).state, 'available');
   assert.equal(await actPackage(page, 'linux', 'install'), 'ok');
   const installed = await row(page, 'linux');
   assert.equal(installed.state, 'installed');
@@ -116,31 +120,48 @@ test('Install / Update installs a runtime into /opt/slicc/runtimes and seven run
     { version: '0.1.0', where: '/opt/slicc/runtimes', manager: 'panel' },
   ]);
   assert.deepEqual((await runtimesStatus(page)).active, { [LINUX]: '0.1.0' });
-  const listed = await sh(
-    page,
-    'cat /opt/slicc/runtimes/package.json; ls /opt/slicc/runtimes/node_modules/@ai-ecoverse'
-  );
+  const listed = await projectOf(page);
   assert.match(listed.stdout, /"@ai-ecoverse\/slicc-linux": "0\.1\.0"/);
   assert.match(listed.stdout, /wasm-unkernel/);
+  const ran = await sh(page, 'linux ./hello a b');
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(JSON.parse(ran.stdout), {
+    engine: 'the fake engine',
+    argv: ['./hello', 'a', 'b'],
+  });
+  const shell = await sh(page, 'echo hi > /opt/slicc/runtimes/x 2>&1; echo $?');
+  assert.notEqual(shell.stdout.trim().split('\n').at(-1), '0', shell.stdout);
+
+  assert.equal(await actPackage(page, 'linux', 'remove'), 'ok');
+  assert.deepEqual((await runtimesStatus(page)).active, {});
+  assert.equal((await row(page, 'linux')).state, 'available');
+  const gone = await projectOf(page);
+  assert.doesNotMatch(gone.stdout, /slicc-linux/);
+  const none = await sh(page, 'command -v linux');
+  assert.notEqual(none.status, 0);
+});
+
+test('a binary runs through the installed runtime by its first bytes, and says what to install once it is removed', {
+  skip: NEEDS_TARBALL,
+}, async (t) => {
+  const page = await ready(t);
+  const before = await sh(page, './hello a');
+  assert.equal(before.status, 126);
+  assert.equal(before.stderr, missingText('./hello', 'hello-aarch64'));
+  assert.equal(await actPackage(page, 'linux', 'install'), 'ok');
   const ran = await sh(page, './hello a b');
   assert.equal(ran.status, 0, ran.stderr);
   assert.deepEqual(JSON.parse(ran.stdout), {
     engine: 'the fake engine',
     argv: ['--binfmt', './hello', './hello', 'a', 'b'],
   });
-  const cone = await sh(page, 'echo hi > /opt/slicc/runtimes/x 2>&1; echo $?');
-  assert.notEqual(cone.stdout.trim(), '0');
-
   assert.equal(await actPackage(page, 'linux', 'remove'), 'ok');
-  assert.deepEqual((await runtimesStatus(page)).active, {});
   const after = await sh(page, './hello');
   assert.equal(after.status, 126);
   assert.equal(after.stderr, missingText('./hello', 'hello-aarch64'));
 });
 
-test('a runtime added with pnpm add -g moves into /opt/slicc/runtimes', {
-  skip: NEEDS_TARBALL,
-}, async (t) => {
+test('a runtime added with pnpm add -g moves into /opt/slicc/runtimes', async (t) => {
   const page = await ready(t);
   const added = await sh(page, `pnpm add -g ${LINUX}@0.1.0`, '/root');
   assert.equal(added.status, 0, added.stderr);
@@ -161,6 +182,37 @@ test('a runtime added with pnpm add -g moves into /opt/slicc/runtimes', {
     'ls -d /usr/local/share/pnpm/global/v11/*/node_modules/@ai-ecoverse/slicc-linux 2>/dev/null | wc -l'
   );
   assert.equal(global.stdout.trim(), '0');
-  const ran = await sh(page, './hello');
+  const ran = await sh(page, 'linux ./hello');
   assert.equal(ran.status, 0, ran.stderr);
+});
+
+test("npm's 0.0.0 placeholder is never offered, and never moved in from pnpm add -g", async (t) => {
+  const page = await ready(t);
+  const macos = await page.within(60000, () =>
+    document
+      .querySelector('slicc-app')
+      .model.updates.packages()
+      .find((item) => item.id === 'macos' && item.withheld)
+  );
+  assert.equal(macos.withheld, 'npm has only a placeholder');
+  assert.equal(macos.version, null);
+  assert.equal(macos.offered, null);
+  assert.deepEqual(macos.actions, []);
+  const added = await sh(page, `pnpm add -g ${DARWIN}@0.0.0`, '/root');
+  assert.equal(added.status, 0, added.stderr);
+  const said = await page.within(300000, () =>
+    document
+      .querySelector('slicc-app')
+      .model.updates.packages()
+      .find((item) => item.id === 'macos' && /wasn't moved/.test(item.log ?? ''))
+  );
+  assert.match(said.log, /Not offered: 0\.0\.0 is npm's placeholder, not a release\./);
+  assert.deepEqual((await runtimesStatus(page)).active, {});
+  const project = await projectOf(page);
+  assert.doesNotMatch(project.stdout, /slicc-darwin/);
+  const global = await sh(
+    page,
+    'ls -d /usr/local/share/pnpm/global/v11/*/node_modules/@ai-ecoverse/slicc-darwin 2>/dev/null | wc -l'
+  );
+  assert.equal(global.stdout.trim(), '0');
 });
