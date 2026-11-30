@@ -8,7 +8,7 @@ import { env, execPath } from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { label, preview, publishBranch, ROUTE } from '../../edge/publish.mjs';
+import { AUDIENCE, label, preview, publishBranch, ROUTE } from '../../edge/publish.mjs';
 import {
   checkout,
   DEPLOY,
@@ -103,7 +103,7 @@ test('a pull request from a bb/** branch publishes its preview and gets its URL,
   assert.deepEqual([...route.bucket.objects].sort(), tree);
 });
 
-test('a preview the route refuses or can’t reach reports why and sets no URL, so the pull request’s CI goes on', async () => {
+test('a preview the route refuses or can’t reach reports why as a failure and sets no URL', async () => {
   const refused = async () => Response.json({ error: 'not a branch' }, { status: 403 });
   const down = async () => {
     throw new Error('fetch failed');
@@ -113,11 +113,141 @@ test('a preview the route refuses or can’t reach reports why and sets no URL, 
     GITHUB_HEAD_REF: 'bb/x',
   };
   assert.deepEqual(await preview(vars, { fetcher: refused, token: 'route-token-1' }), {
-    skipped: 'preview failed: manifest: 403 not a branch',
+    failed: 'preview failed: manifest: 403 not a branch',
   });
   assert.deepEqual(await preview(vars, { fetcher: down, token: 'route-token-1' }), {
-    skipped: 'preview failed: fetch failed',
+    failed: 'preview failed: fetch failed',
   });
+});
+
+const failures = {
+  500: () => new Response(null, { status: 500 }),
+  502: () => Response.json({ error: 'bad gateway' }, { status: 502 }),
+  503: () => new Response('<html>overloaded</html>', { status: 503 }),
+  429: () => Response.json({ error: 'slow down' }, { status: 429 }),
+  network: () => {
+    throw new TypeError('fetch failed');
+  },
+};
+const said = { 500: '500', 502: '502 bad gateway', 503: '503', 429: '429 slow down' };
+const pending = `PUT manifest ${JSON.stringify({ files: [...new Set(['old/gone.js', ...tree])].sort() })}`;
+const final = `PUT manifest ${JSON.stringify({ files: tree })}`;
+
+function flaky(failure, times, which = () => true) {
+  const route = worker();
+  const tries = new Map();
+  const sleeps = [];
+  const fetcher = async (url, init = {}) => {
+    const path = String(url).slice(`${ROUTE}/`.length);
+    const body = path === 'manifest' && init.body ? ` ${init.body}` : '';
+    const call = `${init.method ?? 'GET'} ${path}${body}`;
+    const tried = (tries.get(call) ?? 0) + 1;
+    tries.set(call, tried);
+    if (tried <= times && which(call)) return failure();
+    return route.fetcher(url, init);
+  };
+  const sleep = async (ms) => {
+    sleeps.push(ms);
+  };
+  return { route, tries, sleeps, options: { fetcher, sleep, token: 'route-token-1' } };
+}
+
+const branch = {
+  ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example/',
+  GITHUB_HEAD_REF: 'bb/x',
+};
+
+test('every call to the route that answers 5xx or 429, or meets a network error, is tried again after 1 s and then 3 s, and the preview publishes', async () => {
+  for (const [kind, failure] of Object.entries(failures)) {
+    for (const times of [1, 2]) {
+      const { route, tries, sleeps, options } = flaky(failure, times);
+      const seen = `${kind} ${times}`;
+      assert.deepEqual(await preview(branch, options), { url: 'https://bb-x.sliccy.ai/' }, seen);
+      assert.deepEqual([...route.bucket.objects].sort(), tree, seen);
+      assert.deepEqual(route.bucket.manifest, tree, seen);
+      assert.equal(tries.size, tree.length + 4, seen);
+      assert.deepEqual([...new Set(tries.values())], [times + 1], seen);
+      assert.deepEqual(
+        sleeps.sort((a, b) => a - b),
+        [1_000, 3_000].slice(0, times).flatMap((ms) => Array(tries.size).fill(ms)),
+        seen
+      );
+    }
+  }
+});
+
+test('a call to the route that still answers 5xx or 429, or meets a network error, on its third attempt fails the preview with why, and the manifest still lists every file uploaded', async () => {
+  for (const [kind, failure] of Object.entries(failures)) {
+    for (const [call, path] of [
+      ['GET manifest', 'manifest'],
+      [pending, 'manifest'],
+      ['PUT files/seed/present.js', 'files/seed/present.js'],
+      ['PUT files/packages/agent/package.json', 'files/packages/agent/package.json'],
+      ['DELETE files/old/gone.js', 'files/old/gone.js'],
+      [final, 'manifest'],
+    ]) {
+      const reason = `${path}: ${kind === 'network' ? 'fetch failed' : said[kind]} after 3 attempts`;
+      const seen = `${kind} ${call.slice(0, 40)}`;
+      const { route, tries, sleeps, options } = flaky(
+        failure,
+        Number.POSITIVE_INFINITY,
+        (each) => each === call
+      );
+      assert.deepEqual(
+        await preview(branch, options),
+        { failed: `preview failed: ${reason}` },
+        seen
+      );
+      assert.equal(tries.get(call), 3, seen);
+      assert.deepEqual(sleeps, [1_000, 3_000], seen);
+      const unlisted = [...route.bucket.objects].filter(
+        (file) => !route.bucket.manifest.includes(file)
+      );
+      assert.deepEqual(unlisted, [], seen);
+      await assert.rejects(
+        publishBranch(
+          'bb/x',
+          flaky(failure, Number.POSITIVE_INFINITY, (each) => each === call).options
+        ),
+        { message: reason },
+        seen
+      );
+    }
+  }
+});
+
+test('a call to the route that answers 4xx other than 429, or whose fetch fails without a network error, isn’t tried again and fails the preview', async () => {
+  for (const status of [400, 401, 403, 404, 408, 409, 413, 422]) {
+    for (const [call, path] of [
+      ['GET manifest', 'manifest'],
+      ['PUT files/seed/present.js', 'files/seed/present.js'],
+      ['DELETE files/old/gone.js', 'files/old/gone.js'],
+    ]) {
+      const { tries, sleeps, options } = flaky(
+        () => Response.json({ error: 'not a branch' }, { status }),
+        Number.POSITIVE_INFINITY,
+        (each) => each === call
+      );
+      assert.deepEqual(await preview(branch, options), {
+        failed: `preview failed: ${path}: ${status} not a branch`,
+      });
+      assert.equal(tries.get(call), 1, `${status} ${call}`);
+      assert.deepEqual(sleeps, [], `${status} ${call}`);
+    }
+  }
+  for (const error of [
+    new Error('the job was cancelled'),
+    new DOMException('aborted', 'AbortError'),
+  ]) {
+    const { tries, sleeps, options } = flaky(() => {
+      throw error;
+    }, Number.POSITIVE_INFINITY);
+    assert.deepEqual(await preview(branch, options), {
+      failed: `preview failed: ${error.message}`,
+    });
+    assert.deepEqual([...tries], [['GET manifest', 1]]);
+    assert.deepEqual(sleeps, []);
+  }
 });
 
 const exec = promisify(execFile);
@@ -141,34 +271,45 @@ async function deploy(t, vars) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const output = join(dir, 'output');
   await writeFile(output, '');
-  const { stdout, stderr } = await exec(execPath, [cli, 'preview'], {
+  const { stdout, stderr, status } = await exec(execPath, [cli, 'preview'], {
     env: { PATH: env.PATH, GITHUB_OUTPUT: output, ...vars },
-  });
-  return { stdout, stderr, output: await readFile(output, 'utf8') };
+  }).then(
+    (run) => ({ ...run, status: 0 }),
+    (error) => ({ stdout: error.stdout, stderr: error.stderr, status: error.code })
+  );
+  return { status, stdout, stderr, output: await readFile(output, 'utf8') };
 }
 
-test('a pull request that gets no preview says why in the job log as a warning, as well as in the step summary, and sets no URL', async (t) => {
-  const base = await tokens(t);
+test('a pull request that gets no preview says why in the job log as a warning, as well as in the step summary, sets no URL and exits 0', async (t) => {
   for (const [vars, reason] of [
     [{ GITHUB_HEAD_REF: 'renovate/x' }, 'renovate/x gets no preview, only bb/** branches do'],
     [{}, 'this run gets no preview, only bb/** branches do'],
     [{ GITHUB_HEAD_REF: 'bb/x' }, 'bb/x has no OIDC token, so it gets no preview'],
-    [
-      {
-        GITHUB_HEAD_REF: 'bb/x',
-        ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/fail`,
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-secret-1',
-      },
-      "preview failed: GitHub's OIDC token: 500",
-    ],
   ]) {
     const run = await deploy(t, vars);
     assert.deepEqual(run, {
+      status: 0,
       stdout: `${reason}\n`,
       stderr: `::warning title=preview::${reason}\n`,
       output: '',
     });
   }
+});
+
+test('a preview whose OIDC token GitHub doesn’t issue fails: it says why in the job log as an error, as well as in the step summary, sets no URL and exits 1', async (t) => {
+  const base = await tokens(t);
+  const reason = "preview failed: GitHub's OIDC token: 500";
+  const run = await deploy(t, {
+    GITHUB_HEAD_REF: 'bb/x',
+    ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/fail`,
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-secret-1',
+  });
+  assert.deepEqual(run, {
+    status: 1,
+    stdout: `${reason}\n`,
+    stderr: `::error title=preview::${reason}\n`,
+    output: '',
+  });
 });
 
 test('a failed preview says why in the job log without printing the OIDC request token or an OIDC token', async (t) => {
@@ -179,21 +320,23 @@ test('a failed preview says why in the job log without printing the OIDC request
       ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/${path}`,
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-secret-1',
     });
+    assert.equal(run.status, 1, path);
     assert.match(run.stdout, /^preview failed: .*\*\*\*.*\n$/, path);
-    assert.equal(run.stderr, `::warning title=preview::${run.stdout}`, path);
+    assert.equal(run.stderr, `::error title=preview::${run.stdout}`, path);
     assert.equal(run.output, '', path);
     assert.doesNotMatch(run.stdout + run.stderr, /request-secret|eyJ/, path);
   }
 });
 
-test('a reason with line breaks stays one warning in the job log, so it starts no workflow command of its own', async (t) => {
+test('a reason with line breaks stays one error in the job log, so it starts no workflow command of its own', async (t) => {
   const base = await tokens(t);
   const run = await deploy(t, {
     GITHUB_HEAD_REF: 'bb/x',
     ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/lines`,
   });
+  assert.equal(run.status, 1);
   assert.match(run.stdout, /^preview failed: .*%\r\n::error::x/);
-  assert.match(run.stderr, /^::warning title=preview::[^\r\n]*%25%0D%0A::error::x[^\r\n]*\n$/);
+  assert.match(run.stderr, /^::error title=preview::[^\r\n]*%25%0D%0A::error::x[^\r\n]*\n$/);
   assert.equal(run.output, '');
 });
 
@@ -230,7 +373,7 @@ test('a preview the route refuses with the token it was sent reports why without
     [refuse, undefined],
   ]) {
     assert.deepEqual(await preview(vars, { fetcher, token }), {
-      skipped: 'preview failed: refused Bearer ***',
+      failed: 'preview failed: refused Bearer ***',
     });
   }
 });
@@ -541,6 +684,69 @@ test('a refused preview, run as ci.yml’s deploy step runs it, writes “previe
   }
 });
 
+test('only a preview that fails, run as ci.yml’s deploy step runs it, exits non-zero, after three attempts at a call the route answers 5xx or 429, and says why as an error; a skip or a refusal still exits 0', async (t) => {
+  const fine = await checkout(t);
+  const gated = await checkout(t, { [GATE]: ON });
+  const issuer = `${pull.ACTIONS_ID_TOKEN_REQUEST_URL}?audience=${encodeURIComponent(AUDIENCE)}`;
+  const manifest = at('manifest');
+  const refusal = `preview refused: src/${GATE} isn't exactly ${JSON.stringify(OFF)}`;
+  for (const [made, vars, route, status, level, line, requests] of [
+    [
+      fine,
+      { ...pull, GITHUB_HEAD_REF: 'renovate/x' },
+      500,
+      0,
+      'warning',
+      'renovate/x gets no preview, only bb/** branches do',
+      [],
+    ],
+    [
+      fine,
+      { GITHUB_HEAD_REF: 'bb/x' },
+      500,
+      0,
+      'warning',
+      'bb/x has no OIDC token, so it gets no preview',
+      [],
+    ],
+    [gated, pull, 500, 0, 'error', refusal, []],
+    [
+      fine,
+      pull,
+      500,
+      1,
+      'error',
+      'preview failed: manifest: 500 after 3 attempts',
+      [issuer, manifest, manifest, manifest],
+    ],
+    [
+      fine,
+      pull,
+      429,
+      1,
+      'error',
+      'preview failed: manifest: 429 after 3 attempts',
+      [issuer, manifest, manifest, manifest],
+    ],
+    [fine, pull, 403, 1, 'error', 'preview failed: manifest: 403', [issuer, manifest]],
+  ]) {
+    const run = await step(made, DEPLOY, { vars, route });
+    assert.deepEqual(
+      run,
+      {
+        status,
+        late: false,
+        stdout: '',
+        stderr: `::${level} title=preview::${line}\n`,
+        summary: `${line}\n`,
+        output: '',
+        requests,
+      },
+      `${route} ${line}`
+    );
+  }
+});
+
 test('the preview reads no tree but its own src/: no environment variable and no argument makes ci.yml’s deploy step or the CLI check or upload another one', async (t) => {
   const good = await scratch(t);
   const made = await checkout(t, { [GATE]: ON });
@@ -561,10 +767,11 @@ test('the preview reads no tree but its own src/: no environment variable and no
   }
   const fine = await checkout(t);
   const run = await step(fine, DEPLOY, { vars: pull, any: good.src });
-  assert.equal(run.status, 0);
+  assert.equal(run.status, 1);
   assert.equal(run.requests.length, 1);
   assert.ok(run.requests[0].startsWith(pull.ACTIONS_ID_TOKEN_REQUEST_URL), run.requests[0]);
   assert.equal(run.summary, 'preview failed: this test sends no request\n');
+  assert.equal(run.stderr, '::error title=preview::preview failed: this test sends no request\n');
 });
 
 test('a preview that meets a FIFO in src/, there from the start or swapped in after its check, refuses without waiting on it', async (t) => {
