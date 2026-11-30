@@ -45,15 +45,28 @@ async function tarballs() {
 }
 
 const files = await tarballs();
+const RUNTIMES = [LINUX, '@ai-ecoverse/slicc-windows', '@ai-ecoverse/slicc-darwin'];
+async function unpublished() {
+  const found = await Promise.all(
+    RUNTIMES.map((name) =>
+      fetch(`https://registry.npmjs.org/${name}/latest`, { signal: AbortSignal.timeout(30000) })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((doc) => (doc?.version && doc.version !== '0.0.0' ? null : name))
+        .catch(() => name)
+    )
+  );
+  return found.filter(Boolean);
+}
+const missing = files.length ? [] : await unpublished();
 const NEEDS =
   NEEDS_TARBALL ||
-  (!files.length &&
-    'needs SLICC_RUNTIME_TARBALLS: packed runtimes, engines and images (files or folders, colon-separated)');
+  (missing.length > 0 &&
+    `${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not on npm yet: set SLICC_RUNTIME_TARBALLS to packed runtimes (files or folders, colon-separated)`);
 
 const chrome = await launch({ timeout: 600000, intercept: [] });
 after(() => chrome.close());
 
-if (!NEEDS) {
+if (!NEEDS && files.length) {
   const loaded = await Promise.all(files.map((file) => readFile(file)));
   const manifests = await Promise.all(loaded.map(manifestOf));
   const engine = manifests.find((manifest) => manifest.name === UNKERNEL);
