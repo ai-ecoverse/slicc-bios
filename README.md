@@ -1242,13 +1242,16 @@ cd /home/demo
 
 **Seeding: `#demo=polyglot`.** `src/seed/polyglot-demo.js` runs when seven's URL has `#demo=polyglot`, at start or on `hashchange`. It reads `/opt/polyglot/manifest.json`, writes the box images (Alpine's erofs, Boxedwine's 97 MB Wine file system) into OPFS once, writes each binary, `pipeline.sh`, `demo.sh`, `SOURCES` and `SHA256SUMS` into `/home/demo/` through a kernel client (`fs.writeFile`), and runs `chmod +x` through the kernel. Sizes and hashes are checked.
 
-**The show-your-work run: `bash demo.sh`.** It narrates each step before running it:
-1. `uname -a`, then `-r`, `-m` and `-o`. The kernel name says Linux for POSIX's sake, but the release is `6.0.0-slicc`, the machine `wasm32` and the OS `Emscripten`: slicc-kernel in a browser tab.
-2. `file` and `xxd -l 16` on the three curls: ELF aarch64, PE32 i386 and Mach-O arm64. It installs homescoop's `@ai-ecoverse/wasm-xxd` and `@ai-ecoverse/wasm-file` with `pnpm add -g` when they're missing.
-3. `cat SOURCES` and `sha256sum -c SHA256SUMS`. `SOURCES` names each upstream archive, the archive's sha256 (GitHub's release digest for stunnel/static-curl, curl.se's published hash for the win32 zip) and the member's sha256; `SHA256SUMS` checks the seeded binaries against those members.
-4. The magic-byte dispatch table, `cat pipeline.sh` and `time bash pipeline.sh`.
+**The show: `bash demo.sh`.** Seven acts, each narrated before it runs:
+1. **The ordinary world:** `uname -a`, `whoami`, `uptime`, and seven's own wasm curl and jq reading the registry.
+2. **The props:** the three upstream archives, downloaded live into `/home/show`: stunnel/static-curl's Linux aarch64 and macOS arm64 tarballs from GitHub, and curl.se's win32 zip from the Internet Archive (curl.se no longer serves it). Then `tar` and `unzip` extract the curls. GitHub and the Archive send no CORS headers, so this act needs a linked slicc CLI.
+3. **Inspect the props:** `file`, `xxd -l 16`, the archives' `sha256sum`, and each publisher's own statement, fetched live: the digests on the GitHub release page, and the sha256 on curl.se's download page (archived).
+4. **The trick:** the pipeline. Each curl reports its leg on stderr (`-w '%{stderr}…'`) and `tee /dev/stderr` shows what each jq hands on, so the output streams as the legs finish. The first run is cold.
+5. **Wait, what?:** each curl's `--version` names its platform (`aarch64-pc-linux-gnu`, `i686-w64-mingw32`, `aarch64-apple-darwin`), next to `uname -srmo` (`wasm32 Emscripten`).
+6. **Once more, with time:** the same pipeline under `time`, warm.
+7. **The reveal:** the magic-byte table, and the question where all of this runs.
 
-`DEMO_PAUSE=0` drops the one-second pauses.
+It needs homescoop's `xxd`, `file` and `unzip` (`pnpm add -g @ai-ecoverse/wasm-xxd @ai-ecoverse/wasm-file @ai-ecoverse/wasm-zip`). `DEMO_PAUSE=0` drops the pauses.
 
 **Live demo.**
 
