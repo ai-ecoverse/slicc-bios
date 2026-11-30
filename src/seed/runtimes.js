@@ -185,6 +185,7 @@ export function createRuntimes({
 }) {
   const active = new Map();
   const errors = new Map();
+  const modules = new Map();
   let queue = Promise.resolve();
 
   const say = (name) => (line) => log(`${name}: ${line}`);
@@ -203,6 +204,8 @@ export function createRuntimes({
       log: say(info.name),
       network: { dial },
       runtimes: () => installed(root),
+      module: (pkg) =>
+        modules.get(pkg) ?? Promise.reject(new Error(`${pkg} isn't a runtime that seven runs`)),
       files(pkg, path) {
         const file = inside(path, true);
         if (!file || !(SCOPE.test(pkg.split('/')[0]) || PACKAGE.test(pkg)))
@@ -237,11 +240,13 @@ export function createRuntimes({
       await stop(info.name);
       throw error;
     }
+    return module;
   }
 
   async function stop(name) {
     const { instance, own } = active.get(name);
     active.delete(name);
+    modules.delete(name);
     await Promise.resolve()
       .then(() => instance?.stop?.())
       .catch((error) => say(name)(`stop failed: ${error.message}`));
@@ -256,16 +261,29 @@ export function createRuntimes({
       if (wanted.get(name)?.version !== running.version) await stop(name);
     }
     for (const name of [...errors.keys()]) if (!wanted.has(name)) errors.delete(name);
-    for (const info of list) {
-      if (active.has(info.name)) continue;
-      try {
-        await start(info);
-        errors.delete(info.name);
-      } catch (error) {
-        errors.set(info.name, error.message);
-        say(info.name)(`couldn't start: ${error.message}`);
-      }
-    }
+    const starting = list.filter((info) => !active.has(info.name));
+    const pending = starting.map((info) => {
+      let settled;
+      const promise = new Promise((resolve, reject) => {
+        settled = { resolve, reject };
+      });
+      promise.catch(() => {});
+      modules.set(info.name, promise);
+      return settled;
+    });
+    await Promise.all(
+      starting.map(async (info, at) => {
+        try {
+          pending[at].resolve(await start(info));
+          errors.delete(info.name);
+        } catch (error) {
+          modules.delete(info.name);
+          pending[at].reject(error);
+          errors.set(info.name, error.message);
+          say(info.name)(`couldn't start: ${error.message}`);
+        }
+      })
+    );
   }
 
   function refresh() {
