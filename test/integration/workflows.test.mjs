@@ -150,7 +150,8 @@ test('the shards split exactly the files npm test runs, on the Node the package 
   assert.equal(input('test-glob'), 'test/integration/*.test.mjs');
   assert.ok(pkg.scripts.test.endsWith(` '${input('test-glob')}'`), pkg.scripts.test);
   assert.doesNotMatch(pkg.scripts.test, /NODE_OPTIONS/);
-  assert.equal(input('node-version'), `"${pkg.engines.node.replace(/^>=/, '')}"`);
+  const major = Number(pkg.engines.node.replace(/^>=/, ''));
+  assert.match(input('node-version'), new RegExp(`^">=${major}\\.\\d+\\.\\d+ <${major + 1}"$`));
   assert.equal(pkg.scripts.pretest, 'slicc-cdp install-browser');
   assert.ok(pkg.devDependencies['@ai-ecoverse/slicc-cdp']);
   for (const field of ['dependencies', 'devDependencies', 'optionalDependencies'])
@@ -184,6 +185,57 @@ test('semantic-release publishes to npm from the trusted ci.yml, with provenance
   assert.deepEqual(release.branches, ['main']);
   assert.ok(release.plugins.includes('@semantic-release/npm'));
   assert.doesNotMatch(JSON.stringify(release), /npmPublish/);
+});
+
+test('every job runs on Node 26.13 or later, which semantic-release 26 and its plugins require, so a runner’s cached 26.11 never passes for 26', async () => {
+  const lock = JSON.parse(await read('package-lock.json'));
+  const node = input('node-version').replace(/^"(.*)"$/, '$1');
+  assert.equal(node, '>=26.13.0 <27');
+  const [, floor] = node.match(/^>=(\d+\.\d+\.\d+) /);
+  const parts = (version) => version.split('.').map(Number);
+  const compare = (a, b) =>
+    [0, 1, 2].map((at) => (parts(a)[at] ?? 0) - (parts(b)[at] ?? 0)).find((step) => step) ?? 0;
+  const allows = (range, version) =>
+    range.split('||').some((set) =>
+      set
+        .trim()
+        .replace(/([<>=^]+) +/g, '$1')
+        .split(/ +/)
+        .every((term) => {
+          const [, op, bound] = term.match(/^(>=|<|\^)(\d+(?:\.\d+){0,2})$/) ?? [];
+          assert.ok(op, `${term} in ${range} is a comparator this test reads`);
+          const step = compare(version, bound);
+          if (op === '>=') return step >= 0;
+          if (op === '<') return step < 0;
+          return step >= 0 && parts(version)[0] === parts(bound)[0];
+        })
+    );
+  const tool = lock.packages['node_modules/semantic-release'];
+  assert.equal(tool.version, pkg.devDependencies['semantic-release']);
+  const release = Object.entries(lock.packages).filter(([path]) =>
+    /^node_modules\/(?:semantic-release|@semantic-release\/[\w-]+)$/.test(path)
+  );
+  const plugins = JSON.parse(await read('.releaserc.json')).plugins.map(
+    (plugin) => [plugin].flat()[0]
+  );
+  for (const name of ['semantic-release', '@semantic-release/core', ...plugins])
+    assert.ok(
+      release.some(([path]) => path === `node_modules/${name}`),
+      `${name} is in the lockfile`
+    );
+  for (const [path, { engines }] of release)
+    assert.ok(allows(engines?.node ?? '>=0', floor), `${path} (${engines?.node}) runs on ${floor}`);
+  for (const cached of ['26.11.1', '26.12.9']) {
+    assert.ok(!allows(tool.engines.node, cached), `semantic-release refuses ${cached}`);
+    assert.ok(!allows(node, cached), `${node} never takes a cached ${cached}`);
+  }
+  for (const version of ['26.13.0', '26.13.1', '26.20.0'])
+    assert.ok(allows(node, version), `${node} takes ${version}`);
+  assert.ok(!allows(node, '27.0.0'), `${node} stays on Node 26`);
+  assert.ok(
+    allows(pkg.engines.node, floor),
+    `the package's engines (${pkg.engines.node}) take ${floor}`
+  );
 });
 
 test('the workflows have no comments but renovate annotations', () => {
