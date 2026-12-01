@@ -665,7 +665,7 @@ test('distinct deliveries on one session require distinct records', () => {
 });
 
 function checkRow(guard, observer, events, options) {
-  return assertPopupEvents({ ...guard, events: () => events }, observer, {
+  return assertPopupEvents({ events: () => structuredClone(events), ...guard }, observer, {
     id: 'C3.popup',
     to: failed,
     url: failed,
@@ -739,14 +739,46 @@ function laggingVaultNotification() {
   const observation = observed();
   const events = [event];
   const records = [record];
-  const run = () =>
-    checkRow({ handled: () => records }, { stop: () => observation }, events, options);
+  const run = (guard = {}) =>
+    checkRow({ handled: () => records, ...guard }, { stop: () => observation }, events, options);
   return { run, event, events, record, records, options, observation };
 }
 
 test('lagging vault accepts the refused notification of the proved blank on its second session', async () => {
   await laggingVaultNotification().run();
 });
+
+for (const [delivery, append, failure] of [
+  [
+    'a second-session context',
+    (row) => {
+      const event = replacementEvents(row.options.report, row.options.attached).at(-1);
+      event.sessionId = row.record.child;
+      row.events.push(event);
+    },
+    /execution context/,
+  ],
+  ['another attach', (row) => row.events.push(structuredClone(row.event)), /never attached/],
+  [
+    'the protected document',
+    (row) => row.events.push({ method: 'unused', params: { url: failed } }),
+    /protected document/,
+  ],
+  ['a shifted notification', (row) => row.events.unshift({ method: 'unused' }), /event snapshot/],
+]) {
+  test(`lagging vault rejects ${delivery} arriving during the handler read`, async () => {
+    const row = laggingVaultNotification();
+    await assert.rejects(
+      row.run({
+        handled: () => {
+          append(row);
+          return row.records;
+        },
+      }),
+      failure
+    );
+  });
+}
 
 test('lagging vault binds the frame read at delivery to the refused handler', async (t) => {
   const row = laggingVaultNotification();

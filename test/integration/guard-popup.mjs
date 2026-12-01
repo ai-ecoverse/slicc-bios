@@ -520,32 +520,35 @@ export async function assertPopupEvents(guard, observer, row) {
   };
   const proof = assertPopupOutcome(id, popup, attached, report, attribute, beacon, remember);
   const end = performance.now() + wait;
-  let later;
-  try {
-    const snapshot = await byDeadline(guard.events, end);
-    if (!Array.isArray(snapshot)) throw new Error();
-    later = snapshot.slice(before);
-  } catch {
-    observer?.stop();
-    const label = `${id}: could not read the event snapshot`;
-    remember(new Error(label), label);
-    throw new AggregateError(
-      failures,
-      `${primary}\n${id} registration evidence unavailable (event snapshot)`,
-      {
-        cause: failures[0],
-      }
-    );
-  }
-  try {
-    assertDocumentEvents(id, url, later);
-  } catch (error) {
-    remember(error, error.message);
-  }
-  const notifications = unexpectedAttachments('popup', popup, later, proof, before);
+  const readEvents = async (prefix) => {
+    let events;
+    try {
+      const snapshot = await byDeadline(guard.events, end);
+      if (!Array.isArray(snapshot)) throw new Error();
+      events = snapshot.slice(before);
+      if (prefix && !isDeepStrictEqual(events.slice(0, prefix.length), prefix)) throw new Error();
+    } catch {
+      observer?.stop();
+      const label = `${id}: could not verify the event snapshot`;
+      remember(new Error(label), label);
+      throw new AggregateError(
+        failures,
+        `${primary}\n${id} registration evidence unavailable (event snapshot)`,
+        { cause: failures[0] }
+      );
+    }
+    try {
+      assertDocumentEvents(id, url, events);
+    } catch (error) {
+      remember(error, error.message);
+    }
+    return events;
+  };
+  let later = await readEvents();
+  let notifications = unexpectedAttachments('popup', popup, later, proof, before);
   let unexpectedEvidence;
   if (notifications.length) {
-    const classified = notifications.filter(
+    let classified = notifications.filter(
       ({ event }) =>
         proof !== undefined ||
         !replacement(
@@ -561,6 +564,17 @@ export async function assertPopupEvents(guard, observer, row) {
     const { records, read } = classified.length
       ? await handledFor(guard, classified, end)
       : { records: [], read: 'unavailable' };
+    const candidate =
+      !failures.length &&
+      proof &&
+      laggingVaultPopup(id, detach) &&
+      notifications.length === 1 &&
+      read === 'complete';
+    if (candidate) {
+      later = await readEvents(later);
+      notifications = unexpectedAttachments('popup', popup, later, proof, before);
+      classified = notifications;
+    }
     const evidence = refusalEvidence(
       id,
       popup.targetId,
@@ -572,9 +586,8 @@ export async function assertPopupEvents(guard, observer, row) {
       notifications.length - classified.length
     );
     if (
+      candidate &&
       !failures.length &&
-      proof &&
-      laggingVaultPopup(id, detach) &&
       evidence.summary.complete &&
       evidence.summary.notifications === 1 &&
       evidence.summary.refused === 1 &&
