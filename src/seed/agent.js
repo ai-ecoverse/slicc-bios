@@ -119,6 +119,48 @@ export function judges() {
   return running !== null && compare(running, JUDGED) >= 0;
 }
 
+export const START_HOLD_MS = 60_000;
+
+export function whileStarting(start, { ms = START_HOLD_MS, locks = navigator.locks } = {}) {
+  return new Promise((resolve, reject) => {
+    locks
+      .request(project.lock, () => {
+        const starting = Promise.resolve().then(start);
+        starting.then(resolve, reject);
+        let timer;
+        const late = new Promise((done) => {
+          timer = setTimeout(done, ms);
+        });
+        return Promise.race([starting, late])
+          .catch(() => undefined)
+          .finally(() => clearTimeout(timer));
+      })
+      .catch(reject);
+  });
+}
+
+export function watchLoad(create) {
+  let fail;
+  const failed = new Promise((_, reject) => {
+    fail = reject;
+  });
+  failed.catch(() => undefined);
+  return {
+    failed,
+    create() {
+      const worker = create();
+      worker.addEventListener('error', (event) => {
+        if (!(event instanceof ErrorEvent)) fail(new Error("the agent worker didn't load"));
+      });
+      return worker;
+    },
+  };
+}
+
+export function attached(owner, announcing) {
+  return Promise.race([announcing, owner.failed]);
+}
+
 export async function startChat(kernel, { vault = chatVault, requests, ...options } = {}) {
   running = null;
   const at = await version();
@@ -126,16 +168,14 @@ export async function startChat(kernel, { vault = chatVault, requests, ...option
   const fresh = options.fresh || (await outdated());
   const { startAgent } = await loadChat({ ...options, fresh });
   const takes = vault && takesVault(at);
+  const loading = watchLoad(() => new Worker(agentWorker, { type: 'module', name: 'slicc-agent' }));
   const started = await startAgent({
-    worker: vaultWorker(
-      () => new Worker(agentWorker, { type: 'module', name: 'slicc-agent' }),
-      takes ? vault : null
-    ),
+    worker: vaultWorker(loading.create, takes ? vault : null),
     kernel: kernelSource(kernel, requests),
     held: true,
   });
   running = at;
-  return started;
+  return Object.assign(started, { failed: loading.failed });
 }
 
 export async function restartChat(kernel, running, options = {}) {
