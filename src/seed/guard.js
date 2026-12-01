@@ -786,8 +786,10 @@ const ANSWERED = new Set([
   'response',
 ]);
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const { domains, hosts, zones = [] } = catalog.protectedOrigins;
+const hostCandidates = [...domains, ...hosts, ...zones.map((zone) => zone.domain)];
 const HOSTS = new RegExp(
-  `((?:${[...catalog.protectedOrigins.domains, ...catalog.protectedOrigins.hosts].map(escaped).join('|')}))(\\.?(?::\\d+|%3a\\d+)?)(?:[/?#\\\\][^\\s"'<>\`]*|(?:%2f|%3f|%23|%5c)[^\\s"'<>\`&]*)`,
+  `((?:${hostCandidates.map(escaped).join('|')}))(\\.?(?::\\d+|%3a\\d+)?)(?:[/?#\\\\][^\\s"'<>\`]*|(?:%2f|%3f|%23|%5c)[^\\s"'<>\`&]*)`,
   'giu'
 );
 const AUTHORITIES =
@@ -1116,6 +1118,7 @@ export function credentials(listed = CREDENTIALS?.origins ?? []) {
     {
       ...catalog.protectedOrigins,
       domains: [],
+      zones: [],
       hosts,
       anySchemes: [],
       protectedSchemes: [],
