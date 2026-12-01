@@ -11,6 +11,16 @@
   },
   "overrides": [
     {
+      "includes": ["test/integration/home-cookie.test.mjs"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noDocumentCookie": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["src/sw.js"],
       "assist": {
         "actions": {
