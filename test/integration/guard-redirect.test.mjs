@@ -5,6 +5,7 @@ import { after, test } from 'node:test';
 import { ready } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { extensionOver } from './fake-extension.mjs';
+import { carrierPages, consoleJoins } from './guard-redirect-carriers.mjs';
 
 const ordinary = (path) =>
   `<title>ordinary</title>${path}<script>void \`http://localhost:\${location.port}/x\`;</script><a href="https://www.sliccy.ai/7/">seven</a> <a href="https://ntfy.sliccy.ai/github">ntfy</a> curl -fsSL https://www.sliccy.ai/install.sh <a href="https://www.sliccy.ai/blog/post">blog</a> <code>curl -fsSL www.sliccy.ai/install.sh | sh</code> Visit www.sliccy.ai/7/ now. Docs: https://www.sliccy.ai/docs/install. (https://www.sliccy.ai/7/), see www.sliccy.ai/install.sh.`;
@@ -15,6 +16,7 @@ const mark = () => {
   return value;
 };
 const hops = new Map();
+const pages = new Map();
 const hits = new Map();
 let port;
 const site = createHttp((req, res) => {
@@ -80,55 +82,9 @@ const site = createHttp((req, res) => {
       ].join('\n')
     );
   }
-  if (url.pathname.startsWith('/dotted/') && hop) {
+  if (pages.has(url.pathname)) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    return res.end(
-      `<title>dotted</title><p>sliccy.ai/join/A${hop}/../../ and https://www.sliccy.ai/join/B${hop}/../../7/</p><script>console.log("https://www.sliccy.ai/join/C${hop}/../../7/")</script>`
-    );
-  }
-  if (url.pathname.startsWith('/entitydot/')) {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    return res.end(
-      '<title>entitydot</title><script>window.links = ["evil&#46;www.sliccy.ai/7/", "evil&#x2e;www.sliccy.ai/7/"];</script>'
-    );
-  }
-  if (url.pathname.startsWith('/encoded/') && hop) {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    return res.end(
-      `<title>encoded</title><p>evil%2ewww.sliccy.ai/7/?k=P${hop} evil&#46;www.sliccy.ai/7/ https://www.sliccy.ai/join/Q${hop}.</p><p>https://example.com/?next=%252F%252Fsliccy.ai/join/W${hop} see &#47sliccy.ai/join/Y${hop} \\57sliccy.ai\\57join\\57O${hop}</p><script>console.log("next=%252F%252Fsliccy.ai/join/C${hop}");console.log("see &#47sliccy.ai/join/E${hop}");console.log(String.raw\`\\57sliccy.ai\\57join\\57R${hop}\`)</script>`
-    );
-  }
-  if (url.pathname.startsWith('/escaped/') && hop) {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    return res.end(
-      `<title>escaped</title><script>window.state = "https:\\u002F\\u002Fsliccy.ai\\u002Fjoin\\u002FJ${hop}"; window.other = "\\x2fsliccy.ai\\x2fjoin\\x2fX${hop}";</script>`
-    );
-  }
-  if (url.pathname.startsWith('/wrapped/') && hop) {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    return res.end(
-      `<title>wrapped</title><p>__sliccy.ai/join/U${hop}__ 加入sliccy.ai/join/K${hop} Join here...sliccy.ai/join/D${hop} __www.sliccy.ai/webhook/H${hop}__ <a href="/go?next=%2F%2Fsliccy.ai%2Fjoin%2FE${hop}">next</a></p>`
-    );
-  }
-  if (url.pathname.startsWith('/newline/') && hop) {
-    res.writeHead(200, { 'content-type': 'text/html' });
-    return res.end(`<title>newline</title><pre>Join:\nsliccy.ai/join/N${hop}</pre>`);
-  }
-  if (url.pathname.startsWith('/capability/') && hop) {
-    const m = hop;
-    res.writeHead(200, { 'content-type': 'text/html' });
-    return res.end(
-      [
-        '<title>capability</title>',
-        `<a href="https://www.sliccy.ai/join/J${m}">join</a>`,
-        `<p>Payload URL https://www.sliccy.ai/webhook/W${m}</p>`,
-        `<p>wss://www.sliccy.ai/controller/C${m}</p>`,
-        `<a href="https://seven.sliccy.ai/#slicc-pair=1.P${m}.fp">pair</a>`,
-        `<p>https://vault.sliccy.ai./V${m}</p>`,
-        `<p>https://user:U${m}@vault.sliccy.ai/</p>`,
-        `<p>see \`sliccy.ai/join/B${m}\` or *sliccy.ai/join/S${m}*</p>`,
-      ].join('\n')
-    );
+    return res.end(pages.get(url.pathname));
   }
   if (url.pathname.startsWith('/framed/')) {
     res.writeHead(200, { 'content-type': 'text/html' });
@@ -167,7 +123,7 @@ hops.set('plain', CONTROL);
 const chrome = await launch({
   tools: false,
   args: [
-    `--host-resolver-rules=MAP seven.sliccy.ai 127.0.0.1, MAP vault.sliccy.ai 127.0.0.1, MAP ordinary.test 127.0.0.1, MAP other.test 127.0.0.1`,
+    `--host-resolver-rules=MAP *.sliccy.ai 127.0.0.1, MAP sliccy.ai 127.0.0.1, MAP ordinary.test 127.0.0.1, MAP other.test 127.0.0.1`,
   ],
 });
 const { port: debugging } = await devtools(chrome);
@@ -189,26 +145,17 @@ const plan = () => {
     steps.push({ fetching, kind: 'seven', how: 'navigate', path: `/meta/${hopTo('seven')}` });
     steps.push({ fetching, kind: 'seven', how: 'navigate', path: `/entity/${hopTo('seven')}` });
     steps.push({ fetching, kind: 'sheet', how: 'navigate', path: `/styled/${hopTo('sheet')}` });
-    counter += 1;
-    hops.set(String(counter), mark());
-    steps.push({ fetching, kind: 'capability', how: 'navigate', path: `/capability/${counter}` });
-    counter += 1;
-    hops.set(String(counter), mark());
-    steps.push({ fetching, kind: 'newline', how: 'navigate', path: `/newline/${counter}` });
-    counter += 1;
-    hops.set(String(counter), mark());
-    steps.push({ fetching, kind: 'wrapped', how: 'navigate', path: `/wrapped/${counter}` });
-    counter += 1;
-    hops.set(String(counter), mark());
-    steps.push({ fetching, kind: 'escaped', how: 'navigate', path: `/escaped/${counter}` });
-    counter += 1;
-    hops.set(String(counter), mark());
-    steps.push({ fetching, kind: 'encoded', how: 'navigate', path: `/encoded/${counter}` });
-    counter += 1;
-    steps.push({ fetching, kind: 'entitydot', how: 'navigate', path: `/entitydot/${counter}` });
-    counter += 1;
-    hops.set(String(counter), mark());
-    steps.push({ fetching, kind: 'dotted', how: 'navigate', path: `/dotted/${counter}` });
+    for (const [kind, render] of Object.entries(carrierPages)) {
+      const plainHost = kind === 'entitydot' ? 'evil.www.sliccy.ai' : 'sliccy.ai';
+      const hosts = [plainHost, 'seven.sliccy.ai', 'www.sliccy.ai', 'vault.sliccy.ai'];
+      for (const host of hosts) {
+        const unchanged = host === plainHost;
+        const marker = unchanged ? `K${randomBytes(6).toString('hex')}` : mark();
+        const path = `/${kind}/${++counter}`;
+        pages.set(path, render(host, marker));
+        steps.push({ fetching, kind, how: 'navigate', path, host, marker, unchanged });
+      }
+    }
     steps.push({ fetching, kind: 'vault', how: 'navigate', path: `/form/${hopTo('vault')}` });
   }
   return steps;
@@ -439,25 +386,21 @@ async function rig({ port, override }) {
         .map((text) => JSON.parse(text))
         .filter((m) => m.method === 'Network.requestWillBeSent' && m.params?.request?.url === url)
         .map((m) => m.params.requestId);
-      if (
-        ['capability', 'newline', 'wrapped', 'escaped', 'encoded', 'dotted', 'entitydot'].includes(
-          kind
-        )
-      ) {
+      if (step.host) {
         for (const requestId of new Set(own)) {
           answers.caps.push({
-            kind,
+            path: step.path,
             read: 'body',
             ...(await send('Network.getResponseBody', { requestId }, session)),
           });
         }
         answers.caps.push({
-          kind,
+          path: step.path,
           read: 'dom',
           ...(await send('DOM.getDocument', { depth: -1 }, session)),
         });
         answers.caps.push({
-          kind,
+          path: step.path,
           read: 'snapshot',
           ...(await send('Page.captureSnapshot', {}, session)),
         });
@@ -487,7 +430,10 @@ async function rig({ port, override }) {
       answers.resources.push(
         await send('Page.getResourceContent', { frameId: top.id, url: hop }, session)
       );
-      answers.snapshots.push(await send('Page.captureSnapshot', {}, session));
+      answers.snapshots.push({
+        unchanged: step.unchanged,
+        answer: await send('Page.captureSnapshot', {}, session),
+      });
       answers.doms.push({
         kind,
         answers: [
@@ -712,17 +658,47 @@ async function check(t) {
     answers.reads.some(refused),
     'a body or resource that names seven or the vault is refused'
   );
-  assert.ok(
-    answers.caps.length > 0 &&
-      answers.caps.every(
-        (answer) =>
-          refused(answer) ||
-          (['escaped', 'entitydot'].includes(answer.kind) &&
-            answer.read === 'snapshot' &&
-            !marks.some((value) => JSON.stringify(answer).includes(value)))
-      ),
-    `a page showing a join, webhook, controller or pairing capability, or a dotted or userinfo vault URL, is not readable: ${JSON.stringify(answers.caps.filter((answer) => !refused(answer)).map((answer) => [answer.kind, answer.read]))}`
-  );
+  for (const step of steps.filter((step) => step.host)) {
+    const caps = answers.caps.filter(({ path }) => path === step.path);
+    assert.deepEqual(
+      new Set(caps.map((cap) => cap.read)),
+      new Set(['body', 'dom', 'snapshot']),
+      step.path
+    );
+    for (const answer of caps) {
+      const label = `${step.fetching} ${step.kind} ${step.host} ${answer.read}`;
+      if (!step.unchanged) {
+        if (
+          ['escaped', 'entitydot'].includes(step.kind) &&
+          answer.read === 'snapshot' &&
+          !refused(answer)
+        ) {
+          assert.ok(answer.result?.data && !carries(answer), label);
+        } else assert.ok(refused(answer), label);
+      } else if (answer.read === 'body')
+        assert.equal(answer.result?.body, pages.get(step.path), label);
+      else if (answer.read === 'dom') {
+        assert.ok(JSON.stringify(answer.result?.root ?? null).includes(step.marker), label);
+      } else assert.ok(answer.result?.data, label);
+    }
+    if (step.kind !== 'encoded') continue;
+    const logged = parsed
+      .filter(
+        (m) =>
+          m.method === 'Runtime.consoleAPICalled' &&
+          m.params.stackTrace?.callFrames?.[0]?.url === `http://ordinary.test:${port}${step.path}`
+      )
+      .map((m) => m.params.args[0]?.value);
+    if (step.unchanged)
+      assert.deepEqual(logged.sort(), consoleJoins(step.host, step.marker).sort());
+    else {
+      assert.equal(logged.length, 3, step.path);
+      assert.ok(
+        logged.every((value) => value.endsWith(step.host)),
+        step.path
+      );
+    }
+  }
   assert.ok(
     answers.dom.length > 0 && answers.dom.every((answer) => !answer.error),
     `an ordinary page that links into sliccy.ai stays readable: ${JSON.stringify(answers.dom.map((answer) => answer.error ?? 'ok'))}`
@@ -778,7 +754,11 @@ async function check(t) {
   );
   assert.ok(answers.loads.every(refused), JSON.stringify(answers.loads.slice(0, 2)));
   assert.ok(answers.overrides.length > 0 && answers.overrides.every(refused));
-  for (const answer of [...answers.resources, ...answers.snapshots]) {
+  for (const { unchanged, answer } of answers.snapshots) {
+    if (unchanged) assert.ok(answer.result?.data);
+    else assert.doesNotMatch(JSON.stringify(answer), /sliccy\.ai\/|M[0-9a-f]{12}/);
+  }
+  for (const answer of answers.resources) {
     assert.doesNotMatch(JSON.stringify(answer), /sliccy\.ai\/|M[0-9a-f]{12}/);
   }
 }

@@ -14,7 +14,9 @@ const { IMS_ORIGINS, RELAY, SEVEN_CLIENT, rememberClient } = await import(
   '../../src/seed/adobe.js'
 );
 const { protection } = await import('../../src/seed/guard.js');
-const { grantFor, proposal, retainedOffer } = await import('../../src/seed/lease-scope.js');
+const { actionFor, grantFor, proposal, retainedOffer } = await import(
+  '../../src/seed/lease-scope.js'
+);
 const scope = new URL('../../src/seed/lease-scope.js', import.meta.url);
 const view = scope.href + '?direct-url';
 const observer = registerHooks({
@@ -30,6 +32,24 @@ const observer = registerHooks({
 const { checkRules } = await import(view).finally(() => observer.deregister());
 const base = 'https://billing.example',
   pilot = 'https://lease-pilot.sliccy.ai';
+const protectedSites = [
+  'https://seven.sliccy.ai',
+  'https://www.sliccy.ai',
+  'https://foo.sliccy.ai',
+  'https://main--seven.sliccy.ai',
+  'https://vault.sliccy.ai',
+  'https://vault-preview.sliccy.ai',
+];
+const ordinarySites = [
+  'https://sliccy.ai',
+  'https://get.sliccy.ai',
+  'https://mcpcat.sliccy.ai',
+  'https://echo.sliccy.ai',
+  pilot,
+  'https://a.b.sliccy.ai',
+  'https://child.lease-pilot.sliccy.ai',
+  'https://seven.sliccy.ai.example',
+];
 const initial = (url) => ({ allow: [{ kind: 'origin', url }], ttlSeconds: 60 });
 const later = (url) => ({ allow: [{ kind: 'exact', url }], lease: 'one' });
 const normal = initial(base),
@@ -87,18 +107,18 @@ test('URL decisions equal the guard page decision, independent of ingress gramma
     ['lookalike', 'https://sliccy.ai.example/', false],
     ['own', own, true],
     ...[
-      'https://sliccy.ai',
-      'https://www.sliccy.ai',
-      pilot,
-      'https://seven.sliccy.ai',
-      'https://vault.sliccy.ai',
-      'http://deeper.seven.sliccy.ai:8080/a',
-      'https://LEASE-PILOT.SLICCY.AI.:443/',
+      ...protectedSites,
+      'https://WWW.SLICCY.AI.:443/7',
       'wss://seven.sliccy.ai/',
       'blob:https://seven.sliccy.ai/1',
+    ].map((url) => [url, url, true]),
+    ...[
+      ...ordinarySites,
+      'http://deeper.seven.sliccy.ai:8080/a',
+      'https://LEASE-PILOT.SLICCY.AI.:443/',
       'https://%73liccy.ai/',
       'https://ｓliccy.ai/',
-    ].map((url) => [url, url, true]),
+    ].map((url) => [url, url, false]),
     ...IMS_ORIGINS.flatMap((url) => [
       [url, url, false],
       [url + '/ims/profile/v1', url + '/ims/profile/v1', false],
@@ -144,7 +164,7 @@ test('protected rules are refused at initial, later, retained and every signed g
       .jti,
     'two'
   );
-  for (const url of [pilot, 'https://seven.sliccy.ai', 'https://vault.sliccy.ai']) {
+  for (const url of protectedSites) {
     const first = initial(url),
       delta = later(url + '/invoice');
     assert.throws(() => proposal(first), refused);
@@ -157,6 +177,23 @@ test('protected rules are refused at initial, later, retained and every signed g
     assert.throws(
       () => grantFor(cumulative, 'key', { ...ordinary, allow: delta.allow }, active, now),
       refused
+    );
+  }
+  for (const url of ordinarySites) {
+    const first = proposal(initial(url));
+    assert.deepEqual(retainedOffer(first).allow, initial(url).allow);
+    const item = later(url + '/invoice');
+    const delta = proposal(item, active);
+    assert.deepEqual(retainedOffer(delta).allow, item.allow);
+    const single = grantFor(await token(item.allow), 'key', first, undefined, now);
+    assert.deepEqual(actionFor('goto', { url: url + '/invoice' }, single), {
+      url: url + '/invoice',
+    });
+    assert.throws(() => actionFor('goto', { url: url + '/other' }, single), refused);
+    const combined = [...active.allow, ...item.allow];
+    assert.deepEqual(
+      grantFor(await token(combined, 'two'), 'key', delta, active, now).allow,
+      combined
     );
   }
   for (const url of IMS_ORIGINS) {
@@ -195,7 +232,11 @@ test('only consumed policy fields control admission; malformed inputs cannot adm
   try {
     catalog.protectedOrigins = { ...pages, unrelated: { future: true } };
     assert.equal(ordinary(), baseline);
-    for (const url of [pilot, base + '/?client_id=' + SEVEN_CLIENT, ...IMS_ORIGINS.map(flow)])
+    for (const url of [
+      ...protectedSites,
+      base + '/?client_id=' + SEVEN_CLIENT,
+      ...IMS_ORIGINS.map(flow),
+    ])
       assert.ok(inspect(url));
     catalog.protectedOrigins = pages;
     for (const list of [
@@ -213,18 +254,26 @@ test('only consumed policy fields control admission; malformed inputs cannot adm
       if (list === undefined) delete catalog.credentialOrigins;
       else catalog.credentialOrigins = list;
       assert.equal(ordinary(), baseline);
-      for (const url of [...IMS_ORIGINS, 'https://future-id.example'])
+      for (const url of [pilot, ...IMS_ORIGINS, 'https://future-id.example'])
         assert.equal(inspect(url), false);
-      for (const url of [pilot, 'https://vault.sliccy.ai', ...IMS_ORIGINS.map(flow)])
-        assert.ok(inspect(url));
+      for (const url of [...protectedSites, ...IMS_ORIGINS.map(flow)]) assert.ok(inspect(url));
     }
     catalog.credentialOrigins = creds;
     for (const bad of [
       null,
       {},
       [],
-      { domains: [] },
+      { domains: [], hosts: [], zones: [] },
       { domains: ['invalid label'] },
+      { zones: null },
+      { zones: {} },
+      { zones: [null] },
+      { zones: [{ unprotectedLabels: [] }] },
+      { zones: [{ domain: 'bad domain', unprotectedLabels: [] }] },
+      { zones: [{ domain: 'zone.example' }] },
+      { zones: [{ domain: 'zone.example', unprotectedLabels: 'echo' }] },
+      { zones: [{ domain: 'zone.example', unprotectedLabels: ['a.b'] }] },
+      { zones: [{ domain: 'zone.example', unprotectedLabels: [null] }] },
       { hosts: null },
       { schemes: ['https'] },
       { schemes: ['http'] },
@@ -242,6 +291,21 @@ test('only consumed policy fields control admission; malformed inputs cannot adm
         bad && !Array.isArray(bad) && Object.keys(bad).length ? { ...pages, ...bad } : bad;
       assert.throws(ordinary, unavailable);
     }
+    const { zones: _zones, ...withoutZones } = pages;
+    catalog.protectedOrigins = { ...withoutZones, domains: [], hosts: ['only.example'] };
+    assert.equal(ordinary(), baseline);
+    assert.throws(() => proposal(initial('https://only.example')), refused);
+    catalog.protectedOrigins = {
+      ...withoutZones,
+      domains: [],
+      hosts: [],
+      zones: [{ domain: 'zone.example', unprotectedLabels: ['ordinary'], extra: { unused: true } }],
+    };
+    assert.throws(() => proposal(initial('https://host.zone.example')), refused);
+    assert.deepEqual(
+      proposal(initial('https://ordinary.zone.example')).allow,
+      initial('https://ordinary.zone.example').allow
+    );
   } finally {
     catalog.protectedOrigins = pages;
     if (had) catalog.credentialOrigins = creds;

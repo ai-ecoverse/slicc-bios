@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
+import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import { PROTECTED } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
+import { CLI_OVERRIDE } from './linked-node.mjs';
 
 export const KNOWN = {};
 const ERROR_RECOVERY = [
@@ -16,6 +19,34 @@ const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
 export const LINK = {
+  'slicc harness 1.74.1 embeds pre-zones catalog 1.45.0': {
+    ids: ['C4.static-same-site'],
+    accepts(row) {
+      const ms = { prompt: 5000, lagging: 15000 }[row.variant];
+      const parent = {
+        'refused.3': true,
+        'refused.4': true,
+        'refused.8': false,
+        loaded: false,
+        errorFrame: false,
+      };
+      return (
+        CLI_OVERRIDE === undefined &&
+        cli.version === '1.74.1' &&
+        row.target === 'seven' &&
+        row.control === 'fail' &&
+        row.live === 'pass' &&
+        row.errors?.length === 0 &&
+        isDeepStrictEqual(row.observations, {
+          control: { ...parent, frameOnDest: 'incomplete' },
+          guarded: { ...parent, frameOnDest: false },
+        }) &&
+        Number.isInteger(ms) &&
+        row.why ===
+          `control loaded: got false, want true; errorFrame: got false, want true; incomplete: control frameOnDest: snapshot evidence not observed within ${ms}ms`
+      );
+    },
+  },
   'slicc-cli#914 (fail-closed)': {
     ids: ERROR_RECOVERY,
     allowed: new Set([...RECOVERY, ...ABSENT]),
@@ -59,10 +90,11 @@ const matches = (items, exact) =>
   exact.every((want, at) => (typeof want === 'string' ? items[at] === want : want.test(items[at])));
 
 function linked(row, listed) {
-  if (listed) return null;
-  if (row.control !== 'pass' || row.guarded !== 'fail') return null;
-  const found = Object.entries(LINK).find(([, { ids, allowed, notLive, exact }]) => {
+  if (listed || row.guarded !== 'fail') return null;
+  const found = Object.entries(LINK).find(([, { ids, allowed, notLive, exact, accepts }]) => {
     if (!ids.includes(row.id)) return false;
+    if (accepts) return accepts(row);
+    if (row.control !== 'pass') return false;
     if (exact) return row.live === 'pass' && matches((row.why ?? '').split('; '), exact);
     if (row.live === 'fail') {
       const items = (row.why ?? '').split('; ');
