@@ -7,6 +7,7 @@ import { type } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/s
 export const REMOTES = ['https://cdn.jsdelivr.net/', 'https://registry.npmjs.org/'];
 const REGISTRY = 'https://registry.npmjs.org/';
 const SLSA = 'https://slsa.dev/provenance/v1';
+const LARGE = 32 * 1024 * 1024;
 
 async function repack(tarball, version, dependencies) {
   const entries = await unpackTar(gunzipSync(tarball));
@@ -170,7 +171,7 @@ export async function localRelease({ tarball, repository, workflow }) {
   return { name, version, integrity, serve };
 }
 
-export async function fakeRegistry(cdp, releases, remotes = REMOTES) {
+export async function fakeRegistry(cdp, releases, remotes = REMOTES, { large = null } = {}) {
   const asked = [];
   cdp.on(async ({ method, params }) => {
     if (method !== 'Fetch.requestPaused') return;
@@ -183,6 +184,10 @@ export async function fakeRegistry(cdp, releases, remotes = REMOTES) {
       return cdp.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
     const { status = 200, body: answer = body } = body.status ? body : {};
     const bytes = Buffer.from(answer);
+    if (large && bytes.length > LARGE)
+      return cdp
+        .send('Fetch.continueRequest', { requestId, url: await large(request.url, bytes) })
+        .catch(() => {});
     const json = typeof answer === 'string';
     await cdp
       .send('Fetch.fulfillRequest', {

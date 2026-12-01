@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { gzipSync } from 'node:zlib';
-import { packTar } from 'modern-tar';
+import { createServer } from 'node:http';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { packTar, unpackTar } from 'modern-tar';
 import { actPackage, boot } from './bios.mjs';
 import { debug, patchedKernel, sh } from './boxes.mjs';
 import { fakeRegistry, localRelease, REMOTES } from './fake-npm.mjs';
@@ -33,16 +34,53 @@ export async function releasesOf(tarballs) {
   const releases = [];
   for (const tarball of tarballs) {
     const bytes = typeof tarball === 'string' ? await readFile(tarball) : tarball;
-    const probe = await localRelease({ tarball: bytes, ...publisher('x') });
-    releases.push(await localRelease({ tarball: bytes, ...publisher(probe.name) }));
+    const { name } = await manifestOf(bytes);
+    releases.push(await localRelease({ tarball: bytes, ...publisher(name) }));
   }
   return releases;
 }
 
+export function largeFiles() {
+  const files = new Map();
+  let base = null;
+  let server = null;
+  const start = () => {
+    server = createServer((request, response) => {
+      const body = files.get(new URL(request.url, 'http://localhost').pathname);
+      const cors = { 'access-control-allow-origin': '*' };
+      if (!body) return response.writeHead(404, cors).end();
+      response
+        .writeHead(200, {
+          ...cors,
+          'content-type': 'application/octet-stream',
+          'content-length': body.length,
+        })
+        .end(body);
+    });
+    return new Promise((done) =>
+      server.listen(0, '127.0.0.1', () => {
+        server.unref();
+        base = `http://127.0.0.1:${server.address().port}`;
+        done(base);
+      })
+    );
+  };
+  return {
+    async serve(url, bytes) {
+      const at = base ?? (await start());
+      const path = `/${files.size}${new URL(url).pathname}`;
+      files.set(path, bytes);
+      return `${at}${path}`;
+    },
+    close: () => new Promise((done) => (server ? server.close(() => done()) : done())),
+  };
+}
+
 export async function runtimeRegistry(chrome, tarballs) {
   const releases = await releasesOf(tarballs);
-  const registry = await fakeRegistry(chrome.cdp, releases, REMOTES);
-  return { releases, registry };
+  const large = largeFiles();
+  const registry = await fakeRegistry(chrome.cdp, releases, REMOTES, { large: large.serve });
+  return { releases, registry, large };
 }
 
 export async function catalogOf(chrome, names) {
@@ -77,17 +115,51 @@ export function row(page, id) {
   );
 }
 
-export async function withDependencies(tarball, dependencies) {
-  const { gunzipSync } = await import('node:zlib');
-  const { unpackTar } = await import('modern-tar');
+export async function manifestOf(tarball) {
+  const entries = await unpackTar(gunzipSync(tarball));
+  const manifest = entries.find(({ header }) => header.name === 'package/package.json');
+  return JSON.parse(new TextDecoder().decode(manifest.data));
+}
+
+export async function withDependencies(tarball, dependencies, fields = {}) {
   const entries = await unpackTar(gunzipSync(tarball));
   const encoder = new TextEncoder();
   const out = entries.map(({ header, data }) => {
     if (header.name !== 'package/package.json') return { header, data };
     const manifest = JSON.parse(new TextDecoder().decode(data));
+    Object.assign(manifest, fields);
     manifest.dependencies = { ...manifest.dependencies, ...dependencies };
     const body = encoder.encode(`${JSON.stringify(manifest, null, 2)}\n`);
     return { header: { ...header, size: body.byteLength }, data: body };
   });
   return gzipSync(await packTar(out));
+}
+
+const CDN = new URL('../../node_modules/.cache/slicc-harness/cdn/', import.meta.url);
+const SLOW = 10 * 60 * 1000;
+
+export async function warmed(manifests, local, names = []) {
+  const { mkdir, writeFile, stat } = await import('node:fs/promises');
+  const { fetched } = await import(
+    '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs'
+  );
+  const have = new Set(local.map((manifest) => manifest.name));
+  const wanted = [
+    ...manifests.flatMap((manifest) => Object.entries(manifest.dependencies ?? {})),
+    ...names.map((name) => [name, 'latest']),
+  ].filter(([name]) => !have.has(name));
+  const done = [];
+  for (const [name, spec] of wanted) {
+    const tag = /^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(spec) ? spec : 'latest';
+    const doc = JSON.parse(
+      (await fetched(`https://registry.npmjs.org/${name}/${encodeURIComponent(tag)}`)).toString()
+    );
+    const url = new URL(doc.dist.tarball);
+    const file = new URL(`./${url.host}${url.pathname}`, CDN);
+    if (await stat(file).catch(() => null)) continue;
+    await mkdir(new URL('./', file), { recursive: true });
+    await writeFile(file, await fetched(url.href, { ms: SLOW }));
+    done.push(`${name}@${doc.version}`);
+  }
+  return done;
 }
