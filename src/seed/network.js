@@ -34,10 +34,8 @@ function tailnetActions(tailnet) {
 export const EXIT_KEY = 'slicc-os.exit';
 
 export function currentExit(router, tailnet) {
-  const chosen = router?.chosen();
-  if (chosen?.startsWith('link:')) return { kind: 'link', id: chosen.slice(5) };
-  const automatic = chosen === null ? router.defaultExit() : null;
-  if (automatic?.kind === 'link') return { kind: 'link', id: automatic.id.slice(5) };
+  const carrier = router?.defaultExit();
+  if (carrier?.kind === 'link') return { kind: 'link', id: carrier.id.slice(5) };
   if (tailnet?.state !== 'running' || !tailnet.exitNode) return null;
   if (tailnet.autoExitNode) return { kind: 'tailnet', node: 'auto' };
   const node = tailnet.exitNodes?.find((item) => item.name === tailnet.exitNode);

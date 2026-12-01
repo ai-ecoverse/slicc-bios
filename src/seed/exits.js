@@ -48,27 +48,6 @@ export function pick(addresses, family) {
 
 const unreachable = (message, code = 'ENETUNREACH') => Object.assign(new Error(message), { code });
 
-export function held(id) {
-  const fail = async () => {
-    throw unreachable(`the exit ${id} isn't connected, so internet traffic waits for it`);
-  };
-  return {
-    id,
-    kind: 'held',
-    held: true,
-    active: () => false,
-    offersDefault: () => true,
-    claims: () => false,
-    prefixes: () => [],
-    knows: () => null,
-    resolve: async () => [],
-    dial: fail,
-    udp: fail,
-    fetch: fail,
-    websocket: fail,
-  };
-}
-
 export { SEALED };
 export const NO_SEALED_WEBSOCKET = "secrets in WebSocket handshakes aren't supported yet";
 
@@ -219,14 +198,12 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
   let chosen = null;
   const active = () => exits.filter((exit) => exit.active());
   const fallback = () => {
-    if (chosen === null || chosen === DIRECT) {
-      const offering = active().filter((exit) => exit.offersDefault());
-      const own = offering.find((exit) => !exit.chosenOnly);
-      if (own || chosen === DIRECT) return own ?? null;
-      return offering.find((exit) => exit.automatic) ?? null;
-    }
-    const exit = exits.find((item) => item.id === chosen);
-    return exit?.active() && exit.offersDefault() ? exit : held(chosen);
+    const offering = active().filter((exit) => exit.offersDefault());
+    const picked = offering.find((exit) => exit.id === chosen);
+    if (picked) return picked;
+    const own = offering.find((exit) => !exit.chosenOnly);
+    if (own || chosen === DIRECT) return own ?? null;
+    return offering.find((exit) => exit.automatic) ?? null;
   };
   const carrier = (host) => active().find((exit) => exit.claims(host)) ?? fallback();
   const httpCarrier = (host) => {
@@ -299,7 +276,7 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
       return {
         get traits() {
           const exit = fallback();
-          const about = exit && !exit.held ? describe(exit) : null;
+          const about = exit ? describe(exit) : null;
           return {
             ...base.traits,
             redirectPolicy: base.traits.redirectPolicy === true,
