@@ -6,6 +6,7 @@ import { createKernelModel } from '@ai-ecoverse/slicc-spectrum/kernel';
 import * as spectrumUi from '@ai-ecoverse/slicc-spectrum/ui';
 import { sealedLogin, signIn } from './adobe.js';
 import {
+  attached as agentAttached,
   deployed as agentDeployed,
   judges as agentJudges,
   project as agentProject,
@@ -22,6 +23,7 @@ import {
   startChat,
   useVault,
   whenIdle,
+  whileStarting,
 } from './agent.js';
 import { APPROVALS_LAYOUT, hostApprovals, routeSudo } from './approvals.js';
 import { createBetas } from './beta.js';
@@ -725,8 +727,11 @@ async function started(chat, lock) {
 async function launch() {
   try {
     await toolsSettled();
-    owner = await startChat(kernel, { requests });
-    if (await announce(await agentVersion())) return owner;
+    const up = await whileStarting(async () => {
+      owner = await startChat(kernel, { requests });
+      return agentAttached(owner, announce(await agentVersion()));
+    });
+    if (up) return owner;
   } catch (error) {
     if (error.older) refusal = error;
     console.warn(`the agent did not start: ${error.message}`);
@@ -751,8 +756,11 @@ function startOnce() {
 
 async function relaunch(running) {
   try {
-    owner = await restartChat(kernel, running, { requests });
-    if (await announce(await agentVersion())) return owner;
+    const up = await whileStarting(async () => {
+      owner = await restartChat(kernel, running, { requests });
+      return agentAttached(owner, announce(await agentVersion()));
+    });
+    if (up) return owner;
   } catch (error) {
     if (error.older) refusal = error;
     console.warn(`the agent did not restart: ${error.message}`);
