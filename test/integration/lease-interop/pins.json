@@ -1,13 +1,13 @@
 {
   "broker": {
     "repo": "ai-ecoverse/slicc-cli",
-    "tag": "v1.70.6",
-    "commit": "7ef14061d14fee2812cfebb93feb19c04925290d",
-    "signer": "https://github.com/ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@refs/tags/v2.17.0",
+    "tag": "v1.73.0",
+    "commit": "27e77e752c57cffc54c20db583aa6b5f004ab17f",
+    "signer": "https://github.com/ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@refs/tags/v2.20.0",
     "files": {
-      "SHA256SUMS": "a7a8cdbef3e60d117b19e636e9d829917217b422083afe03a53fd4bafd26ece4",
-      "SHA256SUMS.sigstore.json": "71f9c51b661607ebfeadd1a22a6ba0d676813abc7402cef1d1a3ba1722e5a0e4",
-      "slicc-linux-amd64": "af56bb13e1c40392b4ecb36a4666135171dca05e05f04f9fce48a3911bca2219"
+      "SHA256SUMS": "da4dfdf3a0f19541c0a81cb72f7e644cc83b72df20305a508c4afdb68985713c",
+      "SHA256SUMS.sigstore.json": "57aa92fd1f1bb510f8de81ad701dfab806ba28cd10b12a1f77c2645400adfc13",
+      "slicc-linux-amd64": "aba09e4aa38055393fef060d5c4e02bf4b3970b9631db1954617f86c25684cd3"
     }
   },
   "site": {

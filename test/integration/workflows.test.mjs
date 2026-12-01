@@ -40,6 +40,8 @@ test('the broker row is required whenever its inputs change, on PRs and main mer
     '.github/workflows/lease-interop.yml',
     'src/seed/lease-*.js',
     'src/seed/tray.js',
+    'src/seed/os.js',
+    'src/seed/requests.js',
     'test/integration/lease-interop/',
     'test/integration/lease-*.mjs',
     'test/integration/fake-hub.mjs',
@@ -49,6 +51,10 @@ test('the broker row is required whenever its inputs change, on PRs and main mer
   assert.match(
     row,
     /node --test --test-timeout=120000 test\/integration\/lease-interop\/broker\.test\.mjs/
+  );
+  assert.match(
+    row,
+    /--test-global-setup=test\/integration\/global\.mjs test\/integration\/lease-interop\/seven\.test\.mjs/
   );
   assert.doesNotMatch(
     row,

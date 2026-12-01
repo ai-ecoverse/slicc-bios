@@ -13,14 +13,14 @@ import {
   checkout,
   DEPLOY,
   GATE,
-  OFF,
-  ON,
   races,
   refusals,
+  SHIPPED,
   tree as scratch,
   step,
   strays,
   swapping,
+  UNSHIPPED,
   unnamed,
 } from './publish-tree.mjs';
 
@@ -549,7 +549,7 @@ test('every run that would publish a preview checks src/ first, whatever its bra
     else env.ACTIONS_ID_TOKEN_REQUEST_URL = before;
   });
   const good = await scratch(t);
-  const bad = await scratch(t, { [GATE]: ON });
+  const bad = await scratch(t, { [GATE]: UNSHIPPED });
   const outcomes = { published: 0, skipped: 0 };
   for (const branch of [
     'bb/x',
@@ -614,7 +614,7 @@ test('a preview uploads the bytes it checked, not what src/seed/lease-build.js o
   const fetcher = async (url, init) => {
     if (!changed) {
       changed = true;
-      await writeFile(join(root, GATE), ON);
+      await writeFile(join(root, GATE), UNSHIPPED);
       await writeFile(join(root, 'index.html'), 'changed\n');
     }
     return record(url, init);
@@ -622,9 +622,9 @@ test('a preview uploads the bytes it checked, not what src/seed/lease-build.js o
   assert.deepEqual(await preview(vars, { fetcher, token: 't', root, parallel: 1 }), {
     url: 'https://bb-x.sliccy.ai/',
   });
-  assert.equal(await readFile(join(root, GATE), 'utf8'), ON);
+  assert.equal(await readFile(join(root, GATE), 'utf8'), UNSHIPPED);
   const body = (file) => sent.find(({ url }) => url === at(`files/${file}`))?.body.toString();
-  assert.equal(body(GATE), OFF);
+  assert.equal(body(GATE), SHIPPED);
   assert.equal(body('index.html'), '<!doctype html>\n');
 });
 
@@ -661,9 +661,9 @@ const pull = {
 
 test('a refused preview, run as ci.yml’s deploy step runs it, writes “preview refused:” to the step summary and as an error to the job log, sets no URL, exits 0 and sends nothing', async (t) => {
   for (const [layout, root] of [
-    [{ [GATE]: ON }],
+    [{ [GATE]: UNSHIPPED }],
     [{ [GATE]: null }],
-    [{ [GATE]: `${OFF} ` }],
+    [{ [GATE]: `${SHIPPED} ` }],
     [{ 'seed/alias.js': { link: 'boot.js' } }],
     [{}, 'link'],
     [{ 'seed/pipe': { fifo: true } }],
@@ -686,10 +686,10 @@ test('a refused preview, run as ci.yml’s deploy step runs it, writes “previe
 
 test('only a preview that fails, run as ci.yml’s deploy step runs it, exits non-zero, after three attempts at a call the route answers 5xx or 429, and says why as an error; a skip or a refusal still exits 0', async (t) => {
   const fine = await checkout(t);
-  const gated = await checkout(t, { [GATE]: ON });
+  const gated = await checkout(t, { [GATE]: UNSHIPPED });
   const issuer = `${pull.ACTIONS_ID_TOKEN_REQUEST_URL}?audience=${encodeURIComponent(AUDIENCE)}`;
   const manifest = at('manifest');
-  const refusal = `preview refused: src/${GATE} isn't exactly ${JSON.stringify(OFF)}`;
+  const refusal = `preview refused: src/${GATE} isn't exactly ${JSON.stringify(SHIPPED)}`;
   for (const [made, vars, route, status, level, line, requests] of [
     [
       fine,
@@ -749,7 +749,7 @@ test('only a preview that fails, run as ci.yml’s deploy step runs it, exits no
 
 test('the preview reads no tree but its own src/: no environment variable and no argument makes ci.yml’s deploy step or the CLI check or upload another one', async (t) => {
   const good = await scratch(t);
-  const made = await checkout(t, { [GATE]: ON });
+  const made = await checkout(t, { [GATE]: UNSHIPPED });
   for (const command of [
     DEPLOY,
     `node edge/publish.mjs preview ${JSON.stringify(good.src)}`,

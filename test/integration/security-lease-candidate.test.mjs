@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { localJob } from './lease-candidate.mjs';
 
-const dist = process.env.SLICC_LEASE_KERNEL_DIST;
-const wasm = process.env.SLICC_LEASE_CDP_WASM;
+const dist = new URL('../../node_modules/@ai-ecoverse/slicc-kernel/dist/', import.meta.url)
+  .pathname;
+const wasm = new URL(
+  '../../node_modules/@ai-ecoverse/slicc-cdp/bin/playwright-cli.wasm',
+  import.meta.url
+).pathname;
 
-test('cross-branch: real job kernel and WASI request and consume only scoped actions on the pinned tray link', {
+test('the pinned job kernel and WASI client request and consume only scoped actions on the pinned tray link', {
   timeout: 120000,
-  skip: !(dist && wasm),
 }, async (t) => {
   const job = await localJob(t, { dist, wasm });
   const owner = await job.browser.newPage();

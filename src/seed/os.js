@@ -42,6 +42,7 @@ import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
 import { createJerk } from './jerk.js';
 import { change, userRows } from './layer.js';
 import { certificateKey, createLeaders, proxyOf } from './leaders.js';
+import { installLeaseCommand, leaseRequests } from './lease-job.js';
 import { createLinks, installLocal, labelStore, trustHostKey } from './link.js';
 import { createLive } from './live.js';
 import { serveLoopback } from './loopback.js';
@@ -503,6 +504,7 @@ const composer = holdComposer(launching ? LAUNCHING : null);
 let presentation = null;
 let kernel = null;
 let runtimes = null;
+const leases = leaseRequests({ module: kernelModule, hub: () => hub, kernel: () => kernel });
 const requests = pageRequests({
   show: confirm,
   handlers: {
@@ -520,8 +522,9 @@ const requests = pageRequests({
     ...plugged(audio, audioPrompts, undefined, guarded),
     ...serial.handlers,
     ...served.handlers,
+    ...leases.handlers,
   },
-  kinds: { ...KINDS, ...serial.kinds },
+  kinds: { ...KINDS, ...serial.kinds, ...leases.kinds },
 });
 let folders = null;
 let owner = null;
@@ -1108,9 +1111,9 @@ async function own() {
       busy: (path) => installing(kernel, path),
     }).catch((error) => console.warn(`protect watch: ${error.message}`));
   }
-  await installProfile(root, { text, write }).catch((error) =>
-    console.warn(`login profile: ${error.message}`)
-  );
+  await installProfile(root, { text, write })
+    .catch((error) => console.warn(`login profile: ${error.message}`))
+    .then(() => installLeaseCommand(root, kernel, write));
   if (mode !== 'off') {
     await installCommand(root, kernel, write).catch((error) =>
       console.warn(`slicc-denials: ${error.message}`)

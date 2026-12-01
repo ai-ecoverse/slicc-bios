@@ -21,25 +21,25 @@ import { env, execPath, getuid, kill } from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-export const OFF = 'export const LEASE_PRODUCT_VERSION = 0;\n';
-export const ON = 'export const LEASE_PRODUCT_VERSION = 1;\n';
+export const SHIPPED = 'export const LEASE_PRODUCT_VERSION = 1;\n';
+export const UNSHIPPED = 'export const LEASE_PRODUCT_VERSION = 0;\n';
 export const GATE = 'seed/lease-build.js';
 export const SPELLINGS = [
-  'export const LEASE_PRODUCT_VERSION = 0 ;\n',
-  'export const LEASE_PRODUCT_VERSION =0;\n',
-  'export const LEASE_PRODUCT_VERSION=0;\n',
-  'export const LEASE_PRODUCT_VERSION = 0;',
-  'export const LEASE_PRODUCT_VERSION = 0\n',
-  'export const LEASE_PRODUCT_VERSION = 00;\n',
-  'export const LEASE_PRODUCT_VERSION = -0;\n',
-  'export const LEASE_PRODUCT_VERSION = 0.0;\n',
-  'export const LEASE_PRODUCT_VERSION = 0x0;\n',
-  'export const LEASE_PRODUCT_VERSION = false;\n',
-  "export const LEASE_PRODUCT_VERSION = '0';\n",
-  'export let LEASE_PRODUCT_VERSION = 0;\n',
-  'export const LEASE_PRODUCT_VERSION  = 0;\n',
-  'export const LEASE_PRODUCT_VERSION =\t0;\n',
-  '\uFEFFexport const LEASE_PRODUCT_VERSION = 0;\n',
+  'export const LEASE_PRODUCT_VERSION = 1 ;\n',
+  'export const LEASE_PRODUCT_VERSION =1;\n',
+  'export const LEASE_PRODUCT_VERSION=1;\n',
+  'export const LEASE_PRODUCT_VERSION = 1;',
+  'export const LEASE_PRODUCT_VERSION = 1\n',
+  'export const LEASE_PRODUCT_VERSION = 01;\n',
+  'export const LEASE_PRODUCT_VERSION = +1;\n',
+  'export const LEASE_PRODUCT_VERSION = 1.0;\n',
+  'export const LEASE_PRODUCT_VERSION = 0x1;\n',
+  'export const LEASE_PRODUCT_VERSION = true;\n',
+  "export const LEASE_PRODUCT_VERSION = '1';\n",
+  'export let LEASE_PRODUCT_VERSION = 1;\n',
+  'export const LEASE_PRODUCT_VERSION  = 1;\n',
+  'export const LEASE_PRODUCT_VERSION =\t1;\n',
+  '\uFEFFexport const LEASE_PRODUCT_VERSION = 1;\n',
 ];
 
 const exec = promisify(execFile);
@@ -98,13 +98,13 @@ export async function tree(t, layout = {}, { root = 'dir' } = {}) {
   const entries = {
     'index.html': '<!doctype html>\n',
     'seed/boot.js': 'export {};\n',
-    [GATE]: OFF,
+    [GATE]: SHIPPED,
     ...layout,
   };
   await mkdir(join(outside, 'seed'), { recursive: true });
-  await writeFile(join(outside, 'lease-build.js'), OFF);
-  await writeFile(join(outside, GATE), OFF);
-  if (root === 'file') await writeFile(src, OFF);
+  await writeFile(join(outside, 'lease-build.js'), SHIPPED);
+  await writeFile(join(outside, GATE), SHIPPED);
+  if (root === 'file') await writeFile(src, SHIPPED);
   if (root === 'dir' || root === 'link') {
     const real = root === 'link' ? join(dir, 'real-src') : src;
     if (root === 'link') await symlink('real-src', src);
@@ -144,23 +144,23 @@ export async function tree(t, layout = {}, { root = 'dir' } = {}) {
 
 export const refusals = [
   {
-    name: 'src/seed/lease-build.js sets LEASE_PRODUCT_VERSION = 1',
-    layouts: [{ [GATE]: ON }],
+    name: 'src/seed/lease-build.js sets LEASE_PRODUCT_VERSION = 0',
+    layouts: [{ [GATE]: UNSHIPPED }],
     reason: /^src\/seed\/lease-build\.js isn't exactly /,
   },
   {
     name: 'src/seed/lease-build.js is missing',
-    layouts: [{ [GATE]: null }, { [GATE]: null, 'lease-build.js': OFF }],
+    layouts: [{ [GATE]: null }, { [GATE]: null, 'lease-build.js': SHIPPED }],
     reason: /^src\/seed\/lease-build\.js is missing$/,
   },
   {
     name: 'src/seed/lease-build.js has one byte more',
-    layouts: [{ [GATE]: `${OFF}\n` }, { [GATE]: `${OFF} ` }, { [GATE]: ` ${OFF}` }],
+    layouts: [{ [GATE]: `${SHIPPED}\n` }, { [GATE]: `${SHIPPED} ` }, { [GATE]: ` ${SHIPPED}` }],
     reason: /^src\/seed\/lease-build\.js isn't exactly /,
   },
   {
     name: 'src/seed/lease-build.js ends its line with CRLF',
-    layouts: [{ [GATE]: OFF.replace('\n', '\r\n') }],
+    layouts: [{ [GATE]: SHIPPED.replace('\n', '\r\n') }],
     reason: /^src\/seed\/lease-build\.js isn't exactly /,
   },
   {
@@ -171,7 +171,7 @@ export const refusals = [
   {
     name: 'a file in src/ is a symbolic link',
     layouts: [
-      { [GATE]: { link: 'boot.js' }, 'seed/boot.js': OFF },
+      { [GATE]: { link: 'boot.js' }, 'seed/boot.js': SHIPPED },
       { 'seed/alias.js': { link: 'boot.js' } },
       { 'seed/linked': { link: '.' } },
     ],
@@ -209,7 +209,7 @@ export const refusals = [
   {
     name: 'a file or a directory in src/ can’t be read',
     layouts: (root ? ['fd'] : ['fd', 'chmod']).flatMap((unreadable) => [
-      { [GATE]: { content: OFF, unreadable } },
+      { [GATE]: { content: SHIPPED, unreadable } },
       { 'seed/boot.js': { content: 'export {};\n', unreadable } },
       { locked: { dir: true, unreadable } },
     ]),

@@ -1,1 +1,1 @@
-export const LEASE_PRODUCT_VERSION = 0;
+export const LEASE_PRODUCT_VERSION = 1;

@@ -77,7 +77,15 @@ function follow(t, go, home, endpoint, pair) {
     };
     t.after(stop);
     const call = (op, params) =>
-      control(join(home, 'slicc', `${child.pid}.sock`), `cdp-lease-${op}`, params);
+      control(
+        join(
+          home,
+          process.platform === 'linux' ? 'slicc' : `slicc-${process.getuid()}`,
+          `${child.pid}.sock`
+        ),
+        `cdp-lease-${op}`,
+        params
+      );
     return {
       stop,
       call,
