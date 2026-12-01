@@ -11,7 +11,11 @@ const answers = (list) => {
     return {
       ok: next.status >= 200 && next.status < 300,
       status: next.status,
-      arrayBuffer: async () => new TextEncoder().encode(next.body ?? '').buffer,
+      arrayBuffer: async () => {
+        if (next.cut)
+          throw Object.assign(new TypeError('terminated'), { cause: { code: 'ECONNRESET' } });
+        return new TextEncoder().encode(next.body ?? '').buffer;
+      },
     };
   };
   return { asked, fetcher };
@@ -60,4 +64,52 @@ test('a download that keeps failing names every try, and a 404 fails at once', a
     false,
     false,
   ]);
+});
+
+test('a body that breaks off mid-download is retried too', async () => {
+  const waited = [];
+  const { asked, fetcher } = answers([
+    { status: 200, cut: true },
+    { status: 200, body: 'whole' },
+  ]);
+  const body = await retried('https://up.test/a', {
+    fetcher,
+    sleep: async (ms) => waited.push(ms),
+  });
+  assert.equal(body.toString(), 'whole');
+  assert.equal(asked.length, 2);
+  assert.deepEqual(waited, [WAITS[0]]);
+  const always = answers([
+    { status: 200, cut: true },
+    { status: 200, cut: true },
+  ]);
+  await assert.rejects(
+    retried('https://up.test/b', { fetcher: always.fetcher, waits: [1], sleep: async () => {} }),
+    {
+      message:
+        "polyglot: couldn't download https://up.test/b after 2 tries (ECONNRESET, ECONNRESET)",
+    }
+  );
+});
+
+test('a real server that cuts the body short is retried', async () => {
+  const { createServer } = await import('node:http');
+  let hits = 0;
+  const server = createServer((request, response) => {
+    hits++;
+    response.writeHead(200, { 'content-length': '10' });
+    if (hits === 1) {
+      response.write('abc');
+      response.destroy();
+    } else response.end('0123456789');
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/a`;
+    const body = await retried(url, { sleep: async () => {} });
+    assert.equal(body.toString(), '0123456789');
+    assert.equal(hits, 2);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
 });

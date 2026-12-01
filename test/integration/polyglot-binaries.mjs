@@ -51,10 +51,13 @@ export function retryable(status) {
 export async function retried(url, { waits = WAITS, fetcher = fetch, sleep = pause } = {}) {
   const seen = [];
   for (let at = 0; ; at++) {
-    const response = await fetcher(url, { signal: AbortSignal.timeout(ATTEMPT_MS) }).catch(
-      (error) => ({ error })
-    );
-    if (response.ok) return Buffer.from(await response.arrayBuffer());
+    const signal = AbortSignal.timeout(ATTEMPT_MS);
+    const response = await fetcher(url, { signal })
+      .then(async (answer) =>
+        answer.ok ? { ok: true, body: Buffer.from(await answer.arrayBuffer()) } : answer
+      )
+      .catch((error) => ({ error }));
+    if (response.ok) return response.body;
     const why = response.error
       ? (response.error.cause?.code ?? response.error.message)
       : String(response.status);
