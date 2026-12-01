@@ -1,4 +1,4 @@
-import { UNGUARDED } from '../../src/seed/guard.js';
+import { PROTECTED } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 
 export const KNOWN = {};
@@ -19,7 +19,7 @@ export const LINK = {
   'slicc-cli#914 (fail-closed)': {
     ids: ERROR_RECOVERY,
     allowed: new Set([...RECOVERY, ...ABSENT]),
-    notLive: `not live: client attach refused: ${UNGUARDED}`,
+    notLive: `not live: Runtime.enable refused: ${PROTECTED}`,
   },
 };
 
