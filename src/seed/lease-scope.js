@@ -45,12 +45,14 @@ function rule(value) {
 const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const list = (values, valid) => Array.isArray(values) && [...values].every(valid);
 const scheme = (s) => typeof s === 'string' && /^[a-z][a-z0-9+.-]*$/.test(s);
+const label = (s) => typeof s === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s);
 const host = (h) =>
   typeof h === 'string' &&
   h.length <= 253 &&
-  h.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+  h.split('.').every(label) &&
   URL.parse(`https://${h}`)?.hostname === h;
 const domain = (h) => host(h) && h.includes('.');
+const zone = (z) => record(z) && domain(z.domain) && list(z.unprotectedLabels, label);
 const origin = (s) => {
   const u = typeof s === 'string' && URL.parse(s);
   return u && host(u.hostname) && s === `https://${u.hostname}`;
@@ -65,8 +67,9 @@ function checkedOrigins() {
   if (
     !record(p) ||
     !list(p.domains, domain) ||
-    !p.domains.length ||
     !list(p.hosts, domain) ||
+    ('zones' in p && !list(p.zones, zone)) ||
+    !(p.domains.length || p.hosts.length || p.zones?.length) ||
     !list(p.schemes, scheme) ||
     !p.schemes.includes('http') ||
     !p.schemes.includes('https') ||
