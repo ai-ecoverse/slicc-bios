@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
+import foreignWorld from './fixtures/foreign-world/manifest.json' with { type: 'json' };
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { groupTargets } from './guard-groups.mjs';
 import { listedWrong } from './guard-known.mjs';
@@ -19,6 +20,28 @@ test('both fixtures bind the released target hosts and URLs, including placehold
         assert.ok(URL.canParse(targets[target]), `${vector.id}@${target}`);
   }
 });
+
+for (const [asset, matches] of [
+  ['world.js', foreignWorld.content_scripts.filter(({ js }) => js.includes('world.js'))],
+  [
+    'frame.html',
+    foreignWorld.web_accessible_resources.filter(({ resources }) =>
+      resources.includes('frame.html')
+    ),
+  ],
+]) {
+  test(`the C9 extension fixture permits ${asset} on the ordinary page`, () => {
+    for (const scheme of ['http', 'https']) {
+      const { ordinary } = fixtureTargets((host) => `${scheme}://${host}:43210`);
+      const { hostname } = new URL(ordinary);
+      const pattern = `${scheme}://${hostname}/*`;
+      assert.ok(
+        matches.some((entry) => entry.matches.includes(pattern)),
+        `${asset}: ${pattern}`
+      );
+    }
+  });
+}
 
 test('the historical apex shard runs the active apex or preview target, never an empty substitute', () => {
   const target = set.targets.preview ? 'preview' : 'apex';
