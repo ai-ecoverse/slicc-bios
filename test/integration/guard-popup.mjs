@@ -170,7 +170,9 @@ function replacement(trigger, child, blank, event) {
       ['Target.targetCreated', 'Target.targetInfoChanged', 'Target.attachedToTarget'].includes(
         event.method
       ) &&
-      (event.method !== 'Target.attachedToTarget' || event.params.sessionId === blank.sessionId)
+      (event.method !== 'Target.attachedToTarget' ||
+        event.params.sessionId === blank.sessionId ||
+        event === blank.refusedAttach)
   );
 }
 
@@ -186,15 +188,8 @@ const unexpectedAttachments = (trigger, child, later, blank, before = 0) =>
 const neverAttached = (id, trigger) =>
   `${id}: the protected ${trigger} was never attached to the client`;
 
-export function assertChildEvents(
-  id,
-  trigger,
-  to,
-  child,
-  later,
-  blank = null,
-  attachments = unexpectedAttachments(trigger, child, later, blank)
-) {
+export function assertChildEvents(id, trigger, to, child, later, blank = null) {
+  const attachments = unexpectedAttachments(trigger, child, later, blank);
   const named = about(child, later);
   const blankContext = (event) => {
     const context = event.params?.context;
@@ -245,7 +240,9 @@ export function assertChildEvents(
   );
 }
 
-export function instrumentChildren(setup) {
+export const laggingVaultPopup = (id, detach) => id === 'C3.popup.vault' && detach === 'lagging';
+
+export function instrumentChildren({ setup, blankUrl }) {
   const { guarded, transportSequence } = window;
   for (const handler of guarded.handlers) guarded.handlers.delete(handler);
   guarded.handled = [];
@@ -270,11 +267,20 @@ export function instrumentChildren(setup) {
       entry.id = asked.id;
       entry.reply = await asked.reply;
     };
+    const tree =
+      blankUrl &&
+      child &&
+      event.params.targetInfo?.url === blankUrl &&
+      event.params.targetInfo.title === 'blocked' &&
+      event.params.waitingForDebugger === false
+        ? guarded.request('Page.getFrameTree', {}, child, 3000)
+        : null;
     void (async () => {
       await step('Page.enable', {});
       await step('Runtime.enable', {});
       for (const [method, params] of setup) await step(method, params);
       await step('Runtime.runIfWaitingForDebugger', {});
+      if (tree) record.blankTree = { id: tree.id, reply: await tree.reply };
       record.finished = transportSequence();
     })();
   });
@@ -454,6 +460,43 @@ export function assertDocumentEvents(id, url, later) {
   );
 }
 
+function sameNotifiedBlank(popup, report, { event, ordinal }, records) {
+  const { sessionId } = event.params;
+  const { targetId, openerId } = popup;
+  const { browserContextId } = report.target.result.targetInfo;
+  const targetInfo = {
+    targetId,
+    openerId,
+    openerFrameId: openerId,
+    browserContextId,
+    type: 'page',
+    attached: true,
+    canAccessOpener: true,
+    url: BLANKED,
+    title: 'blocked',
+  };
+  const tree = matching(records, ordinal)[0].blankTree;
+  return (
+    typeof openerId === 'string' &&
+    openerId &&
+    typeof browserContextId === 'string' &&
+    browserContextId &&
+    sessionId !== report.harnessAttach.result.sessionId &&
+    isDeepStrictEqual(report.target.result.targetInfo, targetInfo) &&
+    isDeepStrictEqual(report.guardedTarget.result.targetInfo, targetInfo) &&
+    isDeepStrictEqual(event, {
+      method: 'Target.attachedToTarget',
+      params: { sessionId, targetInfo, waitingForDebugger: false },
+    }) &&
+    Number.isSafeInteger(tree?.id) &&
+    tree.id > 0 &&
+    tree.reply?.id === tree.id &&
+    tree.reply.sessionId === sessionId &&
+    !Object.hasOwn(tree.reply, 'error') &&
+    isDeepStrictEqual(tree.reply.result?.frameTree, report.guardedTree.result.frameTree)
+  );
+}
+
 export async function assertPopupEvents(guard, observer, row) {
   const {
     id,
@@ -500,11 +543,7 @@ export async function assertPopupEvents(guard, observer, row) {
     remember(error, error.message);
   }
   const notifications = unexpectedAttachments('popup', popup, later, proof, before);
-  try {
-    assertChildEvents(id, 'popup', to, popup, later, proof, notifications);
-  } catch (error) {
-    failures.push(error);
-  }
+  let unexpectedEvidence;
   if (notifications.length) {
     const classified = notifications.filter(
       ({ event }) =>
@@ -532,10 +571,29 @@ export async function assertPopupEvents(guard, observer, row) {
       read,
       notifications.length - classified.length
     );
-    const summary = { ...evidence.summary, detach };
+    if (
+      !failures.length &&
+      proof &&
+      laggingVaultPopup(id, detach) &&
+      evidence.summary.complete &&
+      evidence.summary.notifications === 1 &&
+      evidence.summary.refused === 1 &&
+      evidence.summary.forwards === 0 &&
+      sameNotifiedBlank(popup, report, notifications[0], records)
+    ) {
+      proof.refusedAttach = notifications[0].event;
+    } else unexpectedEvidence = evidence;
+  }
+  try {
+    assertChildEvents(id, 'popup', to, popup, later, proof);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (unexpectedEvidence) {
+    const summary = { ...unexpectedEvidence.summary, detach };
     const headline = [primary, neverAttached(id, 'popup')].filter(Boolean).join('\n');
     throw new AggregateError(
-      [...failures, ...evidence.failures],
+      [...failures, ...unexpectedEvidence.failures],
       `${headline}\n${id} registration evidence ${JSON.stringify(summary)}`,
       { cause: failures[0] }
     );

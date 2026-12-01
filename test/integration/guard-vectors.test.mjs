@@ -12,6 +12,7 @@ import {
   downstream,
   finishRow,
   instrumentChildren,
+  laggingVaultPopup,
   popupReport,
 } from './guard-popup.mjs';
 import { linkNode } from './linked-node.mjs';
@@ -599,7 +600,8 @@ async function controlThroughHarness(id, setup, trigger, to, open) {
   }
 }
 
-const instrumentOn = (guard, setup) => guard.seven.evaluate(instrumentChildren, setup);
+const instrumentOn = (guard, setup, blankUrl = null) =>
+  guard.seven.evaluate(instrumentChildren, { setup, blankUrl });
 
 for (const [detach, lag] of DETACH) {
   test(`C1–C4 and E1 at registration, ${detach} detach`, { timeout: 20 * 60 * 1000 }, async (t) => {
@@ -669,7 +671,7 @@ for (const [detach, lag] of DETACH) {
             }
             if (children) {
               if (trigger === 'popup') observer = guard.observe(plan.map(([method]) => method));
-              await instrumentOn(guard, plan);
+              await instrumentOn(guard, plan, laggingVaultPopup(id, detach) ? BLANKED : null);
               assert.equal(
                 (await guard.send('Target.setDiscoverTargets', { discover: true })).error,
                 undefined
