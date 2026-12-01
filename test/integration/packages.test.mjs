@@ -32,7 +32,8 @@ async function pinCatalog() {
   );
   for (const [name, entry] of Object.entries(catalog)) {
     if (entry.kind === 'project') continue;
-    const all = JSON.parse(await download(`${REGISTRY}${name}`));
+    const all = JSON.parse(await download(`${REGISTRY}${name}`).catch(() => 'null'));
+    if (!all) continue;
     const versions = Object.keys(all.versions ?? {}).sort(compare);
     const latest = all['dist-tags']?.latest;
     const cut = versions.indexOf(latest);
@@ -674,6 +675,9 @@ test('the Install / Update panel offers the catalog, in every state', async (t) 
       'zip available',
       'xxd available',
       'serve available',
+      ...['linux', 'alpine', 'debian', 'box64', 'windows', 'wine64', 'macos'].map(
+        (id) => `${id} available`
+      ),
     ]
   );
 

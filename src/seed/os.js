@@ -961,6 +961,8 @@ function offerPackages() {
           optionalRows = list;
           listPackages();
         },
+        onRuntimes: () => runtimes?.refresh(),
+        notify: (notice) => notices.show(notice, () => app.show('updates')),
       });
       updates.handlePackages(async (id, action) => {
         if (!id.startsWith('tools:')) return packages.act(id, action);
@@ -970,6 +972,7 @@ function offerPackages() {
       });
       await packages.refresh();
       void packages.move().catch((error) => console.warn(`optional packages: ${error.message}`));
+      void packages.adopt().catch((error) => console.warn(`runtimes: ${error.message}`));
       return packages;
     })
     .catch((error) => {
@@ -1094,6 +1097,7 @@ async function own() {
     attach: attachKernel,
     global: await globalDir(kernel),
     report: (message) => console.warn(message),
+    adopt: async () => (await optional)?.adopt(),
   }).catch((error) => console.warn(`unshadow watch: ${error.message}`));
   if (mode === 'report') {
     await watchProtected({

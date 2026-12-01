@@ -38,5 +38,53 @@
   "@ai-ecoverse/slicc-serve-win32-x64": {
     "repo": "ai-ecoverse/slicc-serve",
     "workflow": [".github/workflows/ci.yml"]
+  },
+  "@ai-ecoverse/slicc-runtime": {
+    "repo": "ai-ecoverse/slicc-runtime",
+    "workflow": [".github/workflows/ci.yml"]
+  },
+  "@ai-ecoverse/slicc-linux": {
+    "repo": "ai-ecoverse/slicc-linux",
+    "workflow": [".github/workflows/ci.yml"]
+  },
+  "@ai-ecoverse/slicc-windows": {
+    "repo": "ai-ecoverse/slicc-windows",
+    "workflow": [".github/workflows/ci.yml"]
+  },
+  "@ai-ecoverse/slicc-darwin": {
+    "repo": "ai-ecoverse/slicc-darwin",
+    "workflow": [".github/workflows/ci.yml"]
+  },
+  "@ai-ecoverse/slicc-alpine": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
+  },
+  "@ai-ecoverse/slicc-debian": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
+  },
+  "@ai-ecoverse/slicc-box64": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
+  },
+  "@ai-ecoverse/wine64-fs": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
+  },
+  "@ai-ecoverse/boxedwine-fs": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
+  },
+  "@ai-ecoverse/kido-darwin": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
+  },
+  "@ai-ecoverse/unkernel-pam-slicc": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
+  },
+  "@ai-ecoverse/kido-guest-agent": {
+    "repo": "ai-ecoverse/homescoop",
+    "workflow": [".github/workflows/ladder-build.yml", ".github/workflows/publish.yml"]
   }
 }

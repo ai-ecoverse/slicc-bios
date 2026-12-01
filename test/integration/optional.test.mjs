@@ -31,6 +31,7 @@ test('the optional catalog lists packages and pins none: no package.json or lock
     await assert.rejects(readFile(new URL(file, optional)), { code: 'ENOENT' }, file);
   const catalog = await read('catalog.json');
   const retired = await read('retired.json');
+  const sources = await read('sources.json');
   for (const [name, entry] of Object.entries(catalog)) {
     for (const key of Object.keys(entry)) assert.ok(KEYS.has(key), `${name}: ${key}`);
     if (entry.kind === 'project') continue;
@@ -47,7 +48,8 @@ test('the optional catalog lists packages and pins none: no package.json or lock
       assert.ok(Array.isArray(entry.source.workflow) && entry.source.workflow.length, name);
       for (const path of entry.source.workflow)
         assert.match(path, /^\.github\/workflows\/[\w.-]+\.ya?ml$/, name);
-    } else assert.match(name, HOMESCOOPED, `${name} is homescoop's, from its ladder at main`);
+    } else if (!Object.hasOwn(sources, name))
+      assert.match(name, HOMESCOOPED, `${name} is homescoop's, from its ladder at main`);
   }
   assert.deepEqual(await read('sources.json'), {
     '@ai-ecoverse/slicc-cdp': {
@@ -73,6 +75,30 @@ test('the optional catalog lists packages and pins none: no package.json or lock
           { repo: 'ai-ecoverse/slicc-serve', workflow: ['.github/workflows/ci.yml'] },
         ]
       )
+    ),
+    ...Object.fromEntries(
+      ['slicc-runtime', 'slicc-linux', 'slicc-windows', 'slicc-darwin'].map((name) => [
+        `@ai-ecoverse/${name}`,
+        { repo: `ai-ecoverse/${name}`, workflow: ['.github/workflows/ci.yml'] },
+      ])
+    ),
+    ...Object.fromEntries(
+      [
+        'slicc-alpine',
+        'slicc-debian',
+        'slicc-box64',
+        'wine64-fs',
+        'boxedwine-fs',
+        'kido-darwin',
+        'unkernel-pam-slicc',
+        'kido-guest-agent',
+      ].map((name) => [
+        `@ai-ecoverse/${name}`,
+        {
+          repo: 'ai-ecoverse/homescoop',
+          workflow: ['.github/workflows/ladder-build.yml', '.github/workflows/publish.yml'],
+        },
+      ])
     ),
   });
   const publishers = [
