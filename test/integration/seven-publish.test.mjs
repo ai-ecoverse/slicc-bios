@@ -10,14 +10,14 @@ import {
   AFTER_RELEASE,
   checkout,
   GATE,
-  OFF,
-  ON,
   races,
   refusals,
+  SHIPPED,
   tree as scratch,
   step,
   strays,
   swapping,
+  UNSHIPPED,
   unnamed,
 } from './publish-tree.mjs';
 
@@ -256,9 +256,9 @@ const release = { SLICC_BIOS_DEPLOY_TOKEN: TOKEN, RELEASE_VERSION: '1.2.3' };
 
 test('a refused release, run as ci.yml’s after-release runs it, throws, fails the step, says why in the job log, and sends nothing', async (t) => {
   for (const [layout, root, reason] of [
-    [{ [GATE]: ON }, 'dir', /src\/seed\/lease-build\.js isn't exactly /],
+    [{ [GATE]: UNSHIPPED }, 'dir', /src\/seed\/lease-build\.js isn't exactly /],
     [{ [GATE]: null }, 'dir', /src\/seed\/lease-build\.js is missing/],
-    [{ [GATE]: `${OFF} ` }, 'dir', /src\/seed\/lease-build\.js isn't exactly /],
+    [{ [GATE]: `${SHIPPED} ` }, 'dir', /src\/seed\/lease-build\.js isn't exactly /],
     [{ 'seed/alias.js': { link: 'boot.js' } }, 'dir', /"src\/seed\/alias\.js" is a symbolic link/],
     [{}, 'link', /src\/ is a symbolic link/],
     [{ 'seed/pipe': { fifo: true } }, 'dir', /"src\/seed\/pipe" isn't a regular file/],
@@ -279,7 +279,7 @@ test('a refused release, run as ci.yml’s after-release runs it, throws, fails 
 
 test('the release reads no tree but its own src/: no environment variable and no argument makes ci.yml’s after-release or the CLI check or upload another one', async (t) => {
   const good = await scratch(t);
-  const made = await checkout(t, { [GATE]: ON });
+  const made = await checkout(t, { [GATE]: UNSHIPPED });
   for (const command of [
     AFTER_RELEASE,
     `node edge/publish.mjs main ${JSON.stringify(good.src)}`,
@@ -324,14 +324,14 @@ test('a release uploads the bytes it checked, not what src/seed/lease-build.js o
   const fetcher = async (...args) => {
     if (!changed) {
       changed = true;
-      await writeFile(join(root, GATE), ON);
+      await writeFile(join(root, GATE), UNSHIPPED);
       await writeFile(join(root, 'index.html'), 'changed\n');
     }
     return r2.fetcher(...args);
   };
   await publishSeven({ token: TOKEN, fetcher, root, parallel: 1 });
-  assert.equal(await readFile(join(root, GATE), 'utf8'), ON);
-  assert.equal(r2.bucket.get(`seven/${GATE}`), OFF);
+  assert.equal(await readFile(join(root, GATE), 'utf8'), UNSHIPPED);
+  assert.equal(r2.bucket.get(`seven/${GATE}`), SHIPPED);
   assert.equal(r2.bucket.get('seven/index.html'), '<!doctype html>\n');
 });
 

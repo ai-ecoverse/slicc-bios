@@ -235,6 +235,8 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
       pending: pending?.broker ?? null,
       active: active?.local.lease ?? null,
       denied: denied?.lease ?? null,
+      attached: Boolean(route),
+      ended: terminal ?? (denied?.reason === 'E_EXPIRED' ? 'E_EXPIRED' : null),
     }),
     on(fn) {
       listeners.add(fn);
@@ -262,30 +264,319 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
 
 export async function bootLeaseJob(module, config) {
   requireLeaseBuild();
-  const { root, origin, broker, certificate } = config;
-  if (module?.CDP_LEASE_VERSION !== 1 || !root || !origin) fail('E_UNSUPPORTED');
+  const { origin, certificate, wasm, sha256 } = config;
+  if (
+    module?.CDP_LEASE_VERSION !== 1 ||
+    typeof module.attachKernel !== 'function' ||
+    !origin ||
+    !certificate ||
+    !(wasm instanceof Uint8Array) ||
+    !/^[0-9a-f]{64}$/.test(sha256)
+  )
+    fail('E_UNSUPPORTED');
   const tag = crypto.randomUUID();
   const job = await createLeaseJob(tag);
-  const tray = createLeaseTray({ job, origin, broker, certificate });
-  let kernel;
+  let kernel, client, tray;
   const close = () => {
     job.close();
-    tray.stop();
+    tray?.stop();
+    void client?.close().catch(() => {});
     kernel?.terminate();
   };
   try {
     kernel = await module.createKernel({
-      root,
       metadata: false,
       media: false,
       ca: false,
       cdpLease: { tag, adapter: job.adapter },
     });
-    const port = await kernel.connect({ tag });
-    tray.start();
-    return { port, tray, on: job.on, status: job.status, close };
+    if (typeof kernel.installLeaseCli !== 'function') fail('E_UNSUPPORTED');
+    await kernel.installLeaseCli({ wasm, sha256 });
+    const attested = await kernel.attest(
+      '/node_modules/@ai-ecoverse/slicc-cdp/bin/playwright-cli.wasm'
+    );
+    if (attested?.sha256 !== sha256) fail('E_UNSUPPORTED');
+    client = await module.attachKernel(await kernel.connect({ tag }), { locks: null });
+    return {
+      client,
+      pair(broker) {
+        if (tray) fail('E_UNSUPPORTED');
+        tray = createLeaseTray({ job, origin, broker, certificate });
+        tray.start();
+        return tray;
+      },
+      on: job.on,
+      status: job.status,
+      close,
+    };
   } catch (error) {
     close();
     throw error;
+  }
+}
+
+export const LEASE_CLI =
+  '/opt/slicc/tools/node_modules/@ai-ecoverse/slicc-cdp/bin/playwright-cli.wasm';
+export const LEASE_KINDS = {
+  'lease.start': {},
+  'lease.pair': {},
+  'lease.run': {},
+  'lease.status': {},
+  'lease.stop': {},
+};
+export const NO_JOB = 'no lease job is running; start one with lease start';
+export const BUSY = 'a lease job is already running; lease stop ends it';
+export const NO_HUB = 'seven has no tray hub here, so it cannot pair a lease broker';
+export const NO_CLI = "playwright-cli isn't installed yet; wait for seven's tools to settle";
+export const PAIRED = 'the lease job is already paired with a broker';
+export const ENDED = {
+  E_EXPIRED: 'The lease expired and its job ended.',
+  E_REVOKED: "The owner's broker disconnected and the lease job ended.",
+};
+const PAIR_MS = 30_000;
+
+const refuse = (message, name = 'NotAllowedError') => new DOMException(message, name);
+const text = (value, limit = 2048) =>
+  typeof value === 'string' && value.length > 0 && value.length <= limit && !/\p{Cc}/u.test(value);
+
+function parsed(json) {
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+async function digest(bytes) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
+}
+
+function fingerprint(certificate) {
+  return certificate
+    .getFingerprints()
+    .find((f) => f.algorithm === 'sha-256')
+    .value.replaceAll(':', '')
+    .toLowerCase();
+}
+
+function joined(tray, signal) {
+  const url = () => tray.pairing()?.joinUrl;
+  if (url()) return Promise.resolve(url());
+  return new Promise((resolve, reject) => {
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(PAIR_MS)]);
+    const done = () => {
+      off();
+      stop.removeEventListener('abort', fail);
+    };
+    const fail = () => {
+      done();
+      reject(refuse("the tray hub didn't give a join URL within 30 s", 'NetworkError'));
+    };
+    const off = tray.on(() => {
+      if (!url()) return;
+      done();
+      resolve(url());
+    });
+    stop.addEventListener('abort', fail, { once: true });
+  });
+}
+
+function watch(job, end) {
+  let attached = false;
+  return job.on(() => {
+    const { ended, attached: now } = job.status();
+    if (ended === 'E_EXPIRED') end('E_EXPIRED');
+    else if (attached && !now) end('E_REVOKED');
+    attached ||= now;
+  });
+}
+
+async function installed(module, kernel) {
+  const client = await module.attachKernel(await kernel.connect());
+  try {
+    return await client.fs.readFile(LEASE_CLI);
+  } finally {
+    await client.close();
+  }
+}
+
+export function leaseRequests({
+  module,
+  hub,
+  kernel,
+  boot = bootLeaseJob,
+  makeCertificate = () =>
+    RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' }),
+}) {
+  let job = null;
+  let ended = null;
+  const end = (reason) => {
+    if (!job) return;
+    const old = job;
+    job = null;
+    ended = reason;
+    old.close();
+  };
+  const current = () => {
+    if (job) return job;
+    if (ended)
+      throw refuse(JSON.stringify({ reason: ended, message: ENDED[ended] }), 'NotAllowedError');
+    throw refuse(NO_JOB, 'NotFoundError');
+  };
+  async function start({ options, signal }) {
+    const { allow, for: ttl } = options ?? {};
+    if (!text(allow) || !text(ttl, 16)) throw new TypeError('lease start needs --allow and --for');
+    if (job) throw refuse(BUSY, 'NoModificationAllowedError');
+    const origin = hub();
+    if (!origin) throw refuse(NO_HUB, 'NotSupportedError');
+    const wasm = await installed(module, kernel()).catch(() => {
+      throw refuse(NO_CLI, 'NotFoundError');
+    });
+    const certificate = await makeCertificate();
+    const booted = await boot(module, { origin, certificate, wasm, sha256: await digest(wasm) });
+    if (job || signal?.aborted) {
+      booted.close();
+      throw refuse(BUSY, 'NoModificationAllowedError');
+    }
+    job = { ...booted, certificate };
+    ended = null;
+    const off = watch(booted, end);
+    const close = booted.close;
+    job.close = () => {
+      off();
+      close();
+    };
+    const asked = await booted.client.run(
+      ['playwright-cli', 'lease', 'request', '--allow', allow, '--for', ttl],
+      { cwd: '/' }
+    );
+    if (asked.status !== 0) {
+      end(null);
+      ended = null;
+      const why = parsed(asked.stderr);
+      throw new Error(
+        why?.reason
+          ? `${why.reason}: ${why.message ?? ''}`.trim()
+          : asked.stderr.trim() || `playwright-cli exited with ${asked.status}`
+      );
+    }
+    return [
+      asked.stdout.trimEnd(),
+      '',
+      `Seven's lease job fingerprint (the review asks for the requester's): ${fingerprint(certificate)}`,
+      'When the review prints the broker SHA-256 fingerprint, give it to seven: lease pair <fingerprint>',
+      '',
+    ].join('\n');
+  }
+  async function pair({ options, signal }) {
+    const running = current();
+    const broker = options?.broker;
+    if (typeof broker !== 'string' || !/^[0-9a-f]{64}$/.test(broker))
+      throw new TypeError('lease pair needs the broker SHA-256 fingerprint (64 hex digits)');
+    if (running.tray) throw refuse(PAIRED, 'NoModificationAllowedError');
+    running.tray = running.pair(broker);
+    const url = await joined(running.tray, signal ?? new AbortController().signal);
+    return `Join URL (paste it where the review asks for the requester's join URL): ${url}\n`;
+  }
+  async function run({ options }) {
+    const args = options?.args;
+    if (!Array.isArray(args) || args.length > 16 || !args.every((arg) => text(arg)))
+      throw new TypeError('lease exec runs playwright-cli with up to 16 arguments');
+    const reply = (status, stdout, stderr) => `${JSON.stringify({ status, stdout, stderr })}\n`;
+    if (!job && ended)
+      return reply(1, '', `${JSON.stringify({ reason: ended, message: ENDED[ended] })}\n`);
+    if (!job) return reply(1, '', `lease: ${NO_JOB}\n`);
+    const { status, stdout, stderr } = await job.client.run(['playwright-cli', ...args], {
+      cwd: '/',
+    });
+    return reply(status, stdout, stderr);
+  }
+  function status() {
+    const state = job?.status();
+    return `${JSON.stringify(
+      state
+        ? {
+            job: 'running',
+            paired: Boolean(job.tray),
+            linked: state.attached,
+            pending: Boolean(state.pending),
+            active: state.active !== null,
+          }
+        : { job: ended ? 'ended' : 'none', ...(ended ? { reason: ended } : {}) }
+    )}\n`;
+  }
+  return {
+    kinds: LEASE_KINDS,
+    handlers: {
+      'lease.start': start,
+      'lease.pair': pair,
+      'lease.run': run,
+      'lease.status': status,
+      'lease.stop': () => {
+        end(null);
+        ended = null;
+      },
+    },
+    close: () => end(null),
+  };
+}
+
+export const LEASE_COMMAND = 'usr/local/bin/lease';
+
+export const LEASE_SCRIPT = `#!/bin/bash
+usage() {
+  echo 'usage: lease start --allow <https origin or URL> --for <duration, such as 15m>'
+  echo '       lease pair <broker SHA-256 fingerprint>'
+  echo '       lease exec playwright-cli --lease <handle> goto <url> | snapshot'
+  echo '       lease status | lease stop'
+  echo "Runs a read-only browser lease job: the owner's slicc broker approves, scopes and revokes it."
+}
+ask() {
+  exec 3<>/dev/embedder || exit 1
+  printf '%s\\n' "$1" >&3
+  cat <&3
+}
+case "$1" in
+  start)
+    shift
+    allow='' ttl=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --allow) allow=$2; shift 2 || { usage >&2; exit 2; } ;;
+        --for) ttl=$2; shift 2 || { usage >&2; exit 2; } ;;
+        *) usage >&2; exit 2 ;;
+      esac
+    done
+    [ -n "$allow" ] && [ -n "$ttl" ] || { usage >&2; exit 2; }
+    ask "$(jq -cn --arg allow "$allow" --arg ttl "$ttl" '{kind: "lease.start", allow: $allow, for: $ttl}')" ;;
+  pair)
+    [ $# -eq 2 ] || { usage >&2; exit 2; }
+    ask "$(jq -cn --arg broker "$2" '{kind: "lease.pair", broker: $broker}')" ;;
+  exec)
+    shift
+    [ "$1" = -- ] && shift
+    [ "$1" = playwright-cli ] || { usage >&2; exit 2; }
+    shift
+    reply=$(ask "$(printf '%s\\n' "$@" | jq -cRn '{kind: "lease.run", args: [inputs]}')") || exit
+    printf '%s' "$reply" | jq -j '.stdout'
+    printf '%s' "$reply" | jq -j '.stderr' >&2
+    exit "$(printf '%s' "$reply" | jq '.status')" ;;
+  status|stop)
+    [ $# -eq 1 ] || { usage >&2; exit 2; }
+    ask "{\\"kind\\":\\"lease.$1\\"}" ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
+`;
+
+export async function installLeaseCommand(root, kernel, write, warn = console.warn) {
+  try {
+    await write(root, LEASE_COMMAND, LEASE_SCRIPT);
+    const { status, stderr } = await kernel.run(['chmod', '755', `/${LEASE_COMMAND}`], {
+      cwd: '/',
+    });
+    if (status) throw new Error(stderr.trim() || `chmod exited with ${status}`);
+  } catch (error) {
+    warn(`lease: ${error.message}`);
   }
 }

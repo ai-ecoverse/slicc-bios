@@ -49,46 +49,23 @@ export async function localJob(t, { dist, wasm }) {
         async ({ hub, broker }) => {
           const module = await import('/candidate/index.js');
           const { bootLeaseJob } = await import('/seed/lease-job.js');
-          const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(
-            crypto.randomUUID(),
-            { create: true }
-          );
-          async function install(path, bytes) {
-            const parts = path.split('/');
-            const name = parts.pop();
-            let dir = root;
-            for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
-            const writer = await (await dir.getFileHandle(name, { create: true })).createWritable();
-            await writer.write(bytes);
-            await writer.close();
-          }
-          const pkg = 'node_modules/@ai-ecoverse/slicc-cdp';
-          const file = 'bin/playwright-cli.wasm';
-          await install(
-            `${pkg}/package.json`,
-            JSON.stringify({
-              name: '@ai-ecoverse/slicc-cdp',
-              slicc: { abi: 'wasi', commands: { 'playwright-cli': { wasm: file } } },
-            })
-          );
-          await install(`${pkg}/${file}`, await (await fetch('/candidate.wasm')).arrayBuffer());
-          const job = await bootLeaseJob(module, { root, origin: hub, broker, certificate: cert });
+          const wasm = new Uint8Array(await (await fetch('/candidate.wasm')).arrayBuffer());
+          const sha256 = new Uint8Array(await crypto.subtle.digest('SHA-256', wasm)).toHex();
+          const job = await bootLeaseJob(module, { origin: hub, certificate: cert, wasm, sha256 });
           globalThis.leaseState = job;
-          globalThis.client = await module.attachKernel(job.port);
-          globalThis.stopJob = async () => {
-            await client.close();
-            job.close();
-          };
-          if (!job.tray.pairing())
+          globalThis.client = job.client;
+          globalThis.stopJob = () => job.close();
+          const tray = job.pair(broker);
+          if (!tray.pairing())
             await new Promise((resolve) => {
-              const off = job.tray.on(() => {
-                if (job.tray.pairing()) {
+              const off = tray.on(() => {
+                if (tray.pairing()) {
                   off();
                   resolve();
                 }
               });
             });
-          return job.tray.pairing().joinUrl;
+          return tray.pairing().joinUrl;
         },
         { hub: hub.url, broker }
       );

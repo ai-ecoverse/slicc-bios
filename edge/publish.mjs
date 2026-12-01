@@ -22,7 +22,7 @@ const bucket = 'slicc-bios';
 const root = fileURLToPath(new URL('../src/', import.meta.url));
 const reserved = new Set(['seven', 'www', 'lease-pilot']);
 const GATE = 'seed/lease-build.js';
-const OFF = Buffer.from('export const LEASE_PRODUCT_VERSION = 0;\n');
+const SHIPPED = Buffer.from('export const LEASE_PRODUCT_VERSION = 1;\n');
 const OPEN = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -123,8 +123,8 @@ function checked(dir) {
   upload.sort((a, b) => (a.file < b.file ? -1 : 1));
   const gate = upload.find(({ file }) => file === GATE);
   if (!gate) throw new Refused(`src/${GATE} is missing`);
-  if (!gate.bytes.equals(OFF)) {
-    throw new Refused(`src/${GATE} isn't exactly ${JSON.stringify(OFF.toString())}`);
+  if (!gate.bytes.equals(SHIPPED)) {
+    throw new Refused(`src/${GATE} isn't exactly ${JSON.stringify(SHIPPED.toString())}`);
   }
   return Object.freeze(upload);
 }
