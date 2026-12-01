@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 
 const run = promisify(execFile);
 const CACHE = new URL('../../node_modules/.cache/polyglot/', import.meta.url);
@@ -41,13 +40,43 @@ export const BINARIES = {
   },
 };
 
+export const WAITS = [2000, 5000, 10000, 20000, 40000];
+const ATTEMPT_MS = 120000;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function retryable(status) {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+export async function retried(url, { waits = WAITS, fetcher = fetch, sleep = pause } = {}) {
+  const seen = [];
+  for (let at = 0; ; at++) {
+    const signal = AbortSignal.timeout(ATTEMPT_MS);
+    const response = await fetcher(url, { signal })
+      .then(async (answer) =>
+        answer.ok ? { ok: true, body: Buffer.from(await answer.arrayBuffer()) } : answer
+      )
+      .catch((error) => ({ error }));
+    if (response.ok) return response.body;
+    const why = response.error
+      ? (response.error.cause?.code ?? response.error.message)
+      : String(response.status);
+    seen.push(why);
+    if ((!response.error && !retryable(response.status)) || at >= waits.length)
+      throw new Error(
+        `polyglot: couldn't download ${url} after ${seen.length} ${seen.length > 1 ? 'tries' : 'try'} (${seen.join(', ')})`
+      );
+    await sleep(waits[at]);
+  }
+}
+
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 async function archiveOf(binary) {
   const path = new URL(binary.archive, CACHE);
   const cached = await readFile(path).catch(() => null);
   if (cached && sha256(cached) === binary.sha256) return cached;
-  const fetched = await download(binary.url);
+  const fetched = await retried(binary.url);
   if (sha256(fetched) !== binary.sha256)
     throw new Error(`${binary.url}: sha256 ${sha256(fetched)}, not ${binary.sha256}`);
   await mkdir(CACHE, { recursive: true });
