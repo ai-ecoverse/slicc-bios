@@ -1,25 +1,12 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
-import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { flush, ordinary, protocol } from './guard-state-fixture.mjs';
+import { test } from 'node:test';
+import { guarded, zoneProtocol } from './guard-catalog-zones-fixture.mjs';
+import { flush, ordinary } from './guard-state-fixture.mjs';
 
-const pages = catalog.protectedOrigins;
-const guarded = ['seven.sliccy.ai', 'www.sliccy.ai', 'main--seven.sliccy.ai'];
 const controls = ['echo.sliccy.ai', 'a.b.sliccy.ai', 'sliccy.ai'];
-const own = pages.zones ? [] : guarded.map((host) => `https://${host}`);
-catalog.protectedOrigins = {
-  ...pages,
-  domains: [],
-  zones: [{ domain: 'sliccy.ai', unprotectedLabels: ['get', 'mcpcat', 'echo', 'lease-pilot'] }],
-  hosts: ['vault.sliccy.ai'],
-};
-after(() => {
-  catalog.protectedOrigins = pages;
-});
-const { guardProtected } = await import('../../src/seed/guard.js?zones');
 
 async function carriers(t, value) {
-  const wire = protocol(t, (raw) => guardProtected(raw, own));
+  const wire = zoneProtocol(t);
   const entry = wire.target('catalog-zones');
   const targetId = entry.info.targetId;
   const sessionId = await wire.attach(targetId);

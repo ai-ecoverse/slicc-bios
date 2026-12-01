@@ -477,8 +477,7 @@ const hostlessSite = (text) =>
   text !== '' &&
   text !== 'null' &&
   !(URL.canParse(text) && new URL(text).hostname);
-const hostlessPartition = (key) =>
-  typeof key === 'string' ? hostlessSite(key) : hostlessSite(key?.topLevelSite ?? 'null');
+const partitionSite = (key) => (typeof key === 'string' ? key : key?.topLevelSite);
 const COOKIE_HEADERS = new Set(['cookie', 'set-cookie', 'cookie2', 'set-cookie2']);
 const HEADER_MAPS = new Set(['headers', 'requestHeaders', 'responseHeaders']);
 const HEADER_TEXTS = new Set(['headersText', 'requestHeadersText']);
@@ -559,7 +558,6 @@ const ORIGINS = new Set([
   'ownerOrigin',
   'issuerOrigin',
   'topLevelOrigin',
-  'topLevelSite',
   'embeddedOrigin',
   'requestingOrigin',
   'scopeURL',
@@ -1090,7 +1088,16 @@ export function protection(own, { cut = false } = {}) {
     if (typeof origin === 'string' && origin.toLowerCase().startsWith('about:')) return true;
     return web(origin);
   };
-  return { ...matcher, url: web, target, contextOrigin };
+  const siteDomain = (text) =>
+    typeof text === 'string' && matcher.cookieDomain(URL.parse(text)?.hostname ?? '');
+  const site = (text, options) => web(text, options) || siteDomain(text);
+  const storageKey = (key) =>
+    matcher.storageKey(key) ||
+    key
+      .split('^')
+      .slice(1)
+      .some((part) => part.startsWith('0') && siteDomain(part.slice(1)));
+  return { ...matcher, url: web, target, contextOrigin, site, storageKey };
 }
 
 export function ordinaryFailedUrl(failed, is) {
@@ -7463,12 +7470,13 @@ class Guard {
   }
 
   cookie(item) {
+    const site = partitionSite(item?.partitionKey);
     return (
       typeof item?.domain !== 'string' ||
       this.is.cookieDomain(item.domain) ||
       this.is.url(item?.url) ||
-      this.is.url(item?.partitionKey?.topLevelSite) ||
-      hostlessPartition(item?.partitionKey)
+      this.is.site(site) ||
+      hostlessSite(site)
     );
   }
 
@@ -7489,6 +7497,7 @@ class Guard {
       );
     }
     if (typeof value !== 'string') return false;
+    if (SITES.has(key)) return is.site(value, { readOnly: true });
     if (ORIGINS.has(key)) return is.url(value, { readOnly: readOnly || !CLOSED.has(key) });
     if (key === 'storageKey') return is.storageKey(value);
     if (key === 'cacheId') return is.storageKey(value.split('|')[0]);
@@ -9189,12 +9198,11 @@ export function noProtectedHostSetCookie(guard, value) {
 
 export function noProtectedCookiePartitionKey(guard, key) {
   if (key === undefined || key === null) return true;
-  const site =
-    typeof key === 'string' ? key : typeof key === 'object' ? key.topLevelSite : undefined;
+  const site = partitionSite(key);
   if (typeof key === 'object' && key !== null && site === undefined) return true;
   if (typeof site !== 'string') return false;
   if (site === '' || site === 'null') return true;
-  return !guard.is.url(site);
+  return !guard.is.site(site);
 }
 
 function headerMap(value) {

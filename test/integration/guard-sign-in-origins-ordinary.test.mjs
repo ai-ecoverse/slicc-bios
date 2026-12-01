@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { flush, protocol } from './guard-ordering-fixture.mjs';
 
 const { guardProtected, PROTECTED } = await import(
@@ -255,9 +256,11 @@ for (const [label, route] of routes) {
       );
       assert.ok(!JSON.stringify(answer).includes(SECRET), method);
     }
-    for (const urls of [[`${SEVEN}/`], [`${VAULT}/`, 'https://sliccy.ai/']]) {
-      await refused(wire, 'Network.getCookies', { urls }, session);
-    }
+    for (const url of [SEVEN, VAULT])
+      await refused(wire, 'Network.getCookies', { urls: [`${url}/`] }, session);
+    const check = catalog.protectedOrigins.zones ? passed : refused;
+    for (const urls of [['https://sliccy.ai/'], [`${VAULT}/`, 'https://sliccy.ai/']])
+      await check(wire, 'Network.getCookies', { urls }, session);
   });
 
   test(`protected: cookie writes and storage naming seven, the vault or a parent domain are refused on the ${label} route`, async (t) => {
