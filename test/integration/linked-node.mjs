@@ -5,8 +5,9 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { attach, cliEnv } from './cli.mjs';
 
+export const CLI_OVERRIDE = process.env.SLICC_CLI;
 export const CLI =
-  process.env.SLICC_CLI ?? fileURLToPath(new URL('../../node_modules/.bin/slicc', import.meta.url));
+  CLI_OVERRIDE ?? fileURLToPath(new URL('../../node_modules/.bin/slicc', import.meta.url));
 
 export async function linkNode(
   t,

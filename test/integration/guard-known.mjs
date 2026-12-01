@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import { PROTECTED } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
+import { CLI_OVERRIDE } from './linked-node.mjs';
 
 export const KNOWN = {};
 const ERROR_RECOVERY = [
@@ -30,6 +31,7 @@ export const LINK = {
         errorFrame: false,
       };
       return (
+        CLI_OVERRIDE === undefined &&
         cli.version === '1.69.4' &&
         row.target === 'seven' &&
         row.control === 'fail' &&
