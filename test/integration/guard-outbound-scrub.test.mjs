@@ -43,12 +43,15 @@ const shapes = [
     'unschemed encoded delimiter',
     'vault.sliccy.ai/doc?part=outbound-path%20outbound-query#outbound-fragment',
   ],
-  ...hosts.flatMap((host) => [
-    [`unschemed lower ${host}`, `${host}${suffix}`],
-    [`unschemed upper ${host}`, `${host.toUpperCase()}${suffix}`],
-    [`unschemed query ${host}`, `${host}?outbound-query=fixture`],
-    [`unschemed fragment ${host}`, `${host}#outbound-fragment`],
-  ]),
+  ['unschemed www join', 'www.sliccy.ai/join/outbound-path'],
+  ...hosts.flatMap((host) =>
+    [
+      [`unschemed lower ${host}`, `${host}${suffix}`],
+      [`unschemed upper ${host}`, `${host.toUpperCase()}${suffix}`],
+      [`unschemed query ${host}`, `${host}?outbound-query=fixture`],
+      [`unschemed fragment ${host}`, `${host}#outbound-fragment`],
+    ].map(([shape, value]) => [shape, value, host === 'sliccy.ai'])
+  ),
 ];
 const clean = (value) => {
   let text = value;
@@ -71,7 +74,7 @@ for (const method of [
   'Target.getTargets',
   'Target.getTargetInfo',
 ]) {
-  for (const [shape, title] of shapes) {
+  for (const [shape, title, unchanged] of shapes) {
     test(`outbound scrub ${method} ${shape}`, { timeout: 5000 }, async (t) => {
       const wire = protocol(t);
       const entry = wire.target('outbound-target');
@@ -100,12 +103,13 @@ for (const method of [
       }
       assert.ok(info, 'ordinary target metadata remains available');
       assert.equal(info.url, ordinary);
-      clean(info.title);
+      if (unchanged) assert.equal(info.title, title);
+      else clean(info.title);
     });
   }
 }
 
-for (const [shape, value] of shapes) {
+for (const [shape, value, unchanged] of shapes) {
   for (const method of [
     'Page.frameNavigated',
     'Runtime.consoleAPICalled',
@@ -133,7 +137,8 @@ for (const [shape, value] of shapes) {
       await flush();
       const event = wire.delivered.slice(mark).find((message) => message.method === method);
       assert.ok(event, 'ordinary event remains available');
-      clean(JSON.stringify(event.params));
+      if (unchanged) assert.deepEqual(event.params, params);
+      else clean(JSON.stringify(event.params));
     });
   }
 }
