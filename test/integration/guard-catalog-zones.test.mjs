@@ -16,7 +16,7 @@ catalog.protectedOrigins = {
 after(() => {
   catalog.protectedOrigins = pages;
 });
-const { credentials, guardProtected, protection } = await import('../../src/seed/guard.js?zones');
+const { guardProtected } = await import('../../src/seed/guard.js?zones');
 
 async function carriers(t, value) {
   const wire = protocol(t, (raw) => guardProtected(raw, own));
@@ -83,17 +83,4 @@ test('an ordinary page can name Seven in a title, window, frame or filename', as
       suggestedFilename: value,
     });
   }
-});
-
-test('page zones and their cookie domains do not become credential hosts', () => {
-  const page = protection(own);
-  const credential = credentials();
-  assert.equal(page.url('https://seven.sliccy.ai/'), true);
-  assert.equal(page.url('https://sliccy.ai/'), false);
-  for (const domain of ['sliccy.ai', '.sliccy.ai']) {
-    assert.equal(page.cookieDomain(domain), true);
-    assert.equal(credential.cookieDomain(domain), false);
-  }
-  assert.equal(credential.url('https://seven.sliccy.ai/'), false);
-  assert.equal(credential.url('https://ims-na1.adobelogin.com/'), true);
 });

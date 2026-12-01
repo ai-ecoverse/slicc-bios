@@ -1,5 +1,5 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { credentials, protection } from './guard.js';
+import { protection } from './guard.js';
 import { fields, refusal } from './lease-wire.js';
 
 export const id = (s) => typeof s === 'string' && /^[\w-]{1,128}$/.test(s);
@@ -61,11 +61,9 @@ const exception = (s) => {
 };
 
 function checkedOrigins() {
-  const p = catalog.protectedOrigins,
-    c = catalog.credentialOrigins;
+  const p = catalog.protectedOrigins;
   if (
     !record(p) ||
-    !record(c) ||
     !list(p.domains, domain) ||
     !p.domains.length ||
     !list(p.hosts, domain) ||
@@ -77,25 +75,20 @@ function checkedOrigins() {
     !scheme(p.aboutScheme) ||
     !list(p.inheriting, (v) => typeof v === 'string' && /^about:[a-z]+$/.test(v)) ||
     p.unparseable !== 'protected' ||
-    ('keptOrigins' in p && !list(p.keptOrigins, origin)) ||
-    !list(c.origins, (s) => origin(s) && domain(new URL(s).hostname)) ||
-    !c.origins.length
+    ('keptOrigins' in p && !list(p.keptOrigins, origin))
   )
     fail('E_UNAVAILABLE');
-  return c.origins;
 }
 
 function checkRules(rules) {
   let blocked = false;
   try {
-    const origins = checkedOrigins();
+    checkedOrigins();
     const page = protection(globalThis.location?.origin, { cut: true });
-    const credential = credentials(origins);
     for (const { url } of rules) {
-      const a = page.url(url),
-        b = credential.url(url);
-      if (typeof a !== 'boolean' || typeof b !== 'boolean') fail('E_UNAVAILABLE');
-      blocked ||= a || b;
+      const a = page.url(url);
+      if (typeof a !== 'boolean') fail('E_UNAVAILABLE');
+      blocked ||= a;
     }
   } catch {
     fail('E_UNAVAILABLE');

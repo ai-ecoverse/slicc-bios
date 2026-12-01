@@ -13,7 +13,7 @@ Object.defineProperty(globalThis, 'location', { configurable: true, value: { ori
 const { IMS_ORIGINS, RELAY, SEVEN_CLIENT, rememberClient } = await import(
   '../../src/seed/adobe.js'
 );
-const { credentials, protection } = await import('../../src/seed/guard.js');
+const { protection } = await import('../../src/seed/guard.js');
 const { grantFor, proposal, retainedOffer } = await import('../../src/seed/lease-scope.js');
 const scope = new URL('../../src/seed/lease-scope.js', import.meta.url);
 const view = scope.href + '?direct-url';
@@ -34,6 +34,13 @@ const initial = (url) => ({ allow: [{ kind: 'origin', url }], ttlSeconds: 60 });
 const later = (url) => ({ allow: [{ kind: 'exact', url }], lease: 'one' });
 const normal = initial(base),
   parent = { jti: 'one', allow: normal.allow };
+const flow = (origin) =>
+  origin +
+  '/ims/authorize/v2?client_id=' +
+  SEVEN_CLIENT +
+  '&redirect_uri=' +
+  encodeURIComponent(RELAY) +
+  '&response_type=token';
 const refused = { reason: 'E_SCOPE' },
   unavailable = { reason: 'E_UNAVAILABLE' };
 const inspect = (url) => {
@@ -67,19 +74,18 @@ async function token(allow, jti = 'one') {
   return input + '.' + Buffer.from(signature).toString('base64url');
 }
 
-test('URL decisions equal the guard page/credential union, independent of ingress grammar', async (t) => {
+test('URL decisions equal the guard page decision, independent of ingress grammar', async (t) => {
   const vectors = JSON.parse(
     await readFile(new URL(import.meta.resolve('@ai-ecoverse/slicc-browsers/protected.json')))
   );
-  const page = protection(own, { cut: true }),
-    cred = credentials(catalog.credentialOrigins.origins);
+  const page = protection(own, { cut: true });
   const cut =
     'https://idp.example/ims/authorize/v2?client_id=any&redirect_uri=www.sliccy.ai&response_type=token';
   assert.equal(protection(own).url(cut), false);
   const rows = [
-    ['ordinary', base, false, false],
-    ['lookalike', 'https://sliccy.ai.example/', false, false],
-    ['own', own, true, false],
+    ['ordinary', base, false],
+    ['lookalike', 'https://sliccy.ai.example/', false],
+    ['own', own, true],
     ...[
       'https://sliccy.ai',
       'https://www.sliccy.ai',
@@ -92,36 +98,29 @@ test('URL decisions equal the guard page/credential union, independent of ingres
       'blob:https://seven.sliccy.ai/1',
       'https://%73liccy.ai/',
       'https://ｓliccy.ai/',
-    ].map((url) => [url, url, true, false]),
-    ...[...new Set([...IMS_ORIGINS, ...catalog.credentialOrigins.origins])].map((url) => [
-      url,
-      url,
-      false,
-      true,
+    ].map((url) => [url, url, true]),
+    ...IMS_ORIGINS.flatMap((url) => [
+      [url, url, false],
+      [url + '/ims/profile/v1', url + '/ims/profile/v1', false],
+      [url + ' sign-in flow', flow(url), true],
     ]),
-    ['relay', base + '/?next=' + encodeURIComponent(RELAY), true, false],
+    ['relay', base + '/?next=' + encodeURIComponent(RELAY), true],
     [
       'redirect-origin',
       base + '/?redirect_uri=' + encodeURIComponent(new URL(RELAY).origin + '/other'),
       true,
-      false,
     ],
-    ['cut-only', cut, true, false],
-    ['known-client', base + '/?client_id=' + SEVEN_CLIENT, true, false],
-    ['near-client', base + '/?client_id=' + SEVEN_CLIENT + '-other', false, false],
+    ['cut-only', cut, true],
+    ['known-client', base + '/?client_id=' + SEVEN_CLIENT, true],
+    ['near-client', base + '/?client_id=' + SEVEN_CLIENT + '-other', false],
   ];
-  for (const [id, url, p, c] of rows) {
+  for (const [id, url, p] of rows) {
     const a = page.url(url),
-      b = cred.url(url),
       observed = inspect(url);
-    assert.deepEqual([a, b, observed], [p, c, p || c], id);
-    t.diagnostic(`${id}: page=${+a} credential=${+b} union=${+(a || b)} refused=${+observed}`);
+    assert.deepEqual([a, observed], [p, p], id);
+    t.diagnostic(`${id}: page=${+a} refused=${+observed}`);
   }
-  for (const { url } of vectors.urls) {
-    const a = page.url(url),
-      b = cred.url(url);
-    assert.equal(inspect(url), a || b, url);
-  }
+  for (const { url } of vectors.urls) assert.equal(inspect(url), page.url(url), url);
   t.diagnostic(`catalog URL rows: ${vectors.urls.length}`);
   const added = 'fixture-remembered-client',
     url = base + '/?client_id=' + added;
@@ -145,7 +144,7 @@ test('protected rules are refused at initial, later, retained and every signed g
       .jti,
     'two'
   );
-  for (const url of [pilot, 'https://seven.sliccy.ai', 'https://vault.sliccy.ai', ...IMS_ORIGINS]) {
+  for (const url of [pilot, 'https://seven.sliccy.ai', 'https://vault.sliccy.ai']) {
     const first = initial(url),
       delta = later(url + '/invoice');
     assert.throws(() => proposal(first), refused);
@@ -160,6 +159,28 @@ test('protected rules are refused at initial, later, retained and every signed g
       refused
     );
   }
+  for (const url of IMS_ORIGINS) {
+    const first = initial(url),
+      delta = later(flow(url));
+    const offer = proposal(first);
+    assert.deepEqual(offer, { mode: 'request', allow: first.allow, ttlSeconds: 60 });
+    assert.deepEqual(retainedOffer(offer).allow, first.allow);
+    const granted = grantFor(await token(first.allow), 'key', offer, undefined, now);
+    assert.deepEqual(granted.allow, first.allow);
+    const profile = proposal(later(url + '/ims/profile/v1'), active);
+    assert.equal(
+      grantFor(await token([...active.allow, ...profile.allow], 'two'), 'key', profile, active, now)
+        .jti,
+      'two'
+    );
+    assert.throws(() => proposal(delta, active), refused);
+    assert.throws(() => retainedOffer({ ...positive, allow: delta.allow }), refused);
+    const cumulative = await token([...active.allow, ...delta.allow], 'two');
+    assert.throws(
+      () => grantFor(cumulative, 'key', { ...ordinary, allow: delta.allow }, active, now),
+      refused
+    );
+  }
   assert.throws(() => proposal({ ...normal, allow: later(pilot + '/').allow }), {
     reason: 'E_UNSUPPORTED',
   });
@@ -167,18 +188,37 @@ test('protected rules are refused at initial, later, retained and every signed g
 
 test('only consumed policy fields control admission; malformed inputs cannot admit an ordinary rule', () => {
   const pages = catalog.protectedOrigins,
-    creds = catalog.credentialOrigins;
+    creds = catalog.credentialOrigins,
+    had = 'credentialOrigins' in catalog;
   const ordinary = () => JSON.stringify(proposal(normal));
   const baseline = ordinary();
   try {
     catalog.protectedOrigins = { ...pages, unrelated: { future: true } };
-    catalog.credentialOrigins = { ...creds, unrelated: { future: true } };
     assert.equal(ordinary(), baseline);
-    for (const url of [pilot, ...IMS_ORIGINS, base + '/?client_id=' + SEVEN_CLIENT])
+    for (const url of [pilot, base + '/?client_id=' + SEVEN_CLIENT, ...IMS_ORIGINS.map(flow)])
       assert.ok(inspect(url));
-    catalog.credentialOrigins = { origins: ['https://future-id.example'] };
-    assert.ok(inspect('https://future-id.example'));
-    for (const url of IMS_ORIGINS) assert.ok(inspect(url));
+    catalog.protectedOrigins = pages;
+    for (const list of [
+      undefined,
+      null,
+      {},
+      [],
+      { origins: null },
+      { origins: [] },
+      { origins: ['http://wrong.example'] },
+      { origins: ['https://future-id.example'] },
+      { origins: IMS_ORIGINS },
+      { ...creds, unrelated: { future: true } },
+    ]) {
+      if (list === undefined) delete catalog.credentialOrigins;
+      else catalog.credentialOrigins = list;
+      assert.equal(ordinary(), baseline);
+      for (const url of [...IMS_ORIGINS, 'https://future-id.example'])
+        assert.equal(inspect(url), false);
+      for (const url of [pilot, 'https://vault.sliccy.ai', ...IMS_ORIGINS.map(flow)])
+        assert.ok(inspect(url));
+    }
+    catalog.credentialOrigins = creds;
     for (const bad of [
       null,
       {},
@@ -202,24 +242,10 @@ test('only consumed policy fields control admission; malformed inputs cannot adm
         bad && !Array.isArray(bad) && Object.keys(bad).length ? { ...pages, ...bad } : bad;
       assert.throws(ordinary, unavailable);
     }
-    catalog.protectedOrigins = pages;
-    for (const bad of [
-      null,
-      {},
-      [],
-      { origins: null },
-      { origins: [] },
-      { origins: ['http://wrong.example'] },
-      { origins: ['https://a.example:443'] },
-      { origins: ['https://a.example/'] },
-      { origins: ['https://user@a.example'] },
-    ]) {
-      catalog.credentialOrigins = bad;
-      assert.throws(ordinary, unavailable);
-    }
   } finally {
     catalog.protectedOrigins = pages;
-    catalog.credentialOrigins = creds;
+    if (had) catalog.credentialOrigins = creds;
+    else delete catalog.credentialOrigins;
   }
   assert.equal(ordinary(), baseline);
 });
