@@ -150,7 +150,13 @@ export function watchLoad(create) {
     create() {
       const worker = create();
       worker.addEventListener('error', (event) => {
-        if (!(event instanceof ErrorEvent)) fail(new Error("the agent worker didn't load"));
+        fail(
+          new Error(
+            event instanceof ErrorEvent
+              ? `the agent worker failed before it connected: ${event.message}`
+              : "the agent worker didn't load"
+          )
+        );
       });
       return worker;
     },
