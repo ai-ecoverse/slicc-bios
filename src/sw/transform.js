@@ -107,9 +107,9 @@ function needsJsonType(source, entry, target) {
   );
 }
 
-async function rewrite(path, source, { resolve, base = '', suffix = () => '' }) {
+async function rewrite(path, source, { resolve, base = '', suffix = () => '', commonJs = true }) {
   const { imports, module } = scan(source);
-  if (!module && imports.length === 0 && looksCommonJs(path, source))
+  if (commonJs && !module && imports.length === 0 && looksCommonJs(path, source))
     return wrap(path, source, resolve, base, suffix);
   let out = '';
   let at = 0;
