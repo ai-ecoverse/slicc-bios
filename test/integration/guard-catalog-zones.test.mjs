@@ -53,9 +53,6 @@ async function carriers(t, value) {
 }
 
 for (const [shape, carrier] of [
-  ['plain', (host) => host],
-  ['labelled', (host) => `source=${host}`],
-  ['encoded hostname', (host) => host.replaceAll('.', '%2E')],
   ['prefixed', (host) => `._${host}/report%22copy`],
   ['encoded', (host) => encodeURIComponent(`._${host}/report copy`)],
   ['twice encoded', (host) => encodeURIComponent(encodeURIComponent(`._${host}/report copy`))],
@@ -76,6 +73,17 @@ for (const [shape, carrier] of [
     });
   }
 }
+
+test('an ordinary page can name Seven in a title, window, frame or filename', async (t) => {
+  for (const value of ['seven.sliccy.ai', 'seven.sliccy.ai - Google Search']) {
+    assert.deepEqual(await carriers(t, value), {
+      windowName: value,
+      title: value,
+      frameName: value,
+      suggestedFilename: value,
+    });
+  }
+});
 
 test('page zones and their cookie domains do not become credential hosts', () => {
   const page = protection(own);
