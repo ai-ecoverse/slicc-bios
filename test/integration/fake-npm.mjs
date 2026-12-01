@@ -186,7 +186,7 @@ export async function fakeRegistry(cdp, releases, remotes = REMOTES, { large = n
     const bytes = Buffer.from(answer);
     if (large && bytes.length > LARGE)
       return cdp
-        .send('Fetch.continueRequest', { requestId, url: large(request.url, bytes) })
+        .send('Fetch.continueRequest', { requestId, url: await large(request.url, bytes) })
         .catch(() => {});
     const json = typeof answer === 'string';
     await cdp

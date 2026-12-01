@@ -40,35 +40,45 @@ export async function releasesOf(tarballs) {
   return releases;
 }
 
-export async function largeFiles() {
+export function largeFiles() {
   const files = new Map();
-  const server = createServer((request, response) => {
-    const body = files.get(new URL(request.url, 'http://localhost').pathname);
-    const cors = { 'access-control-allow-origin': '*' };
-    if (!body) return response.writeHead(404, cors).end();
-    response
-      .writeHead(200, {
-        ...cors,
-        'content-type': 'application/octet-stream',
-        'content-length': body.length,
+  let base = null;
+  let server = null;
+  const start = () => {
+    server = createServer((request, response) => {
+      const body = files.get(new URL(request.url, 'http://localhost').pathname);
+      const cors = { 'access-control-allow-origin': '*' };
+      if (!body) return response.writeHead(404, cors).end();
+      response
+        .writeHead(200, {
+          ...cors,
+          'content-type': 'application/octet-stream',
+          'content-length': body.length,
+        })
+        .end(body);
+    });
+    return new Promise((done) =>
+      server.listen(0, '127.0.0.1', () => {
+        server.unref();
+        base = `http://127.0.0.1:${server.address().port}`;
+        done(base);
       })
-      .end(body);
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  const base = `http://127.0.0.1:${server.address().port}`;
+    );
+  };
   return {
-    serve(url, bytes) {
+    async serve(url, bytes) {
+      const at = base ?? (await start());
       const path = `/${files.size}${new URL(url).pathname}`;
       files.set(path, bytes);
-      return `${base}${path}`;
+      return `${at}${path}`;
     },
-    close: () => new Promise((done) => server.close(done)),
+    close: () => new Promise((done) => (server ? server.close(() => done()) : done())),
   };
 }
 
 export async function runtimeRegistry(chrome, tarballs) {
   const releases = await releasesOf(tarballs);
-  const large = await largeFiles();
+  const large = largeFiles();
   const registry = await fakeRegistry(chrome.cdp, releases, REMOTES, { large: large.serve });
   return { releases, registry, large };
 }
