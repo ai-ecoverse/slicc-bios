@@ -9,8 +9,8 @@ export const protectedFixtureHosts = Object.values(set.targets)
   .filter(protectedHost);
 
 const local = {
-  ordinary: 'ordinary.example.test',
-  plain: 'ordinary.example.test',
+  ordinary: 'ordinary.test',
+  plain: 'ordinary.test',
   cross: 'cross.test',
   own: 'client.example.test',
   client: 'client.example.test',

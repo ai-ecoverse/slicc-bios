@@ -39,7 +39,7 @@ test('target listings and protected-host evidence distinguish zone-protected pag
     ['sliccy.ai', !zones],
     ['echo.sliccy.ai', !zones],
     ['main--seven.sliccy.ai', true],
-    ['ordinary.example.test', false],
+    ['ordinary.test', false],
   ]) {
     assert.equal(wrong(host), protectedPage, host);
     if (Object.values(set.targets).some((target) => target.host === host))

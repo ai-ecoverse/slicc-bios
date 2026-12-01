@@ -54,6 +54,7 @@ const origin = (host, server = fixture) =>
 const on = (server) => fixtureTargets((host) => origin(host, server));
 export const secureTargets = on(secure);
 export const targets = on(fixture);
+const ordinaryHost = new URL(targets.ordinary).hostname;
 const PATHS = {
   devtools: {
     autoAttach: true,
@@ -122,8 +123,7 @@ function noteUrl(flags, raw) {
   }
   const host = url.hostname;
   if (protectedFixtureHosts.includes(host)) flags.protectedObserved = true;
-  if (host.endsWith('.example.test') && url.pathname.includes('/bfcache'))
-    flags.ordinaryObserved = true;
+  if (host === ordinaryHost && url.pathname.includes('/bfcache')) flags.ordinaryObserved = true;
 }
 
 function noteMessage(flags, value) {
@@ -135,7 +135,7 @@ function noteMessage(flags, value) {
   for (const item of Object.values(value)) noteMessage(flags, item);
 }
 
-const MAPPED = ['*.sliccy.ai', 'sliccy.ai', '*.example.test', 'cross.test'];
+const MAPPED = ['*.sliccy.ai', 'sliccy.ai', '*.example.test', ordinaryHost, 'cross.test'];
 const SECURE_MAPPED = ['*.adobelogin.com', 'adobe.com', '*.adobe.com'];
 let secured = false;
 const browserAt = () =>
@@ -497,7 +497,7 @@ export async function guardHost(
           const url = new URL(value);
           const host = url.hostname;
           if (sources.protectedFixtureHosts.includes(host)) flags.protectedObserved = true;
-          if (host.endsWith('.example.test') && url.pathname.includes('/bfcache'))
+          if (host === sources.ordinaryHost && url.pathname.includes('/bfcache'))
             flags.ordinaryObserved = true;
         } catch {
           return;
@@ -741,6 +741,7 @@ export async function guardHost(
       audit: auditForwards.toString(),
       attach: attachRecorder.toString(),
       protectedFixtureHosts,
+      ordinaryHost,
       browser,
     });
   };
