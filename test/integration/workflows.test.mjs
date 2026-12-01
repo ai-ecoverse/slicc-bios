@@ -9,6 +9,12 @@ const ci = await read('.github/workflows/ci.yml');
 const pkg = JSON.parse(await read('package.json'));
 const input = (name) => ci.match(new RegExp(`\\n {6}${name}: (.+)\\n`))?.[1];
 const block = (name) => ci.match(new RegExp(`\\n {6}${name}: \\|\\n((?: {8}.*\\n)+)`))?.[1];
+const renovate =
+  "github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.')";
+const pick = (name) =>
+  input(name)
+    ?.match(/^\$\{\{ (.+) && (.+) \|\| (.+) \}\}$/)
+    ?.slice(1) ?? [];
 const secrets = ['AWS_BEARER_TOKEN_BEDROCK', 'PIPELINE_RELEASE_SECRET_1']
   .map((name) => `      ${name}: \${{ secrets.${name} }}\n`)
   .join('');
@@ -110,7 +116,7 @@ test('CI runs on pull requests, merge groups and pushes to main, and cancels a s
 test('the pipeline picks its runners and reviews no Renovate pull request', () => {
   for (const name of ['runs-on', 'review-renovate']) assert.equal(input(name), undefined, name);
   assert.doesNotMatch(ci, /vars\./);
-  assert.equal(input('shards'), '14');
+  assert.deepEqual(pick('shards'), [renovate, '4', '14']);
   assert.equal(input('timeout-minutes'), '90');
   assert.match(input('review-prompt'), /^\|$/);
 });
@@ -146,9 +152,13 @@ test('the review prompt judges a dependency-only pull request on the suite and p
 });
 
 test('the shards split exactly the files npm test runs, on the Node the package asks for, with Chrome for Testing and no browser download from Playwright or Puppeteer', () => {
-  assert.equal(input('test'), undefined);
-  assert.equal(input('test-glob'), 'test/integration/*.test.mjs');
-  assert.ok(pkg.scripts.test.endsWith(` '${input('test-glob')}'`), pkg.scripts.test);
+  assert.deepEqual(pick('test'), [renovate, "'npm run test:renovate'", "'npm test'"]);
+  const [when, fast, full] = pick('test-glob');
+  assert.equal(when, renovate);
+  assert.equal(full, "'test/integration/*.test.mjs'");
+  assert.ok(pkg.scripts.test.endsWith(` ${full}`), pkg.scripts.test);
+  assert.equal(pkg.scripts['test:renovate'], pkg.scripts.test.replace(full, fast));
+  assert.equal(pkg.scripts['pretest:renovate'], pkg.scripts.pretest);
   assert.doesNotMatch(pkg.scripts.test, /NODE_OPTIONS/);
   const major = Number(pkg.engines.node.replace(/^>=/, ''));
   assert.match(input('node-version'), new RegExp(`^">=${major}\\.\\d+\\.\\d+ <${major + 1}"$`));
@@ -272,4 +282,19 @@ test('the pre-commit diff coverage measures every directory of code outside the 
       !['test', ...pkg.slicc.unitSources].includes(path.split('/')[0])
   );
   assert.deepEqual(outside, [], 'code in a directory the diff coverage doesn’t measure');
+});
+
+test('a Renovate pin bump runs on its pull request only the files that caught a bump before, on 4 shards, and the merge queue runs every file', async () => {
+  const [, fast] = pick('test-glob');
+  const [, names] = fast.match(/^'test\/integration\/\{([\w,-]+)\}\.test\.mjs'$/) ?? [];
+  assert.ok(names, fast);
+  const list = names.split(',');
+  assert.deepEqual(list, [...new Set(list)].sort());
+  const files = await readdir(new URL('./', import.meta.url));
+  for (const name of list) assert.ok(files.includes(`${name}.test.mjs`), `${name}.test.mjs`);
+  for (const name of ['pins', 'sweep', 'agent-downgrade', 'update', 'link', 'workflows'])
+    assert.ok(list.includes(name), `${name} runs on every Renovate pull request`);
+  assert.ok(!list.some((name) => name.startsWith('guard-set-')), 'guard-set runs in full only');
+  assert.match(renovate, /^github\.event\.pull_request\.user\.login == 'renovate\[bot\]' && /);
+  assert.doesNotMatch(renovate, /merge_group|event_name/);
 });
