@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { guardProtected as stockGuard } from '../../src/seed/guard.js';
+import { fixtureTargets } from './guard-fixture-targets.mjs';
 
 const ordinary = 'https://ordinary.invalid/page';
 const bounce = 'https://ordinary.invalid/redirect';
@@ -487,6 +488,32 @@ test('twin: ordinary cookiePartitionKey topLevelSite still forwards', {
   assert.ok(extra, 'ordinary partition key must still forward');
   assert.equal(extra.params.headers.Location, ordinarySite);
   assert.equal(extra.params.cookiePartitionKey.topLevelSite, ordinarySite);
+});
+
+test('link redirect ExtraInfo forwards the ordinary fixture partition but not the client site', async (t) => {
+  const targets = fixtureTargets((host) => `http://${host}:43210`);
+  const testSite = (origin) => {
+    const { protocol, hostname } = new URL(origin);
+    assert.ok(hostname.endsWith('.test'));
+    return `${protocol}//${hostname.split('.').slice(-2).join('.')}`;
+  };
+  const headers = redirectHeaders(origin);
+  for (const [topLevelSite, forwarded] of [
+    [testSite(targets.ordinary), true],
+    [testSite(targets.client), false],
+  ]) {
+    const { wire, session } = await primed(t, {
+      route: { kind: 'link', version: '1.60.0' },
+      requestUrl: live,
+      guardProtected: (raw, own, ...rest) => stockGuard(raw, [own, targets.client], ...rest),
+    });
+    const extra = await emitExtra(wire, session, {
+      headers,
+      cookiePartitionKey: { topLevelSite, hasCrossSiteAncestor: true },
+    });
+    if (forwarded) assert.deepEqual(extra?.params.headers, headers, topLevelSite);
+    else assert.equal(extra, undefined, topLevelSite);
+  }
 });
 
 test('twin: a second protected Link URI drops the origin-only Location event', {

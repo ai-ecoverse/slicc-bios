@@ -14,6 +14,7 @@ import { boot } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
+import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
@@ -50,24 +51,10 @@ export const secure = await fixtureServer({
 });
 const origin = (host, server = fixture) =>
   `${server === fixture ? 'http' : 'https'}://${host}:${server.port}`;
-const hosts = {
-  ordinary: 'ordinary.example.test',
-  plain: 'ordinary.example.test',
-  cross: 'cross.test',
-  seven: 'seven.sliccy.ai',
-  vault: 'vault.sliccy.ai',
-  'vault-x': 'vault-x.sliccy.ai',
-  apex: 'sliccy.ai',
-  own: 'client.example.test',
-  client: 'client.example.test',
-  log: 'log.example.test',
-  idp: 'ims-na1.adobelogin.com',
-  'idp-stg': 'ims-na1-stg1.adobelogin.com',
-};
-const on = (server) =>
-  Object.fromEntries(Object.entries(hosts).map(([key, host]) => [key, origin(host, server)]));
+const on = (server) => fixtureTargets((host) => origin(host, server));
 export const secureTargets = on(secure);
 export const targets = on(fixture);
+const ordinaryHost = new URL(targets.ordinary).hostname;
 const PATHS = {
   devtools: {
     autoAttach: true,
@@ -135,9 +122,8 @@ function noteUrl(flags, raw) {
     return;
   }
   const host = url.hostname;
-  if (host === 'sliccy.ai' || host.endsWith('.sliccy.ai')) flags.protectedObserved = true;
-  if (host.endsWith('.example.test') && url.pathname.includes('/bfcache'))
-    flags.ordinaryObserved = true;
+  if (protectedFixtureHosts.includes(host)) flags.protectedObserved = true;
+  if (host === ordinaryHost && url.pathname.includes('/bfcache')) flags.ordinaryObserved = true;
 }
 
 function noteMessage(flags, value) {
@@ -149,7 +135,7 @@ function noteMessage(flags, value) {
   for (const item of Object.values(value)) noteMessage(flags, item);
 }
 
-const MAPPED = ['*.sliccy.ai', 'sliccy.ai', '*.example.test', 'cross.test'];
+const MAPPED = ['*.sliccy.ai', 'sliccy.ai', '*.example.test', ordinaryHost, 'cross.test'];
 const SECURE_MAPPED = ['*.adobelogin.com', 'adobe.com', '*.adobe.com'];
 let secured = false;
 const browserAt = () =>
@@ -510,8 +496,8 @@ export async function guardHost(
         try {
           const url = new URL(value);
           const host = url.hostname;
-          if (host === 'sliccy.ai' || host.endsWith('.sliccy.ai')) flags.protectedObserved = true;
-          if (host.endsWith('.example.test') && url.pathname.includes('/bfcache'))
+          if (sources.protectedFixtureHosts.includes(host)) flags.protectedObserved = true;
+          if (host === sources.ordinaryHost && url.pathname.includes('/bfcache'))
             flags.ordinaryObserved = true;
         } catch {
           return;
@@ -754,6 +740,8 @@ export async function guardHost(
     await seven.evaluate(setup, {
       audit: auditForwards.toString(),
       attach: attachRecorder.toString(),
+      protectedFixtureHosts,
+      ordinaryHost,
       browser,
     });
   };
@@ -932,7 +920,9 @@ export function shared(path, { variants, except = [], group } = {}) {
       only(process.env.GUARD_VARIANTS) ??
       (variants ?? Object.keys(set.variants)).filter((variant) => !except.includes(variant)),
   };
-  const where = group ? `, ${group === 'rest' ? 'the other targets' : `target ${group}`}` : '';
+  const where = group
+    ? `, ${group === 'rest' ? 'the other targets' : `target ${grouped.join(', ')}`}`
+    : '';
   const results = [];
   const subset = (target) => ({
     ...set,
@@ -1167,6 +1157,18 @@ export function shared(path, { variants, except = [], group } = {}) {
     assert.deepEqual(stale(results), [], 'a known row that passes comes off the known list');
     assert.deepEqual(report.missing, []);
     assert.equal(report.observerSkipped, 0);
+    assert.deepEqual(
+      results.filter(
+        ({ reason }) =>
+          reason?.startsWith('not-applicable:no-') &&
+          !(
+            reason === 'not-applicable:no-ordinary-same-site-origin' &&
+            !set.targets['ordinary-same-site'].host
+          )
+      ),
+      [],
+      'no row skipped for a missing fixture origin'
+    );
     assert.equal(results.filter(failing).length, 0, report.line);
     assert.match(
       report.line,

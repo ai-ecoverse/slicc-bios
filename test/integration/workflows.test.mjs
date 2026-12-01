@@ -245,6 +245,7 @@ test('the workflows have no comments but renovate annotations', () => {
 test('the guard-set vectors run as one file per path, target group and detach variant, so the shards can balance them', async () => {
   const { ALL_TARGETS, GROUPS, groupTargets } = await import('./guard-groups.mjs');
   const groups = [...Object.keys(GROUPS), 'rest'];
+  for (const group of groups) assert.ok(groupTargets(group).length, `empty ${group} shard`);
   assert.deepEqual(groups.flatMap(groupTargets).sort(), [...ALL_TARGETS].sort());
   const files = (await readdir(new URL('./', import.meta.url)))
     .filter((name) => name.startsWith('guard-set-'))
