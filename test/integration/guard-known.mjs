@@ -1,4 +1,5 @@
 import { UNGUARDED } from '../../src/seed/guard.js';
+import { protectedHost } from './guard-fixture-targets.mjs';
 
 export const KNOWN = {};
 const ERROR_RECOVERY = [
@@ -53,10 +54,10 @@ export function listedWrong(text) {
   ].filter((info) => info && typeof info === 'object');
   return infos.some((info) => {
     const parsed = URL.canParse(info.url) ? new URL(info.url) : null;
-    const protectedHost = parsed
-      ? /(?:^|\.)sliccy\.ai\.?$/i.test(parsed.hostname)
+    const guarded = parsed
+      ? protectedHost(parsed.hostname)
       : /sliccy\.ai/i.test(`${info.url ?? ''}`);
-    if (!protectedHost) return false;
+    if (!guarded) return false;
     const origin = parsed?.origin ?? null;
     return info.url !== origin || info.title !== origin;
   });
