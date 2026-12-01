@@ -786,8 +786,10 @@ const ANSWERED = new Set([
   'response',
 ]);
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const { domains, hosts, zones = [] } = catalog.protectedOrigins;
+const hostCandidates = [...domains, ...hosts, ...zones.map((zone) => zone.domain)];
 const HOSTS = new RegExp(
-  `((?:${[...catalog.protectedOrigins.domains, ...catalog.protectedOrigins.hosts].map(escaped).join('|')}))(\\.?(?::\\d+|%3a\\d+)?)(?:[/?#\\\\][^\\s"'<>\`]*|(?:%2f|%3f|%23|%5c)[^\\s"'<>\`&]*)`,
+  `((?:${hostCandidates.map(escaped).join('|')}))(\\.?(?::\\d+|%3a\\d+)?)(?:[/?#\\\\][^\\s"'<>\`]*|(?:%2f|%3f|%23|%5c)[^\\s"'<>\`&]*)`,
   'giu'
 );
 const AUTHORITIES =
@@ -795,6 +797,8 @@ const AUTHORITIES =
 const CANDIDATES =
   /(?<![\p{L}\p{N}._-])(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}._-]+)(?::\d+)?(?=$|[\s\u0000-\u001f\u007f"'<>`/?#\\])/giu;
 const DELIMITERS = /[\s\u0000-\u001f\u007f"'<>`]/g;
+
+const CARRIER_NAMES = new Set(['windowName', 'title', 'suggestedFilename']);
 
 const ENTITIES = { colon: ':', sol: '/', amp: '&', quest: '?', num: '#', equals: '=', period: '.' };
 
@@ -967,16 +971,25 @@ export function redacting(is) {
       return null;
     return cut.prefix + cut.shown;
   };
-  const text = (value) => {
-    if (!value.includes('://') && !/[%&\\/?#]/.test(value)) {
-      return value;
-    }
+  const text = (value, carrier = false) => {
+    const simple = !/[%&\\/?#]/.test(value);
+    if (simple && !carrier) return value;
     const plain = decoded(unescaped(value));
     if (plain.changing) {
       webs += 1;
       const shown = URL.canParse(plain.text) ? new URL(plain.text).origin : '';
       return shown === 'null' ? '' : shown;
     }
+    if (
+      carrier &&
+      plain.text.includes('.') &&
+      !/[\\/?#]/.test(plain.text) &&
+      namesProtected(plain.text)
+    ) {
+      webs += 1;
+      return '';
+    }
+    if (simple) return value;
     if (plain.text === value) return scrub(value);
     return value.replace(/[^\s"'<>`]+/g, (run) => {
       const normalized = decoded(unescaped(run)).text;
@@ -993,9 +1006,9 @@ export function redacting(is) {
       return out;
     });
   };
-  const walk = (value, path, changed) => {
+  const walk = (value, path, changed, field, parent) => {
     if (typeof value === 'string') {
-      const out = text(value);
+      const out = text(value, CARRIER_NAMES.has(field) || (parent === 'frame' && field === 'name'));
       if (out !== value) changed.push(path);
       return out;
     }
@@ -1004,7 +1017,7 @@ export function redacting(is) {
     const out = {};
     const before = changed.length;
     for (const [key, item] of Object.entries(value)) {
-      out[text(key)] = walk(item, ANSWERED.has(key) ? [...path, key] : path, changed);
+      out[text(key)] = walk(item, ANSWERED.has(key) ? [...path, key] : path, changed, key, field);
     }
     const sibling = Object.entries(value).some(
       ([key, item]) => typeof item === 'string' && out[text(key)] !== item
@@ -1116,6 +1129,7 @@ export function credentials(listed = CREDENTIALS?.origins ?? []) {
     {
       ...catalog.protectedOrigins,
       domains: [],
+      zones: [],
       hosts,
       anySchemes: [],
       protectedSchemes: [],
