@@ -19,7 +19,7 @@ const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
 export const LINK = {
-  'slicc harness 1.69.4 zone wildcard': {
+  'slicc harness 1.74.1 embeds pre-zones catalog 1.45.0': {
     ids: ['C4.static-same-site'],
     accepts(row) {
       const ms = { prompt: 5000, lagging: 15000 }[row.variant];
@@ -32,7 +32,7 @@ export const LINK = {
       };
       return (
         CLI_OVERRIDE === undefined &&
-        cli.version === '1.69.4' &&
+        cli.version === '1.74.1' &&
         row.target === 'seven' &&
         row.control === 'fail' &&
         row.live === 'pass' &&
