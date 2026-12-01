@@ -10,7 +10,12 @@ import { REMOTES } from './fake-npm.mjs';
 const chrome = await launch({ tools: false, intercept: [] });
 after(() => chrome.close());
 
-const SITE = ['http://guest.test/', 'https://guest.test/'];
+const SITE = [
+  'http://guest.test/',
+  'https://guest.test/',
+  'http://203.0.113.7/',
+  'https://203.0.113.7/',
+];
 const BIG = 16 * 1024 * 1024;
 const seen = [];
 const big = Buffer.alloc(BIG, 0x61);
@@ -83,21 +88,21 @@ async function seven(t) {
   return page;
 }
 
-const GET = (path, extra = '') =>
-  `GET ${path} HTTP/1.1\r\nHost: guest.test\r\nCache-Control: no-cache\r\nnpm-session: abc\r\nX-Kept: yes\r\n${extra}Connection: close\r\n\r\n`;
+const GET = (path, extra = '', host = 'guest.test') =>
+  `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nCache-Control: no-cache\r\nnpm-session: abc\r\nX-Kept: yes\r\n${extra}Connection: close\r\n\r\n`;
 
-function exchange(page, how, path) {
+function exchange(page, how, path, host = 'guest.test') {
   return page.evaluate(
-    async (how, head) => {
+    async (how, head, host) => {
       const started = performance.now();
       let conn;
-      if (how === 'guest') conn = await globalThis.guestDial('guest.test', 80);
+      if (how === 'guest') conn = await globalThis.guestDial(host, 80);
       else {
         globalThis.directClient ??= await globalThis.sliccKernelClient();
         const raw = await globalThis.directClient.dial({ port: 3128 });
         const writer = raw.writable.getWriter();
         await writer.write(
-          new TextEncoder().encode('CONNECT guest.test:80 HTTP/1.1\r\nHost: guest.test:80\r\n\r\n')
+          new TextEncoder().encode(`CONNECT ${host}:80 HTTP/1.1\r\nHost: ${host}:80\r\n\r\n`)
         );
         writer.releaseLock();
         conn = raw;
@@ -118,7 +123,8 @@ function exchange(page, how, path) {
       return { size, text, ms: performance.now() - started };
     },
     how,
-    GET(path)
+    GET(path, '', host),
+    host
   );
 }
 
@@ -130,6 +136,12 @@ test("a runtime guest's http is upgraded and its advisory headers are dropped", 
   assert.match(guest.text, /hello \/plain/, guest.text);
   const asked = seen.find(({ url }) => url.endsWith('/plain'));
   assert.equal(asked.url, 'https://guest.test/plain');
+  const literal = await exchange(page, 'guest', '/by-address', '203.0.113.7');
+  assert.match(literal.text, /^HTTP\/1\.1 200/, literal.text);
+  assert.equal(
+    seen.find(({ url }) => url.endsWith('/by-address')).url,
+    'https://203.0.113.7/by-address'
+  );
   const names = Object.keys(asked.headers).map((name) => name.toLowerCase());
   assert.ok(names.includes('x-kept'), names.join());
   assert.ok(!names.includes('cache-control'), names.join());

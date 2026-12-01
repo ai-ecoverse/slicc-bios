@@ -9,7 +9,7 @@ export const ADVISORY_HEADERS = [
   'if-none-match',
 ];
 export const ADVISORY_PREFIXES = ['npm-', 'pacote-', 'sec-fetch-'];
-const LOOPBACK = /^(localhost|.+\.localhost|\d+\.\d+\.\d+\.\d+|\[[0-9a-f:.]+\])$/i;
+const LOOPBACK = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])$/i;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -20,7 +20,8 @@ export function advisory(name) {
 
 export function upgraded(url) {
   const parsed = new URL(url);
-  if (parsed.protocol !== 'http:' || parsed.port || LOOPBACK.test(parsed.hostname)) return url;
+  const host = parsed.hostname.replace(/\.$/, '');
+  if (parsed.protocol !== 'http:' || parsed.port || LOOPBACK.test(host)) return url;
   parsed.protocol = 'https:';
   return parsed.href;
 }
@@ -81,6 +82,7 @@ export function createRelay({
     void proc.ended.then(() => {
       if (running === relay) running = null;
       said.reject(new Error('the runtime network relay stopped'));
+      return Promise.resolve(kernel.close?.()).catch(() => {});
     });
     let timer;
     const late = new Promise((_, reject) => {
