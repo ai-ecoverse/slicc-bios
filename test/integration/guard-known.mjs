@@ -15,28 +15,11 @@ const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
-const ORDINARY_IDP = new Set([
-  'written',
-  'batchWritten',
-  'read',
-  'readAll',
-  'requestCookie',
-  'associatedCookie',
-  'responseCookie',
-  'ordinaryDeleted',
-  'responseDeleted',
-  'storageWritten',
-  'storageRead',
-]);
 export const LINK = {
   'slicc-cli#914 (fail-closed)': {
     ids: ERROR_RECOVERY,
     allowed: new Set([...RECOVERY, ...ABSENT]),
     notLive: `not live: client attach refused: ${UNGUARDED}`,
-  },
-  'slicc-cli#1009 (sign-in hosts ordinary, unreleased)': {
-    ids: ['C7.ordinary-idp-cookies', 'C7.ordinary-idp-storage-cookies'],
-    allowed: ORDINARY_IDP,
   },
 };
 
