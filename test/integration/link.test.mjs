@@ -162,7 +162,7 @@ function fakeNode(key, hello = {}, signal = {}) {
     };
   };
   pc.ondatachannel = ({ channel }) => serve(channel);
-  const nonce = 'test-nonce';
+  const nonce = `test-nonce${signal.node ? `-${signal.node}` : ''}`;
   pc.onicecandidate = ({ candidate }) =>
     globalThis.sliccLinkReceive(
       JSON.stringify({ t: 'candidate', nonce, candidate: candidate?.toJSON() ?? null })
@@ -296,7 +296,7 @@ async function shell(page, command, name, ms) {
   };
 }
 
-test('a linked node over real WebRTC: its name, raw TCP and HTTP to its loopback, its host key, as the automatic exit until Directly, and as the chosen exit, held while it is gone', async (t) => {
+test('a linked node over real WebRTC: its name, raw TCP and HTTP to its loopback, its host key, as the automatic exit until Directly, and as the chosen exit, kept across a reload', async (t) => {
   const page = await chrome.page(t);
   await boot(page);
   await ready(page);
@@ -393,15 +393,81 @@ test('a linked node over real WebRTC: its name, raw TCP and HTTP to its loopback
   assert.deepEqual(through, { code: '0', out: 'raw 203.0.113.7:80 /far' });
   await page.reload();
   await ready(page);
-  assert.deepEqual(await network(), { exit: { kind: 'link', id: 'local' }, devices: [] });
-  const heldBack = await shell(
+  assert.deepEqual(await network(), { exit: null, devices: [] });
+  assert.equal(await page.evaluate(() => localStorage.getItem('slicc-os.exit')), 'link:local');
+  const gone = await shell(
     page,
     "curl -s --noproxy '*' --max-time 5 http://far.example/far",
-    'link-held'
+    'link-gone'
   );
-  assert.notEqual(heldBack.code, '0');
+  assert.notEqual(gone.code, '0');
   await page.evaluate(() => document.querySelector('slicc-app').model.network.setExit(null));
   assert.equal((await network()).exit, null);
+});
+
+test('after a restart the chosen exit is used again when it is linked, and until then the next best one carries internet traffic instead of none', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  await ready(page);
+  const network = () =>
+    page.evaluate(() => {
+      const { exit, links } = document.querySelector('slicc-app').model.network.status();
+      return {
+        exit,
+        connected: (links?.devices ?? []).filter((d) => d.state === 'connected').map((d) => d.id),
+      };
+    });
+  const link = async (node) => {
+    await page.evaluate(fakeNode, KEY, { host: `Node-${node}` }, { node });
+    await page.until(
+      (id) =>
+        document
+          .querySelector('slicc-app')
+          .model.network.status()
+          .links?.devices.some((d) => d.id === id && d.state === 'connected'),
+      `local:${node}`
+    );
+    return page.evaluate(() => {
+      globalThis.nodeLogs = [...(globalThis.nodeLogs ?? []), globalThis.fakeNodeLog];
+      return globalThis.nodeLogs.length - 1;
+    });
+  };
+  const carried = (from) =>
+    page.evaluate(
+      (from) =>
+        globalThis.nodeLogs.map((log, i) =>
+          log.slice(from[i] ?? 0).some((m) => m.host === '203.0.113.7')
+        ),
+      from
+    );
+  const marks = () => page.evaluate(() => globalThis.nodeLogs.map((log) => log.length));
+  const far = (name) =>
+    shell(page, `curl -s --noproxy '*' --max-time 10 http://far.example/${name}`, `far-${name}`);
+
+  await link('one');
+  await page.evaluate(() =>
+    document.querySelector('slicc-app').model.network.setExit({ kind: 'link', id: 'local:one' })
+  );
+  await page.reload();
+  await ready(page);
+  assert.equal(await page.evaluate(() => localStorage.getItem('slicc-os.exit')), 'link:local:one');
+
+  await link('two');
+  assert.deepEqual(await network(), {
+    exit: { kind: 'link', id: 'local:two' },
+    connected: ['local:two'],
+  });
+  assert.deepEqual(await far('next'), { code: '0', out: 'raw 203.0.113.7:80 /next' });
+
+  const two = await marks();
+  await link('one');
+  assert.deepEqual(await network(), {
+    exit: { kind: 'link', id: 'local:one' },
+    connected: ['local:two', 'local:one'],
+  });
+  assert.deepEqual(await far('chosen'), { code: '0', out: 'raw 203.0.113.7:80 /chosen' });
+  assert.deepEqual(await carried(two), [false, true]);
+  assert.equal(await page.evaluate(() => localStorage.getItem('slicc-os.exit')), 'link:local:one');
 });
 
 test('a node whose OPEN on a stream channel overtakes its HELLO stays linked, and the OPEN is answered once the HELLO arrives', async (t) => {
