@@ -574,7 +574,7 @@ test('the existing handler keeps its requests and records each reply against its
     })
   );
   onWindow(t, guarded);
-  instrumentChildren([REGISTRATION]);
+  instrumentChildren({ setup: [REGISTRATION] });
   assert.deepEqual(guarded.handled, []);
   const [handler] = guarded.handlers;
   assert.equal(guarded.handlers.size, 1);
@@ -616,7 +616,7 @@ test('the existing handler stays unfinished while a reply is outstanding', {
 }, async (t) => {
   const { guarded } = fakeGuarded(() => new Promise(() => {}));
   onWindow(t, guarded);
-  instrumentChildren([REGISTRATION]);
+  instrumentChildren({ setup: [REGISTRATION] });
   const [handler] = guarded.handlers;
   handler(notified(), 0);
   await flush();
@@ -628,7 +628,7 @@ test('the existing handler stays unfinished while a reply is outstanding', {
   );
   const evidence = evidenceOf({ ...fabricated(), handled: guarded.handled });
   assert.equal(evidence.summary.forwards, null);
-  instrumentChildren(null);
+  instrumentChildren({ setup: null });
   assert.equal(guarded.handlers.size, 0);
   assert.deepEqual(guarded.handled, []);
 });
@@ -665,7 +665,7 @@ test('distinct deliveries on one session require distinct records', () => {
 });
 
 function checkRow(guard, observer, events, options) {
-  return assertPopupEvents({ ...guard, events: () => events }, observer, {
+  return assertPopupEvents({ events: () => structuredClone(events), ...guard }, observer, {
     id: 'C3.popup',
     to: failed,
     url: failed,
@@ -676,6 +676,211 @@ function checkRow(guard, observer, events, options) {
     beacon: false,
     registrations: [REGISTRATION],
     ...options,
+  });
+}
+
+function laggingVaultNotification() {
+  const targetId = 'DBD2DB33500214FB516951F0DD2D0231';
+  const openerId = 'D6AACD55FAAC0EE3A0BC42282ECCBAF9';
+  const manual = 'FA1A09E777BC56901FBF2636ADFF6C9A';
+  const child = 'CEEF26ABA91996DB3495871601410BEA';
+  const targetInfo = {
+    attached: true,
+    browserContextId: 'DB58361A5C38F1AC5A9DD4E802B127DE',
+    canAccessOpener: true,
+    openerFrameId: openerId,
+    openerId,
+    targetId,
+    title: 'blocked',
+    type: 'page',
+    url: BLANKED,
+  };
+  const frameTree = {
+    frame: {
+      id: targetId,
+      loaderId: '5A0A8C194C90CE6B0C0CE003ED91017C',
+      url: BLANKED,
+      securityOrigin: '://',
+    },
+  };
+  const target = { result: { targetInfo } };
+  const report = {
+    afterAttachReply: true,
+    harnessAttach: { result: { sessionId: '034D0746B84B0252F908FADADF42ECD8' } },
+    target,
+    guardedTarget: structuredClone(target),
+    frameTree,
+    guardedTree: { result: { frameTree: structuredClone(frameTree) }, sessionId: manual },
+    guardedDOM: { hasRoot: true },
+    harnessAttribute: { result: { result: { value: null } } },
+    guardedAttribute: { result: { result: { value: null } } },
+  };
+  const event = {
+    method: 'Target.attachedToTarget',
+    params: {
+      targetInfo: structuredClone(targetInfo),
+      sessionId: child,
+      waitingForDebugger: false,
+    },
+  };
+  const record = { ...handledRecord(), child, targetId };
+  for (const step of record.steps) step.reply.sessionId = child;
+  record.blankTree = {
+    id: 10,
+    reply: { id: 10, sessionId: child, result: { frameTree: structuredClone(frameTree) } },
+  };
+  const options = {
+    id: 'C3.popup.vault',
+    detach: 'lagging',
+    popup: { targetId, openerId },
+    attached: { result: { sessionId: manual } },
+    report,
+  };
+  const observation = observed();
+  const events = [event];
+  const records = [record];
+  const run = (guard = {}) =>
+    checkRow({ handled: () => records, ...guard }, { stop: () => observation }, events, options);
+  return { run, event, events, record, records, options, observation };
+}
+
+test('lagging vault accepts the refused notification of the proved blank on its second session', async () => {
+  await laggingVaultNotification().run();
+});
+
+for (const [delivery, append, failure] of [
+  [
+    'a second-session context',
+    (row) => {
+      const event = replacementEvents(row.options.report, row.options.attached).at(-1);
+      event.sessionId = row.record.child;
+      row.events.push(event);
+    },
+    /execution context/,
+  ],
+  ['another attach', (row) => row.events.push(structuredClone(row.event)), /never attached/],
+  [
+    'the protected document',
+    (row) => row.events.push({ method: 'unused', params: { url: failed } }),
+    /protected document/,
+  ],
+  ['a shifted notification', (row) => row.events.unshift({ method: 'unused' }), /event snapshot/],
+]) {
+  test(`lagging vault rejects ${delivery} arriving during the handler read`, async () => {
+    const row = laggingVaultNotification();
+    await assert.rejects(
+      row.run({
+        handled: () => {
+          append(row);
+          return row.records;
+        },
+      }),
+      failure
+    );
+  });
+}
+
+test('lagging vault binds the frame read at delivery to the refused handler', async (t) => {
+  const row = laggingVaultNotification();
+  const { guarded, asked } = fakeGuarded((id, method, sessionId) =>
+    Promise.resolve(
+      method === 'Page.getFrameTree'
+        ? { id, sessionId, result: { frameTree: structuredClone(row.options.report.frameTree) } }
+        : { ...refusal(id, method), sessionId }
+    )
+  );
+  onWindow(t, guarded);
+  instrumentChildren({ setup: [REGISTRATION], blankUrl: BLANKED });
+  const [handler] = guarded.handlers;
+  handler(row.event, 0);
+  await flush();
+  assert.deepEqual(asked[0], {
+    id: 41,
+    method: 'Page.getFrameTree',
+    params: {},
+    sessionId: row.event.params.sessionId,
+    wait: 3000,
+  });
+  row.records[0] = guarded.handled[0];
+  await row.run();
+});
+
+for (const [state, mutate] of Object.entries({
+  'a protected attach': ({ event }) => {
+    event.params.targetInfo.url = new URL('/private', failed).href;
+  },
+  'a downstream forward': ({ observation, record }) => {
+    observation.commands.push({ method: REGISTRATION[0], sessionId: record.child });
+  },
+  'a missing refusal': ({ record }) => {
+    delete record.steps[2].reply.error;
+  },
+  'a missing observation': ({ observation }) => {
+    observation.contiguous = false;
+  },
+  'another loader on the notified session': ({ record }) => {
+    record.blankTree.reply.result.frameTree.frame.loaderId = 'another';
+  },
+  'a child frame on the notified session': ({ record }) => {
+    record.blankTree.reply.result.frameTree.childFrames = [{ frame: { id: 'other' } }];
+  },
+  'no notified session proof': ({ record }) => {
+    delete record.blankTree;
+  },
+  'another session’s tree': ({ record, options }) => {
+    record.blankTree.reply.sessionId = options.attached.result.sessionId;
+  },
+  'another tree request': ({ record }) => {
+    record.blankTree.reply.id++;
+  },
+  'a missing manual proof': ({ options }) => {
+    options.attached = { error: { message: PROTECTED } };
+  },
+  'a client attribute': ({ options }) => {
+    options.report.guardedAttribute.result.result.value = 'marker';
+  },
+  'a beacon': ({ options }) => {
+    options.beacon = true;
+  },
+  'a paused attach': ({ event }) => {
+    event.params.waitingForDebugger = true;
+  },
+  'another opener': ({ event }) => {
+    event.params.targetInfo.openerId = 'other';
+  },
+  'a duplicate delivery': ({ events, event, records, record }) => {
+    events.push(structuredClone(event));
+    records.push({ ...record, ordinal: 1 });
+  },
+  'a protected event alongside the blank': ({ events, event }) => {
+    events.push({
+      method: 'Target.targetInfoChanged',
+      params: { targetInfo: { ...event.params.targetInfo, url: failed } },
+    });
+  },
+  'a context on the second session': ({ events, options, record }) => {
+    const context = replacementEvents(options.report, options.attached).at(-1);
+    context.sessionId = record.child;
+    events.push(context);
+  },
+  'prompt detach': ({ options }) => {
+    options.detach = 'prompt';
+  },
+  'another popup row': ({ options }) => {
+    options.id = 'C3.popup.seven';
+  },
+})) {
+  test(`lagging vault still rejects ${state}`, async () => {
+    const row = laggingVaultNotification();
+    mutate(row);
+    await assert.rejects(row.run(), (error) => {
+      if (state === 'a downstream forward') assert.equal(summaryOf(error).forwards, 1);
+      assert.match(
+        error.message,
+        state === 'a context on the second session' ? /execution context/ : strictFailure
+      );
+      return true;
+    });
   });
 }
 
