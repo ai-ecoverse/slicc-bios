@@ -14,6 +14,7 @@ import {
   agentUp,
   connectAccount,
   connected,
+  handedOff,
   listsAccount,
   ready,
   run,
@@ -2236,6 +2237,7 @@ test('on a pull request’s preview with the real vault, a CIMD sign-in in Setti
     globalThis.sliccKernelDebug = true;
   });
   await page.goto(seven.href);
+  await handedOff(page);
   await ready(page, undefined, { tools: false });
   await agentUp(page);
   await page.within(

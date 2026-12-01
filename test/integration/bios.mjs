@@ -50,6 +50,55 @@ export async function boot(page, prompts = [prompt], options = {}) {
 
 export const prompt = 'slicc:/home# ';
 
+export const BOOT_STALL = 3 * 60 * 1000;
+
+function bootProbe() {
+  return {
+    page: location.pathname,
+    steps: [...document.querySelectorAll('[data-step]')].map((item) => ({
+      step: item.dataset.step,
+      state: item.dataset.state ?? 'pending',
+      text: item.querySelector('output')?.value ?? '',
+    })),
+  };
+}
+
+export async function handedOff(page, { stall = BOOT_STALL, log = console.log } = {}) {
+  const start = Date.now();
+  let states = new Map();
+  let moved = start;
+  let probe = null;
+  for (;;) {
+    probe = (await page.evaluate(bootProbe).catch(() => null)) ?? probe;
+    const now = Date.now();
+    const at = `boot after ${Math.round((now - start) / 1000)} s`;
+    if (probe?.page === '/os/') {
+      log(`${at}: on /os/`);
+      return;
+    }
+    const steps = probe?.steps ?? [];
+    const changed = steps.filter(({ step, state }) => states.get(step) !== state);
+    if (changed.length) {
+      moved = now;
+      states = new Map(steps.map(({ step, state }) => [step, state]));
+      const news = changed.filter(({ state }) => state !== 'pending');
+      if (news.length)
+        log(`${at}: ${news.map(({ step, state }) => `${step} ${state}`).join(', ')}`);
+    }
+    const failed = steps.find(({ state }) => state === 'failed');
+    if (failed) throw new Error(`${at}: the boot failed at ${failed.step}: ${failed.text}`);
+    if (now - moved >= stall) {
+      const active = steps.find(({ state }) => state === 'active');
+      const where = probe ? `on ${probe.page}` : 'and the page never answered';
+      const says = active ? `, ${active.step} says ${active.text}` : '';
+      throw new Error(
+        `${at}: no boot step moved for ${Math.round(stall / 1000)} s ${where}${says}`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
 export async function ready(page, prompts = [prompt], { tools = true } = {}) {
   await page.until(
     () =>
