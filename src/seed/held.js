@@ -15,6 +15,30 @@ export const UNHELD =
 const EVERY = 200;
 
 const held = new Set();
+const flightHolds = new Map();
+
+export const flightHold = (targetId) => flightHolds.get(targetId);
+
+export function reserveFlight(targetId, openerId, loaderId) {
+  if (!flightHolds.has(targetId)) flightHolds.set(targetId, { openerId, loaderId, active: true });
+  return flightHolds.get(targetId).active;
+}
+
+export function flightDocument(openerId, loaderId) {
+  for (const claim of flightHolds.values())
+    if (claim.openerId === openerId && claim.loaderId !== loaderId) claim.active = false;
+}
+
+export function forgetFlight(targetId) {
+  flightHolds.delete(targetId);
+  flightDocument(targetId);
+}
+
+export function inheritHold(targetId, parentId, storage = globalThis.localStorage) {
+  const claim = flightHold(parentId);
+  if (claim?.active && !explicitlyHeld(parentId, storage)) flightHolds.set(targetId, claim);
+  else hold(targetId, storage);
+}
 export const FLIGHT_KEY = 'slicc-os.sign-in-flight';
 const memory = new Map();
 const kept = {
@@ -95,6 +119,10 @@ function stored(storage) {
 }
 
 export function isHeld(targetId, storage = globalThis.localStorage) {
+  return flightHold(targetId)?.active === true || explicitlyHeld(targetId, storage);
+}
+
+export function explicitlyHeld(targetId, storage = globalThis.localStorage) {
   if (typeof targetId !== 'string') return false;
   return held.has(targetId) || stored(storage).includes(targetId);
 }
@@ -357,7 +385,8 @@ function considering({ is, storage, now }) {
   const targets = new Map();
   const holds = (info, all, fresh) => {
     if (isHeld(info.targetId, storage)) return false;
-    if (isHeld(info.parentId, storage) || isHeld(info.openerId, storage)) return true;
+    if (isHeld(info.parentId, storage)) return info.parentId;
+    if (isHeld(info.openerId, storage)) return info.openerId;
     if (info.type !== 'page' || !info.openerId) return false;
     if (!all && !info.canAccessOpener && !/^about:(?:blank|srcdoc)(?:#|$)/.test(info.url ?? ''))
       return false;
@@ -384,8 +413,10 @@ function considering({ is, storage, now }) {
     for (let added = true; added; ) {
       added = false;
       for (const info of known) {
-        if (!holds(info, all, fresh)) continue;
-        hold(info.targetId, storage);
+        const parent = holds(info, all, fresh);
+        if (!parent) continue;
+        if (parent === true) hold(info.targetId, storage);
+        else inheritHold(info.targetId, parent, storage);
         added = true;
       }
     }

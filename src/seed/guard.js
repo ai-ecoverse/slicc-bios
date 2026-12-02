@@ -2,7 +2,16 @@ import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'jso
 import { engine, protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
-import { hold, inFlight, isHeld } from './held.js';
+import {
+  explicitlyHeld,
+  flightDocument,
+  flightHold,
+  forgetFlight,
+  inFlight,
+  inheritHold,
+  isHeld,
+  reserveFlight,
+} from './held.js';
 
 const { refusal, foreignWorld } = engine();
 export const PROTECTED = refusal('surface.protected');
@@ -1224,6 +1233,7 @@ class Guard {
     this.errorFrames = new Set();
     this.blankErrors = new Set();
     this.contentErrors = new Map();
+    this.historyEntries = new Map();
     this.failedOriginReads = new Map();
     this.errorUrls = new Map();
     this.errorUrlLoaders = new Map();
@@ -1251,6 +1261,7 @@ class Guard {
     this.workerBindings = new Map();
     this.workerOrigins = new Set();
     this.workerOwnerOrigins = new Map();
+    this.workerOwnerFrames = new Map();
     this.workerSubjects = new Map();
     this.workerVerdicts = new Map();
     this.workerStates = new Map();
@@ -1615,6 +1626,12 @@ class Guard {
     );
   }
 
+  commandFlight({ sessionId, params = {} }) {
+    return [this.scopeTarget(sessionId), params.targetId, params.frameId]
+      .map(flightHold)
+      .find((claim) => claim?.active);
+  }
+
   heldCommand({ sessionId, params = {} }) {
     return (
       this.relatedHeld(this.scopeTarget(sessionId)) ||
@@ -1692,55 +1709,81 @@ class Guard {
     );
   }
 
-  flightPopup(info) {
+  async flightFrame(openerId) {
+    const opener = await this.openerInfo(openerId);
+    if (!opener) return null;
+    if (opener.type !== 'page') return false;
+    const deadline = Date.now() + ANSWER_MS;
+    const read = (session) => this.replacementTree(session, deadline);
+    const session = this.navs.get(openerId)?.session;
+    const observation = session
+      ? await read(session)
+      : await this.withPrivate(openerId, undefined, read, deadline);
+    const frame = observation?.tree.frame;
     if (
-      info?.type !== 'page' ||
-      !info.openerId ||
-      !inFlight(Date.now, globalThis.localStorage, this.route === 'link')
+      !frame?.loaderId ||
+      frame.parentId ||
+      this.documentOrder([openerId], frame, observation.version, false) !== 'current' ||
+      this.retiredTargets.has(openerId)
     )
-      return false;
-    const opener = this.targets.get(info.openerId);
-    if (
-      opener?.type !== 'page' ||
-      !['seven', 'extra'].includes(
-        this.is.targetClass(this.targetFacts({ ...opener, targetId: info.openerId })).role
-      )
-    )
-      return false;
-    hold(info.targetId);
+      return null;
+    flightDocument(openerId, frame.loaderId);
+    return frame;
+  }
+
+  async flightPopup(info, active) {
+    const claim = flightHold(info?.targetId);
+    if (claim && !claim.active) return false;
+    if (!claim && (!active || info?.type !== 'page' || !info.openerId)) return false;
+    const openerId = claim?.openerId ?? info.openerId;
+    const frame = await this.flightFrame(openerId);
+    if (!frame) return frame === null;
+    if (claim) return claim.active;
+    if (!['seven', 'extra'].includes(this.is.frameClass(frame).role)) return false;
+    return reserveFlight(info.targetId, openerId, frame.loaderId);
+  }
+
+  ancestry(info) {
+    const child = new Map([[info.targetId, null]]);
+    for (const id of child.keys()) {
+      const node = id === info.targetId ? info : this.targets.get(id)?.info;
+      for (const parent of [node?.openerId, node?.parentId])
+        if (parent && !child.has(parent)) child.set(parent, id);
+    }
+    return child;
+  }
+
+  heldPopup(info, child) {
+    if (!info?.targetId) return false;
+    child ??= this.ancestry(info);
+    const id =
+      [...child.keys()].find((id) => explicitlyHeld(id)) ??
+      [...child.keys()].find((id) => isHeld(id));
+    if (!id) return false;
+    for (let next = child.get(id); next; next = child.get(next)) inheritHold(next, id);
     return true;
   }
 
-  heldPopup(info, missing) {
-    if (!info?.targetId) return false;
-    const pending = [info.targetId];
-    const child = new Map([[info.targetId, null]]);
-    while (pending.length) {
-      const id = pending.pop();
+  async confirmHeldAncestry(info) {
+    if (explicitlyHeld(info.targetId)) return true;
+    if (!info.openerId && !info.parentId && !flightHold(info.targetId)?.active) return false;
+    let child = this.ancestry(info);
+    if ([...child.keys()].some((id) => id !== info.targetId && !this.targets.has(id))) {
+      const answer = await this.answered(this.call('Target.getTargets'));
+      for (const ancestor of answer?.result?.targetInfos ?? [])
+        if (!this.targets.has(ancestor.targetId)) this.learn(ancestor);
+      child = this.ancestry(info);
+    }
+    if (this.heldPopup(info, child) && explicitlyHeld(info.targetId)) return true;
+    const active = inFlight(Date.now, globalThis.localStorage, this.route === 'link');
+    for (const id of child.keys()) {
       const node = id === info.targetId ? info : this.targets.get(id)?.info;
-      if (isHeld(id) || this.flightPopup(node)) {
-        for (let next = child.get(id); next; next = child.get(next)) hold(next);
+      if (await this.flightPopup(node, active)) {
+        this.heldPopup(info, child);
         return true;
-      }
-      if (!node) missing?.add(id);
-      for (const parent of [node?.openerId, node?.parentId]) {
-        if (!parent || child.has(parent)) continue;
-        child.set(parent, id);
-        pending.push(parent);
       }
     }
     return false;
-  }
-
-  async confirmHeldAncestry(info) {
-    if (!info.openerId && !info.parentId) return isHeld(info.targetId);
-    const missing = new Set();
-    if (this.heldPopup(info, missing)) return true;
-    if (!missing.size) return false;
-    const answer = await this.answered(this.call('Target.getTargets'));
-    for (const ancestor of answer?.result?.targetInfos ?? [])
-      if (!this.targets.has(ancestor.targetId)) this.learn(ancestor);
-    return this.heldPopup(info);
   }
 
   supersede(frameId, loader) {
@@ -1870,6 +1913,7 @@ class Guard {
   }
 
   inheritedWorkerOrigin(id, info) {
+    if (this.workerOwnerFrames.has(id)) this.noteWorkerOwner({ ...info, targetId: id });
     return (
       info.type === 'worker' &&
       !info.url &&
@@ -1880,9 +1924,15 @@ class Guard {
   }
 
   noteWorkerOwner(info, sessionId) {
-    if (info.type !== 'worker' || info.url || this.workerOwnerOrigins.has(info.targetId)) return;
-    const sessionOwner = this.scopeTarget(sessionId);
-    const owner = sessionOwner ?? info.openerFrameId ?? info.openerId;
+    if (info.type !== 'worker' || info.url) return;
+    const frame = info.openerFrameId ?? info.parentFrameId;
+    if (frame && this.workerOwnerFrames.get(info.targetId) !== frame) {
+      this.workerOwnerFrames.set(info.targetId, frame);
+      this.workerOwnerOrigins.delete(info.targetId);
+    }
+    if (this.workerOwnerOrigins.has(info.targetId)) return;
+    const owner =
+      this.workerOwnerFrames.get(info.targetId) ?? this.scopeTarget(sessionId) ?? info.openerId;
     const observed = this.ownOrigins.get(owner);
     const frameUrl = this.frames.get(owner);
     const document = this.targets.get(owner);
@@ -1896,9 +1946,11 @@ class Guard {
 
   heldWorker(id, info) {
     if (isHeld(id)) return true;
-    const bound = this.workerBindings.get(id)?.some((host) => isHeld(host));
-    if (!bound && !this.workerCreatorHeld(info)) return false;
-    hold(id);
+    const owners = [info.parentId, info.openerId, ...(this.workerBindings.get(id) ?? [])];
+    const bound =
+      owners.find((host) => explicitlyHeld(host)) ?? owners.find((host) => isHeld(host));
+    if (!bound) return false;
+    inheritHold(id, bound);
     return true;
   }
 
@@ -4134,7 +4186,11 @@ class Guard {
       if (owner) owner.navigating = true;
     }
     const targetId = this.scopeTarget(sessionId);
-    if (method === 'Page.frameNavigated') this.recordDocument(targetId, params.frame);
+    if (method === 'Page.frameNavigated') {
+      if (targetId && params.frame?.loaderId && !params.frame.parentId)
+        flightDocument(targetId, params.frame.loaderId);
+      this.recordDocument(targetId, params.frame);
+    }
     if (method !== 'Page.navigatedWithinDocument') return;
     const record = recordedDocument(targetId);
     if (record && this.topFrame(targetId, { id: params.frameId }))
@@ -5157,6 +5213,7 @@ class Guard {
     this.contentErrors.delete(targetId);
     this.workerBindings.delete(targetId);
     this.workerOwnerOrigins.delete(targetId);
+    this.workerOwnerFrames.delete(targetId);
     for (const [session, id] of this.workerSubjects)
       if (id === targetId) this.workerSubjects.delete(session);
     const hidden =
@@ -5816,13 +5873,41 @@ class Guard {
       this.unsafe.add(message);
   }
 
+  history(result, sessionId) {
+    const target = this.scopeTarget(sessionId);
+    const entries = result.entries.map((entry, i) =>
+      this.entry(entry, sessionId, i === result.currentIndex)
+    );
+    const known = this.historyEntries.get(target);
+    if (known) {
+      const ids = new Set(entries.map((entry) => entry.id));
+      for (const id of known.keys()) if (!ids.has(id)) known.delete(id);
+    }
+    return { ...result, entries };
+  }
+
   entry(entry, sessionId, current = true) {
     const targetId = this.scopeTarget(sessionId);
     const sealed = this.errorRecord(targetId);
-    if (current && this.sealedErrorContent(sessionId, 'Page.getFrameTree')) {
-      const url = sealed ? this.publicFrame(sealed).unreachableUrl : ERROR_PAGE;
-      return { ...entry, url, userTypedURL: url, title: '' };
+    const known = this.historyEntries.get(targetId) ?? new Map();
+    const neutral = [entry.url, entry.userTypedURL].includes(ERROR_PAGE);
+    if (current) {
+      if (this.sealedErrorContent(sessionId, 'Page.getFrameTree')) {
+        known.set(entry.id, sealed ? this.publicFrame(sealed).unreachableUrl : ERROR_PAGE);
+        this.historyEntries.set(targetId, known);
+      } else if (
+        neutral &&
+        this.errorFailedKnown(targetId) &&
+        !this.is.url(this.errorFailedKnown(targetId))
+      ) {
+        known.set(entry.id, false);
+        this.historyEntries.set(targetId, known);
+      } else known.delete(entry.id);
     }
+    const unsafeURL = (url) => typeof url === 'string' && url !== '' && this.is.url(url);
+    const stale = !current && (neutral || [entry.url, entry.userTypedURL].some(unsafeURL));
+    const projection = known.get(entry.id) ?? (stale && ERROR_PAGE);
+    if (projection) return { ...entry, url: projection, userTypedURL: projection, title: '' };
     const frame = this.navs.get(targetId)?.document;
     const failed = frame?.unreachableUrl ?? this.errorFailedKnown(targetId);
     if (
@@ -5843,7 +5928,7 @@ class Guard {
       ...entry,
       url: project(entry.url),
       userTypedURL: project(entry.userTypedURL),
-      title: this.redact({ title: entry.title }).params.title,
+      title: '',
     };
   }
 
@@ -7060,10 +7145,7 @@ class Guard {
       return this.listed(message, result);
     }
     if (HISTORY.has(method) && Array.isArray(result?.entries)) {
-      const entries = result.entries.map((entry, index) =>
-        this.entry(entry, message.sessionId, index === result.currentIndex)
-      );
-      return this.deliver({ ...message, result: { ...result, entries } });
+      return this.deliver({ ...message, result: this.history(result, message.sessionId) });
     }
     if (TREES.has(method) && result?.frameTree) {
       return this.deliver({
@@ -8506,6 +8588,8 @@ class Guard {
         this.cancelWireAttach(command);
         this.refuse(command);
       }
+    forgetFlight(targetId);
+    this.historyEntries.delete(targetId);
     this.tabs.delete(targetId);
     this.hints.delete(targetId);
     for (const [id, entry] of this.sessions)
@@ -8880,7 +8964,9 @@ class Guard {
       const message = parse(text);
       const key = requestKey(message);
       if (!this.recordCommand(message, key)) return;
-      if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
+      const held = this.heldCommand(message);
+      const flight = this.commandFlight(message);
+      if (held && !flight) return this.refuse(message, SIGNIN_HELD);
       if (
         (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
         (sealable(message.method) && this.errorDocument(message.sessionId, message.method))
@@ -8899,6 +8985,9 @@ class Guard {
         `send:${message.sessionId ?? ''}`,
         async () => {
           if (this.finished.has(message) || !this.owns(message)) return;
+          if (flight?.active && !(await this.flightFrame(flight.openerId)))
+            return this.refuse(message, SIGNIN_HELD);
+          if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
           if (this.tabSessions.has(message.sessionId)) return this.tabCommand(message);
           if (reviving(message) && (await this.revive(message))) return;
           return this.forward(message);

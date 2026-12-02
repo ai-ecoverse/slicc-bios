@@ -117,6 +117,26 @@ for (const type of ['page', 'iframe'])
           params: { frame: entry.tree.frame },
         });
         assert.equal((await wire.send('DOM.getDocument', {}, session)).error, undefined);
+        for (const title of [
+          failedUrl,
+          '/controller/synthetic-ordering-id',
+          '?private=1',
+          '#private',
+        ]) {
+          const old = { id: 1, url: 'chrome-error://chromewebdata/', title };
+          const now = { id: 2, url: entry.info.url, title: 'Ordinary page' };
+          wire.hold((m) => {
+            if (m.method !== historyMethod) return false;
+            queueMicrotask(() =>
+              wire.release(m, { result: { currentIndex: 1, entries: [old, now] } })
+            );
+            return true;
+          });
+          const history = (await wire.send(historyMethod, {}, session)).result;
+          assert.equal(history.entries[0].title, '');
+          assert.deepEqual(history.entries[1], now);
+        }
+        wire.hold(() => false);
         assert.equal(
           (await wire.send('Target.closeTarget', { targetId: 'subject' })).error,
           undefined

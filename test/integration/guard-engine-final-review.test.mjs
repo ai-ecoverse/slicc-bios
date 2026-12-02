@@ -22,7 +22,11 @@ test('the active sign-in flight reserves a newly attached popup before the marke
   w.target('flight-seven', 'page', {
     ...plainFrame('flight-seven'),
     url: 'https://seven.sliccy.ai/os/',
+    securityOrigin: 'https://seven.sliccy.ai',
+    loaderId: 'flight-document',
   });
+  const g = w.inner();
+  g.learn({ targetId: 'flight-seven', type: 'page', url: ordinary });
   const child = w.target('flight-child');
   child.info.openerId = 'flight-seven';
   const mark = 'guard-final-review-flight';
@@ -33,7 +37,28 @@ test('the active sign-in flight reserves a newly attached popup before the marke
       flatten: true,
     });
     assert.equal(response.error?.message, SIGNIN_HELD);
-    assert.ok(isHeld('flight-child'));
+    assert.ok(
+      isHeld('flight-child'),
+      'stale ordinary opener must not miss the current Seven loader'
+    );
+    const root = w.targets.get('flight-seven');
+    root.tree.frame = { ...plainFrame('flight-seven'), loaderId: 'ordinary-replacement' };
+    root.info.url = ordinary;
+    g.learn({ ...root.info, url: 'https://seven.sliccy.ai/os/' });
+    const free = w.target('not-reserved');
+    free.info.openerId = 'flight-seven';
+    assert.equal(
+      (await w.send('Target.getTargetInfo', { targetId: 'not-reserved' })).error,
+      undefined,
+      'stale Seven is not evidence of a flight opener'
+    );
+    assert.equal(isHeld('not-reserved'), false);
+    assert.equal(
+      (await w.send('Target.getTargetInfo', { targetId: 'flight-child' })).error,
+      undefined,
+      'the earlier loader no longer owns a reservation'
+    );
+    assert.equal(isHeld('flight-child'), false);
     assert.equal(
       w.clients().some((m) => m.method === 'Target.attachToTarget'),
       false
@@ -69,6 +94,26 @@ test('an unsolicited attachment never publishes the leaf of an unresolved reserv
     (await w.send('Runtime.evaluate', { expression: 'document.title' }, session)).error?.message,
     SIGNIN_HELD
   );
+});
+
+test('a named worker owner frame takes precedence over the ordinary page carrying its attachment', (t) => {
+  const g = protocol(t).inner();
+  g.learn({ targetId: 'carrier', type: 'page', url: ordinary });
+  g.sessions.set('delivery', { targetId: 'carrier' });
+  const url = 'https://vault.sliccy.ai/worker-owner';
+  g.ownDocument(
+    undefined,
+    { id: 'named-owner', url, securityOrigin: new URL(url).origin, loaderId: 'owner-loader' },
+    true,
+    true
+  );
+  for (const late of [false, true]) {
+    const worker = { targetId: 'empty-' + late, type: 'worker', url: '' };
+    if (late) g.noteWorkerOwner(worker, 'delivery');
+    worker.openerFrameId = 'named-owner';
+    g.noteWorkerOwner(worker, 'delivery');
+    assert.equal(g.privateWorker(worker.targetId, worker), true);
+  }
 });
 
 test('nonempty dedicated script facts: an ordinary HTTPS script is not an inherited origin; blob carries its origin, data is opaque', (t) => {
