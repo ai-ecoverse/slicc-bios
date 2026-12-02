@@ -3513,6 +3513,13 @@ class Guard {
   async current(targetId, limit = ANSWER_MS, early, attaching) {
     const info = await this.currentInfo(targetId, limit, early);
     if (info && (await this.confirmHeldAncestry(info))) return true;
+    if (this.childErrorCandidate(info)) {
+      const session = this.navs.get(targetId)?.session;
+      const verified = session
+        ? this.confirmReplacement(targetId, await this.replacementTree(session, Date.now() + limit))
+        : await this.probeReplacement(targetId, limit, attaching);
+      return !verified || this.privateTarget(info);
+    }
     if (info && NAV_TYPES.has(info.type) && this.is.target(info)) {
       return !(await this.verifyFailedTarget(info, attaching, limit));
     }
@@ -4659,9 +4666,12 @@ class Guard {
       this.cut(sessionId, parent);
       return false;
     }
-    if (NAV_TYPES.has(info.type) && this.is.target(info)) {
+    if (this.childErrorCandidate(info) || (NAV_TYPES.has(info.type) && this.is.target(info))) {
       const observed = await this.replacementTree(sessionId, Date.now() + ANSWER_MS);
-      if (!observed || !this.confirmReplacement(targetId, observed)) return false;
+      if (!this.confirmReplacement(targetId, observed) || this.sealedChild(info)) {
+        this.cut(sessionId, parent);
+        return false;
+      }
     }
     const guarded = await this.placedTarget(targetId, info);
     const proof = await this.attachmentProof(targetId, guarded, recoverable, owner);
@@ -5620,6 +5630,10 @@ class Guard {
         loaderId: frame.loaderId ?? prior?.loaderId,
       });
       if (targetId) this.documentRoots.set(targetId, frame.id);
+      const child = targetId ?? this.frameTarget(frame.id);
+      if (this.targets.get(child)?.type === 'iframe')
+        for (const [session, entry] of this.sessions)
+          if (entry.targetId === child && this.shown.has(session)) this.cut(session, entry.parent);
       this.taintContent();
     } else if (prior && replace && frame.loaderId && frame.loaderId !== prior.loaderId) {
       this.contentErrors.delete(frame.id);
@@ -5644,8 +5658,16 @@ class Guard {
     };
   }
 
+  childErrorCandidate(info) {
+    return info?.type === 'iframe' && (info.url === ERROR_PAGE || this.sealedChild(info));
+  }
+
+  sealedChild(info) {
+    return info?.type === 'iframe' && Boolean(this.errorRecord(info.targetId));
+  }
+
   privateTarget(info) {
-    return this.is.target(this.targetFacts(info));
+    return this.sealedChild(info) || this.is.target(this.targetFacts(info));
   }
 
   sealedErrorContent(sessionId, method) {
@@ -6593,7 +6615,13 @@ class Guard {
 
   privateInfo(info, proof) {
     const id = info.targetId;
-    if (this.retiredTargets.has(id) || this.ownOrigin(id) || this.surfaceHeld(info)) return true;
+    if (
+      this.sealedChild(info) ||
+      this.retiredTargets.has(id) ||
+      this.ownOrigin(id) ||
+      this.surfaceHeld(info)
+    )
+      return true;
     const known = this.targets.get(id);
     if (WORKER_TYPES.has(info.type))
       return (
@@ -7872,6 +7900,7 @@ class Guard {
       await this.navs.get(params.targetId)?.ready;
     }
     if (!guarded) return false;
+    if (this.sealedChild(this.targets.get(params.targetId)?.info)) return true;
     const proof = STRANDED.has(method) ? await this.stranded(params.targetId, owner) : null;
     if (!proof) return true;
     this.recoveries.set(message, proof);

@@ -27,10 +27,11 @@ const reads = [
 for (const type of ['page', 'iframe'])
   for (const reportsFailed of [false, true])
     for (const failedUrl of [failed, 'http://[invalid']) {
-      test(`guard differential: ${type}, TargetInfo reports ${reportsFailed ? 'failed' : 'error'} URL: ${failedUrl === failed ? 'protected' : 'unparseable'} failure: allow metadata/recovery, refuse content/capture`, {
+      test(`guard differential: ${type}, TargetInfo reports ${reportsFailed ? 'failed' : 'error'} URL: ${failedUrl === failed ? 'protected' : 'unparseable'} failure: ${type === 'iframe' ? 'recover via parent only' : 'allow metadata/recovery, refuse content/capture'}`, {
         timeout: 10000,
       }, async (t) => {
         const wire = protocol(t);
+        const parent = type === 'iframe' && wire.target('outer');
         const entry = wire.target('subject', type, {
           ...errorFrame('subject', type === 'iframe' ? 'outer' : undefined),
           loaderId: 'error-loader',
@@ -56,11 +57,37 @@ for (const type of ['page', 'iframe'])
           wire.held.find((m) => m.id === listing.id),
           { result: { targetInfos: [entry.info] } }
         );
-        assert.equal(
-          (await listing.answer).result?.targetInfos[0]?.url,
-          reportsFailed ? projected : entry.tree.frame.url
-        );
+        const listed = (await listing.answer).result.targetInfos;
         wire.hold(() => false);
+        if (parent) {
+          assert.deepEqual(listed, []);
+          for (const [method, params] of [
+            ['Target.getTargetInfo', {}],
+            ['Target.attachToTarget', { flatten: true }],
+            ['Target.closeTarget', {}],
+          ]) {
+            assert.equal(
+              (await wire.send(method, { ...params, targetId: 'subject' })).error?.message,
+              protectedText,
+              method
+            );
+          }
+          const auto = wire.attached('subject');
+          await new Promise((ok) => setImmediate(ok));
+          assert.ok(
+            !wire.delivered.some(
+              (m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === auto
+            )
+          );
+          parent.tree.childFrames = [entry.tree];
+          const session = await wire.attach('outer');
+          const tree = (await wire.send('Page.getFrameTree', {}, session)).result.frameTree;
+          assert.equal(tree.childFrames[0].frame.url, 'chrome-error://chromewebdata/');
+          assert.ok(!JSON.stringify(tree.childFrames[0]).includes(failedUrl));
+          assert.equal((await wire.send('Page.reload', {}, session)).error, undefined);
+          return;
+        }
+        assert.equal(listed[0]?.url, reportsFailed ? projected : entry.tree.frame.url);
         const session = await wire.attach('subject');
         const start = wire.sent.length;
         for (const [method, params] of reads) {
