@@ -29,41 +29,46 @@ const observe = async (expression) =>
 await observe('onblur = document.onvisibilitychange = () => { window.lostFocus = true }');
 const focused = 'document.hasFocus() && !document.hidden && !window.lostFocus';
 
-for (const background of [undefined, true]) {
-  test(`a settled guard-created tab screenshots without taking focus (background=${background ?? 'default'})`, async (t) => {
-    assert.equal(await observe(focused), true, 'the observer tab starts in front');
+for (const dwell of [2000, 2100, 2450, 2750, 3100, 3500, 4500, 5200])
+  for (const background of [undefined, true]) {
+    test(`a settled guard-created tab screenshots without taking focus (background=${background ?? 'default'})`, async (t) => {
+      assert.equal(await observe(focused), true, 'the observer tab starts in front');
 
-    const tab = await client.send('Target.createTarget', { url: 'about:blank', background });
-    t.after(() => chrome.cdp.send('Target.closeTarget', tab));
-    const { sessionId } = await client.send('Target.attachToTarget', { ...tab, flatten: true });
-    await client.send('Page.enable', {}, sessionId);
-    await client.send('Page.navigate', { url: url.href }, sessionId);
-    const { result } = await client.send(
-      'Runtime.evaluate',
-      {
-        expression: `new Promise(resolve => {
-        const loaded = () => setTimeout(() => resolve(document.title), 3500);
+      const tab = await client.send('Target.createTarget', { url: 'about:blank', background });
+      t.after(() => chrome.cdp.send('Target.closeTarget', tab));
+      const { sessionId } = await client.send('Target.attachToTarget', { ...tab, flatten: true });
+      await client.send('Page.enable', {}, sessionId);
+      await client.send('Page.navigate', { url: url.href }, sessionId);
+      const { result } = await client.send(
+        'Runtime.evaluate',
+        {
+          expression: `new Promise(resolve => {
+        const loaded = () => setTimeout(() => resolve(document.title), ${dwell});
         if (document.readyState === 'complete') loaded();
         else addEventListener('load', loaded, {once: true});
       })`,
-        awaitPromise: true,
-      },
-      sessionId,
-      10000
-    );
-    assert.equal(result.value, 'Static', 'the static document was loaded and left idle for 3.5 s');
+          awaitPromise: true,
+        },
+        sessionId,
+        10000
+      );
+      assert.equal(
+        result.value,
+        'Static',
+        'the static document was loaded and left idle for 3.5 s'
+      );
 
-    const start = performance.now();
-    const { data } = await client.send(
-      'Page.captureScreenshot',
-      { format: 'png' },
-      sessionId,
-      6000
-    );
-    t.diagnostic(
-      `settled background capture answered in ${Math.round(performance.now() - start)} ms`
-    );
-    assert.ok(markerPixels(data) > 1000, 'the screenshot shows the static page');
-    assert.equal(await observe(focused), true, 'the observer tab never lost focus or visibility');
-  });
-}
+      const start = performance.now();
+      const { data } = await client.send(
+        'Page.captureScreenshot',
+        { format: 'png' },
+        sessionId,
+        6000
+      );
+      t.diagnostic(
+        `settled background capture after ${dwell} ms answered in ${Math.round(performance.now() - start)} ms`
+      );
+      assert.ok(markerPixels(data) > 1000, 'the screenshot shows the static page');
+      assert.equal(await observe(focused), true, 'the observer tab never lost focus or visibility');
+    });
+  }
