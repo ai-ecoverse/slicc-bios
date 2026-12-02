@@ -184,3 +184,61 @@ test('the relay costs this much throughput', async (t) => {
     `RELAY-THROUGHPUT plain http, 16 MiB: direct ${rates.direct.toFixed(1)} MB/s, through the relay ${rates.guest.toFixed(1)} MB/s`
   );
 });
+
+function relays(page) {
+  return page.evaluate(async () => {
+    globalThis.sliccTestClient ??= await globalThis.sliccKernelClient();
+    const ps = await globalThis.sliccTestClient.ps();
+    return ps
+      .filter((one) => one.state !== 'Z' && /slicc-runtime-net/.test(JSON.stringify(one)))
+      .map(({ pid }) => pid);
+  });
+}
+
+function attached(page, below = 2 ** 31) {
+  return page.evaluate(async (below) => {
+    const count = async () =>
+      (await navigator.locks.query()).held.filter(({ name }) =>
+        name.startsWith('slicc-kernel-client:')
+      ).length;
+    const deadline = Date.now() + 15000;
+    let now = await count();
+    while (now >= below && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      now = await count();
+    }
+    return now;
+  }, below);
+}
+
+test("a killed relay's kernel client is closed and the next dial starts another relay", async (t) => {
+  const page = await seven(t);
+  seen.length = 0;
+  assert.deepEqual(await relays(page), []);
+  const first = await exchange(page, 'guest', '/first');
+  assert.match(first.text, /^HTTP\/1\.1 200/, first.text);
+  const pids = await relays(page);
+  assert.equal(pids.length, 1, JSON.stringify(pids));
+  const clients = await attached(page);
+  const counts = [clients];
+  for (const round of [1, 2, 3]) {
+    await page.evaluate((pid) => globalThis.sliccTestClient.kill(pid, 'SIGKILL'), pids.at(-1));
+    const gone = await attached(page, clients);
+    assert.equal(gone, clients - 1, `round ${round}: the killed relay's client stayed attached`);
+    const again = await exchange(page, 'guest', `/round-${round}`);
+    assert.match(again.text, /^HTTP\/1\.1 200/, again.text);
+    assert.equal(
+      seen.find(({ url }) => url.endsWith(`/round-${round}`)).url,
+      `https://guest.test/round-${round}`
+    );
+    const now = await relays(page);
+    assert.equal(now.length, 1, JSON.stringify(now));
+    assert.ok(!pids.includes(now[0]), `round ${round}: ${now[0]} in ${pids}`);
+    pids.push(now[0]);
+    counts.push(await attached(page));
+  }
+  console.log(
+    `RELAY-CLIENTS attached after each relay: ${counts.join(', ')}; relays ${pids.join(', ')}`
+  );
+  assert.deepEqual(counts, [clients, clients, clients, clients]);
+});
