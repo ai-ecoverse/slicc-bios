@@ -17,9 +17,7 @@ const wipes = (wire) =>
 
 for (const metadata of ['failed URL', 'chrome-error']) {
   const name =
-    metadata === 'failed URL'
-      ? 'state created blocked redirect attach escapes the deferred scrub without exposing the error document'
-      : 'state created blocked redirect chrome-error attach stays sealed through the deferred scrub (#749)';
+    'attach and explicitly recover a sealed redirect tab, TargetInfo spelling: ' + metadata;
   test(name, { timeout: 5000 }, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('created-scrub', 'page', plainFrame('created-scrub'));
@@ -35,9 +33,13 @@ for (const metadata of ['failed URL', 'chrome-error']) {
     assert.equal((await creating.answer).result.targetId, 'created-scrub');
     wire.hold(() => false);
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    entry.tree.frame = errorFrame('created-scrub');
-    entry.info.url =
-      metadata === 'failed URL' ? `${failed}?private-query#private-fragment` : errorPage;
+    const failedUrl = failed + '?private-query#private-fragment';
+    entry.tree.frame = {
+      ...errorFrame('created-scrub'),
+      loaderId: 'created-error',
+      unreachableUrl: failedUrl,
+    };
+    entry.info.url = metadata === 'failed URL' ? failedUrl : errorPage;
     entry.info.title = 'private-title';
     entry.history = {
       currentIndex: 1,
@@ -53,7 +55,7 @@ for (const metadata of ['failed URL', 'chrome-error']) {
         requestId: 'created-blocked-request',
         resourceType: 'Document',
         frameId: 'created-scrub',
-        request: { url: failed },
+        request: { url: failedUrl },
       },
     });
     wire.emit({
@@ -105,7 +107,7 @@ for (const metadata of ['failed URL', 'chrome-error']) {
     assert.equal(history.error, undefined);
     assert.deepEqual(history.result.entries, [
       { id: 1, url: errorPage, userTypedURL: errorPage, title: '' },
-      { id: 2, url: errorPage, userTypedURL: errorPage, title: '' },
+      { id: 2, url: protectedOrigin, userTypedURL: protectedOrigin, title: '' },
     ]);
     const content = wire.delivered.length;
     for (const method of [
@@ -125,55 +127,38 @@ for (const metadata of ['failed URL', 'chrome-error']) {
     assert.equal(wipes(wire).length, 0);
     t.mock.timers.tick(1);
     await flush();
-    assert.equal(wipes(wire).length, 1);
-    const wipeMark = wire.sent.length;
-    const pending = wire.request('Runtime.evaluate', {}, sessionId);
-    let answered = false;
-    pending.answer.then(() => {
-      answered = true;
-    });
-    await flush();
-    assert.equal(answered, false);
+    assert.equal(wipes(wire).length, 0);
+    const before = wire.sent.length;
+    const refused = await wire.send('Runtime.evaluate', {}, sessionId);
+    assert.equal(refused.error?.message, PROTECTED);
+    assert.ok(!wire.clients(before).some((m) => m.id === refused.id));
+    const destination = ordinary + '?recovered';
     assert.equal(
-      wire.clients(wipeMark).some((message) => message.method === 'Runtime.evaluate'),
-      false
+      (await wire.send('Page.navigate', { url: destination }, sessionId)).error,
+      undefined
     );
     entry.tree.frame = {
       ...plainFrame('created-scrub'),
-      url: BLANKED,
-      securityOrigin: 'null',
-      loaderId: 'created-scrub-blank-loader',
+      url: destination,
+      loaderId: 'created-replacement',
     };
-    entry.info.url = BLANKED;
-    entry.info.title = 'blocked';
+    entry.info.url = destination;
+    entry.info.title = 'recovered';
     entry.history.currentIndex = 2;
-    entry.history.entries.push({ id: 3, url: BLANKED, title: 'blocked' });
+    entry.history.entries.push({ id: 3, url: destination, title: 'recovered' });
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-created-scrub',
       params: { frame: entry.tree.frame },
     });
-    await flush();
-    entry.info.url = BLANKED;
     wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
     await flush();
-    for (let left = 500; left > 0; left -= 100) {
-      t.mock.timers.tick(Math.min(100, left));
-      await flush();
-    }
-    const answer = await pending.answer;
-    assert.equal(answer.error, undefined);
-    assert.equal(answered, true);
-    assert.equal(
-      wire.clients(wipeMark).some((message) => message.method === 'Runtime.evaluate'),
-      true
-    );
-    assert.equal(entry.info.title, 'blocked');
-    assert.equal(entry.tree.frame.securityOrigin, 'null');
     assert.equal((await wire.send('Runtime.evaluate', {}, sessionId)).error, undefined);
     assert.equal((await wire.send('DOM.getDocument', {}, sessionId)).error, undefined);
     assert.equal((await wire.send('Page.captureScreenshot', {}, sessionId)).error, undefined);
-    assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].url, BLANKED);
-    assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].title, 'blocked');
+    const recovered = (await wire.send('Target.getTargets')).result.targetInfos[0];
+    assert.equal(recovered.url, destination);
+    assert.equal(recovered.title, 'recovered');
+    assert.equal(wipes(wire).length, 0);
   });
 }

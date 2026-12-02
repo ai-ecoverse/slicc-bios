@@ -38,6 +38,7 @@ for (const type of ['page', 'iframe'])
           unreachableUrl: failedUrl,
         });
         if (reportsFailed) entry.info.url = failedUrl;
+        entry.info.title = 'private error document title';
         entry.dom = {
           nodeName: '#document',
           nodeId: 1,
@@ -89,6 +90,7 @@ for (const type of ['page', 'iframe'])
           return;
         }
         assert.equal(listed[0]?.url, reportsFailed ? projected : entry.tree.frame.url);
+        assert.equal(listed[0]?.title, listed[0]?.url);
         const session = await wire.attach('subject');
         const start = wire.sent.length;
         for (const [method, params] of reads) {
@@ -115,6 +117,8 @@ for (const type of ['page', 'iframe'])
         );
         const info = await wire.send('Target.getTargetInfo', { targetId: 'subject' });
         assert.equal(info.result?.targetInfo.url, reportsFailed ? projected : entry.tree.frame.url);
+        assert.equal(info.result?.targetInfo.title, info.result?.targetInfo.url);
+        assert.ok(!JSON.stringify(wire.delivered).includes(entry.info.title));
         assert.ok(!JSON.stringify(wire.delivered).includes(failedUrl));
         const reload = await wire.send('Page.reload', {}, session);
         assert.equal(reload.error, undefined, JSON.stringify(reload));
@@ -262,6 +266,13 @@ test('a parseable ordinary failed URL stays readable and is not redacted', async
     children: [{ nodeId: 2, nodeName: '#text', nodeValue: ordinary }],
   };
   entry.historyTitle = 'Ordinary offline guide';
+  entry.info.title = entry.historyTitle;
+  const description = await wire.send('Target.getTargetInfo', { targetId: 'ordinary-error' });
+  assert.equal(
+    description.result?.targetInfo.title,
+    entry.info.title,
+    'a verified ordinary error retains its own title on a cold lookup'
+  );
   const session = await wire.attach('ordinary-error');
   assert.equal(
     (await wire.send('Page.getNavigationHistory', {}, session)).result.entries[0].title,

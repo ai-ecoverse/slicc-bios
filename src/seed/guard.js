@@ -2078,6 +2078,7 @@ class Guard {
     if (
       same &&
       prior.positive === positive &&
+      prior.errorPage === (frame.url === ERROR_PAGE) &&
       !committed &&
       (!frame.unreachableUrl || frame.unreachableUrl === prior.failedUrl)
     )
@@ -2089,6 +2090,7 @@ class Guard {
       loader,
       positive,
       origin: this.is.frameClass(inherited ?? frame).origin,
+      errorPage: frame.url === ERROR_PAGE,
       failedUrl: frame.url === ERROR_PAGE ? frame.unreachableUrl : undefined,
       version: ++this.documentVersion,
     });
@@ -3763,7 +3765,11 @@ class Guard {
   async current(targetId, limit = ANSWER_MS, early, attaching) {
     const info = await this.currentInfo(targetId, limit, early);
     if (info && (await this.confirmHeldAncestry(info))) return true;
-    if (this.childErrorCandidate(info) || this.needsHostProof(info)) {
+    if (
+      (info?.type === 'page' && info.url === ERROR_PAGE) ||
+      this.childErrorCandidate(info) ||
+      this.needsHostProof(info)
+    ) {
       const session = this.navs.get(targetId)?.session;
       const verified = session
         ? this.confirmReplacement(targetId, await this.replacementTree(session, Date.now() + limit))
@@ -7094,6 +7100,7 @@ class Guard {
       typeof value === 'string' && value.includes('://') && this.is.url(value);
     const origin =
       (originOnly && this.is.url(raw.url) && shown.url === shown.title) ||
+      (raw.url === ERROR_PAGE && shown.title === ERROR_PAGE) ||
       (Boolean(raw.url) &&
         this.errorRecord(info.targetId)?.unreachableUrl === raw.url &&
         !this.privateTarget(info));
@@ -7126,6 +7133,12 @@ class Guard {
       return { ...info, url: origin, title: origin };
     }
     const reportedError = this.errorRecord(info.targetId);
+    if (info.url === ERROR_PAGE) {
+      if (!info.title) return info;
+      const observed = this.ownOrigins.get(info.targetId);
+      if (reportedError || !observed?.errorPage || this.hostSealed(info.targetId, observed.frame))
+        return { ...info, title: ERROR_PAGE };
+    }
     if (reportedError && info.url === reportedError.unreachableUrl) {
       const url = this.publicFrame(reportedError).unreachableUrl;
       return { ...info, url, title: url };
