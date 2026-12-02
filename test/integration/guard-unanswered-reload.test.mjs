@@ -66,11 +66,11 @@ const MUTANTS = {
       '  if (reloads.size >= TURNS_KEPT) reloads.delete(reloads.keys().next().value);',
     ],
   ],
-  'reserve-first': [
-    ['      if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);', ''],
+  'busy-before-held': [
     [
-      'const busy = this.reloadShielded(targetId) ? PROTECTED : reserveReload(targetId);',
-      'const busy = reserveReload(targetId) ?? (this.reloadShielded(targetId) ? PROTECTED : null);',
+      'if (held && !flight) return this.refuseHeld(message);',
+      `if (held && !flight && reviving(message) && reloads.has(message.params.targetId)) return this.refuse(message, RELOADED);
+      if (held && !flight) return this.refuseHeld(message);`,
     ],
   ],
   'shared-turn': [['    while (this.turnBusy(targetId))\n', '    if (this.turnBusy(targetId))\n']],
@@ -312,8 +312,8 @@ const CHECKED = [
     },
   ],
   [
-    'reserve-first',
-    'a tab that became held while its slot is taken is refused as protected, not busy',
+    'busy-before-held',
+    'a tab that became held while its slot is taken receives the sign-in refusal, not busy',
     async (t, mod, tag) => {
       const targetId = `held-later${tag}`;
       const { p } = await unanswered(t, targetId, mod);

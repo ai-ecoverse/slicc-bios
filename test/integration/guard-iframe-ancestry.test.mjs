@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { guardProtected, SIGNIN_HELD } from '../../src/seed/guard.js';
-import { hold } from '../../src/seed/held.js';
+import { hold, isHeld } from '../../src/seed/held.js';
 import { flush, plainFrame, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
 
 const CROSS = 'https://cross.invalid/inner';
@@ -231,14 +231,41 @@ test('an iframe whose reported parent disagrees with the session it attached und
   assert.equal((await evaluate(p, child)).error, undefined);
 });
 
-test('a confirmed iframe of a held sign-in session stays reserved even without a reported parentId', async (t) => {
-  const { p, session } = await placedPage(t, 'signin');
-  hold('signin');
-  frame(p, 'idp-frame', CROSS, 'signin', null);
-  const child = await attachUnder(p, 'idp-frame', session);
-  assert.ok(!shown(p, child));
-  assert.equal((await evaluate(p, child)).error?.message, SIGNIN_HELD);
-});
+for (const reserved of [false, true]) {
+  for (const before of [false, true]) {
+    test(`an iframe without a reported parentId follows its placed owner, not the carrying session: owner held ${reserved}, before attach ${before}`, async (t) => {
+      const p = setup(t),
+        id = `placed-${reserved}-${before}`,
+        owner = id + '-owner',
+        carrier = id + '-carrier',
+        child = id + '-child';
+      const root = 'physical-' + owner;
+      p.target(owner, 'page', { ...plainFrame(root), loaderId: 'owner' });
+      await p.attach(owner);
+      p.target(carrier);
+      const transport = await p.attach(carrier);
+      frame(p, child, CROSS, root, null);
+      const reserve = () => hold(reserved ? owner : carrier);
+      if (before) reserve();
+      const session = await attachUnder(p, child, transport);
+      if (before && reserved) assert.ok(!shown(p, session));
+      if (!before) reserve();
+      const mark = p.sent.length;
+      const read = await p.send('Runtime.evaluate', { expression: 'document.title' }, session);
+      assert.equal(isHeld(child), reserved);
+      if (reserved) {
+        assert.equal(read.error?.message, SIGNIN_HELD);
+        assert.ok(!p.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
+      } else {
+        const direct = await p.attach(child);
+        assert.equal(
+          (await p.send('Runtime.evaluate', { expression: 'document.title' }, direct)).error,
+          undefined
+        );
+      }
+    });
+  }
+}
 
 test('an ordinary iframe that finishes placement under a page session the guard already cut is not published on that session but stays reachable', async (t) => {
   const { p, root, session } = await placedPage(t);

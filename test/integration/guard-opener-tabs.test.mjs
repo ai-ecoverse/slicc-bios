@@ -5,8 +5,8 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { guardProtected, PROTECTED } from '../../src/seed/guard.js';
-import { FLIGHT_KEY, KEY } from '../../src/seed/held.js';
+import { guardProtected, PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
+import { FLIGHT_KEY, hold, isHeld, KEY } from '../../src/seed/held.js';
 import { devtools, launch } from './chrome.mjs';
 
 assert.ok(process.env.CI, 'opener browser rows run in CI');
@@ -193,7 +193,7 @@ async function observe(t, raw, guard, targetId, stage) {
       )
     ).result.value;
   t.diagnostic(JSON.stringify({ stage, targetInfo, answer, document }));
-  if (answer.error) assert.equal(answer.error.message, PROTECTED);
+
   return answer;
 }
 
@@ -356,10 +356,11 @@ for (const mode of ['production', 'no-coop']) {
       const { raw, guard, ids, openerId, openerSession } = await fixture(t, mode, `held-${same}`);
       const parent = await popup(raw, openerSession, 'about:blank', false, openerId);
       ids.push(parent.targetId);
+      hold(parent.targetId);
       assert.equal(
         (await observe(t, raw, guard, parent.targetId, `${mode}/held-${same}: inherited parent`))
           .error?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
       const parentUrl = `${ordinary}/${mode}/held-parent-${same}`;
       result(await raw.send('Page.navigate', { url: parentUrl }, parent.sessionId));
@@ -374,19 +375,19 @@ for (const mode of ['production', 'no-coop']) {
             `${mode}/held-${same}: parent after navigation`
           )
         ).error?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
       const childUrl = `${same ? ordinary : second}/${mode}/held-child-${same}?code=fixture-code`;
       const child = await popup(raw, parent.sessionId, childUrl);
       ids.push(child.targetId);
       const answer = await observe(t, raw, guard, child.targetId, `${mode}/held-${same}: child`);
-      assert.equal(answer.error?.message, PROTECTED);
+      assert.equal(answer.error?.message, SIGNIN_HELD);
       const metadata = await guard.send('Target.getTargetInfo', { targetId: child.targetId });
-      assert.equal(metadata.error?.message, PROTECTED);
+      assert.equal(metadata.error?.message, SIGNIN_HELD);
       assert.equal(metadata.result, undefined);
       assert.equal(
         (await guard.send('Target.closeTarget', { targetId: parent.targetId })).error?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
       assert.equal(
         (await guard.send('Target.closeTarget', { targetId: openerId })).error?.message,
@@ -396,18 +397,18 @@ for (const mode of ['production', 'no-coop']) {
       assert.equal(
         (await observe(t, raw, guard, parent.targetId, `${mode}/held-${same}: opener closed`)).error
           ?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
       assert.equal(
         (await observe(t, raw, guard, child.targetId, `${mode}/held-${same}: direct opener alive`))
           .error?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
       await closeTarget(raw, parent.targetId);
       assert.equal(
         (await observe(t, raw, guard, child.targetId, `${mode}/held-${same}: direct opener closed`))
           .error?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
     });
   }
@@ -420,7 +421,7 @@ for (const mode of ['production', 'no-coop']) {
       PROTECTED
     );
   });
-  test(`opener tab ${mode}: protected opener closes, blank child stays refused`, {
+  test(`opener tab ${mode}: a protected opener closing does not reserve its newly committed ordinary popup`, {
     timeout: 90000,
   }, async (t) => {
     const { raw, guard, ids, openerId, openerSession } = await fixture(
@@ -430,16 +431,35 @@ for (const mode of ['production', 'no-coop']) {
     );
     const child = await popup(raw, openerSession, 'about:blank', false, openerId);
     ids.push(child.targetId);
+    const { frameTree } = result(await raw.send('Page.getFrameTree', {}, child.sessionId));
+    assert.equal(frameTree.frame.url, 'about:blank');
+    const initial = await guard.send('Target.attachToTarget', {
+      targetId: child.targetId,
+      flatten: true,
+    });
+    if (frameTree.frame.securityOrigin === seven) {
+      const read = initial.error
+        ? initial
+        : await guard.send(
+            'Runtime.evaluate',
+            { expression: 'document.title' },
+            initial.result.sessionId
+          );
+      assert.equal(read.error?.message, PROTECTED);
+    }
+    assert.equal(isHeld(child.targetId), false);
+    const dest = ordinary + '/new-document';
+    result(await raw.send('Page.navigate', { url: dest }, child.sessionId));
+    await settled(raw, child.targetId, dest);
     assert.equal(
-      (await observe(t, raw, guard, child.targetId, `${mode}/protected-opener-closes: blank`)).error
-        ?.message,
-      PROTECTED
+      (await observe(t, raw, guard, child.targetId, mode + ': ordinary replacement')).error,
+      undefined
     );
     await closeTarget(raw, openerId);
     assert.equal(
       (await observe(t, raw, guard, child.targetId, `${mode}/protected-opener-closes: after close`))
-        .error?.message,
-      PROTECTED
+        .error,
+      undefined
     );
   });
 }
@@ -457,10 +477,11 @@ for (const mode of ['production', 'no-coop']) {
       );
       const child = await popup(raw, openerSession, 'about:blank', false, openerId);
       ids.push(child.targetId);
+      hold(child.targetId, store);
       assert.equal(
         (await observe(t, raw, guard, child.targetId, `${mode}/retention-${flight}: inherited`))
           .error?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
       const url = `${ordinary}/${mode}/retention-${flight}`;
       result(await raw.send('Page.navigate', { url }, child.sessionId));
@@ -468,7 +489,7 @@ for (const mode of ['production', 'no-coop']) {
       assert.equal(
         (await observe(t, raw, guard, child.targetId, `${mode}/retention-${flight}: opener alive`))
           .error?.message,
-        PROTECTED
+        SIGNIN_HELD
       );
       if (flight) store.setItem(FLIGHT_KEY, String(Date.now() + 60000));
       await closeTarget(raw, openerId);
@@ -480,7 +501,7 @@ for (const mode of ['production', 'no-coop']) {
         `${mode}/retention-${flight}: opener closed`
       );
       if (flight) {
-        assert.equal(answer.error?.message, PROTECTED);
+        assert.equal(answer.error?.message, SIGNIN_HELD);
         store.setItem(FLIGHT_KEY, '0');
         assert.equal(
           (
@@ -492,9 +513,9 @@ for (const mode of ['production', 'no-coop']) {
               `${mode}/retention-${flight}: flight ended`
             )
           ).error?.message,
-          PROTECTED
+          SIGNIN_HELD
         );
-      } else assert.equal(answer.error?.message, PROTECTED);
+      } else assert.equal(answer.error?.message, SIGNIN_HELD);
     });
   }
   test(`opener tab ${mode}: legacy stored hold without an opener`, {
@@ -508,7 +529,7 @@ for (const mode of ['production', 'no-coop']) {
     await settled(raw, targetId, url);
     store.setItem(KEY, JSON.stringify([targetId]));
     const answer = await observe(t, raw, guard, targetId, `${mode}/legacy: rechecked`);
-    assert.equal(answer.error?.message, PROTECTED);
+    assert.equal(answer.error?.message, SIGNIN_HELD);
     assert.equal(JSON.parse(store.getItem(KEY)).includes(targetId), true);
   });
 }

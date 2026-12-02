@@ -1849,11 +1849,26 @@ class Guard {
     );
   }
 
+  placedParent(info) {
+    if (info?.type !== 'iframe') return;
+    const root = this.documentRoots.get(info.targetId);
+    const seen = new Set([root]);
+    for (
+      let frame = this.parents.get(root);
+      frame && !seen.has(frame);
+      frame = this.parents.get(frame)
+    ) {
+      seen.add(frame);
+      const target = this.frameTarget(frame);
+      if (target && target !== info.targetId) return target;
+    }
+  }
+
   ancestry(info) {
     const child = new Map([[info.targetId, null]]);
     for (const id of child.keys()) {
       const node = id === info.targetId ? info : this.targets.get(id)?.info;
-      for (const parent of [node?.openerId, node?.parentId])
+      for (const parent of [node?.openerId, node?.parentId, this.placedParent(node)])
         if (parent && !child.has(parent)) child.set(parent, id);
     }
     return child;
@@ -1872,7 +1887,13 @@ class Guard {
 
   async confirmHeldAncestry(info) {
     if (explicitlyHeld(info.targetId)) return true;
-    if (!info.openerId && !info.parentId && !flightHold(info.targetId)?.active) return false;
+    if (
+      !info.openerId &&
+      !info.parentId &&
+      !this.placedParent(info) &&
+      !flightHold(info.targetId)?.active
+    )
+      return false;
     let child = this.ancestry(info);
     if ([...child.keys()].some((id) => id !== info.targetId && !this.targets.has(id))) {
       const answer = await this.answered(this.call('Target.getTargets'));
@@ -4090,9 +4111,7 @@ class Guard {
       );
     if (WORKER_TYPES.has(info.type))
       this.workerSubjects.set(message.params.sessionId, info.targetId);
-    const owner = this.sessionTarget(message.sessionId);
-    const parentId = info.type === 'iframe' ? (info.parentId ?? owner) : undefined;
-    this.learn({ ...info, ...(parentId ? { parentId } : {}) });
+    this.learn(info);
     if (this.privateTarget(info)) this.uncertainProof(info.targetId);
   }
 
@@ -4974,6 +4993,10 @@ class Guard {
       return false;
     if (owner?.message && !this.attachLive(owner)) return false;
     if (!this.attachAdmissible(sessionId, targetId)) return false;
+    if (info.type === 'iframe' && this.relatedHeld(targetId)) {
+      this.cut(sessionId, parent, false);
+      return false;
+    }
     this.failedProof.delete(targetId);
     this.blocked.delete(sessionId);
     this.shown.add(sessionId);
