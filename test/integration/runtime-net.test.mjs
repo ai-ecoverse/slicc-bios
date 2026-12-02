@@ -3,7 +3,7 @@ import { after, test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { type } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/server.mjs';
 import { boot } from './bios.mjs';
-import { debug, installFiles, patchedKernel, sh } from './boxes.mjs';
+import { debug, installFiles, patchedKernel, removeFiles, sh } from './boxes.mjs';
 import { launch } from './chrome.mjs';
 import { REMOTES } from './fake-npm.mjs';
 
@@ -213,4 +213,174 @@ test('the relay costs this much throughput', async (t) => {
   console.log(
     `RELAY-THROUGHPUT plain http, 16 MiB: direct ${rates.direct.toFixed(1)} MB/s, through the relay ${rates.guest.toFixed(1)} MB/s`
   );
+});
+
+function relays(page) {
+  return page.evaluate(async () => {
+    globalThis.sliccTestClient ??= await globalThis.sliccKernelClient();
+    const ps = await globalThis.sliccTestClient.ps();
+    return ps
+      .filter((one) => one.state !== 'Z' && /slicc-runtime-net/.test(JSON.stringify(one)))
+      .map(({ pid }) => pid);
+  });
+}
+
+async function noRelay(page) {
+  const deadline = Date.now() + 15000;
+  let now = await relays(page);
+  while (now.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    now = await relays(page);
+  }
+  return now;
+}
+
+function clientLocks(page) {
+  return page.evaluate(async () =>
+    (await navigator.locks.query()).held
+      .map(({ name }) => name)
+      .filter((name) => name.startsWith('slicc-kernel-client:'))
+  );
+}
+
+async function attached(page, want) {
+  const deadline = Date.now() + 15000;
+  let now = (await clientLocks(page)).length;
+  while (now !== want && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    now = (await clientLocks(page)).length;
+  }
+  return now;
+}
+
+function dialed(page) {
+  return page.evaluate(async () => {
+    try {
+      (await globalThis.guestDial('guest.test', 80)).close();
+      return 'connected';
+    } catch (error) {
+      return error.message;
+    }
+  });
+}
+
+async function dialsAgain(page, path) {
+  const again = await exchange(page, 'guest', path);
+  assert.match(again.text, /^HTTP\/1\.1 200/, again.text);
+  assert.equal(seen.find(({ url }) => url.endsWith(path)).url, `https://guest.test${path}`);
+}
+
+const SHADOW = '/opt/slicc/runtimes/node_modules/@test/shadow-net';
+
+function shadow(page, module) {
+  return installFiles(page, {
+    [`${SHADOW}/package.json`]: JSON.stringify({
+      name: '@test/shadow-net',
+      version: '1.0.0',
+      slicc: { commands: { 'slicc-runtime-net': { abi: 'js', module: 'net.mjs' } } },
+    }),
+    ...(module === undefined ? {} : { [`${SHADOW}/net.mjs`]: module }),
+  });
+}
+
+async function relayFails(t, module, path) {
+  const page = await seven(t);
+  seen.length = 0;
+  assert.deepEqual(await relays(page), []);
+  await shadow(page, module);
+  const before = (await clientLocks(page)).length;
+  const failed = await dialed(page);
+  assert.notEqual(failed, 'connected');
+  assert.equal(
+    await attached(page, before),
+    before,
+    `${failed}: the relay's client stayed attached`
+  );
+  assert.deepEqual(await noRelay(page), []);
+  await removeFiles(page, SHADOW);
+  await dialsAgain(page, path);
+  assert.equal(await attached(page, before + 1), before + 1);
+  return failed;
+}
+
+test("a killed relay's kernel client is closed and the next dial starts another relay", async (t) => {
+  const page = await seven(t);
+  seen.length = 0;
+  assert.deepEqual(await relays(page), []);
+  await dialsAgain(page, '/first');
+  const pids = await relays(page);
+  assert.equal(pids.length, 1, JSON.stringify(pids));
+  const clients = (await clientLocks(page)).length;
+  const counts = [clients];
+  for (const round of [1, 2, 3]) {
+    await page.evaluate((pid) => globalThis.sliccTestClient.kill(pid, 'SIGKILL'), pids.at(-1));
+    const gone = await attached(page, clients - 1);
+    assert.equal(gone, clients - 1, `round ${round}: the killed relay's client stayed attached`);
+    await dialsAgain(page, `/round-${round}`);
+    const now = await relays(page);
+    assert.equal(now.length, 1, JSON.stringify(now));
+    assert.ok(!pids.includes(now[0]), `round ${round}: ${now[0]} in ${pids}`);
+    pids.push(now[0]);
+    counts.push(await attached(page, clients));
+  }
+  console.log(
+    `RELAY-CLIENTS attached after each relay: ${counts.join(', ')}; relays ${pids.join(', ')}`
+  );
+  assert.deepEqual(counts, [clients, clients, clients, clients]);
+});
+
+test('a relay whose client the kernel detaches is dropped, and the next dial starts another', async (t) => {
+  const page = await seven(t);
+  seen.length = 0;
+  assert.deepEqual(await relays(page), []);
+  const before = await clientLocks(page);
+  await dialsAgain(page, '/before-detach');
+  const [old] = await relays(page);
+  const held = await clientLocks(page);
+  const own = held.filter((name) => !before.includes(name));
+  assert.equal(own.length, 1, `the relay's client: ${own}`);
+  await page.evaluate((name) => navigator.locks.request(name, { steal: true }, () => {}), own[0]);
+  const tries = await page.evaluate(async () => {
+    const failures = [];
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      try {
+        (await globalThis.guestDial('guest.test', 80)).close();
+        return { failures };
+      } catch (error) {
+        failures.push(error.message);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    return { failures, stuck: true };
+  });
+  assert.ok(!tries.stuck, `no dial worked after the detach: ${tries.failures.slice(0, 3)}`);
+  assert.ok(tries.failures.length <= 1, tries.failures.join('; '));
+  await dialsAgain(page, '/after-detach');
+  const now = await relays(page);
+  assert.equal(now.filter((pid) => pid !== old).length, 1, JSON.stringify(now));
+  assert.equal(await attached(page, held.length), held.length);
+  console.log(`RELAY-DETACHED relay ${old}, then ${now}; failed dials: ${tries.failures}`);
+  if (now.includes(old))
+    await page.evaluate((pid) => globalThis.sliccTestClient.kill(pid, 'SIGKILL'), old);
+});
+
+test("a relay that can't be spawned closes its client, and a later relay works", async (t) => {
+  const failed = await relayFails(t, undefined, '/after-spawn-failure');
+  assert.doesNotMatch(failed, /relay stopped|didn't start/, failed);
+  console.log(`RELAY-SPAWN-FAILED ${failed}`);
+});
+
+test('a relay that exits before it says its port closes its client, and a later relay works', async (t) => {
+  const failed = await relayFails(t, 'export default async () => 1;\n', '/after-early-exit');
+  assert.equal(failed, 'the runtime network relay stopped');
+});
+
+test('a relay that says nothing in 15 s is killed, its client closed, and a later relay works', async (t) => {
+  const failed = await relayFails(
+    t,
+    'export default () => new Promise(() => {});\n',
+    '/after-timeout'
+  );
+  assert.equal(failed, "the runtime network relay didn't start in 15000 ms");
 });
