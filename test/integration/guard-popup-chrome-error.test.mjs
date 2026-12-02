@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { BLANKED, guardProtected, PROTECTED, protection } from '../../src/seed/guard.js';
+import {
+  BLANKED,
+  guardProtected,
+  PROTECTED,
+  protection,
+  SIGNIN_HELD,
+} from '../../src/seed/guard.js';
+import { hold } from '../../src/seed/held.js';
 
 const ordinary = 'https://ordinary.invalid/page';
 const ordinaryFail = 'https://ordinary.invalid/unreachable';
@@ -326,20 +333,18 @@ function assertNoChromeErrorAttach(wire, from, label) {
   );
 }
 
-async function assertRedactedAttach(wire, targetId, failed, label, { refused = false } = {}) {
+async function assertRedactedAttach(wire, targetId, failed, label) {
   const again = await wire.send('Target.attachToTarget', { targetId, flatten: true });
-  if (refused) {
-    assert.match(again.error?.message ?? '', /^slicc: refused:/, `${label}: attach is refused`);
-    assert.equal(again.result, undefined, label);
-    return;
-  }
   assert.equal(again.error, undefined, `${label}: the error document is attachable`);
   const info = await wire.send('Target.getTargetInfo', { targetId });
   const tree = await wire.send('Page.getFrameTree', {}, again.result.sessionId);
   const history = await wire.send('Page.getNavigationHistory', {}, again.result.sessionId);
   const host = new URL(failed).host;
   const blob = JSON.stringify({ info, tree, history });
-  assert.equal(info.result.targetInfo.url, errorPage, `${label}: url stays on the error page`);
+  assert.equal(info.result.targetInfo.url, new URL(failed).origin, label);
+  assert.equal(info.result.targetInfo.title, new URL(failed).origin, label);
+  assert.equal(tree.error?.message, PROTECTED, label);
+  assert.equal(tree.result, undefined, label);
   assert.equal(blob.includes(failed), false, `${label}: no failed url`);
   assert.equal(blob.includes(`${host}/`), false, `${label}: no failed path`);
   assert.equal(history.result.entries[0].title, '', `${label}: history title is blank`);
@@ -1237,7 +1242,8 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       assertNoChromeErrorAttach(wire, afterOrdinary, `P1/${routeName}`);
       const listed = await wire.send('Target.getTargets');
       const row = listed.result.targetInfos.find((info) => info.targetId === entry.info.targetId);
-      assertMaskedChromeError(row, `P1 listed/${routeName}`);
+      assert.equal(row.url, own);
+      assert.equal(row.title, own);
       await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P1/${routeName}`);
     });
 
@@ -1264,9 +1270,7 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       await wire.drain(10);
       await wire.tick(t.mock.timers, 2000);
       assertNoChromeErrorAttach(wire, from, `P2 protected/${routeName}`);
-      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P2/${routeName}`, {
-        refused: routeName !== 'link',
-      });
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P2/${routeName}`);
       entry.info.url = 'about:blank';
       entry.info.title = '';
       entry.tree.frame = blankFrame(entry.info.targetId);
@@ -1341,9 +1345,7 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
           'protected markers never reach the client'
         );
       }
-      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P3/${routeName}`, {
-        refused: routeName !== 'link',
-      });
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P3/${routeName}`);
     });
 
     test(`P4 stale ordinary proof must not apply after a new navigation (${routeName})`, {
@@ -1463,7 +1465,8 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       await wire.tick(t.mock.timers, 2000);
       assertNoChromeErrorAttach(wire, after, `P5/${routeName}`);
       const info = await wire.send('Target.getTargetInfo', { targetId: entry.info.targetId });
-      assertMaskedChromeError(info.result.targetInfo, `P5 info/${routeName}`);
+      assert.equal(info.result.targetInfo.url, own);
+      assert.equal(info.result.targetInfo.title, own);
     });
   }
 });
@@ -1519,6 +1522,7 @@ for (const [routeName, route] of routes) {
       title: errorPage,
       tree: errorFrame(`held-${routeName}`, failed),
     });
+    hold(entry.info.targetId);
     entry.info.openerId = 'opener';
     entry.info.canAccessOpener = true;
     entry.history = {
@@ -1535,7 +1539,13 @@ for (const [routeName, route] of routes) {
     });
     await wire.drain(10);
     await wire.tick(t.mock.timers, 2000);
-    assertNoChromeErrorAttach(wire, from, `held/${routeName}`);
+    assert.deepEqual(wire.clientAttaches(from), []);
+    const denied = await wire.send('Target.attachToTarget', {
+      targetId: entry.info.targetId,
+      flatten: true,
+    });
+    assert.equal(denied.error?.message, SIGNIN_HELD);
+    assert.equal(denied.result, undefined);
   });
 }
 
@@ -1674,7 +1684,7 @@ describe('createTarget provenance races', { concurrency: false }, () => {
       entry.info.openerId = 'c8e-opener';
       entry.info.canAccessOpener = true;
       const from = wire.delivered.length;
-      settleChromeError(entry, `${ownOrigin}/doc?c8e-${routeName}`, { tree: 'blank' });
+      settleChromeError(entry, `${ownOrigin}/doc?c8e-${routeName}`, { tree: 'error' });
       entry.info.openerId = 'c8e-opener';
       entry.info.canAccessOpener = true;
       wire.emit({
@@ -1688,10 +1698,7 @@ describe('createTarget provenance races', { concurrency: false }, () => {
         wire,
         targetId,
         `${ownOrigin}/doc?c8e-${routeName}`,
-        `C8e/${routeName}`,
-        {
-          refused: routeName === 'extension',
-        }
+        `C8e/${routeName}`
       );
     });
   }
@@ -1727,7 +1734,7 @@ describe('createTarget provenance races', { concurrency: false }, () => {
 });
 
 describe('opener really-gone and listed reuse', { concurrency: false }, () => {
-  test('live protected opener omitted once from getTargets keeps blank child held', {
+  test('an explicitly reserved opener omitted once from getTargets keeps its blank child held', {
     timeout: 10000,
   }, async (t) => {
     const wire = protocol(t, ownOrigin);
@@ -1737,6 +1744,7 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
       'live-omit-opener',
       plainFrame('live-omit-opener', `${ownOrigin}/opener`)
     );
+    hold('live-omit-opener');
     const child = wire.target('live-omit-child', blankFrame('live-omit-child'));
     child.info.url = 'about:blank';
     child.info.title = '';
@@ -1753,14 +1761,14 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
       targetId: 'live-omit-child',
       flatten: true,
     });
-    assert.equal(before.error?.message, PROTECTED, JSON.stringify(before));
+    assert.equal(before.error?.message, SIGNIN_HELD, JSON.stringify(before));
     wire.omit('live-omit-opener');
     wire.calls.getTargets = 0;
     const after = await wire.send('Target.attachToTarget', {
       targetId: 'live-omit-child',
       flatten: true,
     });
-    assert.equal(after.error?.message, PROTECTED, JSON.stringify(after));
+    assert.equal(after.error?.message, SIGNIN_HELD, JSON.stringify(after));
     assert.ok(wire.calls.getTargets <= 1, `at most one getTargets, got ${wire.calls.getTargets}`);
   });
 
@@ -1835,7 +1843,7 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
     assert.ok(wire.calls.getTargets <= 1, `at most one getTargets, got ${wire.calls.getTargets}`);
   });
 
-  test('unreadable live protected opener still holds a settled cross-origin child', {
+  test('an unheld opener that cannot be read does not reserve an ordinary child outside a flight', {
     timeout: 10000,
   }, async (t) => {
     const wire = protocol(t, ownOrigin);
@@ -1861,7 +1869,7 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
       targetId: 'unread-child',
       flatten: true,
     });
-    assert.equal(after.error?.message, PROTECTED, JSON.stringify(after));
+    assert.equal(after.error, undefined, JSON.stringify(after));
     assert.ok(wire.calls.getTargets <= 1, `at most one getTargets, got ${wire.calls.getTargets}`);
   });
 });
@@ -2091,17 +2099,11 @@ describe('listing cleanup and opener classify', { concurrency: false }, () => {
     });
     await wire.drain(8);
     await wire.tick(t.mock.timers, 200);
-    let lists = 0;
     const boom = new Error('synthetic transport');
     wire.breakSend((message) => {
-      if (message.method === 'Target.getTargets') {
-        lists += 1;
-        return null;
-      }
       if (
-        lists >= 2 &&
         message.method === 'Target.getTargetInfo' &&
-        message.params?.targetId === 'residual-opener'
+        message.params?.targetId === 'residual-child'
       )
         return boom;
       return null;
@@ -2109,15 +2111,14 @@ describe('listing cleanup and opener classify', { concurrency: false }, () => {
     wire.calls.getTargets = 0;
     const listed = await wire.send('Target.getTargets');
     assert.ok(listed.error, 'current throw refuses the listing command');
-    assert.ok(wire.calls.getTargets >= 2, 'listedTargets ran before the throw');
+    assert.equal(listed.result, undefined);
     wire.breakSend(null);
     await wire.tick(t.mock.timers, 200);
     wire.calls.getTargets = 0;
-    await wire.send('Target.attachToTarget', {
-      targetId: 'residual-child',
-      flatten: true,
-    });
-    assert.equal(wire.calls.getTargets, 1, 'next judgement lists afresh');
+    const next = await wire.send('Target.getTargets');
+    assert.equal(next.error, undefined);
+    assert.ok(next.result.targetInfos.some((t) => t.targetId === 'residual-child'));
+    assert.ok(wire.calls.getTargets >= 1, 'the new judgement took a new listing');
   });
 
   test('undefined and unknown opener classify the same for non-blank and blank URLs', () => {
@@ -2133,8 +2134,8 @@ describe('listing cleanup and opener classify', { concurrency: false }, () => {
     );
     assert.equal(
       ordinaryIs.target({ url: 'about:blank', previous: false, opener: 'protected' }),
-      true,
-      'inheriting blank: a protected opener still holds'
+      false,
+      'the opener alone cannot protect the blank document'
     );
   });
 });
