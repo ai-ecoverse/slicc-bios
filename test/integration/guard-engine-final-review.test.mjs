@@ -145,6 +145,49 @@ for (const first of ['watcher', 'client'])
       }
     });
 
+test('an ordinary popup update published during admission is not rolled back to an empty URL on attach', async (t) => {
+  const w = protocol(t);
+  w.target('publication-carrier');
+  const carrier = await w.attach('publication-carrier');
+  const id = 'loading-popup';
+  const page = w.target(id, 'page', {
+    ...plainFrame(id),
+    url: '',
+    securityOrigin: '://',
+    loaderId: 'initial',
+  });
+  const session = 'client-' + id;
+  w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
+  w.attached(id, carrier);
+  await flush();
+  const pending = w.held.find((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
+  assert.ok(pending, 'attachment is waiting for document verification');
+  const url = 'https://ordinary.invalid/popup';
+  page.tree.frame = { ...plainFrame(id), url, loaderId: 'landed' };
+  page.info = { ...page.info, url, title: 'Ordinary popup' };
+  w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: page.info } });
+  await flush();
+  await flush();
+  const change = w.delivered.findIndex(
+    (m) => m.method === 'Target.targetInfoChanged' && m.params.targetInfo.url === url
+  );
+  assert.notEqual(change, -1);
+  assert.ok(
+    !w.delivered.some(
+      (m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session
+    )
+  );
+  w.hold(() => false);
+  w.release(pending);
+  await flush();
+  await flush();
+  const attached = w.delivered
+    .slice(change + 1)
+    .find((m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session);
+  assert.equal(attached?.params.targetInfo.url, url);
+  assert.equal(attached.params.targetInfo.attached, true);
+});
+
 test('an unsolicited attachment never publishes the leaf of an unresolved reservation chain', async (t) => {
   const w = protocol(t);
   listOnWire(w);

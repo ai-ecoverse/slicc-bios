@@ -1226,6 +1226,7 @@ class Guard {
     this.blocked = new Set();
     this.quarantined = new Map();
     this.hints = new Map();
+    this.publishedHints = new WeakMap();
     this.shots = new Set();
     this.gone = new Set();
     this.detachedSessions = new Set();
@@ -1498,7 +1499,7 @@ class Guard {
       this.moved.delete(key);
       this.shots.delete(key);
     }
-    return this.publish(message, caller);
+    return this.publish(message, caller, source);
   }
 
   replyLocked(caller) {
@@ -1511,13 +1512,13 @@ class Guard {
     );
   }
 
-  publish(message, caller) {
+  publish(message, caller, source) {
     const owner = this.finished.has(caller) && this.attachments.get(caller);
     if (owner) {
       this.attachments.delete(caller);
       const release = this.finishAttach(owner, message);
       if (release) {
-        void release.then(() => this.publish(message, caller));
+        void release.then(() => this.publish(message, caller, source));
         return;
       }
     }
@@ -1535,6 +1536,12 @@ class Guard {
     } else if (caller?.method === 'Target.attachToTarget' && message.result?.sessionId) {
       this.published.add(message.result.sessionId);
     }
+    if (
+      source &&
+      message.method === 'Target.targetInfoChanged' &&
+      this.hints.get(message.params?.targetInfo?.targetId) === source
+    )
+      this.publishedHints.set(source, message.params.targetInfo);
     this.notePublishedTabs(message);
     if (message.error?.message === TRANSPORT_NO_AUTO_ATTACH)
       message = { ...message, error: { ...message.error, message: NO_AUTO_ATTACH } };
@@ -5320,6 +5327,11 @@ class Guard {
       if (this.clientAttached.has(sessionId)) return;
       this.undoAdmission(sessionId, info.targetId, entry);
       return;
+    }
+    if (info.type === 'page' && !info.url && !proof) {
+      const update = this.publishedHints.get(this.hints.get(info.targetId));
+      if (update?.type === 'page' && /^https?:\/\//i.test(update.url) && !this.is.url(update.url))
+        info = { ...update, attached: true };
     }
     this.shownTarget(message, info, message, proof);
     if (!this.published.has(sessionId)) await this.finishWatch(sessionId);
