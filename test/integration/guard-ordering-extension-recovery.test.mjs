@@ -109,21 +109,22 @@ for (const [site, destination] of [
   }
 }
 
-test('a known extension tab without a recorded error refuses fresh identification and metadata', async (t) => {
+test('a known extension tab without a recorded error can recover after fresh matching error-document evidence', async (t) => {
   const wire = await knownTab(t, false);
   const mark = wire.calls.length;
   const fresh = await wire.connect();
-  for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
-    const reply = await fresh.send(method, { targetId: 'known', flatten: true });
-    assert.equal(reply.error?.message, PROTECTED);
-    assert.equal(reply.result, undefined);
-    assert.equal(JSON.stringify(reply).includes(failed), false);
-  }
-  assert.deepEqual((await fresh.send('Target.getTargets')).result, { targetInfos: [] });
-  assert.equal(
-    wire.calls.slice(mark).some((call) => call.method === 'Target.attachToTarget'),
-    false,
-    'a fresh guard never probes a tab without a recorded error'
+  const info = await fresh.send('Target.getTargetInfo', { targetId: 'known' });
+  assert.equal(info.result?.targetInfo.url, protectedOrigin);
+  assert.ok(!JSON.stringify(info).includes(failed));
+  const session = await fresh.attach('known');
+  assert.equal((await fresh.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
+  assert.deepEqual(
+    (await fresh.send('Target.getTargets')).result.targetInfos.map((t) => t.url),
+    [protectedOrigin]
+  );
+  assert.ok(
+    wire.calls.slice(mark).some((call) => call.method === 'Page.getFrameTree'),
+    'the guard checks the document itself'
   );
 });
 
@@ -172,7 +173,7 @@ test('a protected error fetched by the guard is superseded by an independently r
   await first.attach('withheld-commit');
   wire.blocked('withheld-commit', false);
   const entry = wire.targets.get('withheld-commit');
-  entry.tree.frame.unreachableUrl = protectedOrigin;
+  entry.info.url = 'chrome-error://chromewebdata/';
   assert.equal(
     (await first.send('Target.getTargetInfo', { targetId: 'withheld-commit' })).error,
     undefined
@@ -200,7 +201,7 @@ test('an older error tree cannot re-record an error after the guard accepted an 
   const first = await wire.connect();
   await first.attach('late-error-tree');
   wire.blocked('late-error-tree', false);
-  wire.targets.get('late-error-tree').tree.frame.unreachableUrl = protectedOrigin;
+  wire.targets.get('late-error-tree').tree.frame.unreachableUrl = failed;
   assert.equal(
     (await first.send('Target.getTargetInfo', { targetId: 'late-error-tree' })).error,
     undefined
@@ -220,17 +221,23 @@ test('an older error tree cannot re-record an error after the guard accepted an 
   assert.equal((await next.send('Runtime.evaluate', {}, attached)).error, undefined);
 });
 
-test('an unknown extension error tab stays refused across fresh guards', async (t) => {
+test('a previously unknown sealed extension tab is listed and attachable, never readable', async (t) => {
   const wire = recoveryProtocol(t);
   wire.target('unknown');
   wire.blocked('unknown', false);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const connection = await wire.connect();
-    for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
-      const answer = await connection.send(method, { targetId: 'unknown', flatten: true });
-      assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-      assert.equal(answer.result, undefined);
-    }
+    assert.equal(
+      (await connection.send('Target.getTargetInfo', { targetId: 'unknown' })).result.targetInfo
+        .url,
+      protectedOrigin
+    );
+    const session = await connection.attach('unknown');
+    assert.equal(
+      (await connection.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
+        ?.message,
+      PROTECTED
+    );
     connection.close();
     await flush();
   }
@@ -261,6 +268,7 @@ test('extension recovery state is not lent to another tab', async (t) => {
   const wire = await knownTab(t);
   wire.target('other');
   wire.blocked('other', false);
+  delete wire.targets.get('other').tree.frame.unreachableUrl;
   const connection = await wire.connect();
   assert.match(
     (await connection.send('Target.getTargetInfo', { targetId: 'other' })).error?.message ?? '',
@@ -275,6 +283,7 @@ test('extension recovery state is not lent to another tab', async (t) => {
 test('extension recovery state is not lent to a replacement browser', async (t) => {
   const wire = await knownTab(t);
   wire.replaceBrowser();
+  delete wire.targets.get('known').tree.frame.unreachableUrl;
   const connection = await wire.connect();
   assert.match(
     (await connection.send('Target.getTargetInfo', { targetId: 'known' })).error?.message ?? '',
@@ -285,6 +294,7 @@ test('extension recovery state is not lent to a replacement browser', async (t) 
 test('destroying a closed extension tab removes its recovery record', async (t) => {
   const wire = await knownTab(t);
   wire.emit({ method: 'Target.targetDestroyed', params: { targetId: 'known' } });
+  delete wire.targets.get('known').tree.frame.unreachableUrl;
   const connection = await wire.connect();
   assert.match(
     (await connection.send('Target.getTargetInfo', { targetId: 'known' })).error?.message ?? '',
@@ -325,7 +335,7 @@ test('an admitted extension tab is ordinary again after an offline ordinary comm
 });
 
 for (const shape of ['missing root', 'protected child', 'protected opener']) {
-  test(`a remembered extension error does not admit ${shape}`, async (t) => {
+  test(`a sealed extension top requires its own root proof, not an ordinary opener or child: ${shape}`, async (t) => {
     const id = shape === 'protected opener' ? 'opener-dependent' : 'known';
     const wire = await knownTab(t, true, id);
     const entry = wire.targets.get(id);
@@ -346,10 +356,13 @@ for (const shape of ['missing root', 'protected child', 'protected opener']) {
       entry.info = { ...entry.info, openerId: 'opener', canAccessOpener: true };
     }
     const connection = await wire.connect();
-    assert.match(
-      (await connection.send('Target.getTargetInfo', { targetId: id })).error?.message ?? '',
-      /^slicc: refused:/
-    );
+    const info = await connection.send('Target.getTargetInfo', { targetId: id });
+    if (shape === 'missing root') assert.equal(info.error?.message, PROTECTED);
+    else {
+      assert.equal(info.result?.targetInfo.url, protectedOrigin);
+      const s = await connection.attach(id);
+      assert.equal((await connection.send('DOM.getDocument', {}, s)).error?.message, PROTECTED);
+    }
   });
 }
 

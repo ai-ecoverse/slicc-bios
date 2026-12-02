@@ -3,6 +3,7 @@ import { PREVIEW_ROUTE } from './bridge-cdp.js';
 import { EXTENSION_UPDATE, extensionAutomationSupported } from './extension.js';
 import {
   admits,
+  forgetHostTarget,
   guardProtected,
   PROTECTED,
   TAB_ONLY,
@@ -701,7 +702,10 @@ export function browserHook(
     if (browser && !tabs.has(browser)) {
       const records = new Map();
       browser.on((event) => {
-        if (event.method === 'Target.targetDestroyed') records.delete(event.params?.targetId);
+        if (event.method === 'Target.targetDestroyed') {
+          records.delete(event.params?.targetId);
+          forgetHostTarget(browser, event.params?.targetId);
+        }
       });
       tabs.set(browser, records);
     }

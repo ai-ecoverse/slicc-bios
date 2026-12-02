@@ -1166,6 +1166,9 @@ export function ordinaryFailedUrl(failed, is) {
 }
 
 const documentHosts = new WeakMap();
+export function forgetHostTarget(host, targetId) {
+  documentHosts.get(host)?.delete(targetId);
+}
 
 function documentStore(host) {
   if (!documentHosts.has(host)) documentHosts.set(host, new Map());
@@ -1183,6 +1186,7 @@ class Guard {
     this.connection = connection;
     this.tabs = tabs;
     this.hostDocuments = documentStore(documentHost);
+    this.issuedDocuments = new WeakMap();
     this.closing = false;
     this.closed = false;
     this.is = protection(own, {
@@ -1516,6 +1520,7 @@ class Guard {
   replyLocked(caller) {
     return (
       this.heldCommand(caller) ||
+      this.issuedProtected(caller) ||
       this.hostLive(this.scopeTarget(caller.sessionId)) ||
       this.sealedErrorContent(caller.sessionId, caller.method) ||
       this.mixedRead(caller) ||
@@ -1883,6 +1888,32 @@ class Guard {
   forgetDocument(owner, frameId) {
     const frames = this.hostDocuments.get(owner);
     if (frames?.delete(frameId) && !frames.size) this.hostDocuments.delete(owner);
+  }
+
+  recordIssued(message) {
+    const target = this.scopeTarget(message.sessionId);
+    if (!target || !sealable(message.method)) return;
+    const root = this.documentRoots.get(target) ?? this.mainFrame(message.sessionId) ?? target;
+    const ids = pageScoped(message.method)
+      ? this.relatedFrames([root, ...(this.scopes.get(target)?.frames ?? [])])
+      : [root];
+    const frames = [];
+    for (const id of ids) {
+      const seen = this.ownOrigins.get(id);
+      if (seen?.loader) frames.push({ id: seen.frame, loaderId: seen.loader });
+    }
+    if (frames.length) this.issuedDocuments.set(message, { target, frames });
+  }
+
+  issuedProtected(message) {
+    const issued = this.issuedDocuments.get(message);
+    if (!issued) return false;
+    return issued.frames.some((frame) => {
+      const saved = this.savedDocument(issued.target, frame);
+      return (
+        (saved?.live && this.frameLive(saved.live)) || (saved?.failed && this.is.url(saved.failed))
+      );
+    });
   }
 
   rememberDocument(owner, frame, live, failed) {
@@ -8545,11 +8576,13 @@ class Guard {
     if (this.finished.has(message) || !this.owns(message)) return;
     if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
     if (
+      this.hostLive(this.scopeTarget(message.sessionId)) ||
       this.sealedErrorContent(message.sessionId, message.method) ||
       this.mixedRead(outgoing) ||
       this.lockedWorld(message.sessionId, message.method)
     )
       return this.refuse(message);
+    this.recordIssued(message);
     this.timeAttach(message);
     this.asked.set(requestKey(message), message);
     if (sealable(outgoing.method)) this.pendingContent.add(message);
