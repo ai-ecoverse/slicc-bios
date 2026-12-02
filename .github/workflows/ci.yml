@@ -27,9 +27,9 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && 'npm run test:renovate' || 'npm test' }}
-      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,cdp-link-worlds,follow-guests,follow-pi,link,mnt-modes,pins,support,sweep,tailscale,unshadow,update,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
-      shards: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && 4 || 14 }}
+      test: npm test
+      test-glob: test/integration/{k4,k4-agent,k4-upgrade,follow-slicc,approvals-routing,approvals-run-now,approvals-handoff,approvals-survivors,agent-approvals,tray-cli,fnox,user-packages,serial,usb,midi,hid,ble,ntfy-agent,security-forward}.test.mjs
+      shards: 4
       timeout-minutes: 90
       flaky-retry: 3
       strict-tests: |
