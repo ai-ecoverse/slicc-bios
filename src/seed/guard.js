@@ -3928,6 +3928,7 @@ class Guard {
     const own = !frame.parentId || frame.id === root || frame.id === targetId;
     this.documentVersion++;
     const confirmed = nav || !this.changedErrorLoader(frame) || this.protectedFrame(frame);
+    if (nav) this.checkReplacementSessions(targetId, frame);
     this.ownDocument(
       own ? targetId : undefined,
       frame,
@@ -3958,6 +3959,25 @@ class Guard {
         epoch: this.proofEpoch.get(targetId),
       });
     this.noteError(frame, sessionId, confirmed);
+  }
+
+  checkReplacementSessions(targetId, frame) {
+    const prior = this.errorRecord(targetId);
+    if (
+      !prior ||
+      frame.parentId ||
+      !frame.loaderId ||
+      frame.loaderId === prior.loaderId ||
+      frame.unreachableUrl !== undefined ||
+      !ANSWERABLE.test(frame.url) ||
+      !this.sameDocumentOrdinary(frame.url) ||
+      this.frameLive(frame)
+    )
+      return;
+    const hint = { params: { targetInfo: { targetId, url: frame.url } } };
+    for (const [id, entry] of this.sessions)
+      if (entry.targetId === targetId && this.shown.has(id) && !this.blocked.has(id))
+        this.quarantine(id, hint);
   }
 
   retireProof(frameId) {
