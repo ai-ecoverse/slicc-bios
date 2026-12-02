@@ -1,8 +1,7 @@
-import { imsHosts, relayed, SEVEN_CLIENT } from './adobe.js';
+import { ADOBE_PROXY, imsHosts, relayed, SEVEN_CLIENT } from './adobe.js';
 
 export const SUPPORT_API = '/api/support/';
 export const SUPPORT_KEY = 'slicc-os.support';
-export const ADOBE_PROXY = 'https://presto.aem.new';
 export const POLL = 10_000;
 export const WAITING = 30_000;
 export const RELIST = 5 * 60_000;

@@ -8,6 +8,8 @@ export const imsHosts = {
 };
 export const IMS_ORIGINS = Object.values(imsHosts);
 export const RELAY = 'https://www.sliccy.ai/auth/callback';
+export const ADOBE_PROXY = 'https://presto.aem.new';
+export const KEY_LABEL = 'SLICC';
 export const CLIENTS_KEY = 'slicc-os.sign-in-clients';
 
 export function storedClients(storage = globalThis.localStorage) {
@@ -20,7 +22,8 @@ export function storedClients(storage = globalThis.localStorage) {
 }
 
 export const SEVEN_CLIENT = 'experience-catalyst-prod';
-export const SIGN_IN_CLIENTS = new Set([SEVEN_CLIENT, ...storedClients()]);
+export const PRESTO_CLIENT = 'experience-catalyst-presto';
+export const SIGN_IN_CLIENTS = new Set([SEVEN_CLIENT, PRESTO_CLIENT, ...storedClients()]);
 
 export function rememberClient(id) {
   if (!id || SIGN_IN_CLIENTS.has(id)) return;
@@ -88,6 +91,66 @@ export function grantFrom(redirectUrl, expected) {
     );
   const expiresIn = Number(fragment.get('expires_in'));
   return Number.isFinite(expiresIn) && expiresIn > 0 ? { token, expiresIn } : { token };
+}
+
+export function verifier(random = (bytes) => crypto.getRandomValues(bytes)) {
+  return base64url(random(new Uint8Array(32)));
+}
+
+function base64url(bytes) {
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '');
+}
+
+export async function challengeOf(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return base64url(new Uint8Array(digest));
+}
+
+export function keyUrl({ proxy = ADOBE_PROXY, callback, challenge, state }) {
+  const params = new URLSearchParams({
+    callback_url: callback,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    key_label: KEY_LABEL,
+  });
+  if (state) params.set('state', state);
+  return `${proxy}/auth?${params}`;
+}
+
+export function keyCallback(origin, value, shared) {
+  return shared ? RELAY : `${origin}/auth/callback?${new URLSearchParams({ nonce: value })}`;
+}
+
+export function codeFrom(redirectUrl, expected) {
+  const url = new URL(redirectUrl);
+  if (url.searchParams.get('nonce') !== expected)
+    throw new Error('the sign-in answered for another request');
+  const code = url.searchParams.get('code');
+  if (code) return code;
+  const error = url.searchParams.get('error');
+  if (error === 'access_denied') throw new Error('the sign-in was refused');
+  throw new Error(url.searchParams.get('error_description') ?? error ?? 'Adobe sent no code');
+}
+
+export async function keyFor(code, value, { proxy = ADOBE_PROXY, fetcher, signal } = {}) {
+  const response = await fetcher(`${proxy}/v1/auth/keys`, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({ code, code_verifier: value, code_challenge_method: 'S256' }),
+    credentials: 'omit',
+    ...(signal ? { signal } : {}),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const said = typeof body?.error?.message === 'string' ? body.error.message : '';
+    throw new Error(`Adobe gave no key${said ? `: ${said}` : ` (${response.status})`}`);
+  }
+  if (typeof body?.key !== 'string' || !body.key) throw new Error('Adobe gave no key');
+  const expiresAt = Date.parse(body.expires_at ?? '');
+  return Number.isFinite(expiresAt) ? { token: body.key, expiresAt } : { token: body.key };
 }
 
 export function abortable(promise, signal) {
@@ -201,6 +264,41 @@ function viaRelay({
   };
 }
 
+function viaKey({ open, hold, base, origin, shared, listen, timeout, fetcher }) {
+  return async (_providerId, options, signal) => {
+    const value = nonce();
+    const secret = verifier();
+    const address = async () =>
+      keyUrl({
+        callback: keyCallback(origin, value, shared),
+        challenge: await challengeOf(secret),
+        ...(shared ? { state: btoa(JSON.stringify({ source: 'opener', nonce: value })) } : {}),
+      });
+    const { popup, marker } = await prepare(open, options, address, signal, hold, base);
+    const code = await waiting({
+      popup,
+      signal,
+      timeout,
+      start: (ok, fail) => {
+        const channel = listen(shared ? OPENER_CHANNEL : CHANNEL);
+        channel.onmessage = ({ data }) => {
+          if (data?.type !== 'oauth-callback' || data.nonce !== value) return;
+          let got;
+          try {
+            got = codeFrom(data.redirectUrl, value);
+          } catch (error) {
+            fail(error);
+            return;
+          }
+          ok(got);
+        };
+        return () => channel.close();
+      },
+    }).finally(() => landed(marker));
+    return abortable(keyFor(code, secret, { fetcher, signal }), signal);
+  };
+}
+
 export function signIn({
   open = (url) => window.open(url, 'slicc-sign-in', 'popup,width=520,height=720'),
   timeout = SIGN_IN_TIMEOUT,
@@ -214,6 +312,7 @@ export function signIn({
   hold = (marker, signal) =>
     askHold(marker, { listen, signal, wait: holdWait, present: hosted, based: true }),
   base = (marker, signal) => askBase(marker, { listen, signal, wait: holdWait, present: hosted }),
+  fetcher = (input, init) => globalThis.fetch(input, init),
 }) {
   const relay = shared
     ? viaRelay({ open, hold, base, listen, timeout, address: openerUrl, channel: OPENER_CHANNEL })
@@ -238,21 +337,23 @@ export function signIn({
   const login = (providerId, options, context) =>
     grant(providerId, options, context).then((got) => got.token);
   login.grant = grant;
+  const key = viaKey({ open, hold, base, origin, shared, listen, timeout, fetcher });
+  login.key = (providerId, options, { signal } = {}) => key(providerId, options, signal);
   if (globalThis.sliccLoginDebug === true) globalThis.sliccLogin = login;
   return login;
 }
 
-export function sealedLogin(login, { vault, takes, now = Date.now }) {
+export function sealedLogin(login, { vault, takes }) {
   return (providerId, options, context) => {
     if (providerId !== 'adobe' || !takes()) return login(providerId, options, context);
-    return login.grant(providerId, options, context).then(async ({ token, expiresIn }) => {
+    return login.key(providerId, options, context).then(async ({ token, expiresAt }) => {
       await vault.seal({
         kind: 'model',
         provider: 'adobe',
         name: IMS_TOKEN,
         value: token,
         source: 'oauth:adobe',
-        ...(expiresIn ? { expiresAt: now() + expiresIn * 1000 } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
       });
       return { sealed: true };
     });

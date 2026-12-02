@@ -2,6 +2,7 @@ import { CHANNEL } from './adobe.js';
 import { notSeven, refusesBoot } from './seven-host.js';
 
 const GRANT = ['access_token', 'expires_in', 'error', 'error_description'];
+const CODE = ['code', 'error', 'error_description'];
 
 export function needed(href) {
   const url = new URL(href);
@@ -9,7 +10,10 @@ export function needed(href) {
   const fragment = new URLSearchParams(url.hash.slice(1));
   const kept = new URLSearchParams();
   for (const name of GRANT) if (fragment.has(name)) kept.set(name, fragment.get(name));
-  const query = nonce === null ? '' : `?${new URLSearchParams({ nonce })}`;
+  const asked = new URLSearchParams(nonce === null ? {} : { nonce });
+  for (const name of CODE)
+    if (url.searchParams.has(name)) asked.set(name, url.searchParams.get(name));
+  const query = asked.size ? `?${asked}` : '';
   return { nonce, redirectUrl: `${url.origin}${url.pathname}${query}#${kept}` };
 }
 
