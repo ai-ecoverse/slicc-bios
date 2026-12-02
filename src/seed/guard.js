@@ -7121,6 +7121,22 @@ class Guard {
     return this.redact(this.masking(info, stranded, fresh)).params;
   }
 
+  errorTargetProjection(info) {
+    const record = this.errorRecord(info.targetId);
+    const observed = this.ownOrigins.get(info.targetId);
+    const failed =
+      record?.unreachableUrl ?? this.currentHostFact(info.targetId, observed?.frame)?.failed;
+    if (failed && this.is.url(failed)) {
+      const url =
+        info.url === failed
+          ? (this.is.targetClass({ url: failed }).origin ?? ERROR_PAGE)
+          : ERROR_PAGE;
+      return { ...info, url, title: info.url === ERROR_PAGE && !info.title ? info.title : url };
+    }
+    if (info.url !== ERROR_PAGE) return null;
+    return !observed?.errorPage && info.title ? { ...info, title: ERROR_PAGE } : info;
+  }
+
   masking(info, stranded = false, fresh = false) {
     if (
       info.type === 'tab' &&
@@ -7133,17 +7149,8 @@ class Guard {
       const { origin } = new URL(info.url);
       return { ...info, url: origin, title: origin };
     }
-    const reportedError = this.errorRecord(info.targetId);
-    if (info.url === ERROR_PAGE) {
-      if (!info.title) return info;
-      const observed = this.ownOrigins.get(info.targetId);
-      if (reportedError || !observed?.errorPage || this.hostSealed(info.targetId, observed.frame))
-        return { ...info, title: ERROR_PAGE };
-    }
-    if (reportedError && info.url === reportedError.unreachableUrl) {
-      const url = this.publicFrame(reportedError).unreachableUrl;
-      return { ...info, url, title: url };
-    }
+    const projection = this.errorTargetProjection(info);
+    if (projection) return projection;
     const failed = this.errorFailedKnown(info.targetId);
     const entries = [...this.sessions.values()].filter((entry) => entry.targetId === info.targetId);
     const error =

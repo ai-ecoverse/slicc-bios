@@ -252,6 +252,23 @@ for (const [id, url] of [
   });
 }
 
+test('an uncorrelated ordinary target hint cannot publish a sealed document title or path', async (t) => {
+  const wire = protocol(t);
+  const id = 'mismatched-descriptor';
+  const entry = wire.target(id, 'page', { ...errorFrame(id), loaderId: 'failed-document' });
+  entry.info.url = 'https://ordinary.invalid/intermediate-private-path';
+  entry.info.title = 'private offline document';
+  const session = await wire.attach(id);
+  assert.equal(
+    (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error?.message,
+    protectedText
+  );
+  const info = (await wire.send('Target.getTargetInfo', { targetId: id })).result.targetInfo;
+  assert.equal(info.url, entry.tree.frame.url);
+  assert.equal(info.title, entry.tree.frame.url);
+  assert.ok(!JSON.stringify(info).includes('private'));
+});
+
 test('a parseable ordinary failed URL stays readable and is not redacted', async (t) => {
   const wire = protocol(t);
   const ordinary = 'https://ordinary.example/not-found?ordinary=control';
