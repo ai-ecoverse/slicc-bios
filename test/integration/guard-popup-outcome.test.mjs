@@ -679,8 +679,10 @@ function checkRow(guard, observer, events, options) {
   });
 }
 
-const laggingPopups = {
-  vault: {
+const capturedPopups = [
+  {
+    site: 'vault',
+    detach: 'lagging',
     targetId: 'DBD2DB33500214FB516951F0DD2D0231',
     openerId: 'D6AACD55FAAC0EE3A0BC42282ECCBAF9',
     manual: 'FA1A09E777BC56901FBF2636ADFF6C9A',
@@ -689,7 +691,9 @@ const laggingPopups = {
     loaderId: '5A0A8C194C90CE6B0C0CE003ED91017C',
     harness: '034D0746B84B0252F908FADADF42ECD8',
   },
-  seven: {
+  {
+    site: 'seven',
+    detach: 'lagging',
     targetId: '2AF1E1C7C0AD4B01092EAFE85308B0E7',
     openerId: '5B4AEB4E3C9C27AF05163B08A474F6BC',
     manual: 'B19A15B5BBDE2757F614138F0F633C2E',
@@ -698,11 +702,22 @@ const laggingPopups = {
     loaderId: '18B0AB28705EBC4B3B064B04247B4528',
     harness: 'A9FC60DC38F1985C25E6CAB4BA00C311',
   },
-};
+  {
+    site: 'vault',
+    detach: 'prompt',
+    targetId: '42569AA7059F81429319CF320237A4A5',
+    openerId: '651D7E8F83A1AA4A1240D0FF133FA11B',
+    manual: '3C9967BE7991E845DECBB2F27A1F132D',
+    child: '16523DD1BD8D647D08314D940AC82C74',
+    browserContextId: '6D1D2EC63EF8E130E582B7B5D3181E83',
+    loaderId: '83299CB5444B7F9AA6A49FE19ED76422',
+    harness: 'E834418F0261535ED92D3B702CDDC0BE',
+  },
+];
 
-function laggingNotification(site) {
-  const { targetId, openerId, manual, child, browserContextId, loaderId, harness } =
-    laggingPopups[site];
+function popupNotification(sample) {
+  const { site, detach, targetId, openerId, manual, child, browserContextId, loaderId, harness } =
+    sample;
   const targetInfo = {
     attached: true,
     browserContextId,
@@ -750,7 +765,7 @@ function laggingNotification(site) {
   };
   const options = {
     id: `C3.popup.${site}`,
-    detach: 'lagging',
+    detach,
     popup: { targetId, openerId },
     attached: { result: { sessionId: manual } },
     report,
@@ -763,12 +778,17 @@ function laggingNotification(site) {
   return { run, event, events, record, records, options, observation };
 }
 
-function testLaggingPopup(name, check) {
-  for (const site of Object.keys(laggingPopups))
-    test(`lagging ${site} ${name}`, (t) => check(laggingNotification(site), t));
+function testNotifiedPopup(name, check) {
+  for (const sample of capturedPopups)
+    test(`${sample.detach} ${sample.site} ${name}`, (t) => check(popupNotification(sample), t));
 }
 
-testLaggingPopup(
+test('prompt seven still rejects the proved notification on a second session', async () => {
+  const seven = capturedPopups.find(({ site }) => site === 'seven');
+  await assert.rejects(popupNotification({ ...seven, detach: 'prompt' }).run(), strictFailure);
+});
+
+testNotifiedPopup(
   'accepts the refused notification of the proved blank on its second session',
   (row) => row.run()
 );
@@ -791,7 +811,7 @@ for (const [delivery, append, failure] of [
   ],
   ['a shifted notification', (row) => row.events.unshift({ method: 'unused' }), /event snapshot/],
 ]) {
-  testLaggingPopup(`rejects ${delivery} arriving during the handler read`, async (row) => {
+  testNotifiedPopup(`rejects ${delivery} arriving during the handler read`, async (row) => {
     await assert.rejects(
       row.run({
         handled: () => {
@@ -804,7 +824,7 @@ for (const [delivery, append, failure] of [
   });
 }
 
-testLaggingPopup('binds the frame read at delivery to the refused handler', async (row, t) => {
+testNotifiedPopup('binds the frame read at delivery to the refused handler', async (row, t) => {
   const { guarded, asked } = fakeGuarded((id, method, sessionId) =>
     Promise.resolve(
       method === 'Page.getFrameTree'
@@ -886,14 +906,14 @@ for (const [state, mutate] of Object.entries({
     context.sessionId = record.child;
     events.push(context);
   },
-  'prompt detach': ({ options }) => {
-    options.detach = 'prompt';
+  'an unknown detach mode': ({ options }) => {
+    options.detach = 'unknown';
   },
   'another popup row': ({ options }) => {
     options.id += '-other';
   },
 })) {
-  testLaggingPopup(`still rejects ${state}`, async (row) => {
+  testNotifiedPopup(`still rejects ${state}`, async (row) => {
     mutate(row);
     await assert.rejects(row.run(), (error) => {
       if (state === 'a downstream forward') assert.equal(summaryOf(error).forwards, 1);
