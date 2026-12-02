@@ -86,14 +86,14 @@ test('ordering A answer generation', { timeout: 5000 }, async (t) => {
   await flush();
   const image = wire.held.find((message) => message.id === shot.id);
   const value = wire.held.find((message) => message.id === content.id);
-  const frame = errorFrame('a');
+  const frame = { ...errorFrame('a'), loaderId: 'failed-restore' };
   entry.tree = { frame };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: session,
     params: { frame, type: 'BackForwardCacheRestore' },
   });
-  entry.tree = { frame: plainFrame('a') };
+  entry.tree = { frame: { ...plainFrame('a'), loaderId: 'ordinary-replacement' } };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-a',

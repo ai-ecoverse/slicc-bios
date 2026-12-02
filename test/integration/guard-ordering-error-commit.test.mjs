@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PROTECTED } from '../../src/seed/guard.js';
 import { errorFrame, flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOuterHTML']) {
@@ -9,7 +10,10 @@ for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOute
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
-    const entry = wire.target('stale-owner');
+    const entry = wire.target('stale-owner', 'page', {
+      ...plainFrame('stale-owner'),
+      loaderId: 'parent-loader',
+    });
     const oldChild = { ...plainFrame('stale-child', 'stale-owner'), loaderId: 'old-loader' };
     entry.tree.childFrames = [{ frame: oldChild }];
     const session = await wire.attach('stale-owner');
@@ -23,26 +27,37 @@ for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOute
     await flush();
     const tree = wire.held.find((message) => message.sessionId === second);
     assert.ok(tree, 'the ordinary tree was requested before the error committed');
-    wire.emit({
-      method: 'Page.frameNavigated',
-      sessionId: session,
-      params: {
-        frame: { ...errorFrame('stale-child', 'stale-owner'), loaderId: 'error-loader' },
-      },
-    });
+    const stale = structuredClone(entry.tree);
+    const error = { ...errorFrame('stale-child', 'stale-owner'), loaderId: 'error-loader' };
+    entry.tree.childFrames = [{ frame: error }];
+    wire.emit({ method: 'Page.frameNavigated', sessionId: session, params: { frame: error } });
     await flush();
     wire.hold(() => false);
-    wire.release(tree, { result: { frameTree: entry.tree } });
+    wire.release(tree, { result: { frameTree: stale } });
     await flush();
     await flush();
-    const pin = wire.inner().errorUrlLoaders;
-    assert.equal(pin.get('stale-child'), 'error-loader');
+    const pin = () => wire.inner().errorRecord('stale-child')?.loaderId;
+    assert.equal(pin(), 'error-loader');
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-stale-owner',
       params: { frame: oldChild },
     });
-    assert.equal(pin.get('stale-child'), 'error-loader');
+    assert.equal(pin(), 'error-loader');
+    const reprobe = wire.sent.length;
+    assert.equal(
+      (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
+        ?.message,
+      PROTECTED,
+      'a conflicting placement requires fresh root proof'
+    );
+    assert.ok(!wire.clients(reprobe).some((m) => m.method === 'Runtime.evaluate'));
+    assert.ok(
+      wire.sent
+        .slice(reprobe)
+        .some((m) => m.method === 'Page.getFrameTree' && m.sessionId === session),
+      'recheck the current root'
+    );
     const mark = wire.sent.length;
     const answer = await wire.send(
       method,
@@ -107,7 +122,7 @@ for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOute
   });
 }
 
-test('residual an error iframe target for a protected destination leaves its ordinary parent drivable and refuses itself', async (t) => {
+test('a sealed iframe keeps its ordinary parent Runtime usable but locks whole-page capture, DOM and input', async (t) => {
   const wire = protocol(t);
   const parent = wire.target('parent-target', 'page', plainFrame('parent-root'));
   const parentSession = await wire.attach('parent-target');
@@ -157,12 +172,15 @@ test('residual an error iframe target for a protected destination leaves its ord
   );
   for (const method of ['Page.captureScreenshot', 'DOM.getOuterHTML', 'Input.dispatchMouseEvent']) {
     const before = wire.sent.length;
-    assert.equal(
+    assert.match(
       (await wire.send(method, { nodeId: 1, type: 'mousePressed', x: 1, y: 1 }, parentSession))
-        .error,
-      undefined
+        .error?.message ?? '',
+      /^slicc: refused:/
     );
-    assert.ok(wire.clients(before).some((message) => message.method === method));
+    assert.equal(
+      wire.clients(before).some((m) => m.method === method),
+      false
+    );
   }
   for (const method of ['Runtime.evaluate', 'Page.captureScreenshot', 'DOM.getOuterHTML']) {
     const before = wire.sent.length;
