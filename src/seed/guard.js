@@ -1226,7 +1226,10 @@ class Guard {
     this.blocked = new Set();
     this.quarantined = new Map();
     this.hints = new Map();
-    this.publishedHints = new WeakMap();
+    this.publishedInfo = new Map();
+    this.infoOrder = new WeakMap();
+    this.infoClock = 0;
+    this.mixedEvents = new WeakSet();
     this.shots = new Set();
     this.gone = new Set();
     this.detachedSessions = new Set();
@@ -1506,6 +1509,7 @@ class Guard {
     return (
       this.heldCommand(caller) ||
       this.sealedErrorContent(caller.sessionId, caller.method) ||
+      this.mixedRead(caller) ||
       this.lockedWorld(caller.sessionId, caller.method) ||
       caller.locked ||
       this.debuggerReplyLocked(caller)
@@ -1536,12 +1540,7 @@ class Guard {
     } else if (caller?.method === 'Target.attachToTarget' && message.result?.sessionId) {
       this.published.add(message.result.sessionId);
     }
-    if (
-      source &&
-      message.method === 'Target.targetInfoChanged' &&
-      this.hints.get(message.params?.targetInfo?.targetId) === source
-    )
-      this.publishedHints.set(source, message.params.targetInfo);
+    if (!this.notePublicInfo(message, source)) return;
     this.notePublishedTabs(message);
     if (message.error?.message === TRANSPORT_NO_AUTO_ATTACH)
       message = { ...message, error: { ...message.error, message: NO_AUTO_ATTACH } };
@@ -1550,6 +1549,35 @@ class Guard {
     } catch (error) {
       console.warn(`a CDP client failed on a message: ${error.message}`);
     }
+  }
+
+  latestPublicInfo(info, source) {
+    const order = this.infoOrder.get(source);
+    const last = this.publishedInfo.get(info.targetId);
+    return last && last.order > order && last.info.type === info.type
+      ? { ...last.info, attached: info.attached ?? last.info.attached }
+      : info;
+  }
+
+  notePublicInfo(message, source) {
+    const order = this.infoOrder.get(source);
+    if (order === undefined) return true;
+    const info = message.params?.targetInfo ?? message.result?.targetInfo;
+    const infos = info ? [info] : message.result?.targetInfos;
+    if (!Array.isArray(infos)) return true;
+    for (const item of infos) {
+      const last = this.publishedInfo.get(item.targetId);
+      if (last && last.order > order) {
+        if (
+          message.method === 'Target.targetInfoChanged' ||
+          message.method === 'Target.targetCreated'
+        )
+          return false;
+        continue;
+      }
+      this.publishedInfo.set(item.targetId, { order, info: item });
+    }
+    return true;
   }
 
   notePublishedTabs(message) {
@@ -2355,6 +2383,8 @@ class Guard {
       if (
         this.ownOrigin(id) ||
         this.errorFrames.has(id) ||
+        this.contentErrors.has(id) ||
+        this.failedOriginReads.has(id) ||
         this.is.frame({ url: this.frames.get(id) })
       )
         return true;
@@ -3675,6 +3705,7 @@ class Guard {
   readContext(record) {
     delete record.deadline;
     record.done = false;
+    record.confirmed = false;
     record.promise = this.checkContext(record).finally(() => {
       record.done = true;
     });
@@ -3833,8 +3864,10 @@ class Guard {
     if (
       !KEPT_CAUSES.has(answer?.error?.message) &&
       !this.is.frame({ url: value, contextOrigin: context.origin })
-    )
+    ) {
+      record.confirmed = !answer?.error && typeof value === 'string';
       return true;
+    }
     this.contextDocument(sessionId, context, value);
     const world = this.world(sessionId);
     if (world.main === context.uniqueId) delete world.main;
@@ -5328,11 +5361,8 @@ class Guard {
       this.undoAdmission(sessionId, info.targetId, entry);
       return;
     }
-    if (info.type === 'page' && !info.url && !proof) {
-      const update = this.publishedHints.get(this.hints.get(info.targetId));
-      if (update?.type === 'page' && /^https?:\/\//i.test(update.url) && !this.is.url(update.url))
-        info = { ...update, attached: true };
-    }
+    if (info.type === 'page' && !this.privateInfo(info, proof))
+      info = { ...this.latestPublicInfo(info, message), attached: true };
     this.shownTarget(message, info, message, proof);
     if (!this.published.has(sessionId)) await this.finishWatch(sessionId);
   }
@@ -5551,6 +5581,9 @@ class Guard {
         !this.is.contextOrigin(origin) &&
         uniqueId &&
         !world.main &&
+        (!auxData?.frameId ||
+          !this.mainFrame(sessionId) ||
+          auxData.frameId === this.mainFrame(sessionId)) &&
         (auxData?.isDefault === true || (auxData?.type === 'default' && !name));
       if (judgedMain) world.main = uniqueId;
       if (hidden) return true;
@@ -5702,14 +5735,114 @@ class Guard {
     if (!sealable(method)) return false;
     const targetId = this.scopeTarget(sessionId);
     const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
-    if (this.contentErrors.has(root) || this.failedOriginReads.has(root)) return true;
-    if (TREES.has(method)) return false;
+    return this.contentErrors.has(root) || this.failedOriginReads.has(root);
+  }
+
+  mixedRoot(sessionId) {
+    if (!sessionId || (!this.contentErrors.size && !this.failedOriginReads.size)) return undefined;
+    const targetId = this.scopeTarget(sessionId);
+    const root =
+      this.documentRoots.get(targetId) ??
+      this.frameRoots.get(targetId) ??
+      this.mainFrame(sessionId) ??
+      targetId;
+    if (!root || this.contentErrors.has(root) || this.failedOriginReads.has(root)) return undefined;
     const scope = this.scopes.get(targetId);
+    const frames = this.relatedFrames([root, ...(scope?.frames ?? [])]);
+    return [...frames].some((id) => this.contentErrors.has(id) || this.failedOriginReads.has(id))
+      ? root
+      : undefined;
+  }
+
+  ordinaryRoot(sessionId, root) {
+    const target = this.scopeTarget(sessionId);
+    const url = this.frames.get(root);
     return Boolean(
-      scope &&
-        [...this.relatedFrames(scope.frames)].some(
-          (id) => this.contentErrors.has(id) || this.failedOriginReads.has(id)
-        )
+      url &&
+        bare(url) === bare(this.targets.get(target)?.url ?? '') &&
+        !this.hidden(sessionId) &&
+        !this.quarantined.has(sessionId) &&
+        !this.failedProof.has(target) &&
+        !this.pendingTarget(target) &&
+        !this.ownOrigin(root) &&
+        !this.ownOrigin(target) &&
+        this.currentDocumentOrdinary(sessionId) &&
+        !this.is.frame({ url })
+    );
+  }
+
+  rootSelector(sessionId, root, kind, value) {
+    if (kind !== 'ids' && kind !== 'uniques') return false;
+    for (const record of this.contextChecks.get(sessionId)?.values() ?? []) {
+      const c = record.message.params.context;
+      if (
+        record.confirmed &&
+        c.auxData?.isDefault &&
+        c.auxData.frameId === root &&
+        record.loader === this.ownOrigins.get(root)?.loader &&
+        (kind === 'ids' ? c.id : c.uniqueId) === value
+      )
+        return true;
+    }
+    return false;
+  }
+
+  mixedRead({ method, sessionId, params = {} }) {
+    const root = this.mixedRoot(sessionId);
+    if (!root || typeof method !== 'string') return false;
+    if (!sealable(method) || TREES.has(method) || method === 'Browser.getVersion') return false;
+    if (
+      !this.ordinaryRoot(sessionId, root) ||
+      pageScoped(method) ||
+      PROFILERS.some((prefix) => method.startsWith(prefix))
+    )
+      return true;
+    if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn') {
+      const selectors = selected(method, params);
+      if (!selectors.length && this.worlds.get(sessionId)?.main)
+        selectors.push(['uniques', this.worlds.get(sessionId).main]);
+      return !selectors.every(([kind, id]) => this.rootSelector(sessionId, root, kind, id));
+    }
+    if (method === 'Runtime.getProperties' && typeof params.objectId === 'string') {
+      const selectors = selected(method, params);
+      return (
+        !selectors.length ||
+        !selectors.every(([kind, id]) => this.rootSelector(sessionId, root, kind, id))
+      );
+    }
+    return !(
+      ['Page.createIsolatedWorld', 'Network.loadNetworkResource'].includes(method) &&
+      params.frameId === root
+    );
+  }
+
+  mixedEventBlocked({ method, sessionId, params = {} }) {
+    if (typeof method !== 'string' || method.startsWith('Target.')) return false;
+    const root = this.mixedRoot(sessionId);
+    if (!root) return false;
+    if (
+      !this.ordinaryRoot(sessionId, root) ||
+      pageScoped(method) ||
+      PROFILERS.some((prefix) => method.startsWith(prefix))
+    )
+      return true;
+    const frame = params.frameId ?? params.frame?.id ?? params.context?.auxData?.frameId;
+    if (frame !== undefined) {
+      const attributed =
+        ERROR_METADATA.has(method) ||
+        method === 'Page.lifecycleEvent' ||
+        method === 'Runtime.executionContextCreated' ||
+        /^(?:Network|Fetch)\./.test(method);
+      return (
+        !attributed ||
+        frame !== root ||
+        this.frameError(params, sessionId, this.eventFrames(method))
+      );
+    }
+    return (
+      !method.startsWith('Runtime.') ||
+      !Number.isInteger(params.executionContextId) ||
+      !this.rootSelector(sessionId, root, 'ids', params.executionContextId)
     );
   }
 
@@ -5848,7 +5981,10 @@ class Guard {
 
   taintContent() {
     for (const command of this.pendingContent)
-      if (sealable(command.method) && this.errorDocument(command.sessionId, command.method))
+      if (
+        sealable(command.method) &&
+        (this.errorDocument(command.sessionId, command.method) || this.mixedRead(command))
+      )
         this.unsafe.add(command);
   }
 
@@ -5911,7 +6047,11 @@ class Guard {
   }
 
   hiddenFrames() {
-    const names = new Set(this.errorFrames);
+    const names = new Set([
+      ...this.errorFrames,
+      ...this.contentErrors.keys(),
+      ...this.failedOriginReads.keys(),
+    ]);
     const roots = new Set(this.frameRoots.values());
     for (const [id, url] of this.frames)
       if ((this.is.url(url) || this.ownOrigin(id)) && !this.targets.has(id) && !roots.has(id))
@@ -5928,6 +6068,7 @@ class Guard {
       return this.hiddenFrames();
     return new Set([
       ...this.hiddenFrames(),
+      ...[...this.contentErrors.values()].map((record) => record.unreachableUrl),
       ...[...this.errorFrames]
         .map((frame) => this.errorUrls.get(frame))
         .filter((url) => typeof url === 'string' && url.length > 0),
@@ -6834,7 +6975,12 @@ class Guard {
     if (await this.settledRecoveryLoad(message))
       return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
-    if (this.sealedErrorContent(sessionId, method)) return this.discardEvent(message);
+    if (
+      this.sealedErrorContent(sessionId, method) ||
+      this.mixedEvents.has(message) ||
+      this.mixedEventBlocked(message)
+    )
+      return this.discardEvent(message);
     if (this.deferredStyle(message) || this.lockedEvent(message)) return;
     if (this.blocked.has(sessionId) && PAUSES.has(method)) return this.release(message);
     if (await this.withheld(sessionId, foreign)) return;
@@ -6944,15 +7090,19 @@ class Guard {
       const proof = guarded ? await this.stranded(info.targetId) : null;
       if (!guarded || proof) targetInfos.push({ info, proof });
     }
-    return this.deliver({
-      ...message,
-      result: {
-        ...result,
-        targetInfos: targetInfos
-          .filter(({ info, proof }) => !this.privateInfo(info, proof))
-          .map(({ info, proof }) => this.masked(info, Boolean(proof))),
+    return this.deliver(
+      {
+        ...message,
+        result: {
+          ...result,
+          targetInfos: targetInfos
+            .map(({ info, proof }) => this.publicTarget(info, proof, message))
+            .filter(Boolean),
+        },
       },
-    });
+      true,
+      message
+    );
   }
 
   pageAnswer(was) {
@@ -7191,21 +7341,21 @@ class Guard {
     await ticket.checking;
   }
 
+  publicTarget(info, proof, source, fresh = false) {
+    if (this.privateInfo(info, proof)) return null;
+    const latest = this.latestPublicInfo(info, source);
+    if (latest !== info && this.privateInfo(latest, proof)) return null;
+    return this.masked(latest, Boolean(proof), fresh);
+  }
+
   targetAnswer(message, was) {
     const proof = this.recoveries.get(was);
     const info = message.result.targetInfo;
     const requested = was.params?.targetId ?? info.targetId;
-    if (requested !== info.targetId || this.privateInfo(info, proof)) return this.refuse(was);
-    this.deliver({
-      ...message,
-      result: {
-        targetInfo: this.masked(
-          message.result.targetInfo,
-          Boolean(proof),
-          this.freshReads.delete(was)
-        ),
-      },
-    });
+    if (requested !== info.targetId) return this.refuse(was);
+    const targetInfo = this.publicTarget(info, proof, message, this.freshReads.delete(was));
+    if (!targetInfo) return this.refuse(was);
+    this.deliver({ ...message, result: { targetInfo } }, true, message);
   }
 
   async attachmentAnswer(message, was) {
@@ -7864,6 +8014,7 @@ class Guard {
 
   documentRefusal({ method, sessionId, params = {} }) {
     return this.sealedErrorContent(sessionId, method) ||
+      this.mixedRead({ method, sessionId, params }) ||
       this.sealedFrameCommand(method, params.frameId) ||
       this.lockedWorld(sessionId, method)
       ? PROTECTED
@@ -8249,6 +8400,7 @@ class Guard {
     if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
     if (
       this.sealedErrorContent(message.sessionId, message.method) ||
+      this.mixedRead(outgoing) ||
       this.lockedWorld(message.sessionId, message.method)
     )
       return this.refuse(message);
@@ -8704,6 +8856,7 @@ class Guard {
     this.historyEntries.delete(targetId);
     this.tabs.delete(targetId);
     this.hints.delete(targetId);
+    this.publishedInfo.delete(targetId);
     for (const [id, entry] of this.sessions)
       if (entry.targetId === targetId && this.quarantined.has(id)) this.cut(id);
   }
@@ -8760,6 +8913,7 @@ class Guard {
     }
     this.rememberUnsafe(message);
     if (STRUCTURE.has(message.method)) this.scopeEvent(message);
+    this.rememberMixedEvent(message);
     if (this.releasePendingDocument(message)) return;
     if (this.debuggerEventHeld(message)) return;
     if (this.internal.has(message.id)) {
@@ -8813,7 +8967,23 @@ class Guard {
     }
   }
 
+  rememberMixedEvent(message) {
+    if (
+      message.method &&
+      !this.navSessions.has(message.sessionId) &&
+      !this.placements.has(message.sessionId) &&
+      this.mixedEventBlocked(message)
+    )
+      this.mixedEvents.add(message);
+  }
+
   stamp(message) {
+    if (
+      message.params?.targetInfo ||
+      message.result?.targetInfo ||
+      Array.isArray(message.result?.targetInfos)
+    )
+      this.infoOrder.set(message, ++this.infoClock);
     if (message.id === undefined) this.changed();
   }
 

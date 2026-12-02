@@ -31,12 +31,15 @@ for (const method of [
           method: 'Page.frameNavigated',
           sessionId: 'guard-swap-owner',
           params: {
-            frame: errorFrame('swap-unsafe-child', nested ? 'swap-middle' : 'swap-old-root'),
+            frame: {
+              ...errorFrame('swap-unsafe-child', nested ? 'swap-middle' : 'swap-old-root'),
+              loaderId: 'sealed-child',
+            },
           },
         });
         await flush();
         for (const id of ['swap-new-root', 'swap-final-root']) {
-          entry.tree.frame = plainFrame(id);
+          entry.tree.frame = { ...plainFrame(id), loaderId: id + '-loader' };
           wire.emit({
             method: 'Page.frameNavigated',
             sessionId: 'guard-swap-owner',
@@ -55,7 +58,10 @@ for (const method of [
             method: 'Page.frameNavigated',
             sessionId: 'guard-swap-owner',
             params: {
-              frame: plainFrame('swap-unsafe-child', nested ? 'swap-middle' : 'swap-final-root'),
+              frame: {
+                ...plainFrame('swap-unsafe-child', nested ? 'swap-middle' : 'swap-final-root'),
+                loaderId: 'ordinary-child',
+              },
             },
           });
         } else {

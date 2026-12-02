@@ -48,8 +48,22 @@ async function blockedPopup(t) {
   );
   t.mock.timers.tick(5000);
   await flush();
-  assert.ok(
-    wire.sent.some(({ method, params }) => method === 'Page.navigate' && params.url === BLANKED)
+  assert.equal(
+    wire.sent.some(({ method, params }) => method === 'Page.navigate' && params.url === BLANKED),
+    false,
+    'a sealed top-level error is retained, not privately wiped'
+  );
+  for (const [method, params] of [
+    ['DOM.getDocument', {}],
+    ['Runtime.evaluate', { expression: 'document.title' }],
+  ]) {
+    assert.equal((await wire.send(method, params, session)).error?.message, PROTECTED);
+  }
+  const recovery = await wire.send('Page.navigate', { url: BLANKED }, session);
+  assert.equal(
+    recovery.error,
+    undefined,
+    'the client can explicitly navigate away from the sealed document'
   );
   entry.tree.frame = {
     ...plainFrame('popup-outcome'),
@@ -95,7 +109,7 @@ async function blockedPopup(t) {
   return { popup, attached, report };
 }
 
-test('popup outcome accepts the guarded replacement after a prevented load and a private wipe', {
+test('popup outcome proves the replacement only after a prevented load, a retained seal and explicit recovery', {
   timeout: 5000,
 }, async (t) => {
   const { popup, attached, report } = await blockedPopup(t);

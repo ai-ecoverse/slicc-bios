@@ -145,48 +145,50 @@ for (const first of ['watcher', 'client'])
       }
     });
 
-test('an ordinary popup update published during admission is not rolled back to an empty URL on attach', async (t) => {
-  const w = protocol(t);
-  w.target('publication-carrier');
-  const carrier = await w.attach('publication-carrier');
-  const id = 'loading-popup';
-  const page = w.target(id, 'page', {
-    ...plainFrame(id),
-    url: '',
-    securityOrigin: '://',
-    loaderId: 'initial',
+for (const initial of ['', 'about:blank', 'https://ordinary.invalid/previous'])
+  test(`a published popup URL and title are not rolled back to ${initial || 'empty'} by a delayed attachment`, async (t) => {
+    const w = protocol(t);
+    w.target('publication-carrier');
+    const carrier = await w.attach('publication-carrier');
+    const id = 'loading-popup';
+    const page = w.target(id, 'page', {
+      ...plainFrame(id),
+      url: initial,
+      securityOrigin: URL.parse(initial)?.origin ?? '://',
+      loaderId: 'initial',
+    });
+    const session = 'client-' + id;
+    w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
+    w.attached(id, carrier);
+    await flush();
+    const pending = w.held.find((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
+    assert.ok(pending, 'attachment is waiting for document verification');
+    const url = 'https://ordinary.invalid/popup';
+    page.tree.frame = { ...plainFrame(id), url, loaderId: 'landed' };
+    page.info = { ...page.info, url, title: 'Ordinary popup' };
+    w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: page.info } });
+    await flush();
+    await flush();
+    const change = w.delivered.findIndex(
+      (m) => m.method === 'Target.targetInfoChanged' && m.params.targetInfo.url === url
+    );
+    assert.notEqual(change, -1);
+    assert.ok(
+      !w.delivered.some(
+        (m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session
+      )
+    );
+    w.hold(() => false);
+    w.release(pending);
+    await flush();
+    await flush();
+    const attached = w.delivered
+      .slice(change + 1)
+      .find((m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session);
+    assert.equal(attached?.params.targetInfo.url, url);
+    assert.equal(attached.params.targetInfo.title, 'Ordinary popup');
+    assert.equal(attached.params.targetInfo.attached, true);
   });
-  const session = 'client-' + id;
-  w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
-  w.attached(id, carrier);
-  await flush();
-  const pending = w.held.find((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
-  assert.ok(pending, 'attachment is waiting for document verification');
-  const url = 'https://ordinary.invalid/popup';
-  page.tree.frame = { ...plainFrame(id), url, loaderId: 'landed' };
-  page.info = { ...page.info, url, title: 'Ordinary popup' };
-  w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: page.info } });
-  await flush();
-  await flush();
-  const change = w.delivered.findIndex(
-    (m) => m.method === 'Target.targetInfoChanged' && m.params.targetInfo.url === url
-  );
-  assert.notEqual(change, -1);
-  assert.ok(
-    !w.delivered.some(
-      (m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session
-    )
-  );
-  w.hold(() => false);
-  w.release(pending);
-  await flush();
-  await flush();
-  const attached = w.delivered
-    .slice(change + 1)
-    .find((m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session);
-  assert.equal(attached?.params.targetInfo.url, url);
-  assert.equal(attached.params.targetInfo.attached, true);
-});
 
 test('an unsolicited attachment never publishes the leaf of an unresolved reservation chain', async (t) => {
   const w = protocol(t);
@@ -311,6 +313,72 @@ for (const route of ['devtools', 'extension', 'link'])
       undefined
     );
   });
+
+test('a sealed child locks page-wide reads, not verified root Runtime and root-attributed dialog, window and download events', async (t) => {
+  const w = protocol(t),
+    host = w.target('mixed-root');
+  host.tree.frame.loaderId = 'ordinary-loader';
+  const s = await w.attach('mixed-root');
+  await w.send('Page.enable', {}, s);
+  await w.send('Runtime.enable', {}, s);
+  const child = { ...errorFrame('mixed-child', 'mixed-root'), loaderId: 'sealed-loader' };
+  host.tree.childFrames = [{ frame: child }];
+  w.emit({ sessionId: s, method: 'Page.frameNavigated', params: { frame: child } });
+  await flush();
+  const context = {
+    id: 63,
+    uniqueId: 'root-world',
+    name: '',
+    origin: new URL(ordinary).origin,
+    auxData: { frameId: 'mixed-root', isDefault: true, type: 'default' },
+  };
+  w.emit({ sessionId: s, method: 'Runtime.executionContextCreated', params: { context } });
+  await flush();
+  for (const selection of [{}, { contextId: 63 }, { uniqueContextId: 'root-world' }])
+    assert.equal(
+      (await w.send('Runtime.evaluate', { expression: 'document.title', ...selection }, s)).error,
+      undefined
+    );
+  assert.equal(
+    (await w.send('Runtime.evaluate', { expression: 'document.title', contextId: 99 }, s)).error
+      ?.message,
+    PROTECTED
+  );
+  for (const method of [
+    'DOM.getDocument',
+    'DOMSnapshot.captureSnapshot',
+    'Accessibility.getFullAXTree',
+    'Page.captureScreenshot',
+    'HeapProfiler.takeHeapSnapshot',
+  ])
+    assert.equal((await w.send(method, {}, s)).error?.message, PROTECTED, method);
+  for (const method of [
+    'Page.javascriptDialogOpening',
+    'Page.javascriptDialogClosed',
+    'Page.windowOpen',
+    'Page.downloadWillBegin',
+  ]) {
+    for (const [frameId, visible] of [
+      ['mixed-root', true],
+      ['mixed-child', false],
+      [undefined, false],
+    ]) {
+      const params = {
+        ...(frameId ? { frameId } : {}),
+        url: ordinary,
+        message: 'ordinary message',
+      };
+      const mark = w.delivered.length;
+      w.emit({ sessionId: s, method, params });
+      await flush();
+      assert.equal(
+        w.delivered.slice(mark).some((m) => m.method === method),
+        visible,
+        method + ':' + frameId
+      );
+    }
+  }
+});
 
 test('the guard refuses protected document Location headers before the write, without consuming the ordinary pause', async (t) => {
   const w = protocol(t);
