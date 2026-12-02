@@ -61,8 +61,8 @@ for (const url of PROTECTED) {
       });
       const { browser, calls, client, setURL } = sharedIconBrowser(t, snapshot, { tabURL: url });
       const frames = framesOf(browser);
-      const { connection, call } = client();
-      await call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+      const { connection, attach } = client();
+      await attach();
       setURL(url);
       await finish(connection, kind, url);
       await flush(t, 0);
@@ -86,8 +86,8 @@ test('a finished goto whose infos are still ordinary but the live URL is protect
   });
   const { browser, calls, client, setURL } = sharedIconBrowser(t, snapshot);
   const frames = framesOf(browser);
-  const { connection, call } = client();
-  await call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  const { connection, call, attach } = client();
+  await attach();
   await call('Target.getTargets');
   setURL(protectedURL);
   await finish(connection, 'goto', protectedURL);
@@ -104,7 +104,7 @@ test('navigate to a protected URL settles without a snapshot or screenshot', asy
   const protectedURL = 'https://protected.invalid/secret';
   const { browser, calls, client, setURL } = sharedIconBrowser(t);
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   setURL(protectedURL);
   browser.port.navigate('tab', protectedURL);
   await flush(t, 0);
@@ -121,8 +121,8 @@ test('a session end on a protected tab settles without a snapshot or screenshot'
     tabURL: protectedURL,
   });
   const frames = framesOf(browser);
-  const { call } = client();
-  const attached = await call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  const { call, attach } = client();
+  const attached = await attach();
   setURL(protectedURL);
   await call('Target.detachFromTarget', { sessionId: attached.sessionId });
   await flush(t, 0);
@@ -150,7 +150,7 @@ test('a URL that turns protected between the probe and the re-check discards the
     },
   });
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   await assert.rejects(() => browser.port.screenshot('tab'), /not a tab SLICC is using/);
   assert.equal(counts(calls).shot, 1);
   assert.equal(frames.length, 0);
@@ -161,7 +161,7 @@ test('screenshot does not return a cached frame after the tab turns protected', 
   const protectedURL = 'https://protected.invalid/secret';
   const { browser, calls, client, setURL } = sharedIconBrowser(t);
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   const src = await browser.port.screenshot('tab');
   assert.match(src, /^data:image\/jpeg/);
   assert.equal(frames.length, 1);
@@ -176,7 +176,7 @@ for (const url of PROTECTED) {
   test(`a flowing screencast pauses without ack when the live URL turns ${url}`, async (t) => {
     const { browser, calls, client, setURL, emit } = sharedIconBrowser(t);
     const frames = framesOf(browser);
-    await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+    await client().attach();
     browser.port.watch('tab', { width: 100, height: 100 });
     await flush(t, 0);
     const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -218,7 +218,7 @@ for (const url of PROTECTED) {
 test('a flowing screencast resumes after a protected URL returns to ordinary', async (t) => {
   const { browser, calls, client, setURL, emit } = sharedIconBrowser(t);
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   browser.port.watch('tab', { width: 100, height: 100 });
   await flush(t, 0);
   const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -276,7 +276,7 @@ test('a probe failure during a screencast pauses it without acking the frame', a
     },
   });
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   browser.port.watch('tab', { width: 100, height: 100 });
   await flush(t, 0);
   const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -317,7 +317,7 @@ test('a screencast resumes after a failing-first probe then a passing sample', a
     },
   });
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   browser.port.watch('tab', { width: 100, height: 100 });
   await flush(t, 0);
   const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -378,7 +378,7 @@ for (const url of PROTECTED) {
       },
     });
     const frames = framesOf(browser);
-    await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+    await client().attach();
     browser.port.watch('tab', { width: 100, height: 100 });
     await flush(t, 0);
     const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -438,7 +438,7 @@ for (const url of PROTECTED) {
       },
     });
     const frames = framesOf(browser);
-    await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+    await client().attach();
     browser.port.watch('tab', { width: 100, height: 100 });
     await flush(t, 0);
     const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -496,7 +496,7 @@ test('a quality restart drops an in-flight check that started before adapt', asy
     },
   });
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   browser.port.watch('tab', { width: 100, height: 100 });
   await flush(t, 0);
   const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -548,7 +548,7 @@ test('an old-cast frame after a later pause stop resolves is dropped', async (t)
     },
   });
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   browser.port.watch('tab', { width: 100, height: 100 });
   await flush(t, 0);
   const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -610,7 +610,7 @@ test('an old-cast frame after a later pause stop resolves is dropped', async (t)
 test('an ordinary screencast probes once per emitted frame and acks after the check', async (t) => {
   const { browser, calls, client, emit } = sharedIconBrowser(t);
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   browser.port.watch('tab', { width: 100, height: 100 });
   await flush(t, 0);
   const cast = calls.find((call) => call.method === 'Page.startScreencast');
@@ -649,7 +649,7 @@ test('the #framed backstop drops a frame when #infos is already a protected URL'
     tabURL: protectedURL,
   });
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   setURL(protectedURL, 'VAULT-MARK');
   browser.port.watch('tab', { width: 100, height: 100 });
   await flush(t, 0);
@@ -674,7 +674,7 @@ test('a Target.getTargetInfo failure refuses the capture and drops any cached fr
     },
   });
   const frames = framesOf(browser);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   await assert.rejects(() => browser.port.screenshot('tab'), /not a tab SLICC is using/);
   assert.equal(counts(calls).shot, 0);
   assert.equal(counts(calls).snap, 0);
@@ -683,7 +683,7 @@ test('a Target.getTargetInfo failure refuses the capture and drops any cached fr
 
 test('an ordinary capture probes once before the shot and once before storing the frame', async (t) => {
   const { browser, calls, client } = sharedIconBrowser(t);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   const before = counts(calls).info;
   await browser.port.screenshot('tab');
   const infoCalls = calls.filter((call) => call.method === 'Target.getTargetInfo').slice(before);
@@ -696,3 +696,73 @@ test('an ordinary capture probes once before the shot and once before storing th
   assert.ok(infos[1] > shotAt);
   assert.match(await browser.port.screenshot('tab'), /^data:image\/jpeg/);
 });
+
+for (const url of ['https://ordinary.invalid/page', ...PROTECTED]) {
+  test(`a tab the agent only attached to and read the frame tree of gets nothing from the panel: ${url}`, async (t) => {
+    const snapshot = iconSnapshot({ url, links: [{ attributes: { rel: 'icon', href: icon } }] });
+    const { browser, calls, client } = sharedIconBrowser(t, snapshot, { tabURL: url });
+    const frames = framesOf(browser);
+    const { connection, look } = client();
+    await look();
+    await finish(connection, 'open', url);
+    await flush(t, 0);
+    await flush(t, SHOT_GAP);
+    await assert.rejects(() => browser.port.screenshot('tab'), /not a tab SLICC is using: tab/);
+    browser.port.watch('tab', { width: 100, height: 100 })();
+    browser.port.navigate('tab', 'https://ordinary.invalid/next');
+    browser.port.activate('tab');
+    browser.port.close('tab');
+    await flush(t, 0);
+    await flush(t, SHOT_GAP);
+    assert.deepEqual(
+      calls.map(({ method }) => method),
+      ['Target.attachToTarget', 'Page.getFrameTree']
+    );
+    assert.deepEqual(browser.port.list(), []);
+    assert.equal(frames.length, 0);
+  });
+}
+
+for (const url of PROTECTED) {
+  test(`a tab the agent created gets the panel's protected check before any capture: ${url}`, async (t) => {
+    const snapshot = iconSnapshot({ url, links: [{ attributes: { rel: 'icon', href: icon } }] });
+    const { browser, calls, client } = sharedIconBrowser(t, snapshot, { tabURL: url });
+    const frames = framesOf(browser);
+    await client().call('Target.createTarget', { url: 'about:blank' });
+    await assert.rejects(() => browser.port.screenshot('tab'), /not a tab SLICC is using: tab/);
+    const tallied = counts(calls);
+    assert.ok(tallied.info >= 1, JSON.stringify(calls.map(({ method }) => method)));
+    assert.deepEqual([tallied.shot, tallied.snap, tallied.metrics, frames.length], [0, 0, 0, 0]);
+  });
+
+  test(`a tab the agent read the frame tree of and then drove gets the panel's protected checks: ${url}`, async (t) => {
+    const snapshot = iconSnapshot({ url, links: [{ attributes: { rel: 'icon', href: icon } }] });
+    const { browser, calls, client, setURL, emit } = sharedIconBrowser(t, snapshot, {
+      tabURL: url,
+    });
+    const frames = framesOf(browser);
+    const { call, look } = client();
+    const { sessionId } = await look();
+    await call('Runtime.evaluate', { expression: '1' }, sessionId);
+    await assert.rejects(() => browser.port.screenshot('tab'), /not a tab SLICC is using: tab/);
+    const tallied = counts(calls);
+    assert.ok(tallied.info >= 1, JSON.stringify(calls.map(({ method }) => method)));
+    assert.deepEqual([tallied.shot, tallied.snap, tallied.metrics, frames.length], [0, 0, 0, 0]);
+    browser.port.watch('tab', { width: 100, height: 100 });
+    await flush(t, 0);
+    const cast = calls.find((row) => row.method === 'Page.startScreencast');
+    assert.ok(cast, JSON.stringify(calls.map(({ method }) => method)));
+    emit({
+      method: 'Page.screencastFrame',
+      sessionId: cast.session,
+      params: { data: 'driven-protected-frame', sessionId: 1 },
+    });
+    await flush(t, 0);
+    await flush(t, 500);
+    assert.equal(frames.length, 0);
+    assert.equal(calls.filter((row) => row.method === 'Page.screencastFrameAck').length, 0);
+    setURL('https://ordinary.invalid/page', 'ordinary');
+    assert.match(await browser.port.screenshot('tab'), /^data:image\/jpeg/);
+    assert.equal(counts(calls).shot, 1);
+  });
+}
