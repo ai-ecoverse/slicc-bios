@@ -3,7 +3,14 @@ import { test } from 'node:test';
 import { extensionConnection } from '../../src/seed/cdp.js';
 import { BLANKED, guardProtected, PROTECTED } from '../../src/seed/guard.js';
 import { guardRoute } from './guard-route.mjs';
-import { flush, ordinary, plainFrame, protectedOrigin, protocol } from './guard-state-fixture.mjs';
+import {
+  errorFrame,
+  flush,
+  ordinary,
+  plainFrame,
+  protectedOrigin,
+  protocol,
+} from './guard-state-fixture.mjs';
 
 for (const method of ['Input.dispatchKeyEvent', 'Runtime.evaluate']) {
   test(`restored boundary a different frame cannot settle the pending main restore ${method}`, async (t) => {
@@ -140,12 +147,14 @@ test('restored boundary equal screenshot ids in two sessions cannot share blank 
   await flush();
   const two = wire.request('Page.captureScreenshot', {}, second, 77);
   await flush();
-  other.info.url = BLANKED;
-  other.tree.frame = { id: 'shot-other', url: BLANKED, securityOrigin: 'null' };
-  other.history = {
-    currentIndex: 0,
-    entries: [{ id: 1, url: BLANKED, userTypedURL: `${protectedOrigin}/private` }],
-  };
+  other.tree.frame = { ...errorFrame('shot-other'), loaderId: 'sealed' };
+  other.info.url = other.tree.frame.url;
+  wire.emit({
+    method: 'Page.frameNavigated',
+    sessionId: 'guard-shot-other',
+    params: { frame: other.tree.frame },
+  });
+  await flush();
   wire.release(wire.held.find((message) => message.sessionId === second));
   assert.equal((await two.answer).error?.message, PROTECTED);
   wire.release(wire.held.find((message) => message.sessionId === first));

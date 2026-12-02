@@ -62,7 +62,10 @@ test('state events and metadata', async (t) => {
   const entry = wire.target('events');
   const session = await wire.attach('events');
   await wire.send('Runtime.enable', {}, session);
-  entry.tree = { frame: errorFrame('events') };
+  const failedUrl = failed + '?query-marker=synthetic-query#synthetic-fragment';
+  entry.tree = {
+    frame: { ...errorFrame('events'), unreachableUrl: failedUrl, loaderId: 'error-loader' },
+  };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-events',
@@ -87,7 +90,7 @@ test('state events and metadata', async (t) => {
   });
   await flush();
   assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-withheld'), false);
-  entry.info.url = `${failed}?query-marker=synthetic-query#synthetic-fragment`;
+  entry.info.url = failedUrl;
   entry.info.title = 'synthetic-protected-title';
   const listing = await wire.send('Target.getTargets');
   assert.equal(listing.error, undefined);
@@ -107,7 +110,7 @@ test('state ordinary recovery', async (t) => {
   const wire = protocol(t);
   const entry = wire.target('recovery');
   const session = await wire.attach('recovery');
-  entry.tree = { frame: errorFrame('recovery') };
+  entry.tree = { frame: { ...errorFrame('recovery'), loaderId: 'error-loader' } };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-recovery',
@@ -117,7 +120,7 @@ test('state ordinary recovery', async (t) => {
     (await wire.send('Runtime.evaluate', { expression: '1' }, session)).error?.message ?? '',
     /^slicc: refused:/
   );
-  entry.tree = { frame: plainFrame('recovery') };
+  entry.tree = { frame: { ...plainFrame('recovery'), loaderId: 'ordinary-loader' } };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-recovery',
@@ -129,12 +132,15 @@ test('state ordinary recovery', async (t) => {
   );
 });
 
-test('state existing document', async (t) => {
+test('a fresh session can attach to an existing sealed top but cannot read it', async (t) => {
   const wire = protocol(t);
   wire.target('existing', 'page', errorFrame('existing'));
   const answer = await wire.send('Target.attachToTarget', { targetId: 'existing', flatten: true });
-  assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-  assert.equal(answer.result, undefined);
+  assert.equal(answer.error, undefined);
+  assert.ok(answer.result?.sessionId);
+  const read = await wire.send('DOM.getDocument', {}, answer.result.sessionId);
+  assert.match(read.error?.message ?? '', /^slicc: refused:/);
+  assert.equal(read.result, undefined);
 });
 
 test('state initial metadata', async (t) => {
