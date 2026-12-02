@@ -559,9 +559,8 @@ for (const [hostName, own] of hosts) {
       });
       assert.equal(again.error, undefined);
       const info = await wire.send('Target.getTargetInfo', { targetId: entry.info.targetId });
-      assert.equal(info.result.targetInfo.url, errorPage);
-      assert.equal(info.result.targetInfo.title, errorPage);
-      assert.equal(JSON.stringify(info).includes(hostOnly), false);
+      assert.equal(info.result.targetInfo.url, own);
+      assert.equal(info.result.targetInfo.title, own);
       assert.equal(JSON.stringify(info).includes(failed), false);
       const tree = await wire.send('Page.getFrameTree', {}, again.result.sessionId);
       assert.equal(JSON.stringify(tree).includes(failed), false);
@@ -635,11 +634,14 @@ for (const [hostName, own] of hosts) {
       assert.equal(blob.includes(failed), false);
       assert.equal(blob.includes(`${hostOnly}/`), false);
       assert.equal(blob.includes('?own-tab'), false);
-      assert.equal(info.result.targetInfo.url, errorPage);
-      assert.equal(info.result.targetInfo.title, errorPage);
+      assert.equal(info.result.targetInfo.url, own);
+      assert.equal(info.result.targetInfo.title, own);
+      assert.equal(tree.error?.message, PROTECTED);
+      assert.equal(tree.result, undefined);
+      assert.deepEqual(history.result.entries, [{ id: 1, url: own, userTypedURL: own, title: '' }]);
     });
 
-    test(`N1 protected failed load blanks frame.name and history title (${hostName}, ${routeName})`, {
+    test(`N1 sealed load withholds the frame tree and projects the history URL and title (${hostName}, ${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -671,19 +673,14 @@ for (const [hostName, own] of hosts) {
       if (navigated) {
         const name = navigated.params?.frame?.name;
         assert.equal(name === undefined || name === '', true, 'frame.name is blank');
-        assert.equal(JSON.stringify(navigated).includes(hostOnly), false);
         assert.equal(JSON.stringify(navigated).includes(failed), false);
       }
       const tree = await wire.send('Page.getFrameTree', {}, attached.result.sessionId);
       const history = await wire.send('Page.getNavigationHistory', {}, attached.result.sessionId);
-      assert.equal(tree.error, undefined, JSON.stringify(tree));
-      assert.equal(history.error, undefined, JSON.stringify(history));
-      const name = tree.result.frameTree.frame.name;
-      assert.equal(name === undefined || name === '', true, 'frame.name is blank in the tree');
-      assert.equal(history.result.entries[0].title, '');
-      const blob = JSON.stringify({ tree, history });
-      assert.equal(blob.includes(hostOnly), false);
-      assert.equal(blob.includes(failed), false);
+      assert.equal(tree.error?.message, PROTECTED);
+      assert.equal(tree.result, undefined);
+      assert.equal(history.error, undefined);
+      assert.deepEqual(history.result.entries, [{ id: 1, url: own, userTypedURL: own, title: '' }]);
     });
 
     test(`N2 ordinary failed load keeps frame.name and history title (${hostName}, ${routeName})`, {
@@ -719,147 +716,69 @@ for (const [hostName, own] of hosts) {
       assert.equal(history.result.entries[0].title, 'ordinary-title');
     });
 
-    test(`W1 protected failed load blanks windowName and dialog names (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `w1-${hostName}-${routeName}`,
-        plainFrame(`w1-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
+    for (const [kind, failedUrl] of [
+      ['protected', failed],
+      ['unparseable', ':bad-destination'],
+    ])
+      test(`W1 sealed ${kind} failed load withholds window and dialog events (${hostName}, ${routeName})`, {
+        timeout: 5000,
+      }, async (t) => {
+        const wire = protocol(t, own, route);
+        const entry = wire.target(
+          `w1-${hostName}-${routeName}`,
+          plainFrame(`w1-${hostName}-${routeName}`)
+        );
+        const attached = await wire.send('Target.attachToTarget', {
+          targetId: entry.info.targetId,
+          flatten: true,
+        });
+        assert.equal(attached.error, undefined);
+        await wire.send('Page.enable', {}, attached.result.sessionId);
+        settleChromeError(entry, failedUrl, { tree: 'error' });
+        wire.emit({
+          method: 'Page.frameNavigated',
+          sessionId: attached.result.sessionId,
+          params: { frame: entry.tree.frame },
+        });
+        await wire.drain(10);
+        const from = wire.delivered.length;
+        wire.emit({
+          method: 'Page.windowOpen',
+          sessionId: attached.result.sessionId,
+          params: {
+            url: ordinary,
+            windowName: hostOnly,
+            windowFeatures: ['popup'],
+            userGesture: true,
+          },
+        });
+        wire.emit({
+          method: 'Page.javascriptDialogOpening',
+          sessionId: attached.result.sessionId,
+          params: {
+            url: errorPage,
+            message: hostOnly,
+            type: 'prompt',
+            hasBrowserHandler: true,
+            defaultPrompt: hostOnly,
+          },
+        });
+        wire.emit({
+          method: 'Page.javascriptDialogClosed',
+          sessionId: attached.result.sessionId,
+          params: { result: true, userInput: hostOnly },
+        });
+        await wire.drain(10);
+        const methods = [
+          'Page.windowOpen',
+          'Page.javascriptDialogOpening',
+          'Page.javascriptDialogClosed',
+        ];
+        assert.deepEqual(
+          wire.delivered.slice(from).filter((m) => methods.includes(m.method)),
+          []
+        );
       });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      settleChromeError(entry, failed, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.windowOpen',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: ordinary,
-          windowName: hostOnly,
-          windowFeatures: ['popup'],
-          userGesture: true,
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogOpening',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: errorPage,
-          message: hostOnly,
-          type: 'prompt',
-          hasBrowserHandler: true,
-          defaultPrompt: hostOnly,
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogClosed',
-        sessionId: attached.result.sessionId,
-        params: { result: true, userInput: hostOnly },
-      });
-      await wire.drain(10);
-      const opened = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.windowOpen');
-      const dialog = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogOpening');
-      const closed = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogClosed');
-      assert.ok(opened);
-      assert.equal(opened.params.windowName, '');
-      assert.deepEqual(opened.params.windowFeatures, ['popup']);
-      assert.equal(opened.params.userGesture, true);
-      assert.ok(dialog);
-      assert.equal(dialog.params.message, '');
-      assert.equal(dialog.params.defaultPrompt, '');
-      assert.ok(closed);
-      assert.equal(closed.params.userInput, '');
-      assert.equal(closed.params.result, true);
-      const blob = JSON.stringify({ opened, dialog, closed });
-      assert.equal(blob.includes(hostOnly), false);
-      assert.equal(blob.includes(failed), false);
-    });
-
-    test(`W1b unproven failed load keeps windowName and dialog names (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `w1b-${hostName}-${routeName}`,
-        plainFrame(`w1b-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      const unproven = 'synthetic-unproven-failed-url';
-      settleChromeError(entry, unproven, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.windowOpen',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: ordinary,
-          windowName: 'ordinary-window',
-          windowFeatures: ['popup'],
-          userGesture: true,
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogOpening',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: errorPage,
-          message: 'ordinary-dialog',
-          type: 'prompt',
-          hasBrowserHandler: true,
-          defaultPrompt: 'ordinary-default',
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogClosed',
-        sessionId: attached.result.sessionId,
-        params: { result: false, userInput: 'ordinary-input' },
-      });
-      await wire.drain(10);
-      const opened = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.windowOpen');
-      const dialog = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogOpening');
-      const closed = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogClosed');
-      assert.ok(opened);
-      assert.equal(opened.params.windowName, 'ordinary-window');
-      assert.ok(dialog);
-      assert.equal(dialog.params.message, 'ordinary-dialog');
-      assert.equal(dialog.params.defaultPrompt, 'ordinary-default');
-      assert.ok(closed);
-      assert.equal(closed.params.userInput, 'ordinary-input');
-      assert.equal(JSON.stringify({ opened, dialog, closed }).includes(unproven), false);
-    });
 
     test(`W2 ordinary failed load keeps windowName and dialog names (${hostName}, ${routeName})`, {
       timeout: 5000,
@@ -930,90 +849,45 @@ for (const [hostName, own] of hosts) {
       assert.deepEqual(closed.params, closedParams);
     });
 
-    test(`D1 protected failed load blanks suggestedFilename (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `d1-${hostName}-${routeName}`,
-        plainFrame(`d1-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
+    for (const [kind, failedUrl] of [
+      ['protected', failed],
+      ['unparseable', ':bad-download'],
+    ])
+      test(`D1 sealed ${kind} failed load withholds download metadata (${hostName}, ${routeName})`, {
+        timeout: 5000,
+      }, async (t) => {
+        const wire = protocol(t, own, route);
+        const entry = wire.target(
+          `d1-${hostName}-${routeName}`,
+          plainFrame(`d1-${hostName}-${routeName}`)
+        );
+        const attached = await wire.send('Target.attachToTarget', {
+          targetId: entry.info.targetId,
+          flatten: true,
+        });
+        assert.equal(attached.error, undefined);
+        await wire.send('Page.enable', {}, attached.result.sessionId);
+        settleChromeError(entry, failedUrl, { tree: 'error' });
+        wire.emit({
+          method: 'Page.frameNavigated',
+          sessionId: attached.result.sessionId,
+          params: { frame: entry.tree.frame },
+        });
+        await wire.drain(10);
+        const from = wire.delivered.length;
+        wire.emit({
+          method: 'Page.downloadWillBegin',
+          sessionId: attached.result.sessionId,
+          params: {
+            frameId: entry.info.targetId,
+            guid: 'dl-protected',
+            url: ordinary,
+            suggestedFilename: hostOnly,
+          },
+        });
+        await wire.drain(10);
+        assert.ok(!wire.delivered.slice(from).some((m) => m.method === 'Page.downloadWillBegin'));
       });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      settleChromeError(entry, failed, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.downloadWillBegin',
-        sessionId: attached.result.sessionId,
-        params: {
-          frameId: entry.info.targetId,
-          guid: 'dl-protected',
-          url: ordinary,
-          suggestedFilename: hostOnly,
-        },
-      });
-      await wire.drain(10);
-      const download = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.downloadWillBegin');
-      assert.ok(download);
-      assert.equal(download.params.suggestedFilename, '');
-      assert.equal(download.params.frameId, entry.info.targetId);
-      assert.equal(JSON.stringify(download).includes(hostOnly), false);
-      assert.equal(JSON.stringify(download).includes(failed), false);
-    });
-
-    test(`D1b unproven failed load keeps suggestedFilename (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `d1b-${hostName}-${routeName}`,
-        plainFrame(`d1b-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      const unproven = 'synthetic-unproven-download-url';
-      settleChromeError(entry, unproven, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.downloadWillBegin',
-        sessionId: attached.result.sessionId,
-        params: {
-          frameId: entry.info.targetId,
-          guid: 'dl-unproven',
-          url: ordinary,
-          suggestedFilename: 'ordinary-download.bin',
-        },
-      });
-      await wire.drain(10);
-      const download = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.downloadWillBegin');
-      assert.ok(download);
-      assert.equal(download.params.suggestedFilename, 'ordinary-download.bin');
-      assert.equal(JSON.stringify(download).includes(unproven), false);
-    });
 
     test(`D2 ordinary failed load keeps suggestedFilename (${hostName}, ${routeName})`, {
       timeout: 5000,
