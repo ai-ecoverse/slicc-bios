@@ -92,7 +92,7 @@ for (const metadata of ['failed URL', 'chrome-error']) {
       .find(({ method }) => method === 'Target.attachedToTarget');
     assert.ok(attachEvent);
     assert.equal(attachEvent.params.sessionId, sessionId);
-    const shown = metadata === 'failed URL' ? protectedOrigin : errorPage;
+    const shown = protectedOrigin;
     assert.equal(attachEvent.params.targetInfo.url, shown);
     assert.equal(attachEvent.params.targetInfo.title, shown);
     assert.ok(wire.clients(mark).some((message) => message.method === 'Target.attachToTarget'));

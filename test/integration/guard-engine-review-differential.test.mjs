@@ -89,7 +89,7 @@ for (const type of ['page', 'iframe'])
           assert.equal((await wire.send('Page.reload', {}, session)).error, undefined);
           return;
         }
-        assert.equal(listed[0]?.url, reportsFailed ? projected : entry.tree.frame.url);
+        assert.equal(listed[0]?.url, URL.parse(failedUrl)?.origin ?? '');
         assert.equal(listed[0]?.title, listed[0]?.url);
         const session = await wire.attach('subject');
         const start = wire.sent.length;
@@ -116,7 +116,7 @@ for (const type of ['page', 'iframe'])
           !wire.delivered.slice(mark).some((m) => m.method === 'HeapProfiler.addHeapSnapshotChunk')
         );
         const info = await wire.send('Target.getTargetInfo', { targetId: 'subject' });
-        assert.equal(info.result?.targetInfo.url, reportsFailed ? projected : entry.tree.frame.url);
+        assert.equal(info.result?.targetInfo.url, URL.parse(failedUrl)?.origin ?? '');
         assert.equal(info.result?.targetInfo.title, info.result?.targetInfo.url);
         assert.ok(!JSON.stringify(wire.delivered).includes(entry.info.title));
         assert.ok(!JSON.stringify(wire.delivered).includes(failedUrl));
@@ -238,15 +238,21 @@ for (const [id, url] of [
       ['Network.getCookies', {}],
       ['Fetch.continueRequest', { requestId: 'unissued' }],
       ['HeapProfiler.takeHeapSnapshot', {}],
+      ['HeapProfiler.enable', {}],
+      ['Runtime.enable', {}],
+      ['Log.enable', {}],
+      ['Network.enable', {}],
     ]) {
       const mark = wire.sent.length;
       const result = await wire.send(method, params, session);
       assert.equal(result.error?.message, protectedText, method);
       assert.ok(!wire.clients(mark).some((cmd) => cmd.id === result.id), method);
     }
-    assert.equal((await wire.send('HeapProfiler.enable', {}, session)).error, undefined);
     assert.equal(isHeld(entry.info.targetId), false);
-    assert.equal((await wire.send('Target.getTargetInfo', { targetId: id })).error, undefined);
+    const metadata = await wire.send('Target.getTargetInfo', { targetId: id });
+    assert.equal(metadata.error, undefined);
+    assert.equal(metadata.result.targetInfo.url, '');
+    assert.equal(metadata.result.targetInfo.title, '');
     await originRead(124, { result: { result: { type: 'string', value: '' } } });
     assert.equal((await read()).error, undefined, 'a successful empty read is not a failed read');
   });
@@ -264,8 +270,8 @@ test('an uncorrelated ordinary target hint cannot publish a sealed document titl
     protectedText
   );
   const info = (await wire.send('Target.getTargetInfo', { targetId: id })).result.targetInfo;
-  assert.equal(info.url, entry.tree.frame.url);
-  assert.equal(info.title, entry.tree.frame.url);
+  assert.equal(info.url, new URL(entry.tree.frame.unreachableUrl).origin);
+  assert.equal(info.title, info.url);
   assert.ok(!JSON.stringify(info).includes('private'));
 });
 

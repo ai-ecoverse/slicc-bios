@@ -635,33 +635,8 @@ const contentRead = (method = '') =>
   TREED.has(method) ||
   RENDERED.has(method) ||
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
-const sealedAllowed = new Set(
-  catalog.protectedOrigins.sealedAllowed ?? [
-    'Page.navigate',
-    'Page.reload',
-    'Page.navigateToHistoryEntry',
-    'Page.stopLoading',
-    'Page.getNavigationHistory',
-    'Page.close',
-    'Page.bringToFront',
-    'Page.setLifecycleEventsEnabled',
-    'Page.setWebLifecycleState',
-    'Page.handleJavaScriptDialog',
-    'Target.attachToTarget',
-    'Target.detachFromTarget',
-    'Target.closeTarget',
-    'Target.getTargets',
-    'Target.getTargetInfo',
-    'Target.activateTarget',
-    'Target.setDiscoverTargets',
-    '*.enable',
-    '*.disable',
-  ]
-);
-const sealable = (method = '') =>
-  Boolean(method) &&
-  !sealedAllowed.has(method) &&
-  !(/^[A-Za-z]+\.(enable|disable)$/.test(method) && sealedAllowed.has('*.' + method.split('.')[1]));
+const sealedAllowed = new Set(catalog.protectedOrigins.sealedAllowed);
+const sealable = (method = '') => Boolean(method) && !sealedAllowed.has(method);
 const STREAMED = new Set([
   'Network.streamResourceContent',
   'Fetch.takeResponseBodyAsStream',
@@ -1485,15 +1460,16 @@ class Guard {
           ? {
               targetInfo: {
                 ...this.eventFields(params.targetInfo),
-                ...(method === 'Target.attachedToTarget' &&
-                params.targetInfo.type !== 'tab' &&
-                this.fresh(proof) &&
-                this.is.url(params.targetInfo.url)
-                  ? {
-                      url: new URL(params.targetInfo.url).origin,
-                      title: new URL(params.targetInfo.url).origin,
-                    }
-                  : {}),
+                ...(this.sealedTargetFields(params.targetInfo) ??
+                  (method === 'Target.attachedToTarget' &&
+                  params.targetInfo.type !== 'tab' &&
+                  this.fresh(proof) &&
+                  this.is.url(params.targetInfo.url)
+                    ? {
+                        url: new URL(params.targetInfo.url).origin,
+                        title: new URL(params.targetInfo.url).origin,
+                      }
+                    : {})),
               },
             }
           : {}),
@@ -3760,6 +3736,7 @@ class Guard {
     }
     if (
       (info?.type === 'page' && info.url === ERROR_PAGE) ||
+      (NAV_TYPES.has(info?.type) && info.documentURL === ERROR_PAGE && !this.is.url(info.url)) ||
       this.childErrorCandidate(info) ||
       this.needsHostProof(info)
     ) {
@@ -3769,7 +3746,11 @@ class Guard {
         : await this.probeReplacement(targetId, limit, attaching);
       return !verified || this.privateTarget(info);
     }
-    if (info && NAV_TYPES.has(info.type) && this.is.target(info)) {
+    if (
+      info &&
+      NAV_TYPES.has(info.type) &&
+      (this.is.target(info) || (info.documentURL === ERROR_PAGE && this.is.url(info.url)))
+    ) {
       return !(await this.verifyFailedTarget(info, attaching, limit));
     }
     if (!info || isHeld(targetId) || !this.ownOrigin(targetId) || this.is.target(info))
@@ -4038,6 +4019,7 @@ class Guard {
       '';
     if (this.is.inheriting(url)) {
       this.failedOriginReads.set(id, record);
+      this.cutSealedChild(this.frameTarget(id));
       this.taintContent();
     }
   }
@@ -5932,22 +5914,30 @@ class Guard {
     const prior = this.contentErrors.get(frame.id);
     const failed =
       frame.unreachableUrl ??
+      frame.unreachableURL ??
       (!this.changedErrorLoader(frame) ? this.errorUrls.get(frame.id) : undefined);
-    if (frame.url === ERROR_PAGE && this.is.url(failed) && !this.frameLive(frame)) {
+    if (
+      frame.url === ERROR_PAGE &&
+      (this.is.frameClass({ ...frame, unreachableUrl: failed }).sealed || this.is.url(failed)) &&
+      !this.frameLive(frame)
+    ) {
       this.contentErrors.set(frame.id, {
         url: ERROR_PAGE,
         unreachableUrl: failed,
         loaderId: frame.loaderId ?? prior?.loaderId,
       });
       if (targetId) this.documentRoots.set(targetId, frame.id);
-      const child = targetId ?? this.frameTarget(frame.id);
-      if (this.targets.get(child)?.type === 'iframe')
-        for (const [session, entry] of this.sessions)
-          if (entry.targetId === child && this.shown.has(session)) this.cut(session, entry.parent);
+      this.cutSealedChild(targetId ?? this.frameTarget(frame.id));
       this.taintContent();
     } else if (prior && replace && frame.loaderId && frame.loaderId !== prior.loaderId) {
       this.contentErrors.delete(frame.id);
     }
+  }
+
+  cutSealedChild(child) {
+    if (this.targets.get(child)?.type === 'iframe')
+      for (const [session, entry] of this.sessions)
+        if (entry.targetId === child && this.shown.has(session)) this.cut(session, entry.parent);
   }
 
   errorRecord(targetId) {
@@ -5986,12 +5976,26 @@ class Guard {
     return info?.type === 'iframe' && (info.url === ERROR_PAGE || this.sealedChild(info));
   }
 
+  failedTargetOrigin(targetId) {
+    return this.failedOriginReads.has(
+      this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId
+    );
+  }
+
   sealedChild(info) {
-    return info?.type === 'iframe' && Boolean(this.errorRecord(info.targetId));
+    return (
+      info?.type === 'iframe' &&
+      (Boolean(this.errorRecord(info.targetId)) || this.failedTargetOrigin(info.targetId))
+    );
   }
 
   privateTarget(info) {
-    return this.sealedChild(info) || this.is.target(this.targetFacts(info));
+    const facts = this.targetFacts(info);
+    return (
+      this.sealedChild(info) ||
+      this.is.target(facts) ||
+      (NAV_TYPES.has(facts.type) && facts.documentURL === ERROR_PAGE && this.is.url(facts.url))
+    );
   }
 
   sealedErrorContent(sessionId, method) {
@@ -7121,7 +7125,12 @@ class Guard {
       (Boolean(raw.url) &&
         this.errorRecord(info.targetId)?.unreachableUrl === raw.url &&
         !this.privateTarget(info));
-    if ([raw.url, raw.title, shown.url, shown.title].some(names) && !origin) return;
+    if (
+      [raw.url, raw.title, shown.url, shown.title].some(names) &&
+      !origin &&
+      !this.sealedTargetFields(raw)
+    )
+      return;
     this.deliver(
       {
         ...message,
@@ -7137,19 +7146,23 @@ class Guard {
     return this.redact(this.masking(info, stranded, fresh)).params;
   }
 
-  errorTargetProjection(info) {
+  sealedTargetFields(info) {
+    if (info.type !== 'page') return null;
+    if (this.failedTargetOrigin(info.targetId)) return { url: '', title: '' };
     const record = this.errorRecord(info.targetId);
     const observed = this.ownOrigins.get(info.targetId);
     const failed =
       record?.unreachableUrl ?? this.currentHostFact(info.targetId, observed?.frame)?.failed;
-    if (failed && this.is.url(failed)) {
-      const url =
-        info.url === failed
-          ? (this.is.targetClass({ url: failed }).origin ?? ERROR_PAGE)
-          : ERROR_PAGE;
-      return { ...info, url, title: info.url === ERROR_PAGE && !info.title ? info.title : url };
-    }
+    if (!failed || !this.is.url(failed)) return null;
+    const url = this.is.targetClass({ url: failed }).origin ?? '';
+    return { url, title: info.title === '' ? '' : url };
+  }
+
+  errorTargetProjection(info) {
+    const fields = this.sealedTargetFields(info);
+    if (fields) return { ...info, ...fields };
     if (info.url !== ERROR_PAGE) return null;
+    const observed = this.ownOrigins.get(info.targetId);
     return !observed?.errorPage && info.title ? { ...info, title: ERROR_PAGE } : info;
   }
 
@@ -7161,12 +7174,12 @@ class Guard {
       const { openerId, openerFrameId, ...bare } = info;
       return { ...bare, url: '', title: '' };
     }
+    const projection = this.errorTargetProjection(info);
+    if (projection) return projection;
     if (stranded && this.is.url(info.url) && URL.canParse(info.url)) {
       const { origin } = new URL(info.url);
       return { ...info, url: origin, title: origin };
     }
-    const projection = this.errorTargetProjection(info);
-    if (projection) return projection;
     const failed = this.errorFailedKnown(info.targetId);
     const entries = [...this.sessions.values()].filter((entry) => entry.targetId === info.targetId);
     const error =

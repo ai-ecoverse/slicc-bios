@@ -149,8 +149,8 @@ test('state initial metadata', async (t) => {
   entry.info.title = failed;
   const answer = await wire.send('Target.getTargetInfo', { targetId: 'initial-metadata' });
   assert.equal(answer.error, undefined);
-  assert.equal(answer.result.targetInfo.url, 'chrome-error://chromewebdata/');
-  assert.equal(answer.result.targetInfo.title, 'chrome-error://chromewebdata/');
+  assert.equal(answer.result.targetInfo.url, new URL(failed).origin);
+  assert.equal(answer.result.targetInfo.title, answer.result.targetInfo.url);
   assert.equal(JSON.stringify(answer).includes(failed), false);
 });
 

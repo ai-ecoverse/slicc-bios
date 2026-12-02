@@ -4,7 +4,14 @@ import { extensionConnection } from '../../src/seed/cdp.js';
 import { BLANKED, INHERITED, PROTECTED } from '../../src/seed/guard.js';
 import { ownerSnapshot, treeDocument } from './guard-owner-snapshot.mjs';
 import { guardRoute } from './guard-route.mjs';
-import { errorFrame, flush, guardProtected, ordinary, plainFrame } from './guard-state-fixture.mjs';
+import {
+  errorFrame,
+  flush,
+  guardProtected,
+  ordinary,
+  plainFrame,
+  protectedOrigin,
+} from './guard-state-fixture.mjs';
 
 function catalogProtocol(t) {
   const sessions = new Map();
@@ -137,7 +144,12 @@ test('state catalog reconnect after an internally blocked hop retains ordinary r
   const listed = (await hopped.send('Target.getTargets')).result.targetInfos[0];
   assert.deepEqual(
     { type: listed.type, url: listed.url, origin: new URL(listed.url).origin, title: listed.title },
-    { type: 'page', url: 'chrome-error://chromewebdata/', origin: 'null', title: '' }
+    {
+      type: 'page',
+      url: protectedOrigin,
+      origin: protectedOrigin,
+      title: '',
+    }
   );
   const attachment = await hopped.send('Target.attachToTarget', {
     targetId: wire.targetId,

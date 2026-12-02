@@ -86,7 +86,7 @@ for (const method of [
   'Target.getTargets',
   'Target.getTargetInfo',
 ]) {
-  test(`state protected error metadata has no protected origin ${method}`, async (t) => {
+  test(`state sealed error metadata has only the failed origin ${method}`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('parity-target');
     const session = await wire.attach('parity-target');
@@ -111,9 +111,9 @@ for (const method of [
       info = wire.delivered.slice(mark).find((event) => event.method === method)?.params.targetInfo;
     }
     assert.ok(info);
-    assert.equal(info.url, 'chrome-error://chromewebdata/');
-    assert.equal(info.title, 'chrome-error://chromewebdata/');
-    assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes(protectedOrigin), false);
+    assert.equal(info.url, protectedOrigin);
+    assert.equal(info.title, protectedOrigin);
+    assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes(failed), false);
   });
 }
 

@@ -3,6 +3,7 @@ import test from 'node:test';
 import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
 import { protection, signsIn } from '../../src/seed/guard.js';
 import { frozenProtection } from './fixtures/guard-before-engine-146.mjs';
+import sealedChanges from './fixtures/guard-engine-2c-differences.json' with { type: 'json' };
 import changes from './fixtures/guard-engine-differences.json' with { type: 'json' };
 
 const before = frozenProtection(vectors.origins, signsIn);
@@ -25,9 +26,16 @@ function compare(op, input, legacy, current, expected) {
     ({ op: method, rows }) =>
       method === op && rows.some((row) => JSON.stringify(row) === JSON.stringify(input))
   )?.reason;
-  assert.ok(reason, `unlisted ${legacy} → ${current}: ${id}`);
-  if (!current) assert.match(reason, /^Lars: own origin/);
-  console.log(`GUARD-DIFFERENCE ${id} ${legacy} → ${current}: ${reason}`);
+  const sealed = sealedChanges.find(
+    (r) =>
+      r.op === op &&
+      r.legacy === legacy &&
+      r.current === current &&
+      r.rows.some((row) => JSON.stringify(row) === JSON.stringify(input))
+  );
+  assert.ok(reason || sealed, `unlisted ${legacy} → ${current}: ${id}`);
+  if (!current && !sealed) assert.match(reason, /^Lars: own origin/);
+  console.log(`GUARD-DIFFERENCE ${id} ${legacy} → ${current}: ${reason ?? sealed.reason}`);
 }
 
 test('the shipped engine and the last JS matcher agree on the protected.json corpus apart from the named changes', () => {
@@ -43,9 +51,12 @@ test('the shipped engine and the last JS matcher agree on the protected.json cor
     ['targets', 'target'],
     ['frames', 'frame'],
   ]) {
-    for (const { protected: expected, role, ...facts } of vectors[group]) {
+    for (const { protected: expected, role, sealed, origin, ...facts } of vectors[group]) {
       compare(op, facts, before[op](facts), after[op](facts), expected);
-      if (role) assert.equal(after[op + 'Class'](facts).role, role, JSON.stringify(facts));
+      const classification = after[op + 'Class'](facts);
+      if (role) assert.equal(classification.role, role, JSON.stringify(facts));
+      if (sealed !== undefined) assert.equal(classification.sealed, sealed, JSON.stringify(facts));
+      if (origin !== undefined) assert.equal(classification.origin, origin, JSON.stringify(facts));
     }
   }
   for (const { origin, foreign } of vectors.foreignWorlds) {
