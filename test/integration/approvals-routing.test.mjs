@@ -195,6 +195,46 @@ test('an agent that fails any other way denies the request', async () => {
   assert.equal(await sudo(request(), {}), 'deny');
 });
 
+test('with sliccKernelDebug, a sliccSudoAgent stands in for the agent and its judge: it gets the kernel’s request unchanged, digests included, and its answer goes back; without the flag it is ignored', async () => {
+  const seen = [];
+  const stand = {
+    approve: async (req, options) => {
+      seen.push({ req, options });
+      return 'deny';
+    },
+  };
+  const asked = [];
+  const route = (debug, judges) =>
+    routeSudo({
+      judges,
+      agent: () => ({
+        approve: async () => assert.fail('the agent asked while a stand-in was set'),
+      }),
+      fallback: async (req) => {
+        asked.push(req);
+        return 'once';
+      },
+      where: () => 'on phone',
+      debug,
+    });
+  const req = request({ routeSha256: 'd'.repeat(64), chainSha256: 'e'.repeat(64), pid: 5 });
+  const signal = new AbortController().signal;
+  for (const judges of [() => true, () => false]) {
+    const sudo = route({ sliccKernelDebug: true, sliccSudoAgent: stand }, judges);
+    assert.equal(await sudo(req, { signal }), 'deny');
+  }
+  assert.equal(seen.length, 2);
+  for (const { req: got, options } of seen) {
+    assert.equal(got, req);
+    assert.deepEqual(options, { signal, where: 'on phone' });
+  }
+  assert.deepEqual(asked, []);
+  const ignored = route({ sliccSudoAgent: stand }, () => false);
+  assert.equal(await ignored(req, { signal }), 'once');
+  assert.deepEqual(asked, [req]);
+  assert.equal(seen.length, 2);
+});
+
 test('kernel 1.177 sudo timestamps: routeSudo hands timestamp and validate to the agent unchanged and returns its answer as it is, a person’s timestamp object and a judge’s plain once alike', async () => {
   for (const answer of [
     { answer: 'once', timestamp: true },

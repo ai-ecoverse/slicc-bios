@@ -15,6 +15,7 @@ export const RUN_REASONS = Object.freeze({
   validate: 'sudo -v has no command to run.',
   stdin: 'Its input is gone, so it must be asked again.',
   old: 'This request is from before Run now, so it must be asked again.',
+  partial: 'An older seven kept only part of this request, so it must be asked again.',
   off: 'Run now is off.',
   kernel: `Needs slicc-kernel protocol ${SUDO_RUN_PROTOCOL.join('.')} or later.`,
   missing: 'This request no longer has what Run now needs.',
@@ -50,6 +51,7 @@ function replayBlocked(replay, item, record, now, gates) {
   if (replay?.validate || item.validate) return RUN_REASONS.validate;
   if (replay?.stdin === 'pipe' || replay?.stdin === 'file') return RUN_REASONS.stdin;
   if (!replay?.rootOnly) return RUN_REASONS.old;
+  if (replay.kind !== 'sudo') return RUN_REASONS.partial;
   const maxAge = gates.maxAgeMinutes ?? DEFAULT_MAX_AGE;
   if (maxAge <= 0) return RUN_REASONS.off;
   if (now - (record.decidedAt ?? item.expiresAt) > maxAge * MINUTE) return tooOld(maxAge);

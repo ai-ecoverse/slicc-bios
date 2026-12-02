@@ -74,6 +74,7 @@ test('runnable is true only for a timed-out agent sudo with a replay the kernel 
   };
   const replay = {
     id: 'a',
+    kind: 'sudo',
     user: 'cone',
     uid: 1000,
     target: 'root',
@@ -209,6 +210,115 @@ test('run calls sudoRun and refuses when the record is not runnable', async () =
   const late = await timedOut(terminal, user);
   assert.deepEqual(late.record().runnable, { reason: RUN_REASONS.terminal });
   await assert.rejects(terminal.port.run(late.id), /terminal/);
+});
+
+const ROUTE = 'a'.repeat(64);
+const CHAIN = '0123456789abcdef'.repeat(4);
+const FILE = 'f'.repeat(64);
+
+function replaying() {
+  const calls = [];
+  const approvals = createApprovals({
+    channel: lone(),
+    kernel: () => ({
+      protocol: SUDO_RUN_PROTOCOL,
+      sudoRun: async (replay) => {
+        calls.push(structuredClone(replay));
+        const pid = 60 + calls.length;
+        return { pid, pgid: pid, ended: Promise.resolve({ status: 0 }) };
+      },
+      run: async () => ({ status: 0, stdout: '', stderr: '' }),
+    }),
+    lick: async () => {},
+  });
+  approvals.own();
+  return { approvals, calls };
+}
+
+async function ranLate(approvals, req) {
+  const { id, record } = await timedOut(approvals, req);
+  assert.equal(record().runnable, true);
+  await approvals.port.run(id);
+  for (let i = 0; i < 50 && record()?.run?.state !== 'done'; i += 1) await turn();
+  assert.equal(record().run.state, 'done');
+}
+
+test("Run now hands sudoRun the kernel's routeSha256 and chainSha256 unchanged, with the rest of the request as approve got it", async () => {
+  const { approvals, calls } = replaying();
+  const asked = agentReq({
+    id: 'sudo-digests',
+    path: '/home/cone/job.sh',
+    argv: ['/home/cone/link.sh'],
+    pid: 77,
+    timestamp: true,
+    userWritable: [{ path: '/home/cone/job.sh', sha256: FILE }],
+    routeSha256: ROUTE,
+    chainSha256: CHAIN,
+  });
+  const sent = structuredClone(asked);
+  await ranLate(approvals, asked);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].routeSha256, ROUTE);
+  assert.equal(calls[0].chainSha256, CHAIN);
+  assert.deepEqual(calls[0], sent);
+  assert.deepEqual(asked, sent);
+});
+
+test('Run now adds no digest the approval lacked and still passes every other field of the request as it came', async () => {
+  const { approvals, calls } = replaying();
+  const asked = agentReq({ id: 'sudo-no-digests', pid: 78, timestamp: true });
+  const chained = agentReq({ id: 'sudo-chain-only', pid: 79, chainSha256: CHAIN });
+  await ranLate(approvals, asked);
+  await ranLate(approvals, chained);
+  assert.equal(calls.length, 2);
+  assert.equal('routeSha256' in calls[0], false);
+  assert.equal('chainSha256' in calls[0], false);
+  assert.deepEqual(calls[0], asked);
+  assert.equal('routeSha256' in calls[1], false);
+  assert.equal(calls[1].chainSha256, CHAIN);
+  assert.deepEqual(calls[1], chained);
+});
+
+test('a replay an older seven kept, without the kind and digests the kernel sent, must be asked again', () => {
+  const item = {
+    id: 'bios:sudo-kept',
+    kind: 'sudo',
+    requester: { kind: 'agent', name: 'cone', agentId: 'cone' },
+    command: '/usr/local/bin/job',
+    target: 'root',
+    cwd: '/',
+    createdAt: 1,
+    expiresAt: 2,
+    always: false,
+  };
+  const record = { approval: item, state: 'unanswered', reason: 'timeout', decidedAt: 3 };
+  const kept = {
+    id: 'sudo-kept',
+    user: 'cone',
+    uid: 1000,
+    target: 'root',
+    argv: ['/usr/local/bin/job'],
+    path: '/usr/local/bin/job',
+    cwd: '/',
+    stdin: 'none',
+    rootOnly: { '/': true },
+    userWritable: [],
+    tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+  };
+  assert.equal(
+    RUN_REASONS.partial,
+    'An older seven kept only part of this request, so it must be asked again.'
+  );
+  assert.deepEqual(runnable(record, 4, { kernel: true, replay: kept }), {
+    reason: RUN_REASONS.partial,
+  });
+  assert.equal(
+    runnable(record, 4, {
+      kernel: true,
+      replay: { ...kept, kind: 'sudo', chainSha256: CHAIN },
+    }),
+    true
+  );
 });
 
 test('stopRun signals the running group', async () => {
@@ -910,38 +1020,34 @@ test('browser: timed-out agent sudo Run now goes through sudoRun, with notices a
     ]);
     if (install.status !== 0)
       throw new Error(install.stderr || install.stdout || `could not install ${okPath}`);
-    const ok = {
-      id: `sudo-ok-${Date.now()}`,
-      user: 'cone',
-      uid: coneUid,
-      target: 'root',
-      argv: [okPath],
-      path: okPath,
-      cwd: '/',
-      stdin: 'none',
-      rootOnly: { '/': true },
-      userWritable: [],
-      tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-      always: false,
+    const asked = [];
+    globalThis.sliccSudoAgent = {
+      approve: async (req) => {
+        asked.push(req);
+        return 'deny';
+      },
     };
-    const bad = {
-      id: `sudo-bad-${Date.now()}`,
-      user: 'cone',
-      uid: coneUid,
-      target: 'root',
-      argv: [jobPath],
-      path: jobPath,
-      cwd: '/',
-      stdin: 'none',
-      rootOnly: { '/': true },
-      userWritable: [{ path: jobPath, sha256 }],
-      tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-      always: false,
+    const request = async (path) => {
+      const tried = await client.run(['bash', '-c', `sudo ${path} </dev/null`], {
+        user: 'cone',
+        cwd: '/',
+        tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+      });
+      const req = asked.find((entry) => entry.argv[0] === path);
+      if (!req) throw new Error(tried.stderr || tried.stdout || `no sudo request for ${path}`);
+      return req;
     };
+    let ok;
+    let bad;
+    try {
+      ok = await request(okPath);
+      bad = await request(jobPath);
+    } finally {
+      delete globalThis.sliccSudoAgent;
+    }
+    if (ok.uid !== coneUid) throw new Error(`asked as uid ${ok.uid}, not ${coneUid}`);
+    if (!bad.userWritable?.some((file) => file.path === jobPath && file.sha256 === sha256))
+      throw new Error(`job.sh was asked with ${JSON.stringify(bad.userWritable)}, not ${sha256}`);
     const expire = async (req) => {
       const ended = new AbortController();
       const pending = approvals.approve(req, { signal: ended.signal });

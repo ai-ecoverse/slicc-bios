@@ -98,40 +98,21 @@ export function trayApproval({ op, stamp, device }, now = Date.now()) {
   };
 }
 
+function copied(req) {
+  try {
+    return structuredClone(req);
+  } catch {
+    return null;
+  }
+}
+
 export function replayOf(req) {
   if (!req || typeof req !== 'object') return null;
-  const {
-    id,
-    user,
-    uid,
-    target,
-    argv,
-    path,
-    cwd,
-    stdin,
-    rootOnly,
-    userWritable,
-    tag,
-    tags,
-    validate,
-  } = req;
+  const { id, user, argv } = req;
   if (typeof id !== 'string' && typeof id !== 'number') return null;
   if (typeof user !== 'string' || !Array.isArray(argv)) return null;
-  return {
-    id: String(id),
-    user,
-    ...(uid === undefined ? {} : { uid }),
-    ...(target === undefined ? {} : { target }),
-    argv: [...argv],
-    ...(path === undefined ? {} : { path }),
-    ...(cwd === undefined ? {} : { cwd }),
-    ...(stdin === undefined ? {} : { stdin }),
-    ...(rootOnly === undefined ? {} : { rootOnly }),
-    ...(userWritable === undefined ? {} : { userWritable }),
-    ...(tag === undefined ? {} : { tag }),
-    ...(tags === undefined ? {} : { tags: [...tags] }),
-    ...(validate === undefined ? {} : { validate }),
-  };
+  const kept = copied(req);
+  return kept && { ...kept, id: String(id) };
 }
 
 function emitter() {
@@ -845,10 +826,17 @@ export function createApprovals({
   };
 }
 
-export function routeSudo({ agent, judges = () => false, fallback, where = () => undefined }) {
+export function routeSudo({
+  agent,
+  judges = () => false,
+  fallback,
+  where = () => undefined,
+  debug = globalThis,
+}) {
   return async (req, options = {}) => {
-    const owner = agent();
-    if (typeof owner?.approve !== 'function' || !judges()) return fallback(req, options);
+    const stand = debug.sliccKernelDebug === true ? debug.sliccSudoAgent : undefined;
+    const owner = stand ?? agent();
+    if (typeof owner?.approve !== 'function' || !(stand ?? judges())) return fallback(req, options);
     const place = where(req);
     try {
       return await owner.approve(req, {
