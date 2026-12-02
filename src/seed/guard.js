@@ -907,8 +907,17 @@ const hopKey = (url) => {
   return `${parsed.protocol}//${normalHost(parsed.hostname)}${parsed.port ? `:${parsed.port}` : ''}${parsed.pathname}`;
 };
 
+function boundedEntry(cache, key, value, max) {
+  if (cache.size >= max) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+  return value;
+}
+
 export function redacting(is) {
   let webs = 0;
+  const checked = new Map();
+  const check = (url) =>
+    checked.has(url) ? checked.get(url) : boundedEntry(checked, url, is.url(url), 128);
   const past = (text, shown) => {
     if (/^(?:https?|wss?):/i.test(text) && text.length > shown.length && !readable(text)) {
       webs += 1;
@@ -917,7 +926,7 @@ export function redacting(is) {
   const origin = (text) => {
     const shown = authority(text);
     if (shown === null) return text.slice(0, text.indexOf('://') + 3);
-    if (!is.url(`${shown}/`)) return null;
+    if (!check(`${shown}/`)) return null;
     if (URL.canParse(`${shown}/`)) past(text, shown);
     return shown;
   };
@@ -925,14 +934,14 @@ export function redacting(is) {
     if (token.length > AUTHORITY) return false;
     const http = `http://${token}/`;
     const https = `https://${token}/`;
-    return (URL.canParse(http) && is.url(http)) || (URL.canParse(https) && is.url(https));
+    return (URL.canParse(http) && check(http)) || (URL.canParse(https) && check(https));
   };
   const scrub = (value) => {
     const raw = scanned(value, STARTS, STOPS, origin);
     const known = raw.replace(HOSTS, (found, host, port, offset) => {
       const labels = labelsBefore(raw, offset);
       const candidate = decoded(`${labels}${host}${port}`).text;
-      if (!is.url(`http://${candidate}/`) && !is.url(`https://${candidate}/`)) return found;
+      if (!check(`http://${candidate}/`) && !check(`https://${candidate}/`)) return found;
       if (!readable(`http://${labels}${found}`)) webs += 1;
       return `${host}${port}`;
     });
@@ -1017,13 +1026,17 @@ export function redacting(is) {
   return (params) => {
     const changed = [];
     webs = 0;
-    const out = walk(params, [], changed);
-    return {
-      params: out,
-      changed,
-      named: webs > 0,
-      answered: changed.some((path) => path.length > 0),
-    };
+    try {
+      const out = walk(params, [], changed);
+      return {
+        params: out,
+        changed,
+        named: webs > 0,
+        answered: changed.some((path) => path.length > 0),
+      };
+    } finally {
+      checked.clear();
+    }
   };
 }
 
@@ -1081,32 +1094,57 @@ const SIMPLE_AUTHORITY = /^(https?:\/\/[a-z0-9.-]+(?::[0-9]+)?)(?:[/?#]|$)/;
 const SIMPLE_EXTRA = /^(?:https?|chrome-extension|moz-extension):\/\/[a-z0-9.-]+(?::[0-9]+)?\/?$/;
 const SIMPLE_DOMAIN = /^\.?(?:[a-z0-9-]+\.)*[a-z0-9-]+\.?$/i;
 
-function sharedOrigin(text) {
+const bindings = new WeakMap();
+function sharedBinding(rules, origins) {
+  let configs = bindings.get(rules);
+  if (!configs) {
+    configs = new Map();
+    bindings.set(rules, configs);
+  }
+  const key = JSON.stringify(origins);
+  if (configs.has(key)) return configs.get(key);
+  return boundedEntry(
+    configs,
+    key,
+    { matcher: engineOrigins(rules, origins), url: [new Map(), new Map()] },
+    8
+  );
+}
+
+function sharedOrigin(text, cache) {
   const origin = SIMPLE_AUTHORITY.exec(text)?.[1];
-  return origin && !origin.includes('xn--') && URL.parse(origin)?.origin === origin ? origin : null;
+  if (!origin || origin.length > AUTHORITY || origin.includes('xn--')) return null;
+  if (cache?.has(origin)) return origin;
+  const canonical = URL.parse(origin)?.origin;
+  return canonical === origin ? canonical : null;
 }
 
 export function protection(own, { cut = false } = {}) {
   const origins = owned(own);
   const matcher = protectedOrigins(catalog.protectedOrigins, origins);
-  const compatible = origins.every(
-    (origin) =>
-      typeof origin === 'string' &&
-      SIMPLE_EXTRA.test(origin) &&
-      !origin.includes('xn--') &&
-      URL.canParse(origin)
-  );
+  const compatible =
+    origins.length <= 32 &&
+    origins.every(
+      (origin) =>
+        typeof origin === 'string' &&
+        origin.length <= AUTHORITY &&
+        SIMPLE_EXTRA.test(origin) &&
+        !origin.includes('xn--') &&
+        URL.canParse(origin)
+    );
   let shared;
   if (compatible) {
     try {
-      shared = engineOrigins(catalog.protectedOrigins, origins);
+      shared = sharedBinding(catalog.protectedOrigins, origins);
     } catch {}
   }
-  const matched = (method, input, original = input, options) => {
+  const matched = (method, input, original = input, options, cache) => {
+    if (cache?.has(input)) return cache.get(input);
     if (shared) {
       try {
-        const answer = shared[method](input, options);
-        if (typeof answer === 'boolean') return answer;
+        const answer = shared.matcher[method](input, options);
+        if (typeof answer === 'boolean')
+          return cache ? boundedEntry(cache, input, answer, 128) : answer;
       } catch {}
     }
     try {
@@ -1118,9 +1156,10 @@ export function protection(own, { cut = false } = {}) {
   const web = (url, options) => {
     if (typeof url !== 'string') return false;
     const text = url.replace(/^ws(s?):/i, 'http$1:');
-    const origin = sharedOrigin(text);
+    const cache = text.length <= AUTHORITY ? shared?.url[options?.readOnly ? 1 : 0] : undefined;
+    const origin = sharedOrigin(text, cache);
     return (
-      (origin ? matched('url', origin, text, options) : matcher.url(text, options)) ||
+      (origin ? matched('url', origin, text, options, cache) : matcher.url(text, options)) ||
       signsIn(url, { cut })
     );
   };
