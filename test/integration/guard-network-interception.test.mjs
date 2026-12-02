@@ -71,7 +71,7 @@ for (const [name, route, caller] of ROUTES) {
       const { wire, session } = await open(t, route, caller);
       const answer = await wire.send(method, params, session);
       assert.equal(answer.error?.message, INTERCEPTION);
-      assert.match(answer.error.message, /Fetch instead/);
+      assert.match(answer.error.message, /Use Fetch on a page session/);
       assert.equal(
         wire.sent.some((message) => message.method === method),
         false

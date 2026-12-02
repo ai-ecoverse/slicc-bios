@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
-import { guardProtected, PROTECTED, UNANSWERED, UNGUARDED } from '../../src/seed/guard.js';
+import {
+  guardProtected,
+  PROTECTED,
+  SIGNIN_HELD,
+  UNANSWERED,
+  UNGUARDED,
+} from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 import { devtools, launch } from './chrome.mjs';
 import {
@@ -92,7 +98,7 @@ test('a held sign-in tab whose guard setup would go unanswered is refused as pro
   hold('sign-in-held');
   p.hold(setup);
   const answer = await attachTimed(p, 'sign-in-held');
-  assert.equal(answer.error, PROTECTED);
+  assert.equal(answer.error, SIGNIN_HELD);
   assert.equal(p.held.length, 0);
 });
 

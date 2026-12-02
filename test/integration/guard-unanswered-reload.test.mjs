@@ -67,6 +67,7 @@ const MUTANTS = {
     ],
   ],
   'reserve-first': [
+    ['      if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);', ''],
     [
       'const busy = this.reloadShielded(targetId) ? PROTECTED : reserveReload(targetId);',
       'const busy = reserveReload(targetId) ?? (this.reloadShielded(targetId) ? PROTECTED : null);',
@@ -320,7 +321,7 @@ const CHECKED = [
       hold(targetId);
       const since = p.sent.length;
       const answer = await p.send('Page.reload', { targetId });
-      return answer.error?.message === PROTECTED && ownReloads(p, since).length === 0;
+      return answer.error?.message === mod.SIGNIN_HELD && ownReloads(p, since).length === 0;
     },
   ],
   [
@@ -626,7 +627,7 @@ test('a reload of a held sign-in tab is refused as protected and sends nothing',
   p.hold(frozen);
   const since = p.sent.length;
   const answer = await p.send('Page.reload', { targetId: 'reload-held' });
-  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.error?.message, guard.SIGNIN_HELD);
   assert.equal(reloadsSent(p, since).length, 0);
 });
 

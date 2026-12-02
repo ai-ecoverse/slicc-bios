@@ -363,13 +363,17 @@ function considering({ is, storage, now }) {
       return false;
     const opener = targets.get(info.openerId);
     const current = fresh.get(info.openerId);
-    const cross =
-      current?.type === 'page' &&
-      /^https?:/i.test(current.url) &&
-      is.url(current.url) &&
-      crossOriginPage(info, current.url);
-    if (!all && cross) return false;
-    return opener !== undefined && is.url(opener.url);
+    try {
+      const cross =
+        current?.type === 'page' &&
+        /^https?:/i.test(current.url) &&
+        is.url(current.url) &&
+        crossOriginPage(info, current.url);
+      if (!all && cross) return false;
+      return opener !== undefined && is.url(opener.url);
+    } catch {
+      return true;
+    }
   };
   return (infos, linked = false) => {
     const known = infos.filter((info) => info?.targetId);

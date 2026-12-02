@@ -626,7 +626,7 @@ const LAYERS = {
   'moved onto seven': [P, P, P, P],
   'moved onto the vault': [P, P, P, P],
   'loading the vault': [P, P, G, P],
-  'a held sign-in tab': [P, G, P, P],
+  'a held sign-in tab': Array(4).fill(stock.SIGNIN_HELD),
 };
 
 const DIALOG_STATES = {
@@ -655,7 +655,7 @@ for (const tabState of Object.keys(PROTECTED_TABS))
   for (const dialogState of Object.keys(DIALOG_STATES)) {
     test(`a tab ${tabState} with ${dialogState} gets PROTECTED, never a dialog text`, async (t) => {
       assert.deepEqual(await protectedRow(t, stock, tabState, dialogState, `p${++keys}`), {
-        answer: stock.PROTECTED,
+        answer: tabState === 'a held sign-in tab' ? stock.SIGNIN_HELD : stock.PROTECTED,
         forwarded: 0,
       });
     });

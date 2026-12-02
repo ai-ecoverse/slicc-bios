@@ -223,6 +223,18 @@ export function frozenMatcher(extraOrigins = []) {
   };
 }
 
+export function frozenHeldListing(infos, isHeld) {
+  const byId = new Map(infos.map((info) => [info.targetId, info]));
+  const held = (id, seen) => {
+    if (isHeld(id)) return true;
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    const info = byId.get(id);
+    return held(info?.parentId, seen) || held(info?.openerId, seen);
+  };
+  return infos.filter((info) => !held(info.targetId, new Set())).map((info) => info.targetId);
+}
+
 export function frozenProtection(origins, signsIn) {
   const matcher = frozenMatcher(origins);
   const url = (value, options) =>

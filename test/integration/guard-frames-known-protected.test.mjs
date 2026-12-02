@@ -3,7 +3,7 @@ import test from 'node:test';
 import { hold } from '../../src/seed/held.js';
 import { flush, plainFrame, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
 
-const { FAILED, guardProtected, PROTECTED } = await import(
+const { FAILED, guardProtected, PROTECTED, SIGNIN_HELD } = await import(
   process.env.GUARD_SOURCE ?? '../../src/seed/guard.js'
 );
 
@@ -1356,7 +1356,7 @@ for (const scenario of ['verified', 'destroyed', 'provisional', 'held opener'])
         '#document'
       );
     } else {
-      assert.equal(reply.error?.message, PROTECTED);
+      assert.equal(reply.error?.message, scenario === 'held opener' ? SIGNIN_HELD : PROTECTED);
       assert.equal(p.inner().navs.has(subject), false);
       if (scenario === 'held opener')
         assert.equal(

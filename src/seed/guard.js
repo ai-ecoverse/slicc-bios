@@ -6,6 +6,7 @@ import { hold, isHeld } from './held.js';
 
 const { refusal, foreignWorld } = engine();
 export const PROTECTED = refusal('surface.protected');
+export const SIGNIN_HELD = refusal('signin.held');
 export const INVALID_URL = refusal('url.invalid');
 const ENGINE_FAILURE = refusal('engine.failure');
 export const UNSEEN = refusal('request.unseen');
@@ -1417,13 +1418,8 @@ class Guard {
     )
       return this.discardEvent(message);
     const caller = this.callerIds.get(requestKey(message));
-    if (message.id !== undefined && !message.error && caller && this.finished.has(caller)) return;
-    if (
-      message.id !== undefined &&
-      !message.error &&
-      (caller?.locked || this.debuggerReplyLocked(caller))
-    )
-      return this.refuse(caller);
+    if (caller && !message.error && this.finished.has(caller)) return;
+    if (caller && !message.error && this.replyLocked(caller)) return this.refuse(caller);
     if (
       message.id !== undefined &&
       !message.error &&
@@ -1461,6 +1457,10 @@ class Guard {
       this.shots.delete(key);
     }
     return this.publish(message, caller);
+  }
+
+  replyLocked(caller) {
+    return this.heldCommand(caller) || caller.locked || this.debuggerReplyLocked(caller);
   }
 
   publish(message, caller) {
@@ -1567,6 +1567,7 @@ class Guard {
   refuse(command, message = PROTECTED, release = true) {
     if (this.finished.has(command)) return;
     this.finished.add(command);
+    if (message === PROTECTED && this.heldCommand(command)) message = SIGNIN_HELD;
     const key = requestKey(command);
     this.blankReads.delete(key);
     if (release && this.commands.get(key) === command) this.commands.delete(key);
@@ -1578,8 +1579,17 @@ class Guard {
     );
   }
 
+  heldCommand({ sessionId, params = {} }) {
+    return (
+      this.relatedHeld(this.scopeTarget(sessionId)) ||
+      this.relatedHeld(params.targetId) ||
+      this.relatedHeld(params.frameId)
+    );
+  }
+
   learn(info) {
     if (!info?.targetId) return;
+    this.noteWorkerOwner(info);
     const known = this.targets.get(info.targetId);
     const openerId =
       typeof info.openerId === 'string' && info.openerId.length > 0
@@ -1644,10 +1654,36 @@ class Guard {
     );
   }
 
-  heldPopup(info) {
-    if (!info?.targetId || (!isHeld(info.openerId) && !isHeld(info.parentId))) return false;
-    hold(info.targetId);
-    return true;
+  heldPopup(info, missing) {
+    if (!info?.targetId) return false;
+    const pending = [info.targetId];
+    const child = new Map([[info.targetId, null]]);
+    while (pending.length) {
+      const id = pending.pop();
+      if (isHeld(id)) {
+        for (let next = child.get(id); next; next = child.get(next)) hold(next);
+        return true;
+      }
+      const node = id === info.targetId ? info : this.targets.get(id);
+      if (!node) missing?.add(id);
+      for (const parent of [node?.openerId, node?.parentId]) {
+        if (!parent || child.has(parent)) continue;
+        child.set(parent, id);
+        pending.push(parent);
+      }
+    }
+    return false;
+  }
+
+  async confirmHeldAncestry(info) {
+    if (!info.openerId && !info.parentId) return isHeld(info.targetId);
+    const missing = new Set();
+    if (this.heldPopup(info, missing)) return true;
+    if (!missing.size) return false;
+    const answer = await this.answered(this.call('Target.getTargets'));
+    for (const ancestor of answer?.result?.targetInfos ?? [])
+      if (!this.targets.has(ancestor.targetId)) this.learn(ancestor);
+    return this.heldPopup(info);
   }
 
   supersede(frameId, loader) {
@@ -1784,11 +1820,16 @@ class Guard {
 
   noteWorkerOwner(info, sessionId) {
     if (info.type !== 'worker' || info.url || this.workerOwnerOrigins.has(info.targetId)) return;
-    const owner = this.scopeTarget(sessionId);
-    const document = this.targets.get(owner);
-    if (!NAV_TYPES.has(document?.type)) return;
+    const sessionOwner = this.scopeTarget(sessionId);
+    const owner = sessionOwner ?? info.openerFrameId ?? info.openerId;
     const observed = this.ownOrigins.get(owner);
-    const origin = observed ? observed.origin : this.is.targetClass(document).origin;
+    const frameUrl = this.frames.get(owner);
+    const document = this.targets.get(owner);
+    const origin = observed
+      ? observed.origin
+      : frameUrl
+        ? this.is.frameClass({ url: frameUrl }).origin
+        : NAV_TYPES.has(document?.type) && this.is.targetClass(document).origin;
     if (origin) this.workerOwnerOrigins.set(info.targetId, origin);
   }
 
@@ -3319,6 +3360,7 @@ class Guard {
 
   async current(targetId, limit = ANSWER_MS, early, attaching) {
     const info = await this.currentInfo(targetId, limit, early);
+    if (info && (await this.confirmHeldAncestry(info))) return true;
     if (!info || isHeld(targetId) || !this.ownOrigin(targetId) || this.is.target(info))
       return this.target(targetId);
     const nav = this.navs.get(targetId);
@@ -5487,7 +5529,7 @@ class Guard {
     const names = new Set(this.errorFrames);
     const roots = new Set(this.frameRoots.values());
     for (const [id, url] of this.frames)
-      if ((this.knownUrl(url) || this.ownOrigin(id)) && !this.targets.has(id) && !roots.has(id))
+      if ((this.is.url(url) || this.ownOrigin(id)) && !this.targets.has(id) && !roots.has(id))
         names.add(id);
     return names;
   }
@@ -6102,7 +6144,7 @@ class Guard {
     const now = await this.reuse(`surface:${sessionId}`, arrived, () => this.surface(sessionId));
     const navigating = NAVIGATES.has(method);
     if (!now) return navigating && (await this.openDocument(sessionId)) ? null : PROTECTED;
-    if (this.surfaceHeld(now.info)) return PROTECTED;
+    if (this.surfaceHeld(now.info)) return SIGNIN_HELD;
     if (now.pendingTree) return navigating ? null : PROTECTED;
     this.note(sessionId, now);
     if (!now.protected) return this.paintedVerdict(now, method);
@@ -6160,7 +6202,7 @@ class Guard {
 
   privateInfo(info, proof) {
     const id = info.targetId;
-    if (this.retiredTargets.has(id) || this.ownOrigin(id) || isHeld(id)) return true;
+    if (this.retiredTargets.has(id) || this.ownOrigin(id) || this.surfaceHeld(info)) return true;
     const known = this.targets.get(id);
     if (WORKER_TYPES.has(info.type))
       return (
@@ -6399,6 +6441,11 @@ class Guard {
 
   async listed(message, result) {
     const infos = result.targetInfos;
+    for (const info of infos) this.learn(info);
+    for (const info of infos) {
+      this.heldPopup(info);
+      this.noteWorkerOwner(info);
+    }
     const early = new Array(infos.length);
     let cursor = 0;
     const workers = Array.from({ length: Math.min(LISTED_CHECKS, infos.length) }, async () => {
@@ -7698,6 +7745,7 @@ class Guard {
 
   sendOwned(message, outgoing) {
     if (this.finished.has(message) || !this.owns(message)) return;
+    if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
     this.timeAttach(message);
     this.asked.set(requestKey(message), message);
     if (contentRead(outgoing.method)) this.pendingContent.add(message);
@@ -8493,6 +8541,19 @@ class Guard {
     return this.callerIds.has(key) || this.wireAttaches.get(key)?.cancelled;
   }
 
+  recordCommand(message, key) {
+    if (message.id !== undefined) {
+      if (this.keyInUse(key)) {
+        this.refuse(message, FAILED, false);
+        return false;
+      }
+      this.callerIds.set(key, message);
+    }
+    this.commands.set(key, message);
+    this.arrivals.set(message, ++this.clock);
+    return true;
+  }
+
   start() {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
@@ -8504,12 +8565,8 @@ class Guard {
       if (this.closing || this.closed) return;
       const message = parse(text);
       const key = requestKey(message);
-      if (message.id !== undefined) {
-        if (this.keyInUse(key)) return this.refuse(message, FAILED, false);
-        this.callerIds.set(key, message);
-      }
-      this.commands.set(key, message);
-      this.arrivals.set(message, ++this.clock);
+      if (!this.recordCommand(message, key)) return;
+      if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
       if (
         (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
         (contentRead(message.method) && this.errorDocument(message.sessionId, message.method))

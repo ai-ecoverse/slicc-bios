@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { guardProtected } from '../../src/seed/guard.js';
+import { guardProtected, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 import { flush, plainFrame, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
 
@@ -206,7 +206,7 @@ test('an iframe attached from the browser session keeps taking commands once its
   assert.deepEqual(leaks(p, SECRET), []);
 });
 
-test('an iframe keeps taking commands, postMessage to its parent included, once its owning page is held', async (t) => {
+test('an iframe stops taking commands once its owning page is explicitly held', async (t) => {
   const { p } = await placedPage(t, 'owner');
   frame(p, 'held-cross', CROSS, 'owner');
   const attached = await p.send('Target.attachToTarget', { targetId: 'held-cross', flatten: true });
@@ -214,12 +214,10 @@ test('an iframe keeps taking commands, postMessage to its parent included, once 
   assert.equal((await evaluate(p, child)).error, undefined);
   hold('owner');
   const before = p.sent.length;
-  assert.equal((await evaluate(p, child)).error, undefined);
-  assert.ok(
-    p
-      .clients(before)
-      .some((message) => message.method === 'Runtime.evaluate' && message.sessionId === child),
-    'the evaluate reaches Chrome'
+  assert.equal((await evaluate(p, child)).error?.message, SIGNIN_HELD);
+  assert.equal(
+    p.clients(before).some((m) => m.method === 'Runtime.evaluate'),
+    false
   );
 });
 
@@ -233,14 +231,13 @@ test('an iframe whose reported parent disagrees with the session it attached und
   assert.equal((await evaluate(p, child)).error, undefined);
 });
 
-test('an iframe of a held sign-in page with no parentId is ordinary and shown', async (t) => {
+test('a confirmed iframe of a held sign-in session stays reserved even without a reported parentId', async (t) => {
   const { p, session } = await placedPage(t, 'signin');
   hold('signin');
   frame(p, 'idp-frame', CROSS, 'signin', null);
   const child = await attachUnder(p, 'idp-frame', session);
-  assert.ok(shown(p, child));
-  assert.ok(!cutInChrome(p, child));
-  assert.equal((await evaluate(p, child)).error, undefined);
+  assert.ok(!shown(p, child));
+  assert.equal((await evaluate(p, child)).error?.message, SIGNIN_HELD);
 });
 
 test('an ordinary iframe that finishes placement under a page session the guard already cut is not published on that session but stays reachable', async (t) => {
@@ -414,7 +411,7 @@ test('an iframe two levels below an owner that turns protected without an event 
   assert.equal((await p.send('Target.getTargetInfo', { targetId: 'deep-kid' })).error, undefined);
 });
 
-test('an iframe whose middle ancestor turns held without an event keeps taking commands', async (t) => {
+test('an iframe whose middle ancestor turns held without an event is reserved', async (t) => {
   const { p } = await placedPage(t, 'held-top');
   frame(p, 'held-mid', CROSS, 'held-top');
   frame(p, 'held-low', NESTED, 'held-mid');
@@ -422,7 +419,7 @@ test('an iframe whose middle ancestor turns held without an event keeps taking c
   const child = attached.result.sessionId;
   assert.equal((await evaluate(p, child)).error, undefined);
   hold('held-mid');
-  assert.equal((await evaluate(p, child)).error, undefined);
+  assert.equal((await evaluate(p, child)).error?.message, SIGNIN_HELD);
 });
 
 for (const [variant, url, origin] of [

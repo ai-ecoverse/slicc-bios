@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { guardProtected, PROTECTED } from '../../src/seed/guard.js';
+import { guardProtected, PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 
 const origin = 'https://seven.sliccy.ai';
@@ -195,7 +195,7 @@ test('twin: a held sign-in tab stays close-refused', { timeout: 5000 }, async (t
   for (let turn = 0; turn < 8; turn += 1) await flush();
   const close = await wire.send('Target.closeTarget', { targetId: 'held-sign-in' });
   observed('held-sign-in', close);
-  assert.equal(close.error?.message, PROTECTED);
+  assert.equal(close.error?.message, SIGNIN_HELD);
   assert.equal(close.result, undefined);
 });
 

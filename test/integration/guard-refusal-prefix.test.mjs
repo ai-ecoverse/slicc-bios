@@ -9,6 +9,7 @@ import { flush, protocol } from './guard-state-fixture.mjs';
 const PREFIX = 'slicc: refused: ';
 const REFUSALS = {
   PROTECTED: guard.PROTECTED,
+  SIGNIN_HELD: guard.SIGNIN_HELD,
   INVALID_URL: guard.INVALID_URL,
   TRANSPORT_NO_AUTO_ATTACH: guard.TRANSPORT_NO_AUTO_ATTACH,
   UNSEEN: guard.UNSEEN,
