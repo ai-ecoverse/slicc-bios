@@ -2,10 +2,210 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { hold, isHeld, sweep } from '../../src/seed/held.js';
-import { frozenHeldListing } from './fixtures/guard-before-engine-146.mjs';
-import { plainFrame, protocol } from './guard-ordering-fixture.mjs';
+import { frozenHeldListing, frozenProtection } from './fixtures/guard-before-engine-146.mjs';
+import { errorFrame, failed, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const reservedText = catalog.refusals['signin.held'];
+const protectedText = catalog.refusals['surface.protected'];
+const reads = [
+  ['Runtime.evaluate', { expression: "loadTimeData.getString('failedUrl')", returnByValue: true }],
+  ['Runtime.callFunctionOn', { functionDeclaration: 'function(){return document.title}' }],
+  ['DOM.getDocument', { depth: -1 }],
+  ['DOMSnapshot.captureSnapshot', { computedStyles: [] }],
+  ['Accessibility.getFullAXTree', {}],
+  ['Page.getResourceContent', { frameId: 'subject', url: 'chrome-error://chromewebdata/' }],
+  ['Page.captureSnapshot', { format: 'mhtml' }],
+  ['Page.captureScreenshot', {}],
+  ['Page.printToPDF', {}],
+  ['Page.startScreencast', {}],
+];
+
+for (const type of ['page', 'iframe'])
+  for (const reportsFailed of [false, true])
+    for (const failedUrl of [failed, 'http://[invalid']) {
+      test(`guard differential: ${type}, TargetInfo reports ${reportsFailed ? 'failed' : 'error'} URL: ${failedUrl === failed ? 'protected' : 'unparseable'} failure: allow metadata/recovery, refuse content/capture`, {
+        timeout: 10000,
+      }, async (t) => {
+        const wire = protocol(t);
+        const entry = wire.target('subject', type, {
+          ...errorFrame('subject', type === 'iframe' ? 'outer' : undefined),
+          loaderId: 'error-loader',
+          unreachableUrl: failedUrl,
+        });
+        if (reportsFailed) entry.info.url = failedUrl;
+        entry.dom = {
+          nodeName: '#document',
+          nodeId: 1,
+          children: [{ nodeName: '#text', nodeId: 2, nodeValue: failedUrl }],
+        };
+        const legacy = frozenProtection([failed], () => false);
+        assert.equal(
+          legacy.frame(entry.tree.frame),
+          true,
+          '1.46 refused error-page content by treating the frame as protected'
+        );
+        const projected = URL.parse(failedUrl)?.origin ?? entry.tree.frame.url;
+        wire.hold((m) => m.method === 'Target.getTargets');
+        const listing = wire.request('Target.getTargets');
+        await new Promise((resolve) => setImmediate(resolve));
+        wire.release(
+          wire.held.find((m) => m.id === listing.id),
+          { result: { targetInfos: [entry.info] } }
+        );
+        assert.equal(
+          (await listing.answer).result?.targetInfos[0]?.url,
+          reportsFailed ? projected : entry.tree.frame.url
+        );
+        wire.hold(() => false);
+        const session = await wire.attach('subject');
+        const start = wire.sent.length;
+        for (const [method, params] of reads) {
+          const reply = await wire.send(method, params, session);
+          assert.equal(reply.error?.message, protectedText, method);
+          assert.ok(
+            !wire.clients(start).some((m) => m.id === reply.id && m.method === method),
+            `${method}: refused before forwarding`
+          );
+        }
+        const tree = await wire.send('Page.getFrameTree', {}, session);
+        assert.equal(tree.result?.frameTree.frame.unreachableUrl, projected);
+        const info = await wire.send('Target.getTargetInfo', { targetId: 'subject' });
+        assert.equal(info.result?.targetInfo.url, reportsFailed ? projected : entry.tree.frame.url);
+        assert.ok(!JSON.stringify(wire.delivered).includes(failedUrl));
+        const reload = await wire.send('Page.reload', {}, session);
+        assert.equal(reload.error, undefined, JSON.stringify(reload));
+        const historyMethod = 'Page.getNavigationHistory';
+        const entries = [
+          { id: 1, url: 'https://ordinary.example/before', title: 'Back destination' },
+          { id: 2, url: entry.info.url, title: 'Error document' },
+        ];
+        wire.hold((m) => {
+          if (m.method !== historyMethod) return false;
+          queueMicrotask(() => wire.release(m, { result: { entries, currentIndex: 1 } }));
+          return true;
+        });
+        assert.equal(
+          await wire.inner().back({ entryId: 1 }, session),
+          false,
+          'back to an ordinary entry is permitted'
+        );
+        wire.hold(() => false);
+        const blank = await wire.send('Page.navigate', { url: 'data:text/html,blank' }, session);
+        assert.equal(blank.error, undefined, JSON.stringify(blank));
+        entry.tree.frame = { ...plainFrame('subject'), loaderId: 'replaced' };
+        entry.dom = { nodeName: '#document', nodeId: 1, children: [] };
+        entry.info.url = entry.tree.frame.url;
+        wire.emit({
+          method: 'Page.frameNavigated',
+          sessionId: session,
+          params: { frame: entry.tree.frame },
+        });
+        assert.equal((await wire.send('DOM.getDocument', {}, session)).error, undefined);
+        assert.equal(
+          (await wire.send('Target.closeTarget', { targetId: 'subject' })).error,
+          undefined
+        );
+      });
+    }
+
+for (const [id, url] of [
+  ['blank', 'about:blank'],
+  ['srcdoc', 'about:srcdoc'],
+  ['empty', ''],
+]) {
+  test(`guard differential: ${id} without origin evidence, a failed origin read, then a successful empty read`, {
+    timeout: 10000,
+  }, async (t) => {
+    const wire = protocol(t);
+    const entry = wire.target(id, 'page', {
+      ...plainFrame(id),
+      url,
+      securityOrigin: '://',
+      loaderId: 'one',
+    });
+    const session = await wire.attach(id);
+    const read = () => wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
+    assert.equal((await read()).error, undefined, 'no read attempted');
+    await wire.send('Runtime.enable', {}, session);
+    const originRead = async (contextId, payload) => {
+      const uniqueId = `${id}-context-${contextId}`;
+      const probe = (m) =>
+        m.method === 'Runtime.evaluate' && m.params.uniqueContextId === uniqueId && m.id >= 2 ** 30;
+      wire.hold(probe);
+      wire.emit({
+        method: 'Runtime.executionContextCreated',
+        sessionId: session,
+        params: {
+          context: {
+            id: contextId,
+            uniqueId,
+            name: '',
+            origin: '://',
+            auxData: { frameId: id, isDefault: true, type: 'default' },
+          },
+        },
+      });
+      await new Promise((ok) => setImmediate(ok));
+      const pending = wire.held.find(probe);
+      assert.ok(pending, 'a private origin read was attempted');
+      wire.hold(() => false);
+      wire.release(pending, payload);
+      await new Promise((ok) => setImmediate(ok));
+    };
+    const unavailable = { error: { code: -32000, message: 'renderer unavailable' } };
+    await originRead(123, unavailable);
+    wire.hold((m) => {
+      if (
+        m.id < 2 ** 30 ||
+        m.method !== 'Runtime.evaluate' ||
+        m.params.expression !== 'self.origin'
+      )
+        return false;
+      queueMicrotask(() => wire.release(m, unavailable));
+      return true;
+    });
+    for (const [method, params] of [
+      ['Runtime.evaluate', { expression: 'document.title' }],
+      ['DOM.getDocument', {}],
+      ['Network.getCookies', {}],
+      ['Fetch.enable', {}],
+    ]) {
+      const mark = wire.sent.length;
+      const result = await wire.send(method, params, session);
+      assert.equal(result.error?.message, protectedText, method);
+      assert.ok(!wire.clients(mark).some((cmd) => cmd.id === result.id), method);
+    }
+    assert.equal(isHeld(entry.info.targetId), false);
+    assert.equal((await wire.send('Target.getTargetInfo', { targetId: id })).error, undefined);
+    await originRead(124, { result: { result: { type: 'string', value: '' } } });
+    assert.equal((await read()).error, undefined, 'a successful empty read is not a failed read');
+  });
+}
+
+test('a parseable ordinary failed URL stays readable and is not redacted', async (t) => {
+  const wire = protocol(t);
+  const ordinary = 'https://ordinary.example/not-found?ordinary=control';
+  const entry = wire.target('ordinary-error', 'page', {
+    ...errorFrame('ordinary-error'),
+    unreachableUrl: ordinary,
+    loaderId: 'ordinary-error',
+  });
+  entry.dom = {
+    nodeId: 1,
+    nodeName: '#document',
+    children: [{ nodeId: 2, nodeName: '#text', nodeValue: ordinary }],
+  };
+  const session = await wire.attach('ordinary-error');
+  assert.equal(
+    (await wire.send('Page.getFrameTree', {}, session)).result.frameTree.frame.unreachableUrl,
+    ordinary
+  );
+  assert.equal(
+    (await wire.send('DOM.getDocument', {}, session)).result.root.children[0].nodeValue,
+    ordinary
+  );
+  assert.equal((await wire.send('Page.captureScreenshot', {}, session)).error, undefined);
+});
 
 for (const depth of [2, 6])
   test(`guard differential: the first reverse-ordered listing withholds all ${depth} generations of an explicit hold`, async (t) => {

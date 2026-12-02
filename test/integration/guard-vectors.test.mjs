@@ -1866,9 +1866,10 @@ for (const [detach, lag] of DETACH) {
                 .error?.message,
               PROTECTED
             );
-          assert.ok(
-            (await guard.send('Page.captureScreenshot', { format: 'png' }, page.session)).result
-              ?.data
+          assert.equal(
+            (await guard.send('Page.captureScreenshot', { format: 'png' }, page.session)).error
+              ?.message,
+            PROTECTED
           );
         }
       }

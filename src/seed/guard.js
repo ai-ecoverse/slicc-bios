@@ -624,6 +624,12 @@ const contentRead = (method = '') =>
   TREED.has(method) ||
   RENDERED.has(method) ||
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
+const sealable = (method = '') =>
+  contentRead(method) ||
+  COOKIES.has(method) ||
+  COOKIE_WRITES.has(method) ||
+  method.startsWith('Fetch.') ||
+  method === 'Network.loadNetworkResource';
 const STREAMED = new Set([
   'Network.streamResourceContent',
   'Fetch.takeResponseBodyAsStream',
@@ -1195,6 +1201,8 @@ class Guard {
     this.frames = new Map();
     this.errorFrames = new Set();
     this.blankErrors = new Set();
+    this.contentErrors = new Map();
+    this.failedOriginReads = new Map();
     this.errorUrls = new Map();
     this.errorUrlLoaders = new Map();
     this.frameRoots = new Map();
@@ -1460,7 +1468,12 @@ class Guard {
   }
 
   replyLocked(caller) {
-    return this.heldCommand(caller) || caller.locked || this.debuggerReplyLocked(caller);
+    return (
+      this.heldCommand(caller) ||
+      this.sealedErrorContent(caller.sessionId, caller.method) ||
+      caller.locked ||
+      this.debuggerReplyLocked(caller)
+    );
   }
 
   publish(message, caller) {
@@ -1605,7 +1618,7 @@ class Guard {
       openerId,
       parentId: info.parentId ?? known?.parentId,
       parentFrameId: info.parentFrameId ?? known?.parentFrameId,
-      guarded: this.is.target(info),
+      guarded: this.privateTarget(info),
       context: info.browserContextId ?? known?.context,
       reported: info.url ?? known?.reported,
       at: Date.now(),
@@ -1650,7 +1663,9 @@ class Guard {
       isHeld(targetId) ||
         this.ownOrigin(targetId) ||
         (found && this.heldPopup(found.info)) ||
-        (found && (this.is.target(found) || this.inheritedWorkerOrigin(targetId, found)))
+        (found &&
+          (this.privateTarget({ ...found, targetId }) ||
+            this.inheritedWorkerOrigin(targetId, found)))
     );
   }
 
@@ -1711,12 +1726,16 @@ class Guard {
   ownDocument(targetId, frame, replace = false, committed = false, version = this.documentVersion) {
     if (!frame?.id) return true;
     const ids = new Set([frame.id, targetId, this.frameTarget(frame.id)]);
-    const positive = this.is.frame(frame);
+    const positive = this.frameLive(frame);
     const order = this.documentOrder(ids, frame, version, positive);
     if (order === 'obsolete') return false;
+    this.observeErrorContent(targetId, frame, replace && order === 'current');
     replace = replace && frame.loaderId && order === 'current';
     if (replace) {
       this.replaceErrorLoader(frame);
+      const failedRead = this.failedOriginReads.get(frame.id);
+      if (failedRead && failedRead.loader !== frame.loaderId)
+        this.failedOriginReads.delete(frame.id);
       if (targetId) this.documentRoots.set(targetId, frame.id);
     }
     for (const id of ids)
@@ -1756,7 +1775,7 @@ class Guard {
 
   replaceOwnDocument(id, frame) {
     const found = this.targets.get(id);
-    if (found && !isHeld(id)) found.guarded = this.is.frame(frame);
+    if (found && !isHeld(id)) found.guarded = this.frameLive(frame);
   }
 
   contextDocument(sessionId, context, url) {
@@ -2204,7 +2223,7 @@ class Guard {
         child.type === 'iframe' &&
         child.parentId === targetId &&
         !scope.extensionOwners?.has(id) &&
-        (this.ownOrigin(id) || this.is.target(child))
+        (this.ownOrigin(id) || this.privateTarget({ ...child, targetId: id }))
       )
         return true;
     }
@@ -2693,7 +2712,7 @@ class Guard {
 
   noteChildTargetInfo(info) {
     if (!info?.targetId) return;
-    if (this.scopes.has(info.targetId) && this.is.url(info.url))
+    if (this.scopes.has(info.targetId) && this.privateTarget(info))
       this.frames.set(info.targetId, info.url);
     if (
       typeof info.url === 'string' &&
@@ -3266,7 +3285,7 @@ class Guard {
     const { tree, version } = observation;
     return (
       this.observeDocuments(targetId, tree, version) &&
-      !this.is.frame(tree.frame) &&
+      !this.frameLive(tree.frame) &&
       !this.ownOrigin(targetId)
     );
   }
@@ -3310,7 +3329,7 @@ class Guard {
       (pending.release ??= pending.attaching.then(
         async (session) => !session || this.closed || this.detachPrivate(session)
       ));
-    owner.probe = release;
+    if (owner) owner.probe = release;
     try {
       const session = await pending.attaching;
       if (!session) return null;
@@ -3320,8 +3339,34 @@ class Guard {
     } finally {
       await release();
       this.pendingAttachments.delete(pending);
-      delete owner.probe;
+      if (owner) delete owner.probe;
     }
+  }
+
+  async verifyFailedTarget(info, owner, limit) {
+    const { targetId } = info;
+    const deadline = Date.now() + limit;
+    const read = async (session) => {
+      const observed = await this.replacementTree(session, deadline);
+      if (
+        !observed ||
+        observed.tree.frame.url !== ERROR_PAGE ||
+        observed.tree.frame.unreachableUrl !== info.url
+      )
+        return false;
+      return this.confirmReplacement(targetId, observed) && !this.privateTarget(info);
+    };
+    const revision = this.revisions.get(targetId);
+    const session = this.navs.get(targetId)?.session;
+    const verified = session
+      ? await read(session)
+      : await this.withPrivate(targetId, owner, read, deadline);
+    return (
+      Boolean(verified) &&
+      revision === this.revisions.get(targetId) &&
+      (!owner || this.attachLive(owner)) &&
+      !this.surfaceHeld(info)
+    );
   }
 
   async probeReplacement(targetId, limit, owner) {
@@ -3336,6 +3381,7 @@ class Guard {
   }
 
   attachLive(owner) {
+    if (!owner) return !this.closing && !this.closed;
     if (owner.entry)
       return (
         owner.entry.owner === owner &&
@@ -3361,6 +3407,9 @@ class Guard {
   async current(targetId, limit = ANSWER_MS, early, attaching) {
     const info = await this.currentInfo(targetId, limit, early);
     if (info && (await this.confirmHeldAncestry(info))) return true;
+    if (info && NAV_TYPES.has(info.type) && this.is.target(info)) {
+      return !(await this.verifyFailedTarget(info, attaching, limit));
+    }
     if (!info || isHeld(targetId) || !this.ownOrigin(targetId) || this.is.target(info))
       return this.target(targetId);
     const nav = this.navs.get(targetId);
@@ -3478,18 +3527,48 @@ class Guard {
       return;
     const records = this.contextChecks.get(sessionId) ?? new Map();
     this.contextChecks.set(sessionId, records);
-    const record = { message, done: false, targetId: this.sessions.get(sessionId)?.targetId };
+    const record = {
+      message,
+      done: false,
+      targetId: this.sessions.get(sessionId)?.targetId,
+      loader: this.ownOrigins.get(context.auxData.frameId)?.loader,
+    };
     records.set(context.id, record);
+    this.readContext(record);
+  }
+
+  readContext(record) {
+    record.done = false;
     record.promise = this.checkContext(record).finally(() => {
       record.done = true;
     });
+    return record.promise;
+  }
+
+  async retryFailedOrigin(sessionId, method) {
+    if (!this.failedOriginReads.size || !sealable(method)) return;
+    const targetId = this.scopeTarget(sessionId);
+    const root = this.mainFrame(sessionId) ?? targetId;
+    const frames = this.relatedFrames([root, ...(this.scopes.get(targetId)?.frames ?? [])]);
+    for (const id of frames) {
+      const failed = this.failedOriginReads.get(id);
+      if (
+        failed &&
+        this.contextChecks.get(failed.message.sessionId)?.get(failed.message.params.context.id) ===
+          failed
+      )
+        await (failed.done ? this.readContext(failed) : failed.promise);
+    }
   }
 
   contextAnswer(record, where) {
+    const id = record.message.params.context.auxData?.frameId;
+    const url = this.frames.get(id) ?? this.targets.get(record.targetId)?.url ?? '';
+    const expression = this.is.inheriting(url) ? 'self.origin' : 'location.href';
     return this.within(
       this.call(
         'Runtime.evaluate',
-        { expression: 'location.href', returnByValue: true, silent: true, ...where },
+        { expression, returnByValue: true, silent: true, ...where },
         record.message.sessionId
       ),
       record.deadline ? Math.max(0, Math.min(ANSWER_MS, record.deadline - Date.now())) : ANSWER_MS
@@ -3555,6 +3634,27 @@ class Guard {
     }
   }
 
+  noteOriginRead(record, answer) {
+    const { context } = record.message.params;
+    const id = context.auxData?.frameId ?? this.frameRoots.get(record.targetId) ?? record.targetId;
+    if (!id || (record.loader && record.loader !== this.ownOrigins.get(id)?.loader)) return;
+    const value = answer?.result?.result?.value;
+    if (!answer?.error && !answer?.result?.exceptionDetails && typeof value === 'string') {
+      this.failedOriginReads.delete(id);
+      return;
+    }
+    const url =
+      this.frames.get(id) ??
+      (id === this.mainFrame(record.message.sessionId)
+        ? this.targets.get(record.targetId)?.url
+        : '') ??
+      '';
+    if (this.is.inheriting(url)) {
+      this.failedOriginReads.set(id, record);
+      this.taintContent();
+    }
+  }
+
   async checkContext(record) {
     const {
       sessionId,
@@ -3564,8 +3664,9 @@ class Guard {
       typeof context.uniqueId === 'string'
         ? { uniqueContextId: context.uniqueId }
         : { contextId: context.id };
-    const answer = await this.contextAnswer(record, where);
+    const answer = await this.contextAnswer(record, where).catch(() => null);
     if (this.contextChecks.get(sessionId)?.get(context.id) !== record) return false;
+    this.noteOriginRead(record, answer);
     const value = answer?.result?.exceptionDetails ? undefined : answer?.result?.result?.value;
     if (
       !KEPT_CAUSES.has(answer?.error?.message) &&
@@ -3607,7 +3708,7 @@ class Guard {
     const owner = this.sessionTarget(message.sessionId);
     const parentId = info.type === 'iframe' ? (info.parentId ?? owner) : undefined;
     this.learn({ ...info, ...(parentId ? { parentId } : {}) });
-    if (this.is.target(info)) this.uncertainProof(info.targetId);
+    if (this.privateTarget(info)) this.uncertainProof(info.targetId);
   }
 
   receiveFrame(message) {
@@ -4047,6 +4148,7 @@ class Guard {
   }
 
   async forward(message) {
+    await this.retryFailedOrigin(message.sessionId, message.method);
     if (await this.refuseUnsafeContent(message)) return;
     if (!(await this.proveContent(message))) return this.refuse(message);
     if (!(await this.admitContent(message))) return this.refuse(message);
@@ -4409,6 +4511,11 @@ class Guard {
     )
       return this.uncertainProof(targetId);
     this.learn(info);
+    if (this.surfaceHeld(info)) return false;
+    if (NAV_TYPES.has(info.type) && this.is.target(info)) {
+      const observed = await this.replacementTree(sessionId, Date.now() + ANSWER_MS);
+      if (!observed || !this.confirmReplacement(targetId, observed)) return false;
+    }
     const guarded = await this.placedTarget(targetId, info);
     const proof = await this.attachmentProof(targetId, guarded, recoverable, owner);
     if (guarded && !proof) {
@@ -4769,7 +4876,7 @@ class Guard {
       this.ownOrigin(info.targetId) ||
       isHeld(info.targetId) ||
       this.heldPopup(info) ||
-      this.is.target({ ...known?.info, ...info })
+      this.privateTarget({ ...known?.info, ...info })
     );
   }
 
@@ -4915,7 +5022,7 @@ class Guard {
     const targetId = info?.targetId;
     const guarded = await this.hintCurrent(info);
     if (this.hints.get(targetId) !== message) return;
-    if (guarded === false && !this.is.url(info?.url)) {
+    if (guarded === false && !this.privateTarget(info)) {
       let pending = false;
       for (const [id, ticket] of this.quarantined) {
         if (ticket.hint !== message) continue;
@@ -5000,6 +5107,10 @@ class Guard {
   }
 
   forgetTargetOrigins(targetId) {
+    this.failedOriginReads.delete(this.documentRoots.get(targetId));
+    this.failedOriginReads.delete(targetId);
+    this.contentErrors.delete(this.documentRoots.get(targetId));
+    this.contentErrors.delete(targetId);
     this.workerBindings.delete(targetId);
     this.workerOwnerOrigins.delete(targetId);
     for (const [session, id] of this.workerSubjects)
@@ -5189,7 +5300,7 @@ class Guard {
       }
       if (this.childFrame(sessionId, params.frame.id)) return false;
 
-      return this.is.frame(params.frame);
+      return this.frameLive(params.frame);
     }
     if (method === 'Page.frameAttached' && params.frameId) {
       if (!this.frames.has(params.frameId)) this.frames.set(params.frameId, '');
@@ -5344,13 +5455,68 @@ class Guard {
     }
   }
 
+  observeErrorContent(targetId, frame, replace) {
+    const prior = this.contentErrors.get(frame.id);
+    const failed =
+      frame.unreachableUrl ??
+      (!this.changedErrorLoader(frame) ? this.errorUrls.get(frame.id) : undefined);
+    if (frame.url === ERROR_PAGE && this.is.url(failed) && !this.frameLive(frame)) {
+      this.contentErrors.set(frame.id, {
+        url: ERROR_PAGE,
+        unreachableUrl: failed,
+        loaderId: frame.loaderId ?? prior?.loaderId,
+      });
+      if (targetId) this.documentRoots.set(targetId, frame.id);
+      this.taintContent();
+    } else if (prior && replace && frame.loaderId && frame.loaderId !== prior.loaderId) {
+      this.contentErrors.delete(frame.id);
+    }
+  }
+
+  errorRecord(targetId) {
+    return this.contentErrors.get(
+      this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId
+    );
+  }
+
+  targetFacts(info) {
+    const record = this.errorRecord(info?.targetId);
+    if (!record || (info.url !== record.unreachableUrl && info.url !== ERROR_PAGE)) return info;
+    return {
+      ...info,
+      url: ERROR_PAGE,
+      documentURL: record.url,
+      unreachableURL: undefined,
+      unreachableUrl: undefined,
+    };
+  }
+
+  privateTarget(info) {
+    return this.is.target(this.targetFacts(info));
+  }
+
+  sealedErrorContent(sessionId, method) {
+    if (!this.contentErrors.size && !this.failedOriginReads.size) return false;
+    if (!sealable(method)) return false;
+    const targetId = this.scopeTarget(sessionId);
+    const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
+    if (this.contentErrors.has(root) || this.failedOriginReads.has(root)) return true;
+    const scope = this.scopes.get(targetId);
+    return Boolean(
+      scope &&
+        [...this.relatedFrames(scope.frames)].some(
+          (id) => this.contentErrors.has(id) || this.failedOriginReads.has(id)
+        )
+    );
+  }
+
   protectedFrame(frame) {
     const failed =
       frame.unreachableUrl ??
       (this.errorPageUrl(frame.url) && !this.changedErrorLoader(frame)
         ? this.errorUrls.get(frame.id)
         : undefined);
-    return this.is.frame({ ...frame, unreachableUrl: failed });
+    return this.frameLive({ ...frame, unreachableUrl: failed });
   }
 
   containedError(frame, root) {
@@ -5395,7 +5561,7 @@ class Guard {
     if (!target) return;
     target.url = frame.url;
     this.scope(targetId).committed = false;
-    target.guarded = this.is.frame(frame);
+    target.guarded = this.frameLive(frame);
   }
 
   markErrorFrame(frame, nav, committed) {
@@ -5464,11 +5630,12 @@ class Guard {
 
   taintContent() {
     for (const command of this.pendingContent)
-      if (contentRead(command.method) && this.errorDocument(command.sessionId, command.method))
+      if (sealable(command.method) && this.errorDocument(command.sessionId, command.method))
         this.unsafe.add(command);
   }
 
   errorDocument(sessionId, method = '') {
+    if (this.sealedErrorContent(sessionId, method)) return true;
     const entry = this.sessions.get(sessionId);
     if (!entry) return false;
     const known = this.frameRoots.get(entry.targetId);
@@ -5586,10 +5753,19 @@ class Guard {
   }
 
   entry(entry, sessionId, current = true) {
-    if (!this.hides(entry)) return entry;
     const targetId = this.scopeTarget(sessionId);
-    const frame = this.navs.get(targetId)?.document;
+    const frame = this.errorRecord(targetId) ?? this.navs.get(targetId)?.document;
     const failed = frame?.unreachableUrl ?? this.errorFailedKnown(targetId);
+    if (
+      !this.hides(entry) &&
+      !(
+        frame?.url === ERROR_PAGE &&
+        failed &&
+        this.is.url(failed) &&
+        [entry.url, entry.userTypedURL].includes(failed)
+      )
+    )
+      return entry;
     if (!current || frame?.url !== ERROR_PAGE || !failed || bare(entry.url ?? '') !== bare(failed))
       return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };
     const project = (url) =>
@@ -5603,7 +5779,7 @@ class Guard {
   }
 
   framed(frame) {
-    if (!this.is.frame(frame)) return frame.url ?? '';
+    if (!this.frameLive(frame)) return frame.url ?? '';
     return (
       [frame.securityOrigin, frame.url, frame.unreachableUrl].find((url) => this.is.url(url)) ??
       frame.url ??
@@ -5720,7 +5896,12 @@ class Guard {
       unreachableURL: root?.unreachableUrl,
       securityOrigin: root?.securityOrigin,
     };
-    const live = this.is.target(facts) || Boolean(root && this.is.frame(root));
+    const failedDocument =
+      root?.url === ERROR_PAGE && (infoUrl === root.unreachableUrl || infoUrl === ERROR_PAGE);
+    const live =
+      (failedDocument
+        ? this.frameLive({ ...root, type: facts.type, contextOrigin: facts.contextOrigin })
+        : this.is.target(facts)) || Boolean(root && this.frameLive(root));
     return {
       url: infoUrl || root?.url || '',
       index,
@@ -5728,7 +5909,7 @@ class Guard {
       live,
       visible: live,
       protected: live,
-      painted: live || frames.some((frame) => this.is.frame(frame)),
+      painted: live || frames.some((frame) => this.frameLive(frame)),
       frames,
       info: info.result?.targetInfo,
     };
@@ -5744,7 +5925,11 @@ class Guard {
   }
 
   frameLive(frame) {
-    return this.is.frame(frame);
+    return this.is.frame(
+      frame.url === ERROR_PAGE
+        ? { ...frame, unreachableURL: undefined, unreachableUrl: undefined }
+        : frame
+    );
   }
 
   rootLive(frames) {
@@ -6210,7 +6395,7 @@ class Guard {
         (known && (this.workerCreatorHeld(known) || this.is.url(known.url)))
       );
     if (proof) return !this.fresh(proof);
-    return known?.guarded || this.is.target(info) || (known && this.is.target(known));
+    return this.privateTarget(info) || (known && this.privateTarget({ ...known, targetId: id }));
   }
 
   shownTarget(message, info, source = message, proof) {
@@ -6225,7 +6410,11 @@ class Guard {
     const shown = this.masked(raw, originOnly);
     const names = (value) =>
       typeof value === 'string' && value.includes('://') && this.is.url(value);
-    const origin = originOnly && this.is.url(raw.url) && shown.url === shown.title;
+    const origin =
+      (originOnly && this.is.url(raw.url) && shown.url === shown.title) ||
+      (Boolean(raw.url) &&
+        this.errorRecord(info.targetId)?.unreachableUrl === raw.url &&
+        !this.privateTarget(info));
     if ([raw.url, raw.title, shown.url, shown.title].some(names) && !origin) return;
     this.deliver(
       {
@@ -6253,6 +6442,11 @@ class Guard {
     if (stranded && this.is.url(info.url) && URL.canParse(info.url)) {
       const { origin } = new URL(info.url);
       return { ...info, url: origin, title: origin };
+    }
+    const reportedError = this.errorRecord(info.targetId);
+    if (reportedError && info.url === reportedError.unreachableUrl) {
+      const url = this.publicFrame(reportedError).unreachableUrl;
+      return { ...info, url, title: this.redact({ title: info.title }).params.title };
     }
     const failed = this.errorFailedKnown(info.targetId);
     const entries = [...this.sessions.values()].filter((entry) => entry.targetId === info.targetId);
@@ -6348,7 +6542,7 @@ class Guard {
 
   projectedFrameEvent(message) {
     const frame = message.params?.frame;
-    if (message.method !== 'Page.frameNavigated' || !frame || this.is.frame(frame)) return false;
+    if (message.method !== 'Page.frameNavigated' || !frame || this.frameLive(frame)) return false;
     const { unreachableUrl, ...live } = frame;
     if (!unreachableUrl || this.naming({ ...message, params: { ...message.params, frame: live } }))
       return false;
@@ -6375,7 +6569,12 @@ class Guard {
     if (await this.settledRecoveryLoad(message))
       return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
-    if (this.deferredStyle(message) || this.lockedEvent(message)) return;
+    if (
+      this.sealedErrorContent(sessionId, method) ||
+      this.deferredStyle(message) ||
+      this.lockedEvent(message)
+    )
+      return;
     if (this.blocked.has(sessionId) && PAUSES.has(method)) return this.release(message);
     if (await this.withheld(sessionId, foreign)) return;
     if (await this.contentEvent(message)) return;
@@ -6469,7 +6668,7 @@ class Guard {
       const info = infos[index];
       this.learn(info);
       const guarded =
-        (await this.current(info.targetId, ANSWER_MS, early[index])) || this.is.url(info.url);
+        (await this.current(info.targetId, ANSWER_MS, early[index])) || this.privateTarget(info);
       const proof = guarded ? await this.stranded(info.targetId) : null;
       if (!guarded || proof) targetInfos.push({ info, proof });
     }
@@ -7746,9 +7945,10 @@ class Guard {
   sendOwned(message, outgoing) {
     if (this.finished.has(message) || !this.owns(message)) return;
     if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
+    if (this.sealedErrorContent(message.sessionId, message.method)) return this.refuse(message);
     this.timeAttach(message);
     this.asked.set(requestKey(message), message);
-    if (contentRead(outgoing.method)) this.pendingContent.add(message);
+    if (sealable(outgoing.method)) this.pendingContent.add(message);
     if (!QUIET.has(outgoing.method)) this.changed();
     this.takeTurn(message);
     try {
@@ -8239,6 +8439,8 @@ class Guard {
     if (message.method === 'Page.frameDetached' && message.params?.reason === 'remove') {
       this.documentVersion++;
       this.ownOrigins.delete(message.params.frameId);
+      this.contentErrors.delete(message.params.frameId);
+      this.failedOriginReads.delete(message.params.frameId);
       this.retireProof(message.params.frameId);
       this.rememberUnsafe(message);
       this.blankErrors.delete(message.params.frameId);
@@ -8569,10 +8771,10 @@ class Guard {
       if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
       if (
         (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
-        (contentRead(message.method) && this.errorDocument(message.sessionId, message.method))
+        (sealable(message.method) && this.errorDocument(message.sessionId, message.method))
       )
         this.unsafe.add(message);
-      if (contentRead(message.method)) this.pendingContent.add(message);
+      if (sealable(message.method)) this.pendingContent.add(message);
       if (
         (this.blocked.has(message.sessionId) || this.gone.has(message.sessionId)) &&
         !(

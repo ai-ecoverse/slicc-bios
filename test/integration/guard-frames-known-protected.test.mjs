@@ -166,7 +166,7 @@ async function mixedPage(p, session) {
   );
 }
 
-async function ordinary(p, id, child, url, title) {
+async function ordinary(p, id, child, url, title, sealed = false) {
   const info = shownInfo(p, child);
   assert.ok(info, `${id} is shown`);
   assert.equal(info.url, url, `${id} is shown with its own URL`);
@@ -175,7 +175,11 @@ async function ordinary(p, id, child, url, title) {
   const entry = await listed(p, id);
   assert.equal(entry?.url, url, `${id} is listed with its own URL`);
   if (title) assert.equal(entry.title, title, `${id} is listed with its own title`);
-  assert.equal((await evaluate(p, child)).error, undefined, `${id} is drivable`);
+  assert.equal(
+    (await evaluate(p, child)).error?.message,
+    sealed ? PROTECTED : undefined,
+    `${id} content`
+  );
   const again = await p.send('Target.attachToTarget', { targetId: id, flatten: true });
   assert.equal(again.error, undefined, `${id} is attachable`);
 }
@@ -546,7 +550,7 @@ test('an error document is ordinary but its protected failed URL is exposed only
     'Page unavailable'
   );
   const child = await attachUnder(p, 'error', session);
-  await ordinary(p, 'error', child, url, 'Page unavailable');
+  await ordinary(p, 'error', child, url, 'Page unavailable', true);
   const tree = await p.send('Page.getFrameTree', {}, child);
   assert.equal(tree.result?.frameTree?.frame.unreachableUrl, new URL(SEVEN).origin);
   assert.equal(leaks(p, SEVEN), false);
@@ -614,14 +618,15 @@ test('an error iframe without a failed URL keeps its title, like an ordinary doc
 });
 
 for (const unreachableUrl of ['https://[broken', 'blob:not-an-inner-url'])
-  test(`an error iframe with unparseable failed URL ${unreachableUrl} stays protected`, async (t) => {
+  test(`an error iframe with unparseable failed URL ${unreachableUrl} is attachable with sealed content`, async (t) => {
     const { p, session } = await underPage(t);
     const url = 'chrome-error://chromewebdata/';
     frame(p, 'error', url, 'root', { securityOrigin: '://', unreachableUrl });
     const child = await attachUnder(p, 'error', session);
-    assert.equal(shownInfo(p, child), undefined);
+    assert.equal(shownInfo(p, child)?.url, url);
+    assert.equal((await evaluate(p, child)).error?.message, PROTECTED);
     const reply = await p.send('Target.attachToTarget', { targetId: 'error', flatten: true });
-    assert.match(reply.error?.message ?? '', REFUSED);
+    assert.equal(reply.error, undefined);
   });
 
 test('an error iframe whose title names an ordinary host keeps its title', async (t) => {
@@ -1304,7 +1309,10 @@ for (const unreachableUrl of [undefined, SEVEN])
       tree.result.frameTree.frame.unreachableUrl,
       unreachableUrl && new URL(unreachableUrl).origin
     );
-    assert.equal((await evaluate(p, session)).error, undefined);
+    assert.equal(
+      (await evaluate(p, session)).error?.message,
+      unreachableUrl ? PROTECTED : undefined
+    );
   });
 
 test('first attach verifies an error iframe replacement without borrowing top-level history', async (t) => {
@@ -1906,15 +1914,16 @@ test('a protected local frame and a loading sibling do not bar ordinary root att
   );
 });
 
-test('a neutral error document with a parseable protected failed URL does not lock its ordinary owner', async (t) => {
+test('an ordinary parent exposes metadata but not content from a child with a protected failed URL', async (t) => {
   const { p } = await underPage(t);
   const entry = frame(p, 'kid', CROSS, 'root');
   entry.tree.childFrames = [
     { frame: frameAt('failed', 'kid', 'chrome-error://chromewebdata/', { unreachableUrl: SEVEN }) },
   ];
   const session = await p.attach('kid');
-  assert.equal((await evaluate(p, session)).error, undefined);
-  assert.equal((await p.send('DOM.getDocument', {}, session)).error, undefined);
+  assert.equal((await evaluate(p, session)).error?.message, PROTECTED);
+  assert.equal((await p.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
+  assert.equal((await p.send('Page.getFrameTree', {}, session)).error, undefined);
 });
 
 for (const relation of ['parentId', 'openerId', 'targetId'])
