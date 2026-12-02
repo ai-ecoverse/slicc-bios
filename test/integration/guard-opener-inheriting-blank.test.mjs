@@ -64,7 +64,13 @@ function openerWire(
     url: popup ? reported : 'about:blank',
     ...(popup ? related : {}),
   };
-  let frame = settled ? committed(id, reported) : blank(id, 'blank-document', blankOrigin);
+  const inheritedBlank = (loaderId) =>
+    blank(id, loaderId, blankOrigin ?? new URL(opener.url).origin);
+  let frame = settled
+    ? committed(id, reported)
+    : popup
+      ? inheritedBlank('blank-document')
+      : blank(id, 'blank-document');
   let broken;
   const cdp = {
     on(listener) {
@@ -87,7 +93,7 @@ function openerWire(
         return new Promise((resolve) => {
           timer = setTimeout(() => {
             info = { targetId: id, type: 'page', url: reported, ...related };
-            frame = blank(id, 'navigating');
+            frame = inheritedBlank('navigating');
             resolve({ frameId: id, loaderId: 'navigating' });
             if (!commit) return;
             setTimeout(() => {
@@ -107,7 +113,10 @@ function openerWire(
       if (method === 'Runtime.evaluate') {
         if (params.expression === READ) {
           forwarded.push(params.expression);
-          const open = info.canAccessOpener === true && frame.url.startsWith('about:');
+          const open =
+            info.canAccessOpener === true &&
+            frame.url.startsWith('about:') &&
+            frame.securityOrigin === new URL(opener.url).origin;
           return { result: { value: open ? `${opener.url}#session-secret` : null } };
         }
         return {
@@ -159,7 +168,7 @@ function openerWire(
     },
     reblank() {
       info = { targetId: id, type: 'page', url: 'about:blank', ...related };
-      frame = blank(id, 'reblank-document');
+      frame = inheritedBlank('reblank-document');
     },
     send(method, params = {}, sessionId) {
       const id = ++next;
@@ -207,12 +216,17 @@ for (const entry of routes) {
     assert.equal(leaked(wire), false);
   });
 
-  test(`a window.open popup still on its inheriting blank refuses its frame tree and history over ${entry.name}`, {
+  test(`a popup with a confirmed protected inherited origin cannot expose its frame tree, history, or content over ${entry.name}`, {
     timeout: 8000,
   }, async (t) => {
     const wire = openerWire(t, entry, { openerUrl: seven, reported: ordinary, popup: true });
     const attached = await wire.send('Target.attachToTarget', { targetId: wire.id, flatten: true });
-    assert.equal(attached.error, undefined, JSON.stringify(attached));
+    if (attached.error) {
+      assert.equal(attached.error.message, PROTECTED);
+      assert.equal(attached.result, undefined);
+      assert.equal(leaked(wire), false);
+      return;
+    }
     for (const method of ['Page.getFrameTree', 'Page.getNavigationHistory']) {
       const answer = await wire.send(method, {}, attached.result.sessionId);
       assert.equal(answer.error?.message, PROTECTED, `${method}: ${JSON.stringify(answer)}`);
@@ -225,7 +239,7 @@ for (const entry of routes) {
   });
 
   for (const fresh of [false, true]) {
-    test(`an inheriting blank re-reads an opener that became protected without an event before ${fresh ? 'a fresh attach' : 'an evaluate'} over ${entry.name}`, {
+    test(`a replacement blank whose own inherited origin became protected is refused before ${fresh ? 'a fresh attach' : 'an evaluate'} over ${entry.name}`, {
       timeout: 8000,
     }, async (t) => {
       const wire = openerWire(t, entry, {
@@ -327,6 +341,25 @@ for (const entry of routes) {
     assert.equal(answer.error?.message, PROTECTED, JSON.stringify(answer));
     assert.equal(answer.result, undefined);
     assert.deepEqual(wire.forwarded, [], 'the opener read reached the browser');
+    assert.equal(leaked(wire), false);
+  });
+
+  test(`an opaque blank outside a flight does not become reserved because its opener is protected, over ${entry.name}`, async (t) => {
+    const wire = openerWire(t, entry, {
+      openerUrl: seven,
+      reported: 'about:blank',
+      popup: true,
+      blankOrigin: 'null',
+    });
+    const s = await wire.send('Target.attachToTarget', { targetId: wire.id, flatten: true });
+    assert.equal(s.error, undefined);
+    const current = await wire.send(
+      'Runtime.evaluate',
+      { expression: 'document.title' },
+      s.result.sessionId
+    );
+    assert.equal(current.error, undefined);
+    assert.equal(current.result.result.value, 'synthetic');
     assert.equal(leaked(wire), false);
   });
 
