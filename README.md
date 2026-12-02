@@ -1088,10 +1088,13 @@ Seven certifies a gated package (slicc-kernel, slicc-cdp, slicc-audio, slicc-cap
 npm install
 npm start
 npm test
+npm run test:node
 npm run lint
 ```
 
 `npm start` serves `src/` on <http://127.0.0.1:8080/>. There is no build step. To change what the BIOS installs, edit `src/packages/package.json` and refresh both lockfiles in that directory with `npm install --package-lock-only` and `npx pnpm@12 install --lockfile-only`; npm and pnpm resolve the dependency tree, the BIOS and the updater only replay it. A test fails when the two lockfiles pin different packages. `npm install` also installs the [lefthook](https://lefthook.dev) pre-commit hook, which runs Biome, the no-comment check, the no-unit-tests-in-git guard, and the diff-coverage check described below.
+
+`npm run test:node` runs only the integration files that launch no browser, the ones whose imports never reach `test/integration/chrome.mjs`, `test/integration/cli.mjs`, the harness's browser modules, playwright-core, puppeteer-core or slicc-cdp (`test/integration/browser-free.mjs`). It gives them a `CHROME_PATH` that isn't a file, so a launch fails at once instead of starting Chrome. `npm run test:node -- guard-dialog` runs the files whose path contains that text, `node test/integration/browser-free.mjs --list` names them all, and `--why` says what makes each other file need Chrome.
 
 `npm test` runs the integration tests with `node --test` against Chrome for Testing (installed by `slicc-cdp install-browser` in `pretest`), driven directly over the DevTools protocol by the [harness from slicc-shared-web](https://github.com/ai-ecoverse/slicc-shared-web#integration-test-harness); `test/integration/chrome.mjs` only says what to serve and which CDN requests to intercept. It sets `SLICC_CDP_PORTS=9300-9309` unless it's already set, for every test run, so nothing in a test run attaches to a developer's own Chrome on 127.0.0.1:9222–9229 (slicc-cdp 1.27 and later look there by default). Every run leaves behind:
 
@@ -1155,5 +1158,5 @@ The Biome, lefthook, Renovate and CI configuration comes from [slicc-shared-web]
 
 - **No comments.** `slicc-lint-comments` runs the [slicc no-comment checker](https://github.com/ai-ecoverse/slicc/tree/main/packages/dev-tools/no-comment) over the tree.
 - **Unit tests stay out of git.** Write them in `test/unit/`, which is gitignored, and run them with `npm run test:unit`. `slicc-no-unit-tests` fails if a unit test gets committed anyway.
-- **Changed code must be covered.** When a commit touches JavaScript in `src/`, lefthook runs the local unit tests with coverage and [`diff-cover`](https://github.com/Bachmann1234/diff_cover) requires every staged line to be executed. Files that no unit test loads count as 0%. This needs [uv](https://docs.astral.sh/uv/) for `uvx`.
-- **Integration tests run in CI.** `test/integration/` is committed and runs on every push and pull request; run it locally with `npm test`. Their screenshots and crash dumps are uploaded as CI artifacts for inspection. CI records no integration coverage; `SLICC_COVERAGE=1 npm test` does, locally, for inspection, never as a gate.
+- **Changed code must be covered.** When a commit touches JavaScript in `src/` or `edge/`, lefthook links each browser-free integration test changed since `origin/main` (staged, unstaged or new) into `test/unit/integration/`, runs the local unit tests with coverage, and [`diff-cover`](https://github.com/Bachmann1234/diff_cover) requires every staged line to be executed. A fix whose committed fake-protocol test runs its lines needs no unit copy of that test; a line no such test reaches needs a test of your own in `test/unit/`. Files that no unit test loads count as 0%. This needs [uv](https://docs.astral.sh/uv/) for `uvx`.
+- **Integration tests run in CI.** `test/integration/` is committed and runs on every push and pull request; run it locally with `npm test`, or only the files that need no browser with `npm run test:node`. Their screenshots and crash dumps are uploaded as CI artifacts for inspection. CI records no integration coverage; `SLICC_COVERAGE=1 npm test` does, locally, for inspection, never as a gate.
