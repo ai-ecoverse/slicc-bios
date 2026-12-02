@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import {
-  BLANKED,
-  guardProtected,
-  ordinaryFailedUrl,
-  PROTECTED,
-  protection,
-} from '../../src/seed/guard.js';
+import { BLANKED, guardProtected, PROTECTED, protection } from '../../src/seed/guard.js';
 
 const ordinary = 'https://ordinary.invalid/page';
 const ordinaryFail = 'https://ordinary.invalid/unreachable';
@@ -26,24 +20,25 @@ const ordinaryFailedForms = [
   ['punycode host', 'https://xn--fsq.invalid/page', true],
   ['percent-encoded host', 'https://%6frdinary.invalid/page', true],
   ['very long URL', `https://${'a'.repeat(2000)}.invalid/page`, true],
-  ['userinfo seven@ordinary', 'https://seven@ordinary.invalid/page', false],
+  ['userinfo seven@ordinary', 'https://seven@ordinary.invalid/page', true],
   ['userinfo ordinary@seven', 'https://ordinary@seven.sliccy.ai/page', false],
   ['backslash https:\\\\seven', 'https:\\\\seven.sliccy.ai/doc', false],
-  ['tab in host', 'https://ord\tinary.invalid/page', false],
-  ['newline in host', 'https://ord\ninary.invalid/page', false],
-  ['tab in scheme', 'htt\tps://ordinary.invalid/page', false],
-  ['blob ordinary', 'blob:https://ordinary.invalid/uuid', false],
+  ['tab in host', 'https://ord\tinary.invalid/page', true],
+  ['newline in host', 'https://ord\ninary.invalid/page', true],
+  ['tab in scheme', 'htt\tps://ordinary.invalid/page', true],
+  ['blob ordinary', 'blob:https://ordinary.invalid/uuid', true],
   ['blob protected', 'blob:https://seven.sliccy.ai/uuid', false],
-  ['filesystem ordinary', 'filesystem:https://ordinary.invalid/temporary/x', false],
+  ['filesystem ordinary', 'filesystem:https://ordinary.invalid/temporary/x', true],
   ['filesystem protected', 'filesystem:https://seven.sliccy.ai/temporary/x', false],
-  ['view-source ordinary', 'view-source:https://ordinary.invalid/page', false],
+  ['view-source ordinary', 'view-source:https://ordinary.invalid/page', true],
   ['view-source protected', 'view-source:https://seven.sliccy.ai/page', false],
-  ['about:blank', 'about:blank', false],
-  ['about:srcdoc', 'about:srcdoc', false],
-  ['data:', 'data:text/html,hi', false],
-  ['javascript:', 'javascript:alert(1)', false],
-  ['ws:', 'ws://ordinary.invalid/socket', false],
-  ['ftp:', 'ftp://ordinary.invalid/file', false],
+  ['about:blank', 'about:blank', true],
+  ['about:srcdoc', 'about:srcdoc', true],
+  ['data:', 'data:text/html,hi', true],
+  ['javascript:', 'javascript:alert(1)', true],
+  ['ws:', 'ws://ordinary.invalid/socket', true],
+  ['ftp:', 'ftp://ordinary.invalid/file', true],
+  ['unparseable', 'https://[', false],
   ['protected https', `${ownOrigin}/doc`, false],
 ];
 
@@ -1670,10 +1665,10 @@ for (const [routeName, route] of routes) {
   });
 }
 
-describe('ordinary failed-URL judge', { concurrency: false }, () => {
+describe('live classifier for the failed destination', { concurrency: false }, () => {
   for (const [label, failed, ordinary] of ordinaryFailedForms) {
-    test(`ordinaryFailedUrl ${label} is ${ordinary ? 'ordinary' : 'unproven'}`, () => {
-      assert.equal(ordinaryFailedUrl(failed, ordinaryIs), ordinary, label);
+    test(`the engine classifies the failed ${label} as ${ordinary ? 'ordinary' : 'protected or unparseable'}`, () => {
+      assert.equal(ordinaryIs.url(failed), !ordinary, label);
     });
   }
 });

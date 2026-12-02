@@ -1221,17 +1221,6 @@ export function protection(own, { cut = false, onError } = {}) {
   return { ...matcher, url: web, target, frame, contextOrigin, site, storageKey };
 }
 
-export function ordinaryFailedUrl(failed, is) {
-  if (typeof failed !== 'string' || !failed) return false;
-  if (/[\t\n\r\\]/.test(failed)) return false;
-  if (!URL.canParse(failed)) return false;
-  const parsed = new URL(failed);
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  if (!parsed.hostname) return false;
-  if (parsed.username || parsed.password) return false;
-  return !is.url(failed);
-}
-
 const documentHosts = new WeakMap();
 export function forgetHostTarget(host, targetId) {
   documentHosts.get(host)?.delete(targetId);
@@ -3765,6 +3754,10 @@ class Guard {
   async current(targetId, limit = ANSWER_MS, early, attaching) {
     const info = await this.currentInfo(targetId, limit, early);
     if (info && (await this.confirmHeldAncestry(info))) return true;
+    if (info && !attaching && this.refusedSetups.has(targetId)) {
+      await this.checkRefusedSetup(targetId);
+      if (this.refusedSetups.has(targetId)) return true;
+    }
     if (
       (info?.type === 'page' && info.url === ERROR_PAGE) ||
       this.childErrorCandidate(info) ||
@@ -4347,30 +4340,45 @@ class Guard {
     if (this.navs.get(targetId) === nav) this.navs.delete(targetId);
   }
 
+  async checkRefusedSetup(targetId, owner, session) {
+    const refused = this.refusedSetups.get(targetId);
+    const url = this.targets.get(targetId)?.reported;
+    if (
+      !refused ||
+      (!refused.loader && refused.url === url) ||
+      !ANSWERABLE.test(url) ||
+      this.unsafeUrl(url)
+    )
+      return;
+    const revision = this.revisions.get(targetId);
+    const deadline = Date.now() + ANSWER_MS;
+    const read = (id) => this.replacementTree(id, deadline);
+    const observed = session
+      ? await read(session)
+      : await this.withPrivate(targetId, owner, read, deadline);
+    const frame = observed?.tree.frame;
+    if (
+      typeof frame?.loaderId === 'string' &&
+      frame.loaderId &&
+      frame.loaderId !== refused.loader &&
+      !frame.parentId &&
+      frame.url === url &&
+      !frame.unreachableUrl &&
+      this.attachLive(owner) &&
+      (!session || this.attachAdmissible(session, targetId)) &&
+      this.revisions.get(targetId) === revision &&
+      this.targets.get(targetId)?.reported === url &&
+      this.refusedSetups.get(targetId) === refused &&
+      this.confirmReplacement(targetId, observed) &&
+      !this.errorRecord(targetId)
+    )
+      this.refusedSetups.delete(targetId);
+  }
+
   async renew(targetId, owner) {
     const nav = this.navs.get(targetId);
     if (nav?.release) await nav.release;
-    const refused = this.refusedSetups.get(targetId);
-    const url = this.targets.get(targetId)?.reported;
-    if (refused && url !== refused.url && !this.unsafeUrl(url)) {
-      const deadline = Date.now() + ANSWER_MS;
-      const observed = await this.withPrivate(
-        targetId,
-        owner,
-        (session) => this.replacementTree(session, deadline),
-        deadline
-      );
-      const frame = observed?.tree.frame;
-      if (
-        frame?.loaderId &&
-        frame.loaderId !== refused.loader &&
-        frame.url === url &&
-        this.attachLive(owner) &&
-        this.confirmReplacement(targetId, observed) &&
-        this.refusedSetups.get(targetId) === refused
-      )
-        this.refusedSetups.delete(targetId);
-    }
+    if (this.refusedSetups.has(targetId)) await this.checkRefusedSetup(targetId, owner);
     if (
       !nav?.done ||
       nav.attachOwners?.size ||
@@ -4396,10 +4404,20 @@ class Guard {
     const { targetId, ignoreCache } = params;
     if (Object.keys(params).some((key) => !REVIVES.has(key))) return false;
     if (ignoreCache !== undefined && typeof ignoreCache !== 'boolean') return false;
-    const nav =
-      typeof targetId === 'string'
-        ? (this.navs.get(targetId) ?? this.reloadCandidates.get(targetId))
-        : undefined;
+    if (typeof targetId !== 'string') return false;
+    const guard = this.navs.get(targetId);
+    const candidate = this.reloadCandidates.get(targetId);
+    if (candidate && guard?.release && candidate.setup === guard.setup) {
+      if (
+        !(await this.answered(guard.release.then(() => true))) ||
+        this.reloadCandidates.get(targetId) !== candidate ||
+        this.navs.has(targetId)
+      ) {
+        this.refuse(message, UNANSWERED);
+        return true;
+      }
+    }
+    const nav = this.navs.get(targetId) ?? this.reloadCandidates.get(targetId);
     if (!(await this.reloadable(nav))) return false;
     const busy = this.reloadShielded(targetId) ? PROTECTED : reserveReload(targetId);
     if (busy) {
@@ -4930,10 +4948,6 @@ class Guard {
     return { answer, raw: answer?.result?.targetInfo };
   }
 
-  async placedTarget(targetId, info) {
-    return this.target(targetId);
-  }
-
   proofInfo(raw, targetId) {
     if (raw?.url !== '' || !NAV_TYPES.has(raw.type)) return raw;
     return { ...raw, url: this.frames.get(this.frameRoots.get(targetId)) || '' };
@@ -4963,7 +4977,7 @@ class Guard {
         return false;
       }
     }
-    const guarded = await this.placedTarget(targetId, info);
+    const guarded = await this.target(targetId);
     const proof = await this.attachmentProof(targetId, guarded, recoverable, owner);
     if (guarded && !proof) {
       if (await this.retainedBlank(sessionId, raw)) return true;
@@ -4997,6 +5011,7 @@ class Guard {
       if (previous.attachOwners?.size) return false;
       await this.releaseGuardian(previous);
     }
+    if (this.refusedSetups.has(targetId)) await this.checkRefusedSetup(targetId, owner, sessionId);
     if (!this.attachAdmissible(sessionId, targetId) || (owner && !this.attachLive(owner)))
       return false;
     this.touch(targetId, false, owner);
@@ -7071,6 +7086,7 @@ class Guard {
     const id = info.targetId;
     if (
       this.pendingTarget(id) ||
+      this.refusedSetups.has(id) ||
       this.sealedChild(info) ||
       this.retiredTargets.has(id) ||
       this.ownOrigin(id) ||
