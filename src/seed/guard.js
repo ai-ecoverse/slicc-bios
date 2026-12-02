@@ -1,5 +1,6 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
+import { protectedOrigins as engineOrigins } from '@ai-ecoverse/slicc-browsers-engine/protected.mjs';
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
 import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
@@ -1076,11 +1077,34 @@ export function signsIn(url, { cut = false } = {}) {
   return true;
 }
 
+const SIMPLE_AUTHORITY = /^(https?:\/\/[a-z0-9.-]+(?::[0-9]+)?)(?:[/?#]|$)/;
+const SIMPLE_EXTRA = /^(?:https?|chrome-extension|moz-extension):\/\/[a-z0-9.-]+(?::[0-9]+)?\/?$/;
+const SIMPLE_DOMAIN = /^\.?(?:[a-z0-9-]+\.)*[a-z0-9-]+\.?$/i;
+
+function sharedOrigin(text) {
+  const origin = SIMPLE_AUTHORITY.exec(text)?.[1];
+  return origin && !origin.includes('xn--') && URL.parse(origin)?.origin === origin ? origin : null;
+}
+
 export function protection(own, { cut = false } = {}) {
-  const matcher = protectedOrigins(catalog.protectedOrigins, owned(own));
-  const web = (url, options) =>
-    typeof url === 'string' &&
-    (matcher.url(url.replace(/^ws(s?):/i, 'http$1:'), options) || signsIn(url, { cut }));
+  const origins = owned(own);
+  const matcher = protectedOrigins(catalog.protectedOrigins, origins);
+  const compatible = origins.every(
+    (origin) =>
+      typeof origin === 'string' &&
+      SIMPLE_EXTRA.test(origin) &&
+      !origin.includes('xn--') &&
+      URL.canParse(origin)
+  );
+  const shared = compatible ? engineOrigins(catalog.protectedOrigins, origins) : matcher;
+  const web = (url, options) => {
+    if (typeof url !== 'string') return false;
+    const text = url.replace(/^ws(s?):/i, 'http$1:');
+    const origin = sharedOrigin(text);
+    return (
+      (origin ? shared.url(origin, options) : matcher.url(text, options)) || signsIn(url, { cut })
+    );
+  };
   const target = (info) =>
     matcher.target(info) || (!info.type?.endsWith('worker') && signsIn(info.url, { cut }));
   const contextOrigin = (origin) => {
@@ -1088,16 +1112,34 @@ export function protection(own, { cut = false } = {}) {
     if (typeof origin === 'string' && origin.toLowerCase().startsWith('about:')) return true;
     return web(origin);
   };
+  const cookieDomain = (domain) =>
+    (typeof domain === 'string' && SIMPLE_DOMAIN.test(domain) ? shared : matcher).cookieDomain(
+      domain
+    );
   const siteDomain = (text) =>
-    typeof text === 'string' && matcher.cookieDomain(URL.parse(text)?.hostname ?? '');
+    typeof text === 'string' && cookieDomain(URL.parse(text)?.hostname ?? '');
   const site = (text, options) => web(text, options) || siteDomain(text);
-  const storageKey = (key) =>
-    matcher.storageKey(key) ||
-    key
-      .split('^')
-      .slice(1)
-      .some((part) => part.startsWith('0') && siteDomain(part.slice(1)));
-  return { ...matcher, url: web, target, contextOrigin, site, storageKey };
+  const storageKey = (key) => {
+    const origin = !key.includes('^') && sharedOrigin(key);
+    if (origin) return shared.storageKey(origin);
+    return (
+      matcher.storageKey(key) ||
+      key
+        .split('^')
+        .slice(1)
+        .some((part) => part.startsWith('0') && siteDomain(part.slice(1)))
+    );
+  };
+  return {
+    ...matcher,
+    url: web,
+    target,
+    contextOrigin,
+    site,
+    cookieDomain,
+    storageKey,
+    extensionFrame: shared.extensionFrame,
+  };
 }
 
 export function ordinaryFailedUrl(failed, is) {
