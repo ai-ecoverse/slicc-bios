@@ -22,15 +22,15 @@ const client = await connect({
 });
 after(() => client.close());
 
+const front = await chrome.cdp.send('Target.createTarget', { url: 'about:blank' });
+const observer = await chrome.cdp.send('Target.attachToTarget', { ...front, flatten: true });
+const observe = async (expression) =>
+  (await chrome.cdp.send('Runtime.evaluate', { expression }, observer.sessionId)).result.value;
+await observe('onblur = document.onvisibilitychange = () => { window.lostFocus = true }');
+const focused = 'document.hasFocus() && !document.hidden && !window.lostFocus';
+
 for (const background of [undefined, true]) {
   test(`a settled guard-created tab screenshots without taking focus (background=${background ?? 'default'})`, async (t) => {
-    const front = await chrome.cdp.send('Target.createTarget', { url: 'about:blank' });
-    t.after(() => chrome.cdp.send('Target.closeTarget', front));
-    const observer = await chrome.cdp.send('Target.attachToTarget', { ...front, flatten: true });
-    const observe = async (expression) =>
-      (await chrome.cdp.send('Runtime.evaluate', { expression }, observer.sessionId)).result.value;
-    await observe('onblur = document.onvisibilitychange = () => { window.lostFocus = true }');
-    const focused = 'document.hasFocus() && !document.hidden && !window.lostFocus';
     assert.equal(await observe(focused), true, 'the observer tab starts in front');
 
     const tab = await client.send('Target.createTarget', { url: 'about:blank', background });
@@ -38,19 +38,20 @@ for (const background of [undefined, true]) {
     const { sessionId } = await client.send('Target.attachToTarget', { ...tab, flatten: true });
     await client.send('Page.enable', {}, sessionId);
     await client.send('Page.navigate', { url: url.href }, sessionId);
-    await t.waitFor(
-      async () => {
-        const { result } = await client.send(
-          'Runtime.evaluate',
-          {
-            expression: `document.title === 'Static' && document.readyState === 'complete' && performance.now() - performance.getEntriesByType('navigation')[0].loadEventEnd >= 2000`,
-          },
-          sessionId
-        );
-        assert.equal(result.value, true, 'the static document has been loaded for two seconds');
+    const { result } = await client.send(
+      'Runtime.evaluate',
+      {
+        expression: `new Promise(resolve => {
+        const loaded = () => setTimeout(() => resolve(document.title), 3500);
+        if (document.readyState === 'complete') loaded();
+        else addEventListener('load', loaded, {once: true});
+      })`,
+        awaitPromise: true,
       },
-      { timeout: 15000, interval: 100 }
+      sessionId,
+      10000
     );
+    assert.equal(result.value, 'Static', 'the static document was loaded and left idle for 3.5 s');
 
     const start = performance.now();
     const { data } = await client.send(
