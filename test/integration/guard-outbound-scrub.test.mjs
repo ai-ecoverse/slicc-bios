@@ -181,7 +181,9 @@ test('outbound scrub a large crafted title finishes within its fixed bound', {
   const info = reply.result?.targetInfo;
   assert.equal(reply.error, undefined);
   assert.ok(info);
-  assert.ok(performance.now() - began < 2000, 'large title scrubs within 2000 ms');
+  const elapsed = performance.now() - began;
+  t.diagnostic(`large title scrub: ${elapsed.toFixed(1)} ms`);
+  assert.ok(elapsed < 2000, 'large title scrubs within 2000 ms');
   assert.ok(info.title.endsWith(control));
   clean(info.title);
 });

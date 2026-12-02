@@ -944,8 +944,21 @@ const hopKey = (url) => {
   return `${parsed.protocol}//${normalHost(parsed.hostname)}${parsed.port ? `:${parsed.port}` : ''}${parsed.pathname}`;
 };
 
+function boundedEntry(cache, key, value, max) {
+  if (cache.size >= max) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+  return value;
+}
+
 export function redacting(is) {
   let webs = 0;
+  const checked = [new Map(), new Map()];
+  const check = (url, readOnly = false) => {
+    const cache = checked[readOnly ? 1 : 0];
+    return cache.has(url)
+      ? cache.get(url)
+      : boundedEntry(cache, url, is.url(url, { readOnly }), 128);
+  };
   const past = (text, shown) => {
     if (/^(?:https?|wss?):/i.test(text) && text.length > shown.length && !readable(text)) {
       webs += 1;
@@ -954,7 +967,7 @@ export function redacting(is) {
   const origin = (text) => {
     const shown = authority(text);
     if (shown === null) return text.slice(0, text.indexOf('://') + 3);
-    if (!is.url(`${shown}/`)) return null;
+    if (!check(`${shown}/`)) return null;
     if (URL.canParse(`${shown}/`)) past(text, shown);
     return shown;
   };
@@ -962,14 +975,14 @@ export function redacting(is) {
     if (token.length > AUTHORITY) return false;
     const http = `http://${token}/`;
     const https = `https://${token}/`;
-    return is.url(http, { readOnly: true }) || is.url(https, { readOnly: true });
+    return check(http, true) || check(https, true);
   };
   const scrub = (value) => {
     const raw = scanned(value, STARTS, STOPS, origin);
     const known = raw.replace(HOSTS, (found, host, port, offset) => {
       const labels = labelsBefore(raw, offset);
       const candidate = decoded(`${labels}${host}${port}`).text;
-      if (!is.url(`http://${candidate}/`) && !is.url(`https://${candidate}/`)) return found;
+      if (!check(`http://${candidate}/`) && !check(`https://${candidate}/`)) return found;
       if (!readable(`http://${labels}${found}`)) webs += 1;
       return `${host}${port}`;
     });
@@ -1054,13 +1067,17 @@ export function redacting(is) {
   return (params) => {
     const changed = [];
     webs = 0;
-    const out = walk(params, [], changed);
-    return {
-      params: out,
-      changed,
-      named: webs > 0,
-      answered: changed.some((path) => path.length > 0),
-    };
+    try {
+      const out = walk(params, [], changed);
+      return {
+        params: out,
+        changed,
+        named: webs > 0,
+        answered: changed.some((path) => path.length > 0),
+      };
+    } finally {
+      for (const cache of checked) cache.clear();
+    }
   };
 }
 
@@ -1113,8 +1130,49 @@ export function signsIn(url, { cut = false } = {}) {
   return true;
 }
 
+const SIMPLE_AUTHORITY = /^(https?:\/\/[a-z0-9.-]+(?::[0-9]+)?)(?:[/?#]|$)/;
+
+const bindings = new WeakMap();
+function createBinding(rules, origins) {
+  const matcher = protectedOrigins(rules, origins);
+  for (const extra of origins) {
+    const parsed = URL.parse(extra);
+    if (
+      (/^https?:/i.test(extra) || parsed?.protocol === 'https:' || parsed?.protocol === 'http:') &&
+      (!parsed || matcher.unparseable(extra) || !matcher.url(parsed.origin, { readOnly: true }))
+    )
+      throw new Error(ENGINE_FAILURE);
+  }
+  return { matcher, url: [new Map(), new Map()] };
+}
+
+function sharedBinding(rules, origins) {
+  if (origins.length > 32 || origins.some((s) => s.length > AUTHORITY))
+    return createBinding(rules, origins);
+  let configs = bindings.get(rules);
+  if (!configs) {
+    configs = new Map();
+    bindings.set(rules, configs);
+  }
+  const key = JSON.stringify(origins);
+  if (configs.has(key)) return configs.get(key);
+  return boundedEntry(configs, key, createBinding(rules, origins), 8);
+}
+
+function sharedOrigin(text, cache) {
+  const origin = SIMPLE_AUTHORITY.exec(text)?.[1];
+  if (!origin || origin.length > AUTHORITY || origin.includes('xn--')) return null;
+  if (cache?.has(origin)) return origin;
+  const canonical = URL.parse(origin)?.origin;
+  return canonical === origin ? canonical : null;
+}
+
 export function protection(own, { cut = false, onError } = {}) {
-  let matcher = { ...protectedOrigins(catalog.protectedOrigins, owned(own)), foreignWorld };
+  const shared = sharedBinding(
+    catalog.protectedOrigins,
+    owned(own).filter((s) => typeof s === 'string')
+  );
+  let matcher = { ...shared.matcher, foreignWorld };
   if (onError) {
     matcher = Object.fromEntries(
       Object.entries(matcher).map(([name, decide]) => [
@@ -1130,8 +1188,18 @@ export function protection(own, { cut = false, onError } = {}) {
       ])
     );
   }
-  const web = (url, options) =>
-    typeof url === 'string' && (matcher.url(url, options) || signsIn(url, { cut }));
+  const web = (url, options) => {
+    if (typeof url !== 'string') return false;
+    const cache = url.length <= AUTHORITY ? shared.url[options?.readOnly ? 1 : 0] : undefined;
+    const origin = sharedOrigin(url, cache);
+    const verdict =
+      origin && cache
+        ? cache.has(origin)
+          ? cache.get(origin)
+          : boundedEntry(cache, origin, matcher.url(origin, options), 128)
+        : matcher.url(origin ?? url, options);
+    return verdict || signsIn(url, { cut });
+  };
   const target = (facts) =>
     matcher.targetClass(facts).protected ||
     (!WORKER_TYPES.has(facts?.type) && signsIn(facts?.url, { cut }));
@@ -1141,7 +1209,6 @@ export function protection(own, { cut = false, onError } = {}) {
     signsIn(facts.securityOrigin, { cut });
   const contextOrigin = (origin) =>
     matcher.frameClass({ contextOrigin: origin }).protected || signsIn(origin, { cut });
-
   const siteDomain = (text) =>
     typeof text === 'string' && matcher.cookieDomain(URL.parse(text)?.hostname ?? '');
   const site = (text, options) => web(text, options) || siteDomain(text);
@@ -1189,10 +1256,15 @@ class Guard {
     this.issuedDocuments = new WeakMap();
     this.closing = false;
     this.closed = false;
-    this.is = protection(own, {
-      cut: this.route === 'link',
-      onError: () => this.disconnect(ENGINE_FAILURE, true),
-    });
+    try {
+      this.is = protection(own, {
+        cut: this.route === 'link',
+        onError: () => this.disconnect(ENGINE_FAILURE, true),
+      });
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
     this.redact = redacting(this.is);
     this.cookieUrls = new Set();
     this.redirected = new Set();
