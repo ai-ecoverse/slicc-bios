@@ -8522,6 +8522,7 @@ class Guard {
     let armed = true;
     if (NAV_TYPES.has(info.type)) {
       this.learn(info);
+      if (this.refusedSetups.has(info.targetId)) return;
       this.touch(info.targetId, !info.url);
       const nav = this.navs.get(info.targetId);
       if (nav) armed = await this.within(nav.fetched, ANSWER_MS);

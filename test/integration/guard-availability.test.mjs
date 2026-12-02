@@ -26,8 +26,19 @@ for (const via of ['explicit', 'auto', 'listing', 'discovery event']) {
     const mark = wire.sent.length;
     let session;
     if (via === 'auto') {
+      wire.hold((m) => m.method === 'Fetch.enable');
       session = wire.attached(id);
       await flush();
+      const arm = wire.held.find((m) => m.method === 'Fetch.enable');
+      assert.ok(arm);
+      const resumes = () =>
+        wire.sent
+          .slice(mark)
+          .filter((m) => m.method === 'Runtime.runIfWaitingForDebugger' && m.sessionId === session);
+      assert.deepEqual(resumes(), []);
+      wire.release(arm);
+      await flush();
+      assert.equal(resumes().length, 1);
       assert.ok(
         wire.delivered.some(
           (m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session
