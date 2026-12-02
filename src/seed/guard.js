@@ -2,7 +2,7 @@ import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'jso
 import { engine, protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
-import { hold, isHeld } from './held.js';
+import { hold, inFlight, isHeld } from './held.js';
 
 const { refusal, foreignWorld } = engine();
 export const PROTECTED = refusal('surface.protected');
@@ -16,6 +16,7 @@ export const FAILED = refusal('reply.unprojectable');
 export const SCRIPTS = refusal('capability.persistence');
 export const INHERITED = refusal('url.navigation');
 export const INTERCEPTION = refusal('request.legacy');
+export const REDIRECT = refusal('request.redirect');
 export const UNFLAT = refusal('session.flatten');
 export const UNGUARDED = refusal('session.unguarded');
 export const UNANSWERED = refusal('session.unguarded');
@@ -624,12 +625,33 @@ const contentRead = (method = '') =>
   TREED.has(method) ||
   RENDERED.has(method) ||
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
+const sealedAllowed = new Set(
+  catalog.protectedOrigins.sealedAllowed ?? [
+    'Page.navigate',
+    'Page.reload',
+    'Page.navigateToHistoryEntry',
+    'Page.stopLoading',
+    'Page.getNavigationHistory',
+    'Page.close',
+    'Page.bringToFront',
+    'Page.setLifecycleEventsEnabled',
+    'Page.setWebLifecycleState',
+    'Page.handleJavaScriptDialog',
+    'Target.attachToTarget',
+    'Target.detachFromTarget',
+    'Target.closeTarget',
+    'Target.getTargets',
+    'Target.getTargetInfo',
+    'Target.activateTarget',
+    'Target.setDiscoverTargets',
+    '*.enable',
+    '*.disable',
+  ]
+);
 const sealable = (method = '') =>
-  contentRead(method) ||
-  COOKIES.has(method) ||
-  COOKIE_WRITES.has(method) ||
-  method.startsWith('Fetch.') ||
-  method === 'Network.loadNetworkResource';
+  Boolean(method) &&
+  !sealedAllowed.has(method) &&
+  !(/^[A-Za-z]+\.(enable|disable)$/.test(method) && sealedAllowed.has('*.' + method.split('.')[1]));
 const STREAMED = new Set([
   'Network.streamResourceContent',
   'Fetch.takeResponseBodyAsStream',
@@ -1177,7 +1199,7 @@ class Guard {
     this.proofCommits = new Map();
     this.proofEpoch = new Map();
     this.errored = new Map();
-    this.offered = new Set();
+    this.offered = new Map();
     this.contexts = new Set();
     this.worlds = new Map();
     this.probeContexts = new Map();
@@ -1471,6 +1493,7 @@ class Guard {
     return (
       this.heldCommand(caller) ||
       this.sealedErrorContent(caller.sessionId, caller.method) ||
+      this.lockedWorld(caller.sessionId, caller.method) ||
       caller.locked ||
       this.debuggerReplyLocked(caller)
     );
@@ -1669,17 +1692,36 @@ class Guard {
     );
   }
 
+  flightPopup(info) {
+    if (
+      info?.type !== 'page' ||
+      !info.openerId ||
+      !inFlight(Date.now, globalThis.localStorage, this.route === 'link')
+    )
+      return false;
+    const opener = this.targets.get(info.openerId);
+    if (
+      opener?.type !== 'page' ||
+      !['seven', 'extra'].includes(
+        this.is.targetClass(this.targetFacts({ ...opener, targetId: info.openerId })).role
+      )
+    )
+      return false;
+    hold(info.targetId);
+    return true;
+  }
+
   heldPopup(info, missing) {
     if (!info?.targetId) return false;
     const pending = [info.targetId];
     const child = new Map([[info.targetId, null]]);
     while (pending.length) {
       const id = pending.pop();
-      if (isHeld(id)) {
+      const node = id === info.targetId ? info : this.targets.get(id)?.info;
+      if (isHeld(id) || this.flightPopup(node)) {
         for (let next = child.get(id); next; next = child.get(next)) hold(next);
         return true;
       }
-      const node = id === info.targetId ? info : this.targets.get(id);
       if (!node) missing?.add(id);
       for (const parent of [node?.openerId, node?.parentId]) {
         if (!parent || child.has(parent)) continue;
@@ -2126,7 +2168,10 @@ class Guard {
     }
     const frames = list?.frames;
     if (Array.isArray(frames))
-      scope.privateProtected = frames.some((frame) => frame?.kind === 'protected');
+      scope.privateProtected = frames.some(
+        (frame) =>
+          frame?.kind === 'protected' || (frame?.kind === 'error' && frame.errorProtected === true)
+      );
     if (scope.privateProtected) {
       scope.privatePlaced = false;
       scope.privatePlacement = {
@@ -2217,7 +2262,7 @@ class Guard {
     if (this.ownOrigin(targetId) || isHeld(targetId)) return true;
     const scope = this.scopes.get(targetId);
     if (!scope) return false;
-    if (scope.privateProtected) return true;
+    if (scope.privateProtected || scope.knownProtectedOwner) return true;
     for (const [id, child] of this.targets) {
       if (
         child.type === 'iframe' &&
@@ -2550,14 +2595,10 @@ class Guard {
       this.noteExtensionMarker(scope, node.frameId, marker);
       return;
     }
-    const source = (node.attributes ?? []).indexOf('src');
-    const evidence = [
-      source < 0 ? undefined : node.attributes[source + 1],
-      node.contentDocument?.documentURL,
-    ];
-    if (scope.attachedFrames.has(node.frameId) && evidence.some((url) => this.is.url(url))) {
+    const url = node.contentDocument?.documentURL;
+    if (scope.attachedFrames.has(node.frameId) && this.is.url(url)) {
       scope.protectedOwner = true;
-      scope.knownProtectedOwner ||= evidence.some((url) => !inherits(url) && this.is.url(url));
+      scope.knownProtectedOwner = true;
     }
   }
 
@@ -4511,7 +4552,10 @@ class Guard {
     )
       return this.uncertainProof(targetId);
     this.learn(info);
-    if (this.surfaceHeld(info)) return false;
+    if (await this.confirmHeldAncestry(info)) {
+      this.cut(sessionId, parent);
+      return false;
+    }
     if (NAV_TYPES.has(info.type) && this.is.target(info)) {
       const observed = await this.replacementTree(sessionId, Date.now() + ANSWER_MS);
       if (!observed || !this.confirmReplacement(targetId, observed)) return false;
@@ -5262,6 +5306,11 @@ class Guard {
         this.privateAttachment(info.targetId, params.sessionId))
     )
       return true;
+    if (await this.confirmHeldAncestry(info)) {
+      this.sessions.set(params.sessionId, { targetId: info.targetId, parent: message.sessionId });
+      this.cut(params.sessionId, message.sessionId, false);
+      return true;
+    }
     if (await this.cutWorker(message)) return true;
     if (info.type !== 'tab') return false;
     if (params.waitingForDebugger) this.pausedTab(params.sessionId);
@@ -5510,6 +5559,21 @@ class Guard {
     );
   }
 
+  lockedWorld(sessionId, method) {
+    return (
+      method === 'Page.createIsolatedWorld' &&
+      Boolean(this.scopes.get(this.scopeTarget(sessionId))?.privateProtected)
+    );
+  }
+
+  sealedFrameCommand(method, frameId) {
+    return Boolean(
+      frameId &&
+        sealable(method) &&
+        (this.contentErrors.has(frameId) || this.failedOriginReads.has(frameId))
+    );
+  }
+
   protectedFrame(frame) {
     const failed =
       frame.unreachableUrl ??
@@ -5754,7 +5818,12 @@ class Guard {
 
   entry(entry, sessionId, current = true) {
     const targetId = this.scopeTarget(sessionId);
-    const frame = this.errorRecord(targetId) ?? this.navs.get(targetId)?.document;
+    const sealed = this.errorRecord(targetId);
+    if (current && this.sealedErrorContent(sessionId, 'Page.getFrameTree')) {
+      const url = sealed ? this.publicFrame(sealed).unreachableUrl : ERROR_PAGE;
+      return { ...entry, url, userTypedURL: url, title: '' };
+    }
+    const frame = this.navs.get(targetId)?.document;
     const failed = frame?.unreachableUrl ?? this.errorFailedKnown(targetId);
     if (
       !this.hides(entry) &&
@@ -6446,7 +6515,7 @@ class Guard {
     const reportedError = this.errorRecord(info.targetId);
     if (reportedError && info.url === reportedError.unreachableUrl) {
       const url = this.publicFrame(reportedError).unreachableUrl;
-      return { ...info, url, title: this.redact({ title: info.title }).params.title };
+      return { ...info, url, title: url };
     }
     const failed = this.errorFailedKnown(info.targetId);
     const entries = [...this.sessions.values()].filter((entry) => entry.targetId === info.targetId);
@@ -6569,12 +6638,8 @@ class Guard {
     if (await this.settledRecoveryLoad(message))
       return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
-    if (
-      this.sealedErrorContent(sessionId, method) ||
-      this.deferredStyle(message) ||
-      this.lockedEvent(message)
-    )
-      return;
+    if (this.sealedErrorContent(sessionId, method)) return this.discardEvent(message);
+    if (this.deferredStyle(message) || this.lockedEvent(message)) return;
     if (this.blocked.has(sessionId) && PAUSES.has(method)) return this.release(message);
     if (await this.withheld(sessionId, foreign)) return;
     if (await this.contentEvent(message)) return;
@@ -6586,8 +6651,19 @@ class Guard {
     if (this.projectedFrameEvent(message)) return;
     if (sessionId && this.naming({ ...message, method })) return;
     if (sessionId && method.startsWith('Page.') && !this.pages.has(sessionId)) return;
-    if (PAUSES.has(method)) this.offered.add(message.params?.requestId);
+    this.offer(message);
     this.redacted(message);
+  }
+
+  offer({ method, sessionId, params }) {
+    if (!PAUSES.has(method)) return;
+    this.offered.set(params.requestId, {
+      sessionId,
+      url: params.request?.url,
+      type: params.resourceType,
+      status: params.responseStatusCode,
+    });
+    if (this.offered.size > REMEMBERED) this.offered.delete(this.offered.keys().next().value);
   }
 
   async searched(method, params, sessionId) {
@@ -7262,14 +7338,38 @@ class Guard {
     );
   }
 
-  unseen(method, params) {
+  redirectWrite(method, params, pause) {
+    const code = params.responseCode ?? pause.status;
+    if (!WRITES.has(method) || pause.type !== 'Document' || !(code >= 300 && code < 400))
+      return false;
+    const headers = params.responseHeaders ?? [];
+    const fields = Array.isArray(headers)
+      ? headers.map((h) => [h.name, h.value])
+      : Object.entries(headers);
+    if (params.binaryResponseHeaders !== undefined) {
+      if (!BASE64.test(params.binaryResponseHeaders)) return true;
+      for (const line of atob(params.binaryResponseHeaders).split(LINES)) {
+        const at = line.indexOf(':');
+        fields.push([line.slice(0, at), line.slice(at + 1)]);
+      }
+    }
+    return fields.some(([name, value]) => {
+      if (String(name).toLowerCase() !== 'location') return false;
+      const destination = URL.parse(value, pause.url);
+      return !destination || this.is.url(destination.href);
+    });
+  }
+
+  unseen(method, params, sessionId) {
     if (!BODIES.has(method) && !REQUESTS.has(method)) return null;
     const id = params.requestId ?? params.interceptionId;
     if (this.redirected.has(id) && BODIES.has(method)) return PROTECTED;
     if (!this.requests.has(id)) return UNSEEN;
     if (this.requests.get(id)) return PROTECTED;
     if (!REQUESTS.has(method)) return null;
-    if (!this.offered.has(id)) return UNSEEN;
+    const pause = this.offered.get(id);
+    if (!pause || pause.sessionId !== sessionId) return UNSEEN;
+    if (this.redirectWrite(method, params, pause)) return REDIRECT;
     this.offered.delete(id);
     return null;
   }
@@ -7569,6 +7669,14 @@ class Guard {
     return LATER.has(method) ? SCRIPTS : null;
   }
 
+  documentRefusal({ method, sessionId, params = {} }) {
+    return this.sealedErrorContent(sessionId, method) ||
+      this.sealedFrameCommand(method, params.frameId) ||
+      this.lockedWorld(sessionId, method)
+      ? PROTECTED
+      : null;
+  }
+
   navigationRefusal(method, url) {
     if (method !== 'Page.navigate') return null;
     if (this.is.unparseable(url)) return INVALID_URL;
@@ -7578,7 +7686,7 @@ class Guard {
   async check(message) {
     const { method, params = {}, sessionId } = message;
     if (typeof method !== 'string') return null;
-    const early = await this.precheck(message);
+    const early = this.documentRefusal(message) || (await this.precheck(message));
     if (early) return early;
     if (method.startsWith('Fetch.') && sessionId === undefined) return FETCH;
     if (this.device && (await this.workersAsked(method, params))) return NO_WORKERS;
@@ -7661,7 +7769,7 @@ class Guard {
     if (method === 'Page.navigateToHistoryEntry' && (await this.back(params, sessionId))) {
       return PROTECTED;
     }
-    return this.unseen(method, params);
+    return this.unseen(method, params, sessionId);
   }
 
   async create(message) {
@@ -7945,7 +8053,11 @@ class Guard {
   sendOwned(message, outgoing) {
     if (this.finished.has(message) || !this.owns(message)) return;
     if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
-    if (this.sealedErrorContent(message.sessionId, message.method)) return this.refuse(message);
+    if (
+      this.sealedErrorContent(message.sessionId, message.method) ||
+      this.lockedWorld(message.sessionId, message.method)
+    )
+      return this.refuse(message);
     this.timeAttach(message);
     this.asked.set(requestKey(message), message);
     if (sealable(outgoing.method)) this.pendingContent.add(message);

@@ -1845,10 +1845,7 @@ for (const [detach, lag] of DETACH) {
           await guard.go(how === 'direct' ? TRIGGERS.href(url) : TRIGGERS[302](url), page.session);
           await keptOut(id, { targetId: page.targetId, url: url.split('#')[0], mark, lag });
           const tree = await guard.send('Page.getFrameTree', {}, page.session);
-          assert.equal(tree.error, undefined, JSON.stringify(tree));
-          const frame = tree.result.frameTree.frame;
-          assert.equal(frame.url, 'chrome-error://chromewebdata/');
-          if (frame.unreachableUrl) assert.equal(frame.unreachableUrl, new URL(base).origin);
+          assert.equal(tree.error?.message, PROTECTED, JSON.stringify(tree));
           const history = await guard.send('Page.getNavigationHistory', {}, page.session);
           assert.equal(history.error, undefined, JSON.stringify(history));
           for (const reply of [
@@ -2688,10 +2685,7 @@ for (const route of ['extension', 'link']) {
       }
       assert.equal(served(destination, requested), false);
       const tree = await guard.send('Page.getFrameTree', {}, session);
-      assert.equal(tree.error, undefined, JSON.stringify(tree));
-      assert.equal(tree.result.frameTree.frame.url, 'chrome-error://chromewebdata/');
-      if (tree.result.frameTree.frame.unreachableUrl)
-        assert.equal(tree.result.frameTree.frame.unreachableUrl, new URL(destination).origin);
+      assert.equal(tree.error?.message, PROTECTED, JSON.stringify(tree));
       assert.ok(!JSON.stringify(tree).includes('?wipe=' + route));
       await refused();
       const after = `data:text/html,%3Ctitle%3Eafter-wipe-${route}%3C%2Ftitle%3E`;

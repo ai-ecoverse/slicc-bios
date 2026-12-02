@@ -552,7 +552,7 @@ test('an error document is ordinary but its protected failed URL is exposed only
   const child = await attachUnder(p, 'error', session);
   await ordinary(p, 'error', child, url, 'Page unavailable', true);
   const tree = await p.send('Page.getFrameTree', {}, child);
-  assert.equal(tree.result?.frameTree?.frame.unreachableUrl, new URL(SEVEN).origin);
+  assert.equal(tree.error?.message, PROTECTED);
   assert.equal(leaks(p, SEVEN), false);
 });
 
@@ -700,7 +700,24 @@ test('the frame tree of an ordinary page shows its seven frame only as a bare pl
   p.targets.get('root').tree.childFrames = [
     {
       frame: inner,
-      childFrames: [{ frame: frameAt('leaf', 'inner', 'https://leaf.invalid/ordinary') }],
+      childFrames: [
+        { frame: frameAt('leaf', 'inner', 'https://leaf.invalid/ordinary') },
+        {
+          frame: frameAt('blank', 'inner', 'about:blank', {
+            securityOrigin: protectedOrigin,
+            name: 'secret-inherited',
+          }),
+          childFrames: [
+            {
+              frame: frameAt('srcdoc', 'blank', 'about:srcdoc', {
+                securityOrigin: protectedOrigin,
+                name: 'secret-srcdoc',
+              }),
+            },
+          ],
+        },
+        { frame: frameAt('vault', 'inner', VAULT, { name: 'secret-vault' }) },
+      ],
     },
   ];
   p.emit({
@@ -722,6 +739,14 @@ test('the frame tree of an ordinary page shows its seven frame only as a bare pl
     securityOrigin: '://',
   });
   assert.equal(middle.childFrames[0].frame.url, 'https://leaf.invalid/ordinary');
+  for (const hidden of [
+    middle.childFrames[1],
+    middle.childFrames[1].childFrames[0],
+    middle.childFrames[2],
+  ]) {
+    assert.equal(hidden.frame.url, 'chrome-error://chromewebdata/');
+    assert.equal(hidden.frame.securityOrigin, '://');
+  }
   for (const secret of ['secret-', 'sliccy.ai', '/os/', 'adFrameStatus'])
     assert.equal(JSON.stringify(reply).includes(secret), false, secret);
 });
@@ -1305,10 +1330,8 @@ for (const unreachableUrl of [undefined, SEVEN])
     });
     const session = await p.attach('subject');
     const tree = await p.send('Page.getFrameTree', {}, session);
-    assert.equal(
-      tree.result.frameTree.frame.unreachableUrl,
-      unreachableUrl && new URL(unreachableUrl).origin
-    );
+    if (unreachableUrl) assert.equal(tree.error?.message, PROTECTED);
+    else assert.equal(tree.result.frameTree.frame.unreachableUrl, undefined);
     assert.equal(
       (await evaluate(p, session)).error?.message,
       unreachableUrl ? PROTECTED : undefined
@@ -1923,7 +1946,7 @@ test('an ordinary parent exposes metadata but not content from a child with a pr
   const session = await p.attach('kid');
   assert.equal((await evaluate(p, session)).error?.message, PROTECTED);
   assert.equal((await p.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
-  assert.equal((await p.send('Page.getFrameTree', {}, session)).error, undefined);
+  assert.equal((await p.send('Page.getNavigationHistory', {}, session)).error, undefined);
 });
 
 for (const relation of ['parentId', 'openerId', 'targetId'])

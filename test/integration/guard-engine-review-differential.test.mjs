@@ -18,6 +18,10 @@ const reads = [
   ['Page.captureScreenshot', {}],
   ['Page.printToPDF', {}],
   ['Page.startScreencast', {}],
+  ['HeapProfiler.takeHeapSnapshot', {}],
+  ['Profiler.start', {}],
+  ['Page.getFrameTree', {}],
+  ['DOMDebugger.getEventListeners', { objectId: 'id' }],
 ];
 
 for (const type of ['page', 'iframe'])
@@ -67,8 +71,20 @@ for (const type of ['page', 'iframe'])
             `${method}: refused before forwarding`
           );
         }
-        const tree = await wire.send('Page.getFrameTree', {}, session);
-        assert.equal(tree.result?.frameTree.frame.unreachableUrl, projected);
+        entry.historyTitle = failedUrl;
+        const history = await wire.send('Page.getNavigationHistory', {}, session);
+        assert.equal(history.result.entries[0].url, projected);
+        assert.equal(history.result.entries[0].title, '');
+        const mark = wire.delivered.length;
+        wire.emit({
+          sessionId: session,
+          method: 'HeapProfiler.addHeapSnapshotChunk',
+          params: { chunk: failedUrl },
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.ok(
+          !wire.delivered.slice(mark).some((m) => m.method === 'HeapProfiler.addHeapSnapshotChunk')
+        );
         const info = await wire.send('Target.getTargetInfo', { targetId: 'subject' });
         assert.equal(info.result?.targetInfo.url, reportsFailed ? projected : entry.tree.frame.url);
         assert.ok(!JSON.stringify(wire.delivered).includes(failedUrl));
@@ -168,13 +184,15 @@ for (const [id, url] of [
       ['Runtime.evaluate', { expression: 'document.title' }],
       ['DOM.getDocument', {}],
       ['Network.getCookies', {}],
-      ['Fetch.enable', {}],
+      ['Fetch.continueRequest', { requestId: 'unissued' }],
+      ['HeapProfiler.takeHeapSnapshot', {}],
     ]) {
       const mark = wire.sent.length;
       const result = await wire.send(method, params, session);
       assert.equal(result.error?.message, protectedText, method);
       assert.ok(!wire.clients(mark).some((cmd) => cmd.id === result.id), method);
     }
+    assert.equal((await wire.send('HeapProfiler.enable', {}, session)).error, undefined);
     assert.equal(isHeld(entry.info.targetId), false);
     assert.equal((await wire.send('Target.getTargetInfo', { targetId: id })).error, undefined);
     await originRead(124, { result: { result: { type: 'string', value: '' } } });
