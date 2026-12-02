@@ -1096,13 +1096,32 @@ export function protection(own, { cut = false } = {}) {
       !origin.includes('xn--') &&
       URL.canParse(origin)
   );
-  const shared = compatible ? engineOrigins(catalog.protectedOrigins, origins) : matcher;
+  let shared;
+  if (compatible) {
+    try {
+      shared = engineOrigins(catalog.protectedOrigins, origins);
+    } catch {}
+  }
+  const matched = (method, input, original = input, options) => {
+    if (shared) {
+      try {
+        const answer = shared[method](input, options);
+        if (typeof answer === 'boolean') return answer;
+      } catch {}
+    }
+    try {
+      return matcher[method](original, options) !== false;
+    } catch {
+      return true;
+    }
+  };
   const web = (url, options) => {
     if (typeof url !== 'string') return false;
     const text = url.replace(/^ws(s?):/i, 'http$1:');
     const origin = sharedOrigin(text);
     return (
-      (origin ? shared.url(origin, options) : matcher.url(text, options)) || signsIn(url, { cut })
+      (origin ? matched('url', origin, text, options) : matcher.url(text, options)) ||
+      signsIn(url, { cut })
     );
   };
   const target = (info) =>
@@ -1113,15 +1132,15 @@ export function protection(own, { cut = false } = {}) {
     return web(origin);
   };
   const cookieDomain = (domain) =>
-    (typeof domain === 'string' && SIMPLE_DOMAIN.test(domain) ? shared : matcher).cookieDomain(
-      domain
-    );
+    typeof domain === 'string' && SIMPLE_DOMAIN.test(domain)
+      ? matched('cookieDomain', domain)
+      : matcher.cookieDomain(domain);
   const siteDomain = (text) =>
     typeof text === 'string' && cookieDomain(URL.parse(text)?.hostname ?? '');
   const site = (text, options) => web(text, options) || siteDomain(text);
   const storageKey = (key) => {
     const origin = !key.includes('^') && sharedOrigin(key);
-    if (origin) return shared.storageKey(origin);
+    if (origin) return matched('storageKey', origin, key);
     return (
       matcher.storageKey(key) ||
       key
@@ -1138,7 +1157,7 @@ export function protection(own, { cut = false } = {}) {
     site,
     cookieDomain,
     storageKey,
-    extensionFrame: shared.extensionFrame,
+    extensionFrame: (value) => matched('extensionFrame', value),
   };
 }
 

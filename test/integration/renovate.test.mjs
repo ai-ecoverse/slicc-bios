@@ -8,6 +8,7 @@ const read = (path) => readFile(new URL(path, root), 'utf8');
 const config = JSON.parse(await read('renovate.json'));
 const HOMESCOOP = /^@ai-ecoverse\/(wasi|wasix|wasm|py)-/;
 const PYTHON = '@ai-ecoverse/wasix-python';
+const ENGINE = '@ai-ecoverse/slicc-browsers-engine';
 const DATA_TOOLS = 'src/packages/optional/projects/pydata/package.json';
 const OWN = [
   '@ai-ecoverse/slicc-kernel',
@@ -24,11 +25,14 @@ const glob = (pattern) =>
       .replace(/\0/g, '.*')}$`
   );
 
-function effective(name, file, update = 'patch') {
+function effective(name, file, update = 'patch', packageName = name) {
   const result = {};
   for (const rule of config.packageRules) {
     if (rule.matchFileNames && !rule.matchFileNames.includes(file)) continue;
-    if (rule.matchPackageNames && !rule.matchPackageNames.some((p) => glob(p).test(name))) continue;
+    if (rule.matchManagers && !rule.matchManagers.includes('npm')) continue;
+    if (rule.matchDepNames && !rule.matchDepNames.some((p) => glob(p).test(name))) continue;
+    if (rule.matchPackageNames && !rule.matchPackageNames.some((p) => glob(p).test(packageName)))
+      continue;
     if (rule.matchUpdateTypes && !rule.matchUpdateTypes.includes(update)) continue;
     const { description, matchFileNames, matchPackageNames, matchUpdateTypes, ...rest } = rule;
     Object.assign(result, rest);
@@ -54,7 +58,7 @@ test('renovate.json parses, extends the shared preset and names the two pinned p
     assert.ok(rule.description?.length > 20, JSON.stringify(rule));
 });
 
-test('every @ai-ecoverse pin in the base set and /opt/agent bumps by itself and automerges its patches and minors; only a new slicc-agent major waits for its coordinated pins', async () => {
+test('every @ai-ecoverse pin in the base set and /opt/agent bumps by itself and automerges its patches and minors; the browser engine alias and a new slicc-agent major require manual review', async () => {
   const found = await pins();
   assert.ok(found.length >= 9, `${found.length} pins`);
   for (const file of PINNED)
@@ -65,13 +69,23 @@ test('every @ai-ecoverse pin in the base set and /opt/agent bumps by itself and 
   for (const [name, file] of found.filter(([name]) => name !== PYTHON)) {
     for (const update of ['patch', 'minor', 'major']) {
       const rule = effective(name, file, update);
-      const held = name === '@ai-ecoverse/slicc-agent' && update === 'major';
+      const held = name === ENGINE || (name === '@ai-ecoverse/slicc-agent' && update === 'major');
       assert.equal(rule.automerge, !held, `${name} ${update} in ${file}`);
       assert.equal(rule.dependencyDashboardApproval, false, `${name} ${update} in ${file}`);
       assert.notEqual(rule.enabled, false, `${name} ${update} in ${file}`);
     }
   }
   assert.ok(found.some(([name]) => name === '@ai-ecoverse/slicc-agent'));
+});
+
+test('the engine alias, not the live vector package, requires a separate non-automerge PR', () => {
+  const actual = '@ai-ecoverse/slicc-browsers';
+  for (const file of ['package.json', PINNED[0]]) {
+    const alias = effective(ENGINE, file, 'minor', actual);
+    assert.equal(alias.automerge, false);
+    assert.equal(alias.groupName, 'slicc-browsers-engine');
+  }
+  assert.equal(effective(actual, PINNED[0]).automerge, true);
 });
 
 test('homescoop packages but Python are one daily PR; the kernel, slicc-agent and spectrum each get their own', async () => {

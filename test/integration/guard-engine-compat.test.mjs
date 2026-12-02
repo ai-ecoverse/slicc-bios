@@ -56,6 +56,9 @@ for (const v of [
   'about:blank',
   'about://',
   'chrome-extension://id',
+  'https://seven.sliccy.ai:65536/',
+  'wss://x.sliccy.ai:65536/',
+  'http://127.1/',
   'blob:https://seven.sliccy.ai/uuid',
   'https://例子.invalid/doc',
   'https://ordinary.example/?client_id=experience-catalyst-prod',
@@ -79,6 +82,7 @@ for (const d of [
   '::1',
   'Kernel.test',
   'xn--a.example.com',
+  'example.com',
   '',
 ])
   domains.add(d);
@@ -87,6 +91,7 @@ for (const [name, origins, cut] of [
   ['catalog', [], false],
   ['BIOS', next.origins, false],
   ['link', live.origins, true],
+  ['invalid A-label extra alone', ['https://xn--a.example.com'], false],
   [
     'other origins',
     ['chrome-extension://id', 'https://例子.invalid', 'https://xn--a.example.com'],
