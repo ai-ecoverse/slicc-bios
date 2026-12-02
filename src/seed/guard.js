@@ -6954,6 +6954,26 @@ class Guard {
     return Boolean(now && this.blankFrames(now));
   }
 
+  nudgePendingShot(message) {
+    if (message.method !== 'Page.captureScreenshot') return;
+    const nav = this.navs.get(this.scopeTarget(message.sessionId));
+    if (!nav?.focused || !nav.session) return;
+    const session = nav.session;
+    const redraw = async () => {
+      if (
+        !this.owns(message) ||
+        this.finished.has(message) ||
+        this.asked.get(requestKey(message)) !== message
+      )
+        return;
+      const rect = { x: 0, y: 0, width: 0, height: 0 };
+      const contentColor = { r: 0, g: 0, b: 0, a: 0 };
+      await this.call('Overlay.setShowHinge', { hingeConfig: { rect, contentColor } }, session);
+      await this.call('Overlay.setShowHinge', {}, session);
+    };
+    setTimeout(() => void redraw().catch(() => {}), 700).unref?.();
+  }
+
   async noteShot(message) {
     if (message.method !== 'Page.captureScreenshot') return;
     if (
@@ -8453,6 +8473,7 @@ class Guard {
     if (!QUIET.has(method)) this.changed();
     this.takeTurn(message);
     this.connection.send(JSON.stringify(outgoing));
+    this.nudgePendingShot(message);
   }
 
   noteTurn(message) {
