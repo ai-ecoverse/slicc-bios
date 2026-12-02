@@ -7001,6 +7001,12 @@ class Guard {
     return isHeld(info?.targetId) || this.heldPopup(info);
   }
 
+  sessionReserved(info) {
+    return info?.openerId || info?.parentId
+      ? this.confirmHeldAncestry(info)
+      : this.surfaceHeld(info);
+  }
+
   paintedVerdict(now, method) {
     const shot = method === 'Page.captureScreenshot';
     return painted(method) && now.painted && !(shot && this.blankFrames(now)) ? PROTECTED : null;
@@ -7019,7 +7025,7 @@ class Guard {
     const now = await this.reuse(`surface:${sessionId}`, arrived, () => this.surface(sessionId));
     const navigating = NAVIGATES.has(method);
     if (!now) return navigating && (await this.openDocument(sessionId)) ? null : PROTECTED;
-    if (this.surfaceHeld(now.info)) {
+    if (await this.sessionReserved(now.info)) {
       this.cutReserved(sessionId);
       return SIGNIN_HELD;
     }
@@ -8269,7 +8275,7 @@ class Guard {
         this.openerInfo(targetId)
       );
       if (info?.type !== 'page') return PROTECTED;
-      if (this.surfaceHeld(info)) {
+      if (await this.sessionReserved(info)) {
         this.cutReserved(message.sessionId);
         return SIGNIN_HELD;
       }
@@ -9401,8 +9407,8 @@ class Guard {
       return true;
     }
     this.note(sessionId, now);
-    if (this.surfaceHeld(now.info)) {
-      this.refuse(message);
+    if (await this.sessionReserved(now.info)) {
+      this.refuseHeld(message);
       return true;
     }
     const blank = this.blankFrames(now) && !this.is.url(now.url) && !this.is.url(now.info?.url);
