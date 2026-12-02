@@ -538,7 +538,7 @@ test('host policy: any other host in the protected sliccy.ai domain stays protec
   await guarded(p, 'other', await attachUnder(p, 'other', session), url);
 });
 
-test('an error document is ordinary but its protected failed URL is exposed only as an origin', async (t) => {
+test('a sealed child is hidden as a target and only its failed origin is presented through the parent', async (t) => {
   const { p, session } = await underPage(t);
   const url = 'chrome-error://chromewebdata/';
   frame(
@@ -550,9 +550,8 @@ test('an error document is ordinary but its protected failed URL is exposed only
     'Page unavailable'
   );
   const child = await attachUnder(p, 'error', session);
-  await ordinary(p, 'error', child, url, 'Page unavailable', true);
-  const tree = await p.send('Page.getFrameTree', {}, child);
-  assert.equal(tree.error?.message, PROTECTED);
+  await guarded(p, 'error', child, SEVEN);
+  assert.equal((await evaluate(p, child)).error?.message, PROTECTED);
   assert.equal(leaks(p, SEVEN), false);
 });
 
@@ -618,15 +617,13 @@ test('an error iframe without a failed URL keeps its title, like an ordinary doc
 });
 
 for (const unreachableUrl of ['https://[broken', 'blob:not-an-inner-url'])
-  test(`an error iframe with unparseable failed URL ${unreachableUrl} is attachable with sealed content`, async (t) => {
+  test(`an error iframe with unparseable failed URL ${unreachableUrl} is hidden as a sealed child`, async (t) => {
     const { p, session } = await underPage(t);
     const url = 'chrome-error://chromewebdata/';
     frame(p, 'error', url, 'root', { securityOrigin: '://', unreachableUrl });
     const child = await attachUnder(p, 'error', session);
-    assert.equal(shownInfo(p, child)?.url, url);
+    await guarded(p, 'error', child, unreachableUrl);
     assert.equal((await evaluate(p, child)).error?.message, PROTECTED);
-    const reply = await p.send('Target.attachToTarget', { targetId: 'error', flatten: true });
-    assert.equal(reply.error, undefined);
   });
 
 test('an error iframe whose title names an ordinary host keeps its title', async (t) => {

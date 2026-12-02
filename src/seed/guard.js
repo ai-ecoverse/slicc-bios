@@ -6,11 +6,12 @@ import {
   explicitlyHeld,
   flightDocument,
   flightHold,
+  flightTickets,
   forgetFlight,
   inFlight,
   inheritHold,
   isHeld,
-  reserveFlight,
+  observeFlight,
 } from './held.js';
 
 const { refusal, foreignWorld } = engine();
@@ -1736,11 +1737,18 @@ class Guard {
     if (claim && !claim.active) return false;
     if (!claim && (!active || info?.type !== 'page' || !info.openerId)) return false;
     const openerId = claim?.openerId ?? info.openerId;
+    const linked = this.route === 'link';
+    const tickets = flightTickets(linked);
     const frame = await this.flightFrame(openerId);
-    if (!frame) return frame === null;
-    if (claim) return claim.active;
-    if (!['seven', 'extra'].includes(this.is.frameClass(frame).role)) return false;
-    return reserveFlight(info.targetId, openerId, frame.loaderId);
+    return observeFlight(
+      { ...info, openerId },
+      frame,
+      this.is,
+      linked,
+      globalThis.localStorage,
+      Date.now,
+      tickets
+    );
   }
 
   ancestry(info) {
@@ -1846,7 +1854,13 @@ class Guard {
       this.replaceOwnDocument(id, frame);
     }
     const same = prior?.frame === frame.id && prior.loader === loader;
-    if (same && prior.positive === positive && !committed) return;
+    if (
+      same &&
+      prior.positive === positive &&
+      !committed &&
+      (!frame.unreachableUrl || frame.unreachableUrl === prior.failedUrl)
+    )
+      return;
     if (!same && replace && prior?.frame === frame.id && prior.loader)
       this.supersede(prior.frame, prior.loader);
     this.ownOrigins.set(id, {
@@ -1854,6 +1868,7 @@ class Guard {
       loader,
       positive,
       origin: this.is.frameClass(frame).origin,
+      failedUrl: frame.url === ERROR_PAGE ? frame.unreachableUrl : undefined,
       version: ++this.documentVersion,
     });
   }
@@ -5961,25 +5976,22 @@ class Guard {
     const sealed = this.errorRecord(targetId);
     const known = this.historyEntries.get(targetId) ?? new Map();
     const neutral = [entry.url, entry.userTypedURL].includes(ERROR_PAGE);
+    const frame = this.navs.get(targetId)?.document;
+    const failed = frame?.unreachableUrl ?? this.errorFailedKnown(targetId);
+    const failedHere = this.ownOrigins.get(targetId)?.failedUrl ?? failed;
     if (current) {
       if (this.sealedErrorContent(sessionId, 'Page.getFrameTree')) {
         known.set(entry.id, sealed ? this.publicFrame(sealed).unreachableUrl : ERROR_PAGE);
         this.historyEntries.set(targetId, known);
-      } else if (
-        neutral &&
-        this.errorFailedKnown(targetId) &&
-        !this.is.url(this.errorFailedKnown(targetId))
-      ) {
+      } else if (neutral && failedHere && !this.is.url(failedHere)) {
         known.set(entry.id, false);
         this.historyEntries.set(targetId, known);
-      } else known.delete(entry.id);
+      } else if (!neutral) known.delete(entry.id);
     }
     const unsafeURL = (url) => typeof url === 'string' && url !== '' && this.is.url(url);
     const stale = !current && (neutral || [entry.url, entry.userTypedURL].some(unsafeURL));
     const projection = known.get(entry.id) ?? (stale && ERROR_PAGE);
     if (projection) return { ...entry, url: projection, userTypedURL: projection, title: '' };
-    const frame = this.navs.get(targetId)?.document;
-    const failed = frame?.unreachableUrl ?? this.errorFailedKnown(targetId);
     if (
       !this.hides(entry) &&
       !(
@@ -6019,6 +6031,13 @@ class Guard {
     };
   }
 
+  framePlaceholder(frame) {
+    const record = this.contentErrors.get(frame.id);
+    if (!record) return placeholder(frame);
+    const origin = this.is.targetClass({ url: record.unreachableUrl }).origin;
+    return { ...placeholder(frame), ...(origin ? { unreachableUrl: origin } : {}) };
+  }
+
   tree({ frame, childFrames, resources, ...rest }, sessionId) {
     if (frame.id !== undefined && !this.targets.has(frame.id)) {
       this.frames.set(frame.id, this.framed(frame));
@@ -6032,7 +6051,7 @@ class Guard {
       this.protectedFrame(frame);
     return {
       ...(hidden ? {} : rest),
-      frame: hidden ? placeholder(frame) : this.publicFrame(frame),
+      frame: hidden ? this.framePlaceholder(frame) : this.publicFrame(frame),
       ...(childFrames
         ? { childFrames: childFrames.map((child) => this.tree(child, sessionId)) }
         : {}),
@@ -9066,7 +9085,7 @@ class Guard {
         `send:${message.sessionId ?? ''}`,
         async () => {
           if (this.finished.has(message) || !this.owns(message)) return;
-          if (flight?.active && !(await this.flightFrame(flight.openerId)))
+          if (flight?.active && (await this.flightPopup(flight, true)))
             return this.refuse(message, SIGNIN_HELD);
           if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
           if (this.tabSessions.has(message.sessionId)) return this.tabCommand(message);

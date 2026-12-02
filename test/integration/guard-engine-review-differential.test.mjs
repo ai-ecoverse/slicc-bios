@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { hold, isHeld, sweep } from '../../src/seed/held.js';
+import { explicitlyHeld, flying, hold, isHeld, landed, sweep } from '../../src/seed/held.js';
 import { frozenHeldListing, frozenProtection } from './fixtures/guard-before-engine-146.mjs';
 import { errorFrame, failed, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
@@ -83,6 +83,7 @@ for (const type of ['page', 'iframe'])
           const session = await wire.attach('outer');
           const tree = (await wire.send('Page.getFrameTree', {}, session)).result.frameTree;
           assert.equal(tree.childFrames[0].frame.url, 'chrome-error://chromewebdata/');
+          assert.equal(tree.childFrames[0].frame.unreachableUrl, URL.parse(failedUrl)?.origin);
           assert.ok(!JSON.stringify(tree.childFrames[0]).includes(failedUrl));
           assert.equal((await wire.send('Page.reload', {}, session)).error, undefined);
           return;
@@ -260,7 +261,12 @@ test('a parseable ordinary failed URL stays readable and is not redacted', async
     nodeName: '#document',
     children: [{ nodeId: 2, nodeName: '#text', nodeValue: ordinary }],
   };
+  entry.historyTitle = 'Ordinary offline guide';
   const session = await wire.attach('ordinary-error');
+  assert.equal(
+    (await wire.send('Page.getNavigationHistory', {}, session)).result.entries[0].title,
+    entry.historyTitle
+  );
   assert.equal(
     (await wire.send('Page.getFrameTree', {}, session)).result.frameTree.frame.unreachableUrl,
     ordinary
@@ -270,6 +276,27 @@ test('a parseable ordinary failed URL stays readable and is not redacted', async
     ordinary
   );
   assert.equal((await wire.send('Page.captureScreenshot', {}, session)).error, undefined);
+  const old = { id: 1, url: entry.tree.frame.url, title: entry.historyTitle };
+  entry.tree.frame = { ...plainFrame('ordinary-error'), loaderId: 'replacement' };
+  entry.info.url = entry.tree.frame.url;
+  wire.emit({
+    sessionId: session,
+    method: 'Page.frameNavigated',
+    params: { frame: entry.tree.frame },
+  });
+  wire.hold((m) => {
+    if (m.method !== 'Page.getNavigationHistory') return false;
+    queueMicrotask(() =>
+      wire.release(m, {
+        result: { currentIndex: 1, entries: [old, { id: 2, url: entry.info.url, title: 'new' }] },
+      })
+    );
+    return true;
+  });
+  assert.deepEqual(
+    (await wire.send('Page.getNavigationHistory', {}, session)).result.entries[0],
+    old
+  );
 });
 
 for (const depth of [2, 6])
@@ -315,22 +342,40 @@ test('an engine error in the sign-in watcher reserves the candidate and its desc
     { targetId: 'watch-opener', type: 'page', url: 'https://example.org' },
   ];
   const open = async () => ({
-    send() {
-      this.onmessage(JSON.stringify({ id: 1, result: { targetInfos: infos } }));
+    send(text) {
+      const { id, method } = JSON.parse(text);
+      const result =
+        {
+          'Target.getTargets': { targetInfos: infos },
+          'Target.getTargetInfo': { targetInfo: infos[2] },
+          'Target.attachToTarget': { sessionId: 'watch' },
+          'Page.getFrameTree': {
+            frameTree: { frame: { ...plainFrame('watch-opener'), loaderId: 'watch-loader' } },
+          },
+        }[method] ?? {};
+      this.onmessage(JSON.stringify({ id, result }));
     },
     close() {},
   });
-  await sweep({
-    hosts: () => ({ test: open }),
-    is: {
-      url() {
-        throw new Error('engine unavailable');
+  flying(Date.now, undefined, 'watch-failure');
+  try {
+    await sweep({
+      hosts: () => ({ test: open }),
+      is: {
+        frameClass() {
+          throw new Error('engine unavailable');
+        },
       },
-    },
-  });
-  assert.equal(isHeld('watch-child'), true);
-  assert.equal(isHeld('watch-grandchild'), true);
-  assert.equal(isHeld('watch-opener'), false);
+    });
+    assert.equal(isHeld('watch-child'), true);
+    assert.equal(isHeld('watch-grandchild'), true);
+    assert.equal(isHeld('watch-opener'), false);
+    assert.equal(explicitlyHeld('watch-child'), false);
+  } finally {
+    landed('watch-failure');
+  }
+  assert.equal(isHeld('watch-child'), false);
+  assert.equal(isHeld('watch-grandchild'), false);
 });
 
 test('a URL-less dedicated worker on the browser session uses an identified opening document, not an unidentified one', async (t) => {

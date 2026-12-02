@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { guardProtected, PROTECTED, REDIRECT, SIGNIN_HELD } from '../../src/seed/guard.js';
-import { flying, hold, isHeld, landed } from '../../src/seed/held.js';
+import {
+  explicitlyHeld,
+  flightHold,
+  flying,
+  hold,
+  isHeld,
+  landed,
+  sweep,
+} from '../../src/seed/held.js';
 import {
   errorFrame,
   flush,
@@ -80,6 +88,62 @@ test('the active sign-in flight reserves a newly attached popup before the marke
     undefined
   );
 });
+
+for (const first of ['watcher', 'client'])
+  for (const release of ['loader', 'flight'])
+    test(`${first}-first markerless reservation expires with its ${release}, unlike an explicit owner hold`, async (t) => {
+      const w = protocol(t);
+      listOnWire(w);
+      const key = first + release,
+        opener = 'opener-' + key,
+        child = 'child-' + key,
+        marker = 'marker-' + key;
+      const parent = w.target(opener, 'page', {
+        ...plainFrame(opener),
+        url: 'https://seven.sliccy.ai/os/',
+        securityOrigin: 'https://seven.sliccy.ai',
+        loaderId: 'original',
+      });
+      w.target(child).info.openerId = opener;
+      const open = async () => ({
+        close() {},
+        send(text) {
+          const { id, method, params } = JSON.parse(text);
+          const result =
+            {
+              'Target.getTargets': { targetInfos: [...w.targets.values()].map((v) => v.info) },
+              'Target.getTargetInfo': { targetInfo: w.targets.get(params?.targetId)?.info },
+              'Target.attachToTarget': { sessionId: 'probe' },
+              'Page.getFrameTree': { frameTree: parent.tree },
+            }[method] ?? {};
+          this.onmessage(JSON.stringify({ id, result }));
+        },
+      });
+      const scan = () => sweep({ hosts: () => ({ devtools: open }) });
+      const admit = () => w.send('Target.attachToTarget', { targetId: child, flatten: true });
+      flying(Date.now, undefined, marker);
+      try {
+        if (first === 'watcher') await scan();
+        else assert.equal((await admit()).error?.message, SIGNIN_HELD);
+        assert.ok(isHeld(child));
+        assert.equal(explicitlyHeld(child), false);
+        assert.equal(flightHold(child).loaderId, 'original');
+        if (first === 'client') await scan();
+        else assert.equal((await admit()).error?.message, SIGNIN_HELD);
+        hold('explicit-' + key);
+        if (release === 'flight') landed(marker);
+        else {
+          parent.tree.frame = { ...plainFrame(opener), loaderId: 'replacement' };
+          parent.info.url = ordinary;
+        }
+        await scan();
+        assert.equal(isHeld(child), false);
+        assert.ok(isHeld('explicit-' + key));
+        assert.equal((await admit()).error, undefined);
+      } finally {
+        landed(marker);
+      }
+    });
 
 test('an unsolicited attachment never publishes the leaf of an unresolved reservation chain', async (t) => {
   const w = protocol(t);

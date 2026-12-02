@@ -125,7 +125,7 @@ test('when frames() settles just before the page read, the read gets #document a
   assert.ok(reads() >= 2, 'frames() must run again after the revision moved');
 });
 
-test('the same revision race with a protected iframe answers the page read after placement', async (t) => {
+test('the same revision race with a confirmed protected iframe refuses the whole-page read after placement', async (t) => {
   const { p, session, release } = await openLate(t, snapshot(['remote'], 'protected', 1));
   const pending = p.request('DOM.getDocument', { depth: 1 }, session);
   await settle();
@@ -138,8 +138,8 @@ test('the same revision race with a protected iframe answers the page read after
   release();
   await settle();
   const answer = await pending.answer;
-  assert.equal(answer.error, undefined, JSON.stringify(answer));
-  assert.equal(answer.result?.root?.nodeName, '#document');
+  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.result, undefined);
 });
 
 test('the same revision race with an unproven iframe answers the page read after placement', async (t) => {
@@ -238,7 +238,8 @@ test('a debugger lease taken before a protected cross-process frame appears is r
     'the revoked lease keeps the debugger command off the page'
   );
   const read = await p.send('DOM.getDocument', { depth: 1 }, session);
-  assert.equal(read.error, undefined, JSON.stringify(read));
+  assert.equal(read.error?.message, PROTECTED);
+  assert.equal(read.result, undefined);
   list = snapshot(['remote'], 'ordinary', 2);
   p.emit({
     sessionId: session,
