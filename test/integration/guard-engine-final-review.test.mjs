@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PROTECTED, REDIRECT, SIGNIN_HELD } from '../../src/seed/guard.js';
+import { guardProtected, PROTECTED, REDIRECT, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { flying, hold, isHeld, landed } from '../../src/seed/held.js';
-import { flush, ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
+import {
+  errorFrame,
+  flush,
+  ordinary,
+  plainFrame,
+  protectedOrigin,
+  protocol,
+} from './guard-ordering-fixture.mjs';
 
 function listOnWire(wire) {
   wire.hold((m) => {
@@ -133,6 +140,70 @@ test('nonempty dedicated script facts: an ordinary HTTPS script is not an inheri
     assert.equal(g.workerOwnerOrigins.has(info.targetId), false);
   }
 });
+
+for (const route of ['devtools', 'extension', 'link'])
+  test(`BIOS on ${route} distinguishes its own sealed document, its ordinary parent’s projected tree, and an independently ordinary child of Seven`, async (t) => {
+    const w = protocol(t, (raw, own) => guardProtected(raw, own, new Map(), { kind: route }));
+    listOnWire(w);
+    const root = w.target('meta-parent', 'page', {
+      ...plainFrame('meta-parent'),
+      loaderId: 'outer',
+    });
+    const failed = {
+      ...errorFrame('failed-child', 'meta-parent'),
+      loaderId: 'child-error',
+      name: 'secret-title',
+    };
+    root.tree.childFrames = [{ frame: failed, resources: [{ url: failed.unreachableUrl }] }];
+    const s = await w.attach('meta-parent');
+    for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
+      if (method === 'Page.getResourceTree')
+        w.hold((m) => {
+          if (m.method !== method) return false;
+          queueMicrotask(() => w.release(m, { result: { frameTree: root.tree } }));
+          return true;
+        });
+      const reply = await w.send(method, {}, s);
+      const child = reply.result?.frameTree?.childFrames[0];
+      assert.equal(child?.frame.url, failed.url, JSON.stringify(reply));
+      assert.ok(!JSON.stringify(child).includes('secret-title'));
+      assert.ok(!JSON.stringify(child).includes(failed.unreachableUrl));
+    }
+    listOnWire(w);
+    assert.equal((await w.send('DOM.getDocument', {}, s)).error?.message, PROTECTED);
+    const top = w.target('error-top', 'page', {
+      ...errorFrame('error-top'),
+      loaderId: 'error-top-loader',
+    });
+    top.info.url = top.tree.frame.unreachableUrl;
+    const leaf = w.target(
+      'ordinary-child',
+      'iframe',
+      { ...plainFrame('ordinary-child', 'seven-parent'), loaderId: 'ordinary-child-loader' },
+      'seven-parent'
+    );
+    w.target('seven-parent', 'page', {
+      ...plainFrame('seven-parent'),
+      url: protectedOrigin,
+      securityOrigin: protectedOrigin,
+      loaderId: 'seven-loader',
+    });
+    const list = (await w.send('Target.getTargets')).result.targetInfos.map(
+      (info) => info.targetId
+    );
+    assert.ok(list.includes(top.info.targetId) && list.includes(leaf.info.targetId));
+    const sealed = await w.attach(top.info.targetId);
+    assert.equal((await w.send('Page.getFrameTree', {}, sealed)).error?.message, PROTECTED);
+    assert.equal(
+      (await w.send('Target.closeTarget', { targetId: top.info.targetId })).error,
+      undefined
+    );
+    const child = await w.attach(leaf.info.targetId);
+    assert.equal(
+      (await w.send('Runtime.evaluate', { expression: 'document.title' }, child)).error,
+      undefined
+    );
+  });
 
 test('the guard refuses protected document Location headers before the write, without consuming the ordinary pause', async (t) => {
   const w = protocol(t);

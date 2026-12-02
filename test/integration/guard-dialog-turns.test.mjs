@@ -725,7 +725,7 @@ test('the unguarded refusal the guard gives a tab it couldn’t set up never rea
     for (const dialogState of Object.keys(DIALOG_STATES))
       assert.equal(
         (await protectedRow(t, mutant, tabState, dialogState, `u${++keys}`)).answer,
-        stock.PROTECTED,
+        tabState === 'a held sign-in tab' ? stock.SIGNIN_HELD : stock.PROTECTED,
         `${tabState}, ${dialogState}`
       );
 });

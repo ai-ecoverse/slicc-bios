@@ -2219,12 +2219,14 @@ class Guard {
       return;
     }
     const frames = list?.frames;
-    if (Array.isArray(frames))
-      scope.privateProtected = frames.some(
+    if (
+      Array.isArray(frames) &&
+      frames.some(
         (frame) =>
           frame?.kind === 'protected' || (frame?.kind === 'error' && frame.errorProtected === true)
-      );
-    if (scope.privateProtected) {
+      )
+    ) {
+      scope.privateProtected = true;
       scope.privatePlaced = false;
       scope.privatePlacement = {
         outcome: 'suspended',
@@ -2275,6 +2277,7 @@ class Guard {
       frames.every((frame) => Number.isSafeInteger(frame.frameId) && ordinaryFrame(frame));
     const rooted = Boolean(complete && this.rootedPrivateFrames(frames));
     if (rooted) {
+      scope.privateProtected = false;
       for (const owner of list.remoteOwners)
         this.recordOwner(scope, {
           ...scope.remoteBackendOwners.get(owner.backendNodeId),
@@ -2318,6 +2321,7 @@ class Guard {
     for (const [id, child] of this.targets) {
       if (
         child.type === 'iframe' &&
+        !this.retiredTargets.has(id) &&
         child.parentId === targetId &&
         !scope.extensionOwners?.has(id) &&
         (this.ownOrigin(id) || this.privateTarget({ ...child, targetId: id }))
@@ -2340,8 +2344,16 @@ class Guard {
     return false;
   }
 
-  debuggerLocked(targetId) {
-    return this.pageLocked(targetId);
+  debuggerLocked(targetId, seen = new Set()) {
+    if (seen.has(targetId)) return true;
+    seen.add(targetId);
+    const scope = this.scopes.get(targetId);
+    if (!scope?.ready || !scope.ownersReady || this.pageLocked(targetId)) return true;
+    if (this.extensionFrames && scope.remoteBackendOwners?.size && !scope.privatePlaced)
+      return true;
+    for (const [child, entry] of this.scopes)
+      if (entry.parent === targetId && this.debuggerLocked(child, seen)) return true;
+    return false;
   }
 
   invalidateParentPlacement(targetId) {
@@ -2523,6 +2535,7 @@ class Guard {
     if (local.size !== scope.treeFrames.size || owners.length !== local.size - 1) return refused();
     this.recordOwners(targetId, { children: owners });
     scope.remoteBackendOwners = remote;
+    if (!remote.size) scope.privateProtected = false;
   }
 
   snapshotDocumentOwners(scope, documents, strings, nodes, backend, owners, remote) {
@@ -3631,6 +3644,7 @@ class Guard {
   }
 
   readContext(record) {
+    delete record.deadline;
     record.done = false;
     record.promise = this.checkContext(record).finally(() => {
       record.done = true;
@@ -3652,6 +3666,29 @@ class Guard {
       )
         await (failed.done ? this.readContext(failed) : failed.promise);
     }
+  }
+
+  async retryContext(record) {
+    const {
+      sessionId,
+      params: { context },
+    } = record.message;
+    const id = context.auxData.frameId;
+    const scope = this.scopes.get(record.targetId);
+    if (
+      !scope ||
+      this.is.frame({ url: this.frames.get(id), contextOrigin: context.origin }) ||
+      scope.knownProtectedOwner ||
+      this.contentErrors.has(id)
+    )
+      return false;
+    record.deadline ??= Date.now() + ANSWER_MS;
+    const left = record.deadline - Date.now();
+    if (left <= 0) return false;
+    await pause(Math.min(100, left));
+    return (
+      Date.now() < record.deadline && this.contextChecks.get(sessionId)?.get(context.id) === record
+    );
   }
 
   contextAnswer(record, where) {
@@ -3760,6 +3797,9 @@ class Guard {
     const answer = await this.contextAnswer(record, where).catch(() => null);
     if (this.contextChecks.get(sessionId)?.get(context.id) !== record) return false;
     this.noteOriginRead(record, answer);
+    if (KEPT_CAUSES.has(answer?.error?.message) && (await this.retryContext(record)))
+      return this.checkContext(record);
+    if (this.contextChecks.get(sessionId)?.get(context.id) !== record) return false;
     const value = answer?.result?.exceptionDetails ? undefined : answer?.result?.result?.value;
     if (
       !KEPT_CAUSES.has(answer?.error?.message) &&
@@ -3771,6 +3811,13 @@ class Guard {
     if (world.main === context.uniqueId) delete world.main;
     world.ids.set(context.id, true);
     if (context.uniqueId) world.uniques.set(context.uniqueId, true);
+    if (
+      context.auxData?.isDefault &&
+      context.auxData.frameId === this.mainFrame(sessionId) &&
+      this.is.contextOrigin(context.origin) &&
+      this.shown.has(sessionId)
+    )
+      this.cut(sessionId);
     return false;
   }
 
@@ -5607,6 +5654,7 @@ class Guard {
     const targetId = this.scopeTarget(sessionId);
     const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
     if (this.contentErrors.has(root) || this.failedOriginReads.has(root)) return true;
+    if (TREES.has(method)) return false;
     const scope = this.scopes.get(targetId);
     return Boolean(
       scope &&
@@ -5955,7 +6003,11 @@ class Guard {
       if (frame.parentId) this.parents.set(frame.id, frame.parentId);
     }
     const hidden =
-      this.errorFrames.has(frame.id) || this.ownOrigin(frame.id) || this.protectedFrame(frame);
+      this.contentErrors.has(frame.id) ||
+      this.failedOriginReads.has(frame.id) ||
+      this.errorFrames.has(frame.id) ||
+      this.ownOrigin(frame.id) ||
+      this.protectedFrame(frame);
     return {
       ...(hidden ? {} : rest),
       frame: hidden ? placeholder(frame) : this.publicFrame(frame),

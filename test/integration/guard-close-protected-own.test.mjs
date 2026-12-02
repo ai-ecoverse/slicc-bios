@@ -363,7 +363,7 @@ test('twin: an ordinary popup the client opened closes at once', { timeout: 5000
   assert.equal(close.result?.success, true);
 });
 
-test('twin: a stranded untouched tab takes the proof path on close', {
+test('twin: closing an attached tab is allowed after its protected destination fails', {
   timeout: 5000,
 }, async (t) => {
   const wire = protocol(t);
@@ -378,6 +378,6 @@ test('twin: a stranded untouched tab takes the proof path on close', {
   for (let turn = 0; turn < 8; turn += 1) await flush();
   const close = await wire.send('Target.closeTarget', { targetId: 'stranded-attach' });
   observed('attach-only-stranded', close);
-  assert.equal(close.error?.message, PROTECTED);
-  assert.equal(close.result, undefined);
+  assert.equal(close.error, undefined);
+  assert.equal(close.result?.success, true);
 });

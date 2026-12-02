@@ -78,7 +78,7 @@ function navigateChild(p, child, url) {
   });
 }
 
-test('protected child navigation after placement refuses the child and leaves parent page reads open', async (t) => {
+test('protected child navigation after placement refuses the child and locks whole-page reads', async (t) => {
   let list = snapshot(['child']);
   const { p, session } = await placed(t, async () => structuredClone(list));
   const child = await attachChild(p);
@@ -90,10 +90,10 @@ test('protected child navigation after placement refuses the child and leaves pa
     (await p.send('Runtime.evaluate', { expression: '1' }, 'client-child')).error?.message,
     PROTECTED
   );
-  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error, undefined);
+  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error?.message, PROTECTED);
   assert.equal(
-    (await p.send('Page.captureSnapshot', { format: 'mhtml' }, session)).error,
-    undefined
+    (await p.send('Page.captureSnapshot', { format: 'mhtml' }, session)).error?.message,
+    PROTECTED
   );
   assert.equal((await p.send('Debugger.enable', {}, session)).error?.message, PROTECTED);
 });
@@ -169,7 +169,7 @@ test('child detached after placement re-checks the parent', async (t) => {
   assert.equal((await p.send('Debugger.enable', {}, session)).error, undefined);
 });
 
-test('a protected cross-process child that never navigated leaves its parent page drivable and refuses the debugger', async (t) => {
+test('a confirmed protected cross-process child locks whole-page reads and the debugger before navigation', async (t) => {
   const list = snapshot(['child'], 'protected');
   const p = protocol(t, (raw, own) =>
     guardProtected(raw, own, new Map(), route, async () => structuredClone(list))
@@ -178,5 +178,5 @@ test('a protected cross-process child that never navigated leaves its parent pag
   root.dom = dom(['child']);
   const session = await p.attach('root');
   assert.equal((await p.send('Debugger.enable', {}, session)).error?.message, PROTECTED);
-  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error, undefined);
+  assert.equal((await p.send('DOM.getDocument', { depth: -1 }, session)).error?.message, PROTECTED);
 });
