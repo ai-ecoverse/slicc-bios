@@ -7070,6 +7070,7 @@ class Guard {
   privateInfo(info, proof) {
     const id = info.targetId;
     if (
+      this.pendingTarget(id) ||
       this.sealedChild(info) ||
       this.retiredTargets.has(id) ||
       this.ownOrigin(id) ||
@@ -8374,8 +8375,11 @@ class Guard {
       if (!this.attachLive(owner)) return true;
       this.attachments.set(message, owner);
     }
+    const revision = this.revisions.get(params.targetId);
     const guarded = await this.current(params.targetId, limit, undefined, owner);
+    if (guarded && revision !== this.revisions.get(params.targetId)) return true;
     if (owner && !this.attachLive(owner)) return true;
+    if (this.pendingTarget(params.targetId) && STRANDED.has(method)) return true;
     const target = this.targets.get(params.targetId);
     if (target?.type === 'tab' && !this.ordinaryTab(params.targetId)) return true;
     if (method === 'Target.attachToTarget' && !guarded) {

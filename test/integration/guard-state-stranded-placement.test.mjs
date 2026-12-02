@@ -66,7 +66,7 @@ test('an error document whose DOM owner is absent from the frame tree leaves its
   assert.ok(state.wire.clients(sent).some((message) => message.method === 'Page.reload'));
 });
 
-test('stranded proof cannot omit a separately placed protected child', async (t) => {
+test('a separately placed protected child is not listed or readable while its sealed parent remains recoverable', async (t) => {
   const state = await owner(t);
   const child = state.wire.target(
     'placed-child',
@@ -83,16 +83,22 @@ test('stranded proof cannot omit a separately placed protected child', async (t)
   });
   await error(state);
   assert.equal(
-    (await state.wire.send('Target.getTargetInfo', { targetId: 'placed-recovery' })).error?.message,
-    PROTECTED
+    (await state.wire.send('Target.getTargetInfo', { targetId: 'placed-recovery' })).result
+      .targetInfo.url,
+    protectedOrigin
   );
   assert.equal(
-    (await state.wire.send('Page.stopLoading', {}, state.session)).error?.message,
+    (await state.wire.send('Target.getTargetInfo', { targetId: 'placed-child' })).error?.message,
+    PROTECTED
+  );
+  assert.equal((await state.wire.send('Page.stopLoading', {}, state.session)).error, undefined);
+  assert.equal(
+    (await state.wire.send('DOM.getDocument', {}, state.session)).error?.message,
     PROTECTED
   );
 });
 
-test('stranded scope keeps a protected committed document sticky through its later error page', async (t) => {
+test('a fresh error loader is sealed, not live-protected because of its previous loader', async (t) => {
   const state = await owner(t);
   state.entry.tree.frame = {
     ...plainFrame('placed-recovery'),
@@ -105,12 +111,18 @@ test('stranded scope keeps a protected committed document sticky through its lat
     sessionId: 'guard-placed-recovery',
     params: { frame: state.entry.tree.frame },
   });
-  await error(state);
+  state.entry.info.url = failed;
   assert.equal(
     (await state.wire.send('Target.closeTarget', { targetId: 'placed-recovery' })).error?.message,
     PROTECTED
   );
-  assert.equal((await state.wire.send('Target.getTargets')).result.targetInfos.length, 0);
+  await error(state);
+  assert.equal(
+    (await state.wire.send('Target.getTargets')).result.targetInfos[0]?.url,
+    protectedOrigin
+  );
+  const fresh = await state.wire.attach('placed-recovery');
+  assert.equal((await state.wire.send('DOM.getDocument', {}, fresh)).error?.message, PROTECTED);
   state.entry.tree.frame = { ...plainFrame('placed-recovery'), loaderId: 'ordinary' };
   state.entry.info.url = ordinary;
   state.wire.emit({
@@ -126,17 +138,17 @@ test('stranded scope keeps a protected committed document sticky through its lat
   );
 });
 
-test('stranded ordinary evidence corrects a target-only protected hint without opening reads', async (t) => {
+test('an ordinary frame-tree answer alone does not prove a target-only protected hint is a recoverable error', async (t) => {
   const state = await owner(t);
   state.entry.info.url = failed;
   state.wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: state.entry.info } });
   await flush();
   const answer = await state.wire.send('Target.getTargetInfo', { targetId: 'placed-recovery' });
-  assert.equal(answer.result.targetInfo.url, protectedOrigin);
-  assert.equal(answer.result.targetInfo.title, protectedOrigin);
+  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.result, undefined);
   assert.equal(
-    (await state.wire.send('Page.navigate', { url: ordinary }, state.session)).error,
-    undefined
+    (await state.wire.send('Page.navigate', { url: ordinary }, state.session)).error?.message,
+    PROTECTED
   );
   assert.equal(
     (await state.wire.send('Runtime.evaluate', {}, state.session)).error?.message,
@@ -187,7 +199,15 @@ test('stranded a superseded protected proof cannot relock an ordinary committed 
   state.entry.info.url = failed;
   state.wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: state.entry.info } });
   await flush();
+  const mismatch = await state.wire.send('Target.getTargetInfo', { targetId: 'placed-recovery' });
+  assert.equal(
+    mismatch.error?.message,
+    PROTECTED,
+    'the stale error proof must not certify a different current document'
+  );
+  state.entry.info.url = ordinary;
+  state.wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: state.entry.info } });
+  await flush();
   const recovered = await state.wire.send('Target.getTargetInfo', { targetId: 'placed-recovery' });
-  assert.equal(recovered.error, undefined);
-  assert.equal(recovered.result.targetInfo.url, protectedOrigin);
+  assert.equal(recovered.result?.targetInfo.url, ordinary);
 });

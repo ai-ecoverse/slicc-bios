@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTECTED } from '../../src/seed/guard.js';
+import { PROTECTED, SIGNIN_HELD, UNGUARDED } from '../../src/seed/guard.js';
+import { hold } from '../../src/seed/held.js';
 import {
   errorFrame,
   failed,
@@ -15,7 +16,7 @@ async function blocked(t) {
   const wire = protocol(t);
   const entry = wire.target('freshness');
   const session = await wire.attach('freshness');
-  entry.tree.frame = errorFrame('freshness');
+  entry.tree.frame = { ...errorFrame('freshness'), loaderId: 'sealed' };
   entry.info.url = failed;
   wire.emit({
     method: 'Page.frameNavigated',
@@ -28,7 +29,7 @@ async function blocked(t) {
 }
 
 for (const navigationType of ['restore', 'differentDocument']) {
-  test(`stranded pending protected ${navigationType} stays refused even with a nonprotected current tree`, async (t) => {
+  test(`a pending protected ${navigationType} withholds the target and content while preserving the ordinary exit`, async (t) => {
     const { wire, session } = await blocked(t);
     wire.emit({
       method: 'Page.frameStartedNavigating',
@@ -41,11 +42,9 @@ for (const navigationType of ['restore', 'differentDocument']) {
         ?.message,
       PROTECTED
     );
-    assert.equal(
-      (await wire.send('Page.navigate', { url: ordinary }, session)).error?.message,
-      PROTECTED
-    );
     assert.equal((await wire.send('Target.getTargets')).result.targetInfos.length, 0);
+    assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
+    assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
   });
 }
 
@@ -58,17 +57,18 @@ test('stranded a held empty-URL attachment cannot obtain recovery from a protect
   );
   wire.attached('held-recovery');
   await flush();
+  hold('held-recovery');
   entry.tree.frame = errorFrame('held-recovery');
   entry.info.url = failed;
   wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
   await flush();
   assert.equal(
     (await wire.send('Target.getTargetInfo', { targetId: 'held-recovery' })).error?.message,
-    PROTECTED
+    SIGNIN_HELD
   );
   assert.equal(
     (await wire.send('Target.closeTarget', { targetId: 'held-recovery' })).error?.message,
-    PROTECTED
+    SIGNIN_HELD
   );
   wire.hold(() => false);
   for (const pending of [...wire.held]) wire.release(pending);
@@ -127,7 +127,7 @@ test('stranded history admits an ordinary exit but still refuses a protected des
   wire.hold((message) => {
     if (message.method !== 'Page.navigateToHistoryEntry' || message.id >= 2 ** 30) return false;
     queueMicrotask(() => {
-      entry.tree.frame = plainFrame('freshness');
+      entry.tree.frame = { ...plainFrame('freshness'), loaderId: 'previous-ordinary-entry' };
       entry.info.url = ordinary;
       entry.history.currentIndex = 0;
       wire.emit({
@@ -147,13 +147,20 @@ test('stranded history admits an ordinary exit but still refuses a protected des
   assert.equal((await wire.send('Runtime.evaluate', {}, session)).error, undefined);
 });
 
-test('stranded loss of the armed navigation session closes all recovery exits', async (t) => {
+test('losing the guardian disables the unguarded session; fresh browser-level identification still requires current evidence', async (t) => {
   const { wire, session } = await blocked(t);
   wire.emit({ method: 'Target.detachedFromTarget', params: { sessionId: 'guard-freshness' } });
   await flush();
-  assert.equal((await wire.send('Page.reload', {}, session)).error?.message, PROTECTED);
+  assert.equal((await wire.send('Page.reload', {}, session)).error?.message, UNGUARDED);
+  assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
+  const mark = wire.sent.length;
   assert.equal(
-    (await wire.send('Target.activateTarget', { targetId: 'freshness' })).error?.message,
-    PROTECTED
+    (await wire.send('Target.getTargetInfo', { targetId: 'freshness' })).result.targetInfo.url,
+    protectedOrigin
+  );
+  assert.ok(wire.sent.slice(mark).some((m) => m.method === 'Page.getFrameTree' && m.id >= 2 ** 30));
+  assert.equal(
+    (await wire.send('Target.activateTarget', { targetId: 'freshness' })).error,
+    undefined
   );
 });
