@@ -109,46 +109,59 @@ export async function challengeOf(value) {
   return base64url(new Uint8Array(digest));
 }
 
-export function keyUrl({ proxy = ADOBE_PROXY, callback, challenge, state }) {
+export function keyUrl({ proxy = ADOBE_PROXY, callback, challenge }) {
   const params = new URLSearchParams({
     callback_url: callback,
     code_challenge: challenge,
     code_challenge_method: 'S256',
     key_label: KEY_LABEL,
   });
-  if (state) params.set('state', state);
   return `${proxy}/auth?${params}`;
 }
 
-export function keyCallback(origin, value, shared) {
-  return shared ? RELAY : `${origin}/auth/callback?${new URLSearchParams({ nonce: value })}`;
+export const KEY_CALLBACK = '/oauth/adobe-callback';
+export const KEY_CHANNEL = 'slicc-adobe-key:';
+export const KEY_ANSWER = 'adobe-key';
+export const KEY_REFUSED = 'the sign-in was refused';
+export const KEY_UNFINISHED = 'Adobe didn’t finish the sign-in. Try again.';
+export const KEY_UNTAKEN = 'Adobe didn’t accept the sign-in. Try again.';
+export const KEY_MISSING = 'Adobe gave no key. Try again.';
+const CODE = /^[A-Za-z0-9_-]{1,512}$/;
+const KEY = /^[\x21-\x7e]{1,512}$/;
+
+export function keyHome(href = globalThis.location?.href) {
+  return href ? new URL(`..${KEY_CALLBACK}`, href).href : undefined;
 }
 
-export function codeFrom(redirectUrl, expected) {
-  const url = new URL(redirectUrl);
-  if (url.searchParams.get('nonce') !== expected)
-    throw new Error('the sign-in answered for another request');
-  const code = url.searchParams.get('code');
-  if (code) return code;
-  const error = url.searchParams.get('error');
-  if (error === 'access_denied') throw new Error('the sign-in was refused');
-  throw new Error(url.searchParams.get('error_description') ?? error ?? 'Adobe sent no code');
+export function keyCallback(home, value) {
+  return `${home}?${new URLSearchParams({ nonce: value })}`;
+}
+
+export function keyAnswer(data, at) {
+  if (data?.type !== KEY_ANSWER || data.at !== at) return null;
+  if (typeof data.code === 'string' && CODE.test(data.code)) return { code: data.code };
+  if (data.error === 'access_denied') return { error: KEY_REFUSED };
+  return typeof data.error === 'string' ? { error: KEY_UNFINISHED } : null;
 }
 
 export async function keyFor(code, value, { proxy = ADOBE_PROXY, fetcher, signal } = {}) {
-  const response = await fetcher(`${proxy}/v1/auth/keys`, {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify({ code, code_verifier: value, code_challenge_method: 'S256' }),
-    credentials: 'omit',
-    ...(signal ? { signal } : {}),
-  });
-  const body = await response.json().catch(() => null);
-  if (!response.ok) {
-    const said = typeof body?.error?.message === 'string' ? body.error.message : '';
-    throw new Error(`Adobe gave no key${said ? `: ${said}` : ` (${response.status})`}`);
+  let response;
+  try {
+    response = await fetcher(`${proxy}/v1/auth/keys`, {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ code, code_verifier: value, code_challenge_method: 'S256' }),
+      credentials: 'omit',
+      redirect: 'error',
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw cancelled();
+    throw new Error(KEY_MISSING);
   }
-  if (typeof body?.key !== 'string' || !body.key) throw new Error('Adobe gave no key');
+  if (response.status === 403) throw new Error(KEY_UNTAKEN);
+  const body = response.ok ? await response.json().catch(() => null) : null;
+  if (typeof body?.key !== 'string' || !KEY.test(body.key)) throw new Error(KEY_MISSING);
   const expiresAt = Date.parse(body.expires_at ?? '');
   return Number.isFinite(expiresAt) ? { token: body.key, expiresAt } : { token: body.key };
 }
@@ -264,39 +277,53 @@ function viaRelay({
   };
 }
 
-function viaKey({ open, hold, base, origin, shared, listen, timeout, fetcher }) {
+function viaKey({ open, hold, base, home, listen, timeout, fetcher }) {
   return async (_providerId, options, signal) => {
     const value = nonce();
     const secret = verifier();
     const address = async () =>
-      keyUrl({
-        callback: keyCallback(origin, value, shared),
-        challenge: await challengeOf(secret),
-        ...(shared ? { state: btoa(JSON.stringify({ source: 'opener', nonce: value })) } : {}),
-      });
+      keyUrl({ callback: keyCallback(home, value), challenge: await challengeOf(secret) });
     const { popup, marker } = await prepare(open, options, address, signal, hold, base);
     const code = await waiting({
       popup,
       signal,
       timeout,
       start: (ok, fail) => {
-        const channel = listen(shared ? OPENER_CHANNEL : CHANNEL);
+        const channel = listen(`${KEY_CHANNEL}${value}`);
         channel.onmessage = ({ data }) => {
-          if (data?.type !== 'oauth-callback' || data.nonce !== value) return;
-          let got;
-          try {
-            got = codeFrom(data.redirectUrl, value);
-          } catch (error) {
-            fail(error);
-            return;
-          }
-          ok(got);
+          const answer = keyAnswer(data, home);
+          if (answer?.code) ok(answer.code);
+          else if (answer) fail(new Error(answer.error));
         };
         return () => channel.close();
       },
     }).finally(() => landed(marker));
     return abortable(keyFor(code, secret, { fetcher, signal }), signal);
   };
+}
+
+const keys = new WeakMap();
+
+function windows({
+  open = (url) => window.open(url, 'slicc-sign-in', 'popup,width=520,height=720'),
+  listen = (name) => new BroadcastChannel(name),
+  holdWait,
+  hosted = () => true,
+  hold = (marker, signal) =>
+    askHold(marker, { listen, signal, wait: holdWait, present: hosted, based: true }),
+  base = (marker, signal) => askBase(marker, { listen, signal, wait: holdWait, present: hosted }),
+}) {
+  return { open, listen, hold, base };
+}
+
+export function keySignIn({
+  timeout = SIGN_IN_TIMEOUT,
+  home = keyHome(),
+  fetcher = (input, init) => globalThis.fetch(input, init),
+  ...rest
+} = {}) {
+  const key = viaKey({ ...windows(rest), home, timeout, fetcher });
+  return (providerId, options, { signal } = {}) => key(providerId, options, signal);
 }
 
 export function signIn({
@@ -312,7 +339,6 @@ export function signIn({
   hold = (marker, signal) =>
     askHold(marker, { listen, signal, wait: holdWait, present: hosted, based: true }),
   base = (marker, signal) => askBase(marker, { listen, signal, wait: holdWait, present: hosted }),
-  fetcher = (input, init) => globalThis.fetch(input, init),
 }) {
   const relay = shared
     ? viaRelay({ open, hold, base, listen, timeout, address: openerUrl, channel: OPENER_CHANNEL })
@@ -337,16 +363,15 @@ export function signIn({
   const login = (providerId, options, context) =>
     grant(providerId, options, context).then((got) => got.token);
   login.grant = grant;
-  const key = viaKey({ open, hold, base, origin, shared, listen, timeout, fetcher });
-  login.key = (providerId, options, { signal } = {}) => key(providerId, options, signal);
+  keys.set(login, keySignIn({ open, listen, hold, base, timeout }));
   if (globalThis.sliccLoginDebug === true) globalThis.sliccLogin = login;
   return login;
 }
 
-export function sealedLogin(login, { vault, takes }) {
+export function sealedLogin(login, { vault, takes, key = keys.get(login) }) {
   return (providerId, options, context) => {
     if (providerId !== 'adobe' || !takes()) return login(providerId, options, context);
-    return login.key(providerId, options, context).then(async ({ token, expiresAt }) => {
+    return key(providerId, options, context).then(async ({ token, expiresAt }) => {
       await vault.seal({
         kind: 'model',
         provider: 'adobe',

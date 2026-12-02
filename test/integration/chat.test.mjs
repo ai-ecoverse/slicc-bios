@@ -900,7 +900,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
   const returned = new URL(authorize.callback_url);
   assert.equal(
     `${returned.origin}${returned.pathname}`,
-    `${new URL(chrome.url).origin}/auth/callback`
+    `${new URL(chrome.url).origin}/oauth/adobe-callback`
   );
   assert.deepEqual([...returned.searchParams.keys()], ['nonce']);
   assert.match(authorize.code_challenge, /^[A-Za-z0-9_-]{43}$/);
