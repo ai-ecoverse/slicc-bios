@@ -1682,6 +1682,18 @@ class Guard {
       .find((claim) => claim?.active);
   }
 
+  cutReserved(sessionId) {
+    const entry = this.sessions.get(sessionId);
+    if (!entry || !this.shown.has(sessionId) || !this.relatedHeld(entry.targetId)) return false;
+    this.cut(sessionId, entry.parent, false);
+    return true;
+  }
+
+  refuseHeld(message) {
+    this.cutReserved(message.sessionId);
+    return this.refuse(message, SIGNIN_HELD);
+  }
+
   heldCommand({ sessionId, params = {} }) {
     return (
       this.relatedHeld(this.scopeTarget(sessionId)) ||
@@ -1917,7 +1929,7 @@ class Guard {
   }
 
   rememberDocument(owner, frame, live, failed) {
-    if (!owner || !frame.loaderId || (!live && !failed)) return;
+    if (!owner || !frame.id || !frame.loaderId || (!live && !failed)) return;
     const frames = this.hostDocuments.get(owner) ?? new Map();
     const loaders = frames.get(frame.id) ?? new Map();
     const prior = loaders.get(frame.loaderId) ?? {};
@@ -2015,7 +2027,7 @@ class Guard {
     if (found && !isHeld(id)) found.guarded = this.frameLive(frame);
   }
 
-  contextDocument(sessionId, context, url) {
+  contextDocument(sessionId, context, url, loader) {
     if (!this.is.frame({ url, contextOrigin: context.origin })) return;
     const { frameId, isDefault, type } = context.auxData ?? {};
     const targetId = this.workerSubjects.get(sessionId) ?? this.scopeTarget(sessionId);
@@ -2023,11 +2035,12 @@ class Guard {
       if (type !== 'isolated' && isDefault !== false) this.workerOrigins.add(targetId);
       return;
     }
-    if (isDefault || type === 'default')
-      this.ownDocument(
-        frameId === this.mainFrame(sessionId) ? this.scopeTarget(sessionId) : undefined,
-        { id: frameId, url }
-      );
+    if (isDefault || type === 'default') {
+      const frame = { id: frameId, url, contextOrigin: context.origin };
+      if (loader && loader === this.ownOrigins.get(frameId)?.loader)
+        this.rememberDocument(targetId, { ...frame, loaderId: loader }, true);
+      this.ownDocument(frameId === this.mainFrame(sessionId) ? targetId : undefined, frame);
+    }
   }
 
   ownOrigin(id) {
@@ -3968,7 +3981,11 @@ class Guard {
         ? { uniqueContextId: context.uniqueId }
         : { contextId: context.id };
     const answer = await this.contextAnswer(record, where).catch(() => null);
-    if (this.contextChecks.get(sessionId)?.get(context.id) !== record) return false;
+    if (
+      this.contextChecks.get(sessionId)?.get(context.id) !== record ||
+      (record.loader && record.loader !== this.ownOrigins.get(context.auxData?.frameId)?.loader)
+    )
+      return false;
     this.noteOriginRead(record, answer);
     if (KEPT_CAUSES.has(answer?.error?.message) && (await this.retryContext(record)))
       return this.checkContext(record);
@@ -3981,7 +3998,7 @@ class Guard {
       record.confirmed = !answer?.error && typeof value === 'string';
       return true;
     }
-    this.contextDocument(sessionId, context, value);
+    this.contextDocument(sessionId, context, value, record.loader);
     const world = this.world(sessionId);
     if (world.main === context.uniqueId) delete world.main;
     world.ids.set(context.id, true);
@@ -6366,7 +6383,7 @@ class Guard {
     return { ...placeholder(frame), ...(origin ? { unreachableUrl: origin } : {}) };
   }
 
-  tree({ frame, childFrames, resources, ...rest }, sessionId) {
+  tree({ frame, childFrames, resources, ...rest }, sessionId, hiddenFrames = this.hiddenFrames()) {
     if (frame.id !== undefined && !this.targets.has(frame.id)) {
       this.frames.set(frame.id, this.framed(frame));
       if (frame.parentId) this.parents.set(frame.id, frame.parentId);
@@ -6381,14 +6398,15 @@ class Guard {
       ...(hidden ? {} : rest),
       frame: hidden ? this.framePlaceholder(frame) : this.publicFrame(frame),
       ...(childFrames
-        ? { childFrames: childFrames.map((child) => this.tree(child, sessionId)) }
+        ? { childFrames: childFrames.map((child) => this.tree(child, sessionId, hiddenFrames)) }
         : {}),
       ...(resources
         ? {
             resources: hidden
               ? []
               : resources.filter(
-                  (item) => !this.frameError(item, sessionId) && !this.is.url(item.url)
+                  (item) =>
+                    !this.frameError(item, sessionId, hiddenFrames) && !this.is.url(item.url)
                 ),
           }
         : {}),
@@ -6904,15 +6922,26 @@ class Guard {
     const now = await this.reuse(`surface:${sessionId}`, arrived, () => this.surface(sessionId));
     const navigating = NAVIGATES.has(method);
     if (!now) return navigating && (await this.openDocument(sessionId)) ? null : PROTECTED;
-    if (this.surfaceHeld(now.info)) return SIGNIN_HELD;
+    if (this.surfaceHeld(now.info)) {
+      this.cutReserved(sessionId);
+      return SIGNIN_HELD;
+    }
     if (now.pendingTree) return navigating ? null : PROTECTED;
     this.note(sessionId, now);
     if (!now.protected) return this.paintedVerdict(now, method);
+    if (this.liveProtectedInfo(now)) {
+      this.cut(sessionId);
+      return PROTECTED;
+    }
     if (shot && this.blankFrames(now)) return null;
     if (this.pageShown(now) && !now.probed) this.cut(sessionId);
     if (!now.live && navigating) return null;
     if (!now.live && shot && this.blankShown(now)) return null;
     return PROTECTED;
+  }
+
+  liveProtectedInfo(now) {
+    return !now.probed && now.live && now.info && this.privateTarget(now.info);
   }
 
   blankFrames(now) {
@@ -7139,6 +7168,19 @@ class Guard {
     return this.locked(sessionId) && (pageScoped(method) || method === 'Page.screencastFrame');
   }
 
+  reservedEvent(message) {
+    return !message.method?.startsWith('Target.') && this.cutReserved(message.sessionId);
+  }
+
+  protectedDocumentEvent(message) {
+    return (
+      this.hostLive(this.scopeTarget(message.sessionId)) ||
+      this.sealedErrorContent(message.sessionId, message.method) ||
+      this.mixedEvents.has(message) ||
+      this.mixedEventBlocked(message)
+    );
+  }
+
   async event(message) {
     const method = message.method ?? '';
     const { sessionId } = message;
@@ -7147,16 +7189,11 @@ class Guard {
       return this.navEvent(message, this.navSessions.get(sessionId));
     if (this.placements.has(sessionId)) return;
     this.noteDomEventMarkers(method, sessionId, message.params);
+    if (this.reservedEvent(message)) return this.discardEvent(message);
     if (await this.settledRecoveryLoad(message))
       return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
-    if (
-      this.hostLive(this.scopeTarget(sessionId)) ||
-      this.sealedErrorContent(sessionId, method) ||
-      this.mixedEvents.has(message) ||
-      this.mixedEventBlocked(message)
-    )
-      return this.discardEvent(message);
+    if (this.protectedDocumentEvent(message)) return this.discardEvent(message);
     if (this.deferredStyle(message) || this.lockedEvent(message)) return;
     if (this.blocked.has(sessionId) && PAUSES.has(method)) return this.release(message);
     if (await this.withheld(sessionId, foreign)) return;
@@ -8109,7 +8146,11 @@ class Guard {
       const info = await this.reuse(`opener:${targetId}`, this.arrivals.get(message), () =>
         this.openerInfo(targetId)
       );
-      if (info?.type !== 'page' || this.surfaceHeld(info)) return PROTECTED;
+      if (info?.type !== 'page') return PROTECTED;
+      if (this.surfaceHeld(info)) {
+        this.cutReserved(message.sessionId);
+        return SIGNIN_HELD;
+      }
     }
     const frame = await this.reuse(
       `frame:${message.sessionId}`,
@@ -8574,7 +8615,7 @@ class Guard {
 
   sendOwned(message, outgoing) {
     if (this.finished.has(message) || !this.owns(message)) return;
-    if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
+    if (this.heldCommand(message)) return this.refuseHeld(message);
     if (
       this.hostLive(this.scopeTarget(message.sessionId)) ||
       this.sealedErrorContent(message.sessionId, message.method) ||
@@ -9429,7 +9470,7 @@ class Guard {
       if (!this.recordCommand(message, key)) return;
       const held = this.heldCommand(message);
       const flight = this.commandFlight(message);
-      if (held && !flight) return this.refuse(message, SIGNIN_HELD);
+      if (held && !flight) return this.refuseHeld(message);
       if (
         (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
         (sealable(message.method) && this.errorDocument(message.sessionId, message.method))
@@ -9450,7 +9491,7 @@ class Guard {
           if (this.finished.has(message) || !this.owns(message)) return;
           if (flight?.active && (await this.flightPopup(flight, true)))
             return this.refuse(message, SIGNIN_HELD);
-          if (this.heldCommand(message)) return this.refuse(message, SIGNIN_HELD);
+          if (this.heldCommand(message)) return this.refuseHeld(message);
           if (this.tabSessions.has(message.sessionId)) return this.tabCommand(message);
           if (reviving(message) && (await this.revive(message))) return;
           return this.forward(message);

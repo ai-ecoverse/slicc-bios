@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BLANKED } from '../../src/seed/guard.js';
+import { hold } from '../../src/seed/held.js';
 import { errorFrame, failed, flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 async function wiped(t, id) {
@@ -41,7 +42,7 @@ const detached = (wire, session, mark = 0) =>
     );
 
 for (const kind of ['live-protected', 'held-parent', 'lent-opener']) {
-  test(`residual a shown caller is cut for ${kind} metadata despite an older guard blank`, {
+  test(`current own URL or explicit reservation decides a previously ordinary session: ${kind}`, {
     timeout: 5000,
   }, async (t) => {
     const id = `retained-${kind}`;
@@ -51,6 +52,7 @@ for (const kind of ['live-protected', 'held-parent', 'lent-opener']) {
     if (kind === 'live-protected') entry.info.url = failed;
     if (kind === 'held-parent') {
       const parent = wire.target(`${id}-parent`);
+      hold(parent.info.targetId);
       parent.info.url = 'about:blank';
       parent.info.openerId = opener.info.targetId;
       parent.info.canAccessOpener = true;
@@ -62,11 +64,13 @@ for (const kind of ['live-protected', 'held-parent', 'lent-opener']) {
     }
     const mark = wire.sent.length;
     const answer = await wire.send('Runtime.evaluate', {}, session);
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(detached(wire, session, mark), true);
+    const reserved = kind !== 'lent-opener';
+    if (reserved) assert.match(answer.error?.message ?? '', /^slicc: refused:/);
+    else assert.equal(answer.error, undefined);
+    assert.equal(detached(wire, session, mark), reserved);
     assert.equal(
       wire.clients(mark).some((message) => message.method === 'Runtime.evaluate'),
-      false
+      !reserved
     );
   });
 }
@@ -78,7 +82,7 @@ for (const kind of [
   'unanswered',
   'protected-during-proof',
 ]) {
-  test(`residual a guard blank does not retain a shown caller on ${kind} proof`, {
+  test(`recheck the current ordinary replacement without inheriting the old failed document: ${kind}`, {
     timeout: 5000,
   }, async (t) => {
     const id = `retained-proof-${kind}`;
@@ -87,7 +91,10 @@ for (const kind of [
     if (kind === 'child') entry.tree.childFrames = [{ frame: plainFrame(`${id}-child`, id) }];
     if (['private-error', 'unanswered', 'protected-during-proof'].includes(kind))
       wire.hold(
-        (message) => message.method === 'Page.getFrameTree' && message.sessionId === `guard-${id}`
+        (message) =>
+          message.method === 'Page.getFrameTree' &&
+          message.id >= 2 ** 30 &&
+          [session, `guard-${id}`].includes(message.sessionId)
       );
     const mark = wire.sent.length;
     const started = Date.now();
@@ -118,12 +125,14 @@ for (const kind of [
       wire.release(pending, { result: { frameTree: before } });
     }
     const answer = await request.answer;
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
+    const ordinary = kind === 'stale-loader' || kind === 'child';
+    if (ordinary) assert.equal(answer.error, undefined);
+    else assert.match(answer.error?.message ?? '', /^slicc: refused:/);
     assert.ok(Date.now() - started < 2000);
-    assert.equal(detached(wire, session, mark), true);
+    if (ordinary) assert.equal(detached(wire, session, mark), false);
     assert.equal(
       wire.clients(mark).some((message) => message.method === 'Runtime.evaluate'),
-      false
+      ordinary
     );
   });
 }
@@ -207,18 +216,17 @@ for (const root of ['wiped', 'wiped-frame']) {
       /^slicc: refused:/
     );
     entry.info.url = BLANKED;
-    entry.tree = {
-      frame: { id: root, loaderId: 'blank-loader', url: BLANKED, securityOrigin: '://' },
-    };
+    const replacement = { id: root, loaderId: 'blank-loader', url: BLANKED, securityOrigin: '://' };
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: session,
-      params: { frame: entry.tree.frame },
+      params: { frame: replacement },
     });
     assert.match(
       (await wire.send('Page.captureScreenshot', {}, session)).error?.message ?? '',
       /^slicc: refused:/
     );
+    entry.tree = { frame: replacement };
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-wiped',

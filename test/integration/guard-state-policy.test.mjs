@@ -9,7 +9,7 @@ for (const method of [
   'Page.frameStoppedLoading',
   'Page.frameDetached',
 ]) {
-  test(`state permitted lifecycle ${method}`, async (t) => {
+  test(`a lifecycle event attributed to a sealed child is withheld: ${method}`, async (t) => {
     const wire = protocol(t);
     wire.target('policy-owner');
     const session = await wire.attach('policy-owner');
@@ -40,14 +40,12 @@ for (const method of [
     wire.emit({ method, sessionId: session, params });
     await flush();
     const event = wire.delivered.slice(mark).find((message) => message.method === method);
-    if (method === 'Page.frameNavigated' && !event) return;
-    assert.ok(event);
-    assert.equal(JSON.stringify(event).includes(failed), false);
-    assert.equal(JSON.stringify(event).includes('synthetic-private-metadata'), false);
-    if (method === 'Page.frameNavigated')
-      assert.equal(event.params.frame.unreachableUrl, 'chrome-error://chromewebdata/');
-    else assert.equal(event.params.url, new URL(ordinary).origin);
-    assert.equal(JSON.stringify(event).includes(new URL(failed).origin), false);
+    assert.equal(
+      event,
+      undefined,
+      'a child error is presented in the parent tree, not offered via child-attributed events'
+    );
+    assert.ok(!JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-private-metadata'));
   });
 }
 
