@@ -853,6 +853,126 @@ test('playwright-cli’s reports become private action rows, and Stop closes the
   assert.deepEqual(page.errors, []);
 });
 
+test('a session that only reads a found tab’s frame tree, as slicc-cdp’s guard does for an about:blank since 2.9.0, leaves the tab out of the browser port; the first other command lists it', async (t) => {
+  const page = await chrome.page(t);
+  const extension = await fakeExtension(page);
+  t.after(extension.close);
+  await page.init(() => {
+    globalThis.sliccKernelDebug = true;
+  });
+  await boot(page);
+  chrome.overrides.set(
+    '/found.html',
+    '<!doctype html><title>Found tide</title><h1>Found tide</h1>'
+  );
+  const opened = async (url) =>
+    (await fetch(`http://127.0.0.1:${port}/json/new?${url}`, { method: 'PUT' })).json();
+  const blank = await opened('about:blank');
+  t.after(() => fetch(`http://127.0.0.1:${port}/json/close/${blank.id}`));
+  const found = await opened(elsewhere('/found.html'));
+  t.after(() => fetch(`http://127.0.0.1:${port}/json/close/${found.id}`));
+  await page.until(() => typeof globalThis.sliccBrowserHook === 'function');
+  await page.evaluate(async () => {
+    const connection = await globalThis.sliccBrowserHook({ runtime: 'extension' });
+    const pending = new Map();
+    let next = 0;
+    connection.onmessage = (text) => {
+      const message = JSON.parse(text);
+      pending.get(message.id)?.(message);
+      pending.delete(message.id);
+    };
+    const action = (params) => connection.send(JSON.stringify({ method: 'Slicc.action', params }));
+    action({ phase: 'start', kind: 'snapshot', agent: 'cone:harbor' });
+    action({ phase: 'end', ok: true });
+    window.program = {
+      close: () => connection.close(),
+      send: (method, params, sessionId) =>
+        new Promise((resolve) => {
+          next += 1;
+          const id = next;
+          const timer = setTimeout(() => {
+            pending.delete(id);
+            resolve({ error: { message: `${method} got no answer` } });
+          }, 20000);
+          pending.set(id, (message) => {
+            clearTimeout(timer);
+            resolve(message);
+          });
+          connection.send(
+            JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })
+          );
+        }),
+    };
+  });
+  t.after(() => page.evaluate(() => window.program.close()).catch(() => {}));
+  const send = (method, params = {}, sessionId) =>
+    page.evaluate(([m, p, s]) => window.program.send(m, p, s), [method, params, sessionId]);
+  const attach = async (targetId) => {
+    const answer = await send('Target.attachToTarget', { targetId, flatten: true });
+    assert.ok(answer.result?.sessionId, JSON.stringify(answer));
+    return answer.result.sessionId;
+  };
+  const tree = async (sessionId, url) => {
+    const answer = await send('Page.getFrameTree', {}, sessionId);
+    assert.equal(answer.result?.frameTree?.frame?.url, url, JSON.stringify(answer));
+  };
+
+  const looked = await attach(blank.id);
+  await tree(looked, 'about:blank');
+  assert.equal((await send('Target.detachFromTarget', { sessionId: looked })).error, undefined);
+  const kept = await attach(blank.id);
+  await tree(kept, 'about:blank');
+
+  const driven = await attach(found.id);
+  await tree(driven, elsewhere('/found.html'));
+  const title = await send(
+    'Runtime.evaluate',
+    { expression: 'document.title', returnByValue: true },
+    driven
+  );
+  assert.equal(title.result?.result?.value, 'Found tide', JSON.stringify(title));
+  const listed = () =>
+    document
+      .querySelector('slicc-app')
+      .model.browser.list()
+      .map(({ id, agentId, controlled }) => [id, agentId, controlled]);
+  let tabs;
+  try {
+    tabs = await page.within(
+      30000,
+      (id) => {
+        const tabs = document.querySelector('slicc-app').model.browser.list();
+        return tabs.some((tab) => tab.id === id && tab.controlled) && tabs;
+      },
+      found.id
+    );
+  } catch (error) {
+    throw new Error(
+      `the driven tab never showed: ${error.message}\nlast list: ${JSON.stringify(await page.evaluate(listed))}`
+    );
+  }
+  assert.deepEqual(
+    tabs.map(({ id, agentId, controlled }) => [id, agentId, controlled]),
+    [[found.id, 'harbor', true]]
+  );
+  const refused = await page.evaluate(
+    (id) =>
+      document
+        .querySelector('slicc-app')
+        .model.browser.screenshot(id)
+        .then(
+          () => 'shown',
+          (error) => error.message
+        ),
+    blank.id
+  );
+  assert.equal(refused, `not a tab SLICC is using: ${blank.id}`);
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  assert.deepEqual(await page.evaluate(listed), [[found.id, 'harbor', true]]);
+  assert.equal(extension.sent.filter((method) => method.startsWith('Slicc.')).length, 0);
+  assert.deepEqual(page.errors, []);
+});
+
 test('watch gives a live view of a driven tab, sampled when it is in the background, and stops', async (t) => {
   const page = await chrome.page(t);
   const extension = await fakeExtension(page);
