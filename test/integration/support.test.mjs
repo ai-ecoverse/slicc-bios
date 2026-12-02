@@ -11,7 +11,7 @@ import { launch } from './chrome.mjs';
 import { fakeLlm } from './fake-llm.mjs';
 import { fakeOpspile } from './fake-opspile.mjs';
 
-const ADOBE = 'https://adobe-llm-proxy.paolo-moz.workers.dev/';
+const ADOBE = 'https://presto.aem.new/';
 const SCOPES = 'openid,AdobeID,additional_info.projectedProductContext,additional_info.ownerOrg';
 const MARA = 'dummy-support-token-mara-0000';
 const JONAS = 'dummy-support-token-jonas-0000';
