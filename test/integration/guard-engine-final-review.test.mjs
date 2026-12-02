@@ -19,6 +19,64 @@ import {
   protocol,
 } from './guard-ordering-fixture.mjs';
 
+import { recoveryProtocol } from './guard-recovery-fixture.mjs';
+
+test('positive document evidence follows the browser, target, frame and loader across independent connections', async (t) => {
+  const wire = recoveryProtocol(t),
+    id = 'document-proof';
+  const entry = wire.target(id);
+  const first = await wire.connect();
+  await first.attach(id);
+  const owner = wire.calls.filter((c) => c.method === 'Fetch.enable').at(-1).sessionId;
+  const second = await wire.connect(),
+    s = await second.attach(id);
+  const original = structuredClone(entry.tree.frame);
+  entry.tree.frame = {
+    ...original,
+    unreachableUrl: 'https://vault.sliccy.ai/not-a-public-document',
+  };
+  wire.emit({
+    method: 'Page.frameNavigated',
+    sessionId: owner,
+    params: { frame: entry.tree.frame },
+  });
+  await flush();
+  first.close();
+  await flush();
+  entry.tree.frame = original;
+  const read = await second.send('Runtime.evaluate', { expression: 'document.title' }, s);
+  assert.equal(
+    read.error?.message,
+    PROTECTED,
+    'the same-loader omission cannot reopen an already attached session'
+  );
+  const third = await wire.connect();
+  assert.equal(
+    (await third.send('Target.attachToTarget', { targetId: id, flatten: true })).error?.message,
+    PROTECTED
+  );
+  const host = globalThis.sliccExtension;
+  wire.replaceBrowser();
+  try {
+    const unrelated = await wire.connect();
+    const independent = await unrelated.attach(id);
+    assert.equal(
+      (await unrelated.send('Runtime.evaluate', { expression: 'document.title' }, independent))
+        .error,
+      undefined
+    );
+    unrelated.close();
+  } finally {
+    Object.defineProperty(globalThis, 'sliccExtension', { configurable: true, value: host });
+  }
+  wire.commit(id, original.url + '?new', { loader: 'new-ordinary-loader' });
+  const recovered = await third.attach(id);
+  assert.equal(
+    (await third.send('Runtime.evaluate', { expression: 'document.title' }, recovered)).error,
+    undefined
+  );
+});
+
 function listOnWire(wire) {
   wire.hold((m) => {
     if (m.method !== 'Target.getTargets') return false;

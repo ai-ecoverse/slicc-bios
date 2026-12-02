@@ -1165,8 +1165,15 @@ export function ordinaryFailedUrl(failed, is) {
   return !is.url(failed);
 }
 
+const documentHosts = new WeakMap();
+
+function documentStore(host) {
+  if (!documentHosts.has(host)) documentHosts.set(host, new Map());
+  return documentHosts.get(host);
+}
+
 class Guard {
-  constructor(connection, own, tabs, route, privateFrames, caller) {
+  constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
     this.privateFrames = route?.kind === 'extension' ? privateFrames : undefined;
     this.extensionFrames = route?.kind === 'extension';
@@ -1175,6 +1182,7 @@ class Guard {
     this.debuggerSupported = debuggerRouteSupported(route);
     this.connection = connection;
     this.tabs = tabs;
+    this.hostDocuments = documentStore(documentHost);
     this.closing = false;
     this.closed = false;
     this.is = protection(own, {
@@ -1508,6 +1516,7 @@ class Guard {
   replyLocked(caller) {
     return (
       this.heldCommand(caller) ||
+      this.hostLive(this.scopeTarget(caller.sessionId)) ||
       this.sealedErrorContent(caller.sessionId, caller.method) ||
       this.mixedRead(caller) ||
       this.lockedWorld(caller.sessionId, caller.method) ||
@@ -1851,15 +1860,77 @@ class Guard {
     return 'current';
   }
 
-  ownDocument(targetId, frame, replace = false, committed = false, version = this.documentVersion) {
+  savedDocument(owner, frame) {
+    return frame?.loaderId && this.hostDocuments.get(owner)?.get(frame.id)?.get(frame.loaderId);
+  }
+
+  currentHostFact(owner, frameId) {
+    const frames = this.hostDocuments.get(owner);
+    const seen = this.ownOrigins.get(frameId);
+    return seen?.loader && frames?.get(seen.frame)?.get(seen.loader);
+  }
+
+  hostLive(owner, frameId = this.documentRoots.get(owner) ?? owner) {
+    const observed = this.currentHostFact(owner, frameId)?.live;
+    return Boolean(observed && this.frameLive(observed));
+  }
+
+  hostSealed(owner, frameId) {
+    const failed = this.currentHostFact(owner, frameId)?.failed;
+    return Boolean(failed && this.is.url(failed));
+  }
+
+  forgetDocument(owner, frameId) {
+    const frames = this.hostDocuments.get(owner);
+    if (frames?.delete(frameId) && !frames.size) this.hostDocuments.delete(owner);
+  }
+
+  rememberDocument(owner, frame, live, failed) {
+    if (!owner || !frame.loaderId || (!live && !failed)) return;
+    const frames = this.hostDocuments.get(owner) ?? new Map();
+    const loaders = frames.get(frame.id) ?? new Map();
+    const prior = loaders.get(frame.loaderId) ?? {};
+    if (live)
+      prior.live = {
+        url: frame.url,
+        securityOrigin: frame.securityOrigin,
+        contextOrigin: frame.contextOrigin,
+        unreachableUrl: frame.unreachableUrl,
+      };
+    if (failed) prior.failed = failed;
+    loaders.set(frame.loaderId, prior);
+    frames.set(frame.id, loaders);
+    this.hostDocuments.set(owner, frames);
+  }
+
+  ownDocument(
+    targetId,
+    frame,
+    replace = false,
+    committed = false,
+    version = this.documentVersion,
+    owner = targetId
+  ) {
     if (!frame?.id) return true;
-    const ids = new Set([frame.id, targetId, this.frameTarget(frame.id)]);
-    const positive = this.frameLive(frame);
+    const frameTarget = this.frameTarget(frame.id);
+    owner ??= frameTarget;
+    const saved = this.savedDocument(owner, frame);
+    const ids = new Set([frame.id, targetId, frameTarget]);
+    const live = this.frameLive(frame);
+    const inherited = !live && saved?.live && this.frameLive(saved.live) ? saved.live : undefined;
+    const positive = Boolean(live || inherited);
+    if (!frame.loaderId && replace && !positive && this.hostDocuments.get(owner)?.has(frame.id))
+      return false;
+    const error =
+      saved?.failed && !live && !this.is.url(frame.unreachableUrl) && this.is.url(saved.failed)
+        ? { ...frame, url: ERROR_PAGE, unreachableUrl: saved.failed }
+        : frame;
     const order = this.documentOrder(ids, frame, version, positive);
     if (order === 'obsolete') return false;
-    this.observeErrorContent(targetId, frame, replace && order === 'current');
+    this.observeErrorContent(targetId, error, replace && order === 'current');
     replace = replace && frame.loaderId && order === 'current';
     if (replace) {
+      this.rememberDocument(owner, frame, live, this.contentErrors.get(frame.id)?.unreachableUrl);
       this.replaceErrorLoader(frame);
       const failedRead = this.failedOriginReads.get(frame.id);
       if (failedRead && failedRead.loader !== frame.loaderId)
@@ -1867,11 +1938,11 @@ class Guard {
       if (targetId) this.documentRoots.set(targetId, frame.id);
     }
     for (const id of ids)
-      if (id) this.recordOrigin(id, frame, { targetId, positive, replace, committed });
+      if (id) this.recordOrigin(id, frame, { targetId, positive, replace, committed, inherited });
     return true;
   }
 
-  recordOrigin(id, frame, { targetId, positive, replace, committed }) {
+  recordOrigin(id, frame, { targetId, positive, replace, committed, inherited }) {
     const prior = this.ownOrigins.get(id);
     const loader =
       frame.loaderId ||
@@ -1902,7 +1973,7 @@ class Guard {
       frame: frame.id,
       loader,
       positive,
-      origin: this.is.frameClass(frame).origin,
+      origin: this.is.frameClass(inherited ?? frame).origin,
       failedUrl: frame.url === ERROR_PAGE ? frame.unreachableUrl : undefined,
       version: ++this.documentVersion,
     });
@@ -1932,7 +2003,9 @@ class Guard {
     return (
       this.workerOrigins.has(id) ||
       this.ownOrigins.get(id)?.positive === true ||
-      this.ownOrigins.get(this.documentRoots.get(id) ?? this.frameRoots.get(id))?.positive === true
+      this.ownOrigins.get(this.documentRoots.get(id) ?? this.frameRoots.get(id))?.positive ===
+        true ||
+      this.hostLive(id)
     );
   }
 
@@ -1945,7 +2018,14 @@ class Guard {
       const node = nodes.pop();
       if (
         node?.frame &&
-        !this.ownDocument(node === tree ? targetId : undefined, node.frame, replace, false, version)
+        !this.ownDocument(
+          node === tree ? targetId : undefined,
+          node.frame,
+          replace,
+          false,
+          version,
+          targetId
+        )
       )
         current = false;
       if (Array.isArray(node?.childFrames)) nodes.push(...node.childFrames);
@@ -2382,6 +2462,7 @@ class Guard {
       if (scope.extensionOwners?.has(id)) continue;
       if (
         this.ownOrigin(id) ||
+        this.hostLive(targetId, id) ||
         this.errorFrames.has(id) ||
         this.contentErrors.has(id) ||
         this.failedOriginReads.has(id) ||
@@ -3509,7 +3590,8 @@ class Guard {
       if (
         !observed ||
         observed.tree.frame.url !== ERROR_PAGE ||
-        observed.tree.frame.unreachableUrl !== info.url
+        (observed.tree.frame.unreachableUrl ??
+          this.savedDocument(targetId, observed.tree.frame)?.failed) !== info.url
       )
         return false;
       return this.confirmReplacement(targetId, observed) && !this.privateTarget(info);
@@ -3565,7 +3647,7 @@ class Guard {
   async current(targetId, limit = ANSWER_MS, early, attaching) {
     const info = await this.currentInfo(targetId, limit, early);
     if (info && (await this.confirmHeldAncestry(info))) return true;
-    if (this.childErrorCandidate(info)) {
+    if (this.childErrorCandidate(info) || this.needsHostProof(info)) {
       const session = this.navs.get(targetId)?.session;
       const verified = session
         ? this.confirmReplacement(targetId, await this.replacementTree(session, Date.now() + limit))
@@ -3933,7 +4015,9 @@ class Guard {
       own ? targetId : undefined,
       frame,
       confirmed && this.documentFrames({ frame }, true),
-      true
+      true,
+      this.documentVersion,
+      targetId
     );
     if (this.protectedFrame(frame))
       this.uncertainProof(targetId, own && (!root || !this.containedError(frame, root)));
@@ -4374,6 +4458,11 @@ class Guard {
   }
 
   async forward(message) {
+    const subject = this.scopeTarget(message.sessionId);
+    if (this.hostLive(subject)) {
+      const observed = await this.replacementTree(message.sessionId, Date.now() + ANSWER_MS);
+      if (!this.confirmReplacement(subject, observed)) return this.refuse(message);
+    }
     await this.retryFailedOrigin(message.sessionId, message.method);
     if (await this.refuseUnsafeContent(message)) return;
     if (!(await this.proveContent(message))) return this.refuse(message);
@@ -5738,6 +5827,20 @@ class Guard {
     };
   }
 
+  needsHostProof(info) {
+    if (
+      !NAV_TYPES.has(info?.type) ||
+      !this.hostDocuments.get(info.targetId)?.size ||
+      this.is.target(info)
+    )
+      return false;
+    return (
+      !this.documentRoots.has(info.targetId) ||
+      this.ownOrigin(info.targetId) ||
+      Boolean(this.errorRecord(info.targetId))
+    );
+  }
+
   childErrorCandidate(info) {
     return info?.type === 'iframe' && (info.url === ERROR_PAGE || this.sealedChild(info));
   }
@@ -5751,16 +5854,31 @@ class Guard {
   }
 
   sealedErrorContent(sessionId, method) {
-    if (!this.contentErrors.size && !this.failedOriginReads.size) return false;
     if (!sealable(method)) return false;
     const targetId = this.scopeTarget(sessionId);
+    if (
+      !this.contentErrors.size &&
+      !this.failedOriginReads.size &&
+      !this.hostDocuments.has(targetId)
+    )
+      return false;
     const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
-    return this.contentErrors.has(root) || this.failedOriginReads.has(root);
+    return (
+      this.contentErrors.has(root) ||
+      this.failedOriginReads.has(root) ||
+      this.hostSealed(targetId, root)
+    );
   }
 
   mixedRoot(sessionId) {
-    if (!sessionId || (!this.contentErrors.size && !this.failedOriginReads.size)) return undefined;
     const targetId = this.scopeTarget(sessionId);
+    if (
+      !sessionId ||
+      (!this.contentErrors.size &&
+        !this.failedOriginReads.size &&
+        !this.hostDocuments.has(targetId))
+    )
+      return undefined;
     const root =
       this.documentRoots.get(targetId) ??
       this.frameRoots.get(targetId) ??
@@ -5769,7 +5887,13 @@ class Guard {
     if (!root || this.contentErrors.has(root) || this.failedOriginReads.has(root)) return undefined;
     const scope = this.scopes.get(targetId);
     const frames = this.relatedFrames([root, ...(scope?.frames ?? [])]);
-    return [...frames].some((id) => this.contentErrors.has(id) || this.failedOriginReads.has(id))
+    return [...frames].some(
+      (id) =>
+        id !== root &&
+        (this.contentErrors.has(id) ||
+          this.failedOriginReads.has(id) ||
+          this.hostSealed(targetId, id))
+    )
       ? root
       : undefined;
   }
@@ -6996,6 +7120,7 @@ class Guard {
       return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
     if (
+      this.hostLive(this.scopeTarget(sessionId)) ||
       this.sealedErrorContent(sessionId, method) ||
       this.mixedEvents.has(message) ||
       this.mixedEventBlocked(message)
@@ -8033,7 +8158,8 @@ class Guard {
   }
 
   documentRefusal({ method, sessionId, params = {} }) {
-    return this.sealedErrorContent(sessionId, method) ||
+    return this.hostLive(this.scopeTarget(sessionId)) ||
+      this.sealedErrorContent(sessionId, method) ||
       this.mixedRead({ method, sessionId, params }) ||
       this.sealedFrameCommand(method, params.frameId) ||
       this.lockedWorld(sessionId, method)
@@ -8874,6 +9000,7 @@ class Guard {
       }
     forgetFlight(targetId);
     this.historyEntries.delete(targetId);
+    this.hostDocuments.delete(targetId);
     this.tabs.delete(targetId);
     this.hints.delete(targetId);
     this.publishedInfo.delete(targetId);
@@ -8919,6 +9046,7 @@ class Guard {
     }
     if (message.method === 'Page.frameDetached' && message.params?.reason === 'remove') {
       this.documentVersion++;
+      this.forgetDocument(this.scopeTarget(message.sessionId), message.params.frameId);
       this.ownOrigins.delete(message.params.frameId);
       this.contentErrors.delete(message.params.frameId);
       this.failedOriginReads.delete(message.params.frameId);
@@ -9534,6 +9662,14 @@ export async function passGate(guard, message, method, sessionId) {
   return null;
 }
 
-export function guardProtected(connection, own, tabs = new Map(), route, privateFrames, caller) {
-  return new Guard(connection, own, tabs, route, privateFrames, caller).start();
+export function guardProtected(
+  connection,
+  own,
+  tabs = new Map(),
+  route,
+  privateFrames,
+  caller,
+  documentHost
+) {
+  return new Guard(connection, own, tabs, route, privateFrames, caller, documentHost).start();
 }

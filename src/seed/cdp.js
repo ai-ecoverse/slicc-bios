@@ -597,11 +597,22 @@ export function browserHosts(
   const url = devtools?.webSocketDebuggerUrl;
   const hosts = {
     extension: cdp && (() => extensionConnection(cdp)),
-    devtools: url && (() => devtoolsConnection(url)),
+    devtools: url && identifiedOpen(devtoolsEndpoints, url, () => devtoolsConnection(url)),
   };
   for (const browser of linkedBrowsers(links))
     if (browser.seven && browser.local) hosts[`${LINKED}${browser.runtime}`] = browser.open;
   return hosts;
+}
+
+const documentHostKeys = new WeakMap();
+const devtoolsEndpoints = {};
+const openerHosts = new WeakMap();
+function identifiedOpen(owner, id, open) {
+  const keys = documentHostKeys.get(owner) ?? new Map();
+  if (!keys.has(id)) keys.set(id, {});
+  documentHostKeys.set(owner, keys);
+  openerHosts.set(open, keys.get(id));
+  return open;
 }
 
 export function linkedBrowsers(links) {
@@ -611,7 +622,7 @@ export function linkedBrowsers(links) {
       seven: browser.seven,
       local: link.mode === 'local',
       route: { kind: 'link', version: link.peer?.version },
-      open: () => link.exit.cdp(browser.id),
+      open: identifiedOpen(link.exit, browser.id, () => link.exit.cdp(browser.id)),
     }))
   );
 }
@@ -640,7 +651,7 @@ export function pickBrowserOpen(
       throw new Error(`unknown runtime "${runtime}" (${known.join(', ')})`);
     }
     return {
-      open: () => found.open(),
+      open: found.open,
       route: found.route,
       host: undefined,
       frames: undefined,
@@ -700,7 +711,8 @@ export function browserHook(
       browser ? tabs.get(browser) : undefined,
       route,
       privateFrames,
-      caller
+      caller,
+      browser ?? openerHosts.get(open)
     );
   };
   const visitors = (bridge, caller) =>

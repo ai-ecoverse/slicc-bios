@@ -290,14 +290,21 @@ test('an ordinary own commit with a protected unreachable URL cannot accept reco
   const { unreachableUrl, ...ordinaryHint } = frame;
   entry.tree = { frame: ordinaryHint };
   const fresh = await wire.connect();
+  for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
+    const same = await fresh.send(method, { targetId: 'proof', flatten: true });
+    assert.equal(
+      same.error?.message,
+      PROTECTED,
+      'omitting a positive field on the same document does not grant a fresh client access'
+    );
+    assert.equal(same.result, undefined);
+  }
+  wire.commit('proof', ordinary + '?replacement', { loader: 'new-ordinary-document' });
   const attached = await fresh.attach('proof');
-  const content = await fresh.send('Runtime.evaluate', { expression: 'document.title' }, attached);
-  assert.match(
-    content.error?.message ?? '',
-    /^slicc: refused:/,
-    'the rejected commit cannot clear the recorded error, even after a clean backend hint'
+  assert.equal(
+    (await fresh.send('Runtime.evaluate', { expression: 'document.title' }, attached)).error,
+    undefined
   );
-  assert.equal(content.result, undefined);
   assert.equal(
     client.delivered.slice(mark).some((message) => message.method === 'Page.loadEventFired'),
     false,
