@@ -29,9 +29,9 @@ for (const history of [
   { result: { currentIndex: 0, entries: [] } },
   { result: { currentIndex: -1, entries: [{ id: 1, url: 'https://ordinary.invalid/page' }] } },
 ]) {
-  test(`restored state an incomplete history probe refuses a read ${JSON.stringify(history.result)}`, async (t) => {
+  test(`an incomplete history list cannot override current root evidence: ${JSON.stringify(history.result)}`, async (t) => {
     const wire = protocol(t);
-    wire.target('restored-history');
+    const entry = wire.target('restored-history');
     const session = await wire.attach('restored-history');
     wire.hold((message) => {
       if (message.method !== 'Page.getNavigationHistory') return false;
@@ -40,13 +40,27 @@ for (const history of [
     });
     const mark = wire.sent.length;
     const answer = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
-    assert.equal(answer.error?.message, PROTECTED);
-    assert.equal(wire.clients(mark).length, 0);
+    assert.equal(answer.error, undefined);
+    assert.equal(answer.result?.result.value, 'synthetic-content');
+    assert.equal(wire.clients(mark).filter((m) => m.method === 'Runtime.evaluate').length, 1);
+    entry.tree.frame = { ...errorFrame('restored-history'), loaderId: 'error-without-history' };
+    entry.info.url = entry.tree.frame.url;
+    wire.emit({
+      method: 'Page.frameNavigated',
+      sessionId: 'guard-restored-history',
+      params: { frame: entry.tree.frame },
+    });
+    await flush();
+    assert.equal(
+      (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
+        ?.message,
+      PROTECTED
+    );
   });
 }
 
-for (const unreachableUrl of [undefined, '', 'not a URL']) {
-  test(`restored state an error with an unknown failed url discovered by a read probe is ordinary ${String(unreachableUrl)}`, async (t) => {
+for (const unreachableUrl of [undefined, '', 'https://ordinary.invalid/unavailable']) {
+  test(`a missing or ordinary failed destination does not seal the error document: ${String(unreachableUrl)}`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('restored-error');
     const session = await wire.attach('restored-error');
@@ -62,12 +76,16 @@ for (const unreachableUrl of [undefined, '', 'not a URL']) {
   });
 }
 
-for (const unreachableUrl of ['https://protected.invalid/private']) {
+for (const unreachableUrl of ['https://protected.invalid/private', 'not a URL']) {
   test(`restored state an error discovered by a read probe stays closed ${String(unreachableUrl)}`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('restored-error');
     const session = await wire.attach('restored-error');
-    entry.tree.frame = { ...errorFrame('restored-error'), unreachableUrl };
+    entry.tree.frame = {
+      ...errorFrame('restored-error'),
+      loaderId: 'failed-loader',
+      unreachableUrl,
+    };
     const mark = wire.sent.length;
     const answer = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
     assert.equal(answer.error?.message, PROTECTED);
@@ -79,6 +97,9 @@ for (const unreachableUrl of ['https://protected.invalid/private']) {
         ?.message,
       PROTECTED
     );
+    entry.tree.frame.loaderId = 'ordinary-loader';
+    entry.tree.frame.securityOrigin = new URL(entry.tree.frame.url).origin;
+    entry.info.url = entry.tree.frame.url;
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: session,
