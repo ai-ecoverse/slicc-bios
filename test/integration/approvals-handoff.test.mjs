@@ -12,6 +12,7 @@ import { launch } from './chrome.mjs';
 const UNSEEN = "The kernel's process list isn't available, so it can't be stopped.";
 const INTERRUPTED = 'The tab that started it closed before it ran.';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const lone = () => ({ postMessage() {}, onmessage: null });
 
 async function until(check, what, ms = 5000) {
   const deadline = Date.now() + ms;
@@ -139,6 +140,85 @@ test('a tab that takes over from a closed owner keeps its stored replays: a time
   assert.equal(next.calls.sudoRun[0].replay.path, req.path);
   assert.equal(next.calls.sudoRun[0].replay.id, req.id);
   assert.equal(next.calls.sudoRun[0].options.tag, `sudo-run:${id}`);
+});
+
+const ROUTE = 'b'.repeat(64);
+const CHAIN = 'fedcba9876543210'.repeat(4);
+
+test("the tab that takes over keeps the kernel's request whole, so its Run now hands routeSha256 and chainSha256 back unchanged", async () => {
+  const { ownerEnd, owner, follower, next } = twoTabs();
+  const req = ask('sudo-handoff-digests', {
+    path: '/home/cone/job.sh',
+    argv: ['/home/cone/link.sh'],
+    pid: 91,
+    timestamp: true,
+    userWritable: [{ path: '/home/cone/job.sh', sha256: 'c'.repeat(64) }],
+    routeSha256: ROUTE,
+    chainSha256: CHAIN,
+  });
+  const id = await expire(owner, req);
+  await until(() => row(follower, id)?.state === 'unanswered', 'the follower to see the timeout');
+  ownerEnd.close();
+  follower.own();
+  assert.equal(row(follower, id).runnable, true);
+  await follower.port.run(id);
+  await until(() => row(follower, id)?.run?.state === 'running', 'the replay to run');
+  assert.equal(next.calls.sudoRun.length, 1);
+  const { replay } = next.calls.sudoRun[0];
+  assert.equal(replay.routeSha256, ROUTE);
+  assert.equal(replay.chainSha256, CHAIN);
+  assert.deepEqual(replay, req);
+});
+
+test('a row an older seven kept before the handoff fails cleanly: not runnable, Run now says to ask again, and the kernel is never called', async () => {
+  const open = tabs();
+  const older = open();
+  const next = kernelOf();
+  const told = [];
+  const follower = createApprovals({
+    channel: open(),
+    kernel: () => next,
+    lick: async (notice) => {
+      told.push(notice);
+    },
+  });
+  const elder = createApprovals({
+    channel: lone(),
+    kernel: () => kernelOf(),
+    lick: async () => {},
+  });
+  elder.own();
+  const req = ask('sudo-handoff-kept', { pid: 92, timestamp: true, chainSha256: CHAIN });
+  const id = await expire(elder, req);
+  const {
+    id: kernelId,
+    user,
+    uid,
+    target,
+    argv,
+    path,
+    cwd,
+    stdin,
+    rootOnly,
+    userWritable,
+    tag,
+  } = req;
+  const kept = { id: kernelId, user, uid, target, argv, path, cwd, stdin, rootOnly, userWritable };
+  older.postMessage({ history: elder.port.history(), replays: [{ ...kept, tag }] });
+  await until(() => row(follower, id)?.state === 'unanswered', 'the follower to see the old row');
+  older.close();
+  follower.own();
+  const again = {
+    reason: 'An older seven kept only part of this request, so it must be asked again.',
+  };
+  assert.deepEqual(row(follower, id).runnable, again);
+  await assert.rejects(follower.port.run(id), { message: again.reason });
+  await assert.rejects(follower.port.run(id), { message: again.reason });
+  await pause(20);
+  assert.equal(next.calls.sudoRun.length, 0);
+  assert.equal(row(follower, id).run, undefined);
+  assert.deepEqual(row(follower, id).runnable, again);
+  assert.deepEqual(told, []);
 });
 
 test('a run the closed owner started is found again by its sudo-run tag, so Stop signals that group and never an unknown one', async () => {
@@ -305,22 +385,33 @@ test('browser: when the owner tab closes, the tab that takes over keeps a timed-
       ].join(' && '),
     ]);
     if (install.status !== 0) throw new Error(install.stderr || install.stdout || 'no install');
-    const req = (name) => ({
-      id: `sudo-handoff-${name}-${Date.now()}`,
-      user: 'cone',
-      uid,
-      target: 'root',
-      argv: [`${bin}/slicc-handoff-${name}`],
-      path: `${bin}/slicc-handoff-${name}`,
-      cwd: '/',
-      stdin: 'none',
-      rootOnly: { '/': true },
-      userWritable: [],
-      tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-      always: false,
-    });
+    const captured = [];
+    globalThis.sliccSudoAgent = {
+      approve: async (got) => {
+        captured.push(got);
+        return 'deny';
+      },
+    };
+    const request = async (name) => {
+      const path = `${bin}/slicc-handoff-${name}`;
+      const tried = await client.run(['bash', '-c', `sudo ${path} </dev/null`], {
+        user: 'cone',
+        cwd: '/',
+        tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+      });
+      const got = captured.find((entry) => entry.argv[0] === path);
+      if (!got) throw new Error(tried.stderr || tried.stdout || `no sudo request for ${path}`);
+      if (got.uid !== uid) throw new Error(`asked as uid ${got.uid}, not ${uid}`);
+      return got;
+    };
+    let ok;
+    let long;
+    try {
+      ok = await request('ok');
+      long = await request('long');
+    } finally {
+      delete globalThis.sliccSudoAgent;
+    }
     const expire = async (asked) => {
       const ended = new AbortController();
       const pending = approvals.approve(asked, { signal: ended.signal });
@@ -331,8 +422,8 @@ test('browser: when the owner tab closes, the tab that takes over keeps a timed-
       await pending;
       return id;
     };
-    const okId = await expire(req('ok'));
-    const longId = await expire(req('long'));
+    const okId = await expire(ok);
+    const longId = await expire(long);
     await approvals.port.run(longId);
     const runOf = () => approvals.port.history().find((entry) => entry.approval.id === longId)?.run;
     for (let i = 0; i < 400 && runOf()?.state !== 'running'; i += 1)

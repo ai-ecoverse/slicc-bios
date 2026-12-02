@@ -620,22 +620,26 @@ test('browser: a Run now whose script leaves a background process shows it as a 
       ].join(' && '),
     ]);
     if (install.status !== 0) throw new Error(install.stderr || install.stdout || 'no install');
-    const req = {
-      id: `sudo-survivor-${Date.now()}`,
-      user: 'cone',
-      uid: Number(who.stdout.trim()),
-      target: 'root',
-      argv: [path],
-      path,
-      cwd: '/',
-      stdin: 'none',
-      rootOnly: { '/': true },
-      userWritable: [],
-      tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-      always: false,
+    const asked = [];
+    globalThis.sliccSudoAgent = {
+      approve: async (req) => {
+        asked.push(req);
+        return 'deny';
+      },
     };
+    let req;
+    try {
+      const tried = await client.run(['bash', '-c', `sudo ${path} </dev/null`], {
+        user: 'cone',
+        cwd: '/',
+        tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+      });
+      req = asked.find((entry) => entry.argv[0] === path);
+      if (!req) throw new Error(tried.stderr || tried.stdout || `no sudo request for ${path}`);
+    } finally {
+      delete globalThis.sliccSudoAgent;
+    }
+    if (req.uid !== Number(who.stdout.trim())) throw new Error(`asked as uid ${req.uid}`);
     const id = `bios:${req.id}`;
     const ended = new AbortController();
     const pending = approvals.approve(req, { signal: ended.signal });
