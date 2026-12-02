@@ -967,8 +967,25 @@ test('a session that only reads a found tab’s frame tree, as slicc-cdp’s gua
     blank.id
   );
   assert.equal(refused, `not a tab SLICC is using: ${blank.id}`);
-  await new Promise((resolve) => setTimeout(resolve, 3000));
+  await page.evaluate(() => {
+    window.relisted = [];
+    document
+      .querySelector('slicc-app')
+      .model.browser.on('tabs', (tabs) => window.relisted.push(tabs.map(({ id }) => id)));
+  });
+  const relisted = await page.within(15000, () => {
+    document.querySelector('slicc-app').model.browser.list();
+    return window.relisted.length > 0 && window.relisted;
+  });
+  assert.deepEqual(
+    relisted,
+    relisted.map(() => [found.id])
+  );
   assert.deepEqual(await page.evaluate(listed), [[found.id, 'harbor', true]]);
+  assert.deepEqual(
+    await page.evaluate(() => JSON.parse(sessionStorage.getItem('slicc-os.browser.tabs'))),
+    { [found.id]: 'harbor' }
+  );
   assert.equal(extension.sent.filter((method) => method.startsWith('Slicc.')).length, 0);
   assert.deepEqual(page.errors, []);
 });

@@ -68,7 +68,11 @@ function listedBrowser(t) {
 test('BrowserPort.list keeps owned page targets and omits iframe and worker targets', async (t) => {
   const { browser, call, releaseTargets } = listedBrowser(t);
   for (const info of targets) {
-    await call('Target.attachToTarget', { targetId: info.targetId, flatten: true });
+    const { sessionId } = await call('Target.attachToTarget', {
+      targetId: info.targetId,
+      flatten: true,
+    });
+    await call('Runtime.enable', {}, sessionId);
   }
   releaseTargets();
   const listed = await new Promise((resolve, reject) => {
