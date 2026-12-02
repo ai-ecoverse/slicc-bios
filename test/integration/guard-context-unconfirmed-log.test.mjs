@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { flush, ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
+import { errorFrame, flush, ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const guardModule = await import(process.env.GUARD_SOURCE ?? '../../src/seed/guard.js');
 const { guardProtected } = guardModule;
@@ -16,7 +16,7 @@ async function advance(t, ms) {
   }
 }
 
-async function contextRow(t, { answer }) {
+async function contextRow(t, { answer, error = false }) {
   const warnings = [];
   t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
   const p = protocol(t, (raw, own) =>
@@ -25,7 +25,7 @@ async function contextRow(t, { answer }) {
   const root = p.target('root', 'page', { ...plainFrame('root'), loaderId: 'old' });
   const session = await p.attach('root');
   assert.equal((await p.send('Runtime.enable', {}, session)).error, undefined);
-  root.tree.frame.loaderId = 'new';
+  root.tree.frame = { ...(error ? errorFrame('root') : root.tree.frame), loaderId: 'new' };
   p.emit({ sessionId: session, method: 'Page.frameNavigated', params: { frame: root.tree.frame } });
   await flush();
   const context = {
@@ -55,19 +55,29 @@ async function contextRow(t, { answer }) {
         message.method === 'Runtime.executionContextCreated' &&
         message.params?.context?.id === context.id
     );
-  return { checks, warnings, created };
+  return { checks, warnings, created, session, p };
 }
 
-test('a default context whose location check times out is logged as unconfirmed and its dropped event names the timeout', async (t) => {
+test('a default context of an ordinary frame whose location check times out reaches the client without a log', async (t) => {
   const { checks, warnings, created } = await contextRow(t, { answer: false });
+  assert.equal(checks.length, 1, 'the guard asked the context for its location');
+  await advance(t, ANSWER_MS - 25);
+  assert.equal(created(), false, 'the context waits for the answer budget');
+  await advance(t, 50);
+  assert.deepEqual(warnings, []);
+  assert.equal(created(), true, 'the client saw the context');
+});
+
+test('a default context of a protected error frame whose location check times out is logged as unconfirmed', async (t) => {
+  const { checks, warnings, created } = await contextRow(t, { answer: false, error: true });
   assert.equal(checks.length, 1, 'the guard asked the context for its location');
   await advance(t, ANSWER_MS - 25);
   assert.deepEqual(warnings, [], 'nothing is logged before the answer budget ends');
   await advance(t, 50);
-  assert.deepEqual(warnings, [
-    `the CDP guard could not confirm a context: target root, context 71, timeout, ${ANSWER_MS} ms of ${ANSWER_MS} ms`,
-    `the CDP guard dropped Runtime.executionContextCreated: target root, context 71, timeout, ${ANSWER_MS} ms of ${ANSWER_MS} ms`,
-  ]);
+  assert.equal(
+    warnings[0],
+    `the CDP guard could not confirm a context: target root, context 71, timeout, ${ANSWER_MS} ms of ${ANSWER_MS} ms`
+  );
   assert.equal(created(), false, 'the client never saw the context');
 });
 
@@ -80,36 +90,13 @@ test('a default context whose location check answers logs nothing and reaches th
 });
 
 test('dropped Runtime logs are one per key, capped per minute, with a suppressed count', async (t) => {
-  const warnings = [];
-  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')));
-  const p = protocol(t, (raw, own) =>
-    guardProtected(raw, own, new Map(), { kind: 'extension', version: '7.12.0' }, async () => null)
-  );
-  const root = p.target('root', 'page', { ...plainFrame('root'), loaderId: 'old' });
-  const session = await p.attach('root');
-  assert.equal((await p.send('Runtime.enable', {}, session)).error, undefined);
-  root.tree.frame.loaderId = 'new';
-  p.emit({ sessionId: session, method: 'Page.frameNavigated', params: { frame: root.tree.frame } });
-  await flush();
-  const context = {
-    id: 91,
-    uniqueId: 'drop-cap-root-context',
-    name: '',
-    origin: new URL(ordinary).origin,
-    auxData: { frameId: 'root', isDefault: true, type: 'default' },
-  };
-  p.hold(
-    (message) =>
-      message.id >= 2 ** 30 &&
-      message.method === 'Runtime.evaluate' &&
-      message.params.uniqueContextId === context.uniqueId
-  );
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
-  p.emit({ sessionId: session, method: 'Runtime.executionContextCreated', params: { context } });
-  await flush();
+  const { warnings, session, p } = await contextRow(t, { answer: false, error: true });
   await advance(t, ANSWER_MS + 25);
-  const before = warnings.filter((line) => line.startsWith('the CDP guard dropped ')).length;
-  assert.equal(before, 1, JSON.stringify(warnings));
+  assert.equal(
+    warnings.filter((line) => line.startsWith('the CDP guard dropped ')).length,
+    0,
+    JSON.stringify(warnings)
+  );
   const extras = DROP_LOG_CAP + 5;
   for (let i = 0; i < extras; i += 1) {
     p.emit({
@@ -139,7 +126,7 @@ test('dropped Runtime logs are one per key, capped per minute, with a suppressed
   assert.equal(drops.length, DROP_LOG_CAP, JSON.stringify(drops));
   assert.equal(
     drops.filter((line) => line.includes('Runtime.consoleAPICalled')).length,
-    DROP_LOG_CAP - 1
+    DROP_LOG_CAP
   );
   assert.equal(
     warnings.some((line) => line.startsWith('the CDP guard suppressed ')),
@@ -149,7 +136,7 @@ test('dropped Runtime logs are one per key, capped per minute, with a suppressed
   await advance(t, DROP_LOG_MS);
   assert.deepEqual(
     warnings.filter((line) => line.startsWith('the CDP guard suppressed ')),
-    [`the CDP guard suppressed ${extras - (DROP_LOG_CAP - 1) + 3} dropped event log(s)`]
+    [`the CDP guard suppressed ${extras - DROP_LOG_CAP + 3} dropped event log(s)`]
   );
   const afterSummary = warnings.filter((line) => line.startsWith('the CDP guard dropped ')).length;
   p.emit({

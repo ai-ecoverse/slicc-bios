@@ -49,8 +49,8 @@ const MUTANTS = {
   ],
   'skip-history-failed-url-hide': [
     'guard.js',
-    "    if (!this.unsafeUrl(entry.url) && !this.hides(entry) && !entry.url.startsWith('chrome-error:'))\n      return entry;\n    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };",
-    "    if (!entry.url.startsWith('chrome-error:'))\n      return entry;\n    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };",
+    '    if (this.hides(entry) || this.hiddenError(entry, sessionId))',
+    "    if (entry.url.startsWith('chrome-error:'))",
   ],
 };
 

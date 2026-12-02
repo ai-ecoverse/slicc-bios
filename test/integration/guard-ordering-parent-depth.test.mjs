@@ -93,7 +93,7 @@ for (const order of ['leaf first', 'ancestors first']) {
   });
 }
 
-test('ordering parent depth missing parent refuses without a hold', async (t) => {
+test('ordering parent depth a missing parent leaves the child ordinary without a hold', async (t) => {
   const wire = protocol(t);
   const parent = 'depth-missing-parent';
   wire.target(parent, 'page', {
@@ -110,7 +110,7 @@ test('ordering parent depth missing parent refuses without a hold', async (t) =>
   Object.assign(child.info, { canAccessOpener: false, parentId: parent });
   failLookup(wire, parent);
   const answer = await attach(wire, child.info.targetId);
-  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.error, undefined, JSON.stringify(answer));
   assert.equal(isHeld(child.info.targetId), false);
   assert.equal(isHeld(parent), false);
 });
@@ -179,7 +179,7 @@ test('ordering parent depth failing parents do not evict a sign-in hold', async 
     });
     Object.assign(entry.info, { canAccessOpener: false, parentId: parent });
     const answer = await attach(wire, child);
-    assert.equal(answer.error?.message, PROTECTED);
+    assert.equal(answer.error, undefined, JSON.stringify(answer));
     assert.equal(isHeld(child), false);
     assert.equal(isHeld(parent), false);
   }

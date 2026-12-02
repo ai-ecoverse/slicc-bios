@@ -108,10 +108,12 @@ function catalogProtocol(t) {
     events,
     commit,
     targetId,
-    block(held = false) {
+    sessions,
+    block(held = false, failed, reported) {
       wipeHeld = held;
       frame = errorFrame('physical-catalog-root');
-      info = { ...info, url: frame.url, title: '' };
+      if (failed) frame.unreachableUrl = failed;
+      info = { ...info, url: reported ?? frame.url, title: '' };
       emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
     },
   };
@@ -191,6 +193,51 @@ test('state catalog reconnect after an internally blocked hop retains ordinary r
       )
     );
   }
+});
+
+for (const changed of [false, true])
+  test(`state the internally blocked recovery job releases its guardian: changed failure ${changed}`, async (t) => {
+    const wire = catalogProtocol(t);
+    wire.block(true);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = wire.connect();
+    const answer = await client.send('Target.attachToTarget', {
+      targetId: wire.targetId,
+      flatten: true,
+    });
+    assert.equal(answer.error?.message, PROTECTED);
+    const guard = wire.calls.find((m) => m.method === 'Fetch.enable').sessionId;
+    assert.ok(wire.sessions.has(guard));
+    if (changed) wire.block(true, ordinary);
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(
+      wire.calls.filter((m) => m.method === 'Page.navigate' && m.params.url === BLANKED).length,
+      changed ? 0 : 1
+    );
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(wire.sessions.has(guard), false);
+  });
+
+test('state a speculative attach on an ordinary descriptor does not own an error scrub', async (t) => {
+  const wire = catalogProtocol(t);
+  wire.block(true, undefined, ordinary);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = wire.connect();
+  const reply = await client.send('Target.attachToTarget', {
+    targetId: wire.targetId,
+    flatten: true,
+  });
+  assert.equal(reply.error?.message, PROTECTED);
+  const guard = wire.calls.find((call) => call.method === 'Fetch.enable').sessionId;
+  assert.equal(wire.sessions.has(guard), false);
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(
+    wire.calls.some((call) => call.method === 'Page.navigate'),
+    false
+  );
 });
 
 test('state catalog error reads remain refused until the private wipe commits', async (t) => {

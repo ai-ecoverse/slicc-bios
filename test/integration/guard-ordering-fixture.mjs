@@ -29,6 +29,8 @@ export function protocol(t, protect = guardProtected) {
   const pending = new Map();
   const delivered = [];
   let next = 0;
+  const generations = new Map();
+  let distinct = false;
   let hold = () => false;
   let privateFailure = false;
   let inner;
@@ -64,16 +66,34 @@ export function protocol(t, protect = guardProtected) {
     const { id, method, params = {}, sessionId } = message;
     const targetId = params.targetId ?? sessions.get(sessionId);
     const target = targets.get(targetId);
+    if (distinct && sessionId && !sessions.has(sessionId)) {
+      emit({
+        id,
+        sessionId,
+        ...(payload ?? { error: { code: -32000, message: 'session closed' } }),
+      });
+      return;
+    }
     let result = {};
     if (method === 'Target.getTargetInfo') result = { targetInfo: target.info };
     if (method === 'Target.attachToTarget') {
-      const attached = `${id >= 2 ** 30 ? 'guard' : 'client'}-${targetId}`;
-      sessions.set(attached, targetId);
+      const base = `${id >= 2 ** 30 ? 'guard' : 'client'}-${targetId}`;
+      const generation = generations.get(base) ?? 0;
+      const attached = distinct && generation ? `${base}-${generation}` : base;
+      if (!payload || payload.result?.sessionId === attached) {
+        sessions.set(attached, targetId);
+        generations.set(base, generation + 1);
+      }
       result = { sessionId: attached };
     }
+    if (distinct && method === 'Target.detachFromTarget' && !payload?.error)
+      sessions.delete(params.sessionId);
     if (method === 'Page.getFrameTree') result = { frameTree: target.tree };
     if (method === 'Page.getNavigationHistory') {
-      result = { currentIndex: 0, entries: [{ id: 1, url: target.info.url, title: 'ordinary' }] };
+      result = {
+        currentIndex: 0,
+        entries: [{ id: 1, url: target.info.url, title: target.historyTitle ?? 'ordinary' }],
+      };
     }
     if (method === 'DOM.getDocument')
       result = { root: target.dom ?? { nodeId: 1, nodeName: '#document', children: [] } };
@@ -157,6 +177,9 @@ export function protocol(t, protect = guardProtected) {
     clients,
     release,
     inner: () => inner,
+    distinctSessions() {
+      distinct = true;
+    },
     privateFailure(value) {
       privateFailure = value;
     },

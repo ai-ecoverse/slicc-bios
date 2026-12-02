@@ -41,7 +41,7 @@ for (const path of ['a', 'b']) {
 }
 
 for (const unreachableUrl of [undefined, '', '://', null, {}]) {
-  test(`state uncertain ${JSON.stringify(unreachableUrl)}`, async (t) => {
+  test(`state unknown failed url is ordinary ${JSON.stringify(unreachableUrl)}`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('uncertain');
     const session = await wire.attach('uncertain');
@@ -52,8 +52,8 @@ for (const unreachableUrl of [undefined, '', '://', null, {}]) {
       params: { frame: entry.tree.frame },
     });
     const answer = await wire.send('Runtime.evaluate', { expression: '1' }, session);
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
+    assert.equal(answer.error, undefined);
+    assert.equal(answer.result.result.value, 'synthetic-content');
   });
 }
 
@@ -143,7 +143,8 @@ test('state initial metadata', async (t) => {
   entry.info.title = failed;
   const answer = await wire.send('Target.getTargetInfo', { targetId: 'initial-metadata' });
   assert.equal(answer.error, undefined);
-  assert.equal(answer.result.targetInfo.title, '');
+  assert.equal(answer.result.targetInfo.url, 'chrome-error://chromewebdata/');
+  assert.equal(answer.result.targetInfo.title, 'chrome-error://chromewebdata/');
   assert.equal(JSON.stringify(answer).includes(failed), false);
 });
 

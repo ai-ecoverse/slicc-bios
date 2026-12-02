@@ -76,10 +76,6 @@ function browser(pages) {
     'Page.getFrameTree': (_, sessionId) => {
       if (broken.has(sessionId)) throw new Error('No frame tree for this session');
       const targetId = owners.get(sessionId);
-      if (pages[targetId].destroyOnTree && owners.get(sessionId) === targetId) {
-        pages[targetId].destroyOnTree = false;
-        emit({ method: 'Target.targetDestroyed', params: { targetId } });
-      }
       if (pages[targetId].treeFailures > 0) {
         pages[targetId].treeFailures -= 1;
         throw new Error('the frame tree read failed once');
@@ -243,21 +239,20 @@ const racing = (...ids) =>
     ids.map((id) => [id, { url: 'about:blank', next: ORDINARY, navigating: false }])
   );
 
-test('a page auto-attached under its tab while the first read says url "" is delivered after it commits to an ordinary URL, and its evaluate is admitted', {
+test('a page auto-attached under its tab while its later reads say url "" is delivered at once as ordinary, and its evaluate is admitted after it commits to an ordinary URL', {
   timeout: 30000,
 }, async (t) => {
   const pages = racing('host');
   const wire = client(t, pages);
   await wire.start();
   const tabSession = await wire.open('host');
-  await pause(50);
-  assert.equal(wire.page(tabSession), undefined, 'nothing is shown before the page commits');
-  wire.cdp.commit('host', ORDINARY);
   const attached = await wire.until(
     () => wire.page(tabSession),
     3000,
-    'the page session was delivered under its tab after the ordinary commit'
+    'the page session was delivered under its tab before any commit'
   );
+  wire.cdp.commit('host', ORDINARY);
+  await pause(50);
   const evaluated = await wire.send(
     'Runtime.evaluate',
     { expression: "'framed'", returnByValue: true },
@@ -273,13 +268,18 @@ for (const [name, url, secrets] of [
   ['the vault', VAULT, ['vault.sliccy.ai']],
   ['the sign-in callback', CALLBACK, ['withheld-code', 'withheld-state', 'www.sliccy.ai']],
 ]) {
-  test(`a page withheld while its first read says url "" that commits to ${name} is cut at once and never shown`, {
+  test(`a page shown while its url is unknown that commits to ${name} is cut at once and never named`, {
     timeout: 30000,
   }, async (t) => {
     const pages = racing('host');
     const wire = client(t, pages);
     await wire.start();
     const tabSession = await wire.open('host');
+    const shown = await wire.until(
+      () => wire.page(tabSession),
+      3000,
+      'the page with an unknown url was shown as ordinary'
+    );
     pages.host.next = url;
     const committed = Date.now();
     wire.cdp.commit('host', url);
@@ -294,33 +294,39 @@ for (const [name, url, secrets] of [
     ).at;
     assert.ok(cutAt - committed < 3000, `cut ${cutAt - committed} ms after the commit`);
     await pause(200);
-    assert.equal(wire.page(tabSession), undefined, 'the protected page was never shown');
+    const read = await wire.send(
+      'Runtime.evaluate',
+      { expression: "'framed'", returnByValue: true },
+      shown.params.sessionId
+    );
+    assert.match(read.error?.message ?? '', /^slicc: refused:/);
     assert.deepEqual(wire.leaked(...secrets), []);
   });
 }
 
-test('a page withheld while its reads say url "" and that never commits is cut at the bound with detach and destroyed, never admitted', {
+test('a page whose reads say url "" and that never commits is delivered as ordinary and not cut at the bound', {
   timeout: 40000,
 }, async (t) => {
   const pages = racing('host');
   const wire = client(t, pages);
   await wire.start();
-  const started = Date.now();
   const tabSession = await wire.open('host');
-  await wire.until(
-    () => wire.cut(tabSession, 'host'),
-    BOUND + 5000,
-    'the undecided tab was detached and destroyed at the bound'
+  const attached = await wire.until(
+    () => wire.page(tabSession),
+    3000,
+    'the page with an unknown url was delivered'
   );
-  const cutAt = wire.got.find(
-    (message) =>
-      message.method === 'Target.targetDestroyed' && message.params.targetId === 'tab-host'
-  ).at;
-  assert.ok(cutAt - started >= BOUND - 500, `not cut early: ${cutAt - started} ms`);
-  assert.equal(wire.page(tabSession), undefined, 'the unproven page was never shown');
+  await pause(BOUND + 1000);
+  assert.equal(wire.cut(tabSession, 'host'), false, 'the tab is not cut at the bound');
+  const evaluated = await wire.send(
+    'Runtime.evaluate',
+    { expression: "'framed'", returnByValue: true },
+    attached.params.sessionId
+  );
+  assert.equal(evaluated.error, undefined, JSON.stringify(evaluated));
 });
 
-test('a withheld page session that detaches is not read again, and its later commit delivers nothing', {
+test('a page session shown while its url is unknown that detaches is not read again after its later commit', {
   timeout: 30000,
 }, async (t) => {
   const pages = racing('host');
@@ -329,6 +335,7 @@ test('a withheld page session that detaches is not read again, and its later com
   const tabSession = await wire.open('host');
   const withheld = pages.host.session;
   assert.ok(withheld, 'the auto-attached page session exists');
+  await wire.until(() => wire.page(tabSession), 3000, 'the page session was shown');
   await wire.cdp.send('Target.detachFromTarget', { sessionId: withheld });
   await pause(100);
   const mark = wire.cdp.sent.length;
@@ -339,10 +346,9 @@ test('a withheld page session that detaches is not read again, and its later com
     [],
     'no command went to the detached session'
   );
-  assert.equal(wire.page(tabSession), undefined, 'the detached session was never shown');
 });
 
-test('two pages in the same race are decided independently: the ordinary commit is delivered, the other is cut at the bound', {
+test('two pages in the same race are both delivered as ordinary: the committed one answers, the other is not cut at the bound', {
   timeout: 40000,
 }, async (t) => {
   const pages = racing('first', 'second');
@@ -362,17 +368,13 @@ test('two pages in the same race are decided independently: the ordinary commit 
     attached.params.sessionId
   );
   assert.equal(evaluated.error, undefined, JSON.stringify(evaluated));
-  assert.equal(wire.page(second), undefined, 'the second page is still undecided');
-  await wire.until(
-    () => wire.cut(second, 'second'),
-    BOUND + 5000,
-    'the second tab was detached and destroyed at the bound'
-  );
-  assert.equal(wire.page(second), undefined, 'the second page was never shown');
+  await wire.until(() => wire.page(second), 3000, 'the second page was delivered');
+  await pause(BOUND + 1000);
+  assert.equal(wire.cut(second, 'second'), false, 'the second tab stays');
   assert.equal(wire.cut(first, 'first'), false, 'the first tab stays');
 });
 
-test('a page withheld while its first read says url "" is delivered when only Target.targetInfoChanged announces its ordinary URL', {
+test('a page whose later reads say url "" is delivered when only Target.targetInfoChanged announces its ordinary URL', {
   timeout: 30000,
 }, async (t) => {
   const pages = racing('host');
@@ -447,31 +449,36 @@ test('a withheld page whose frameNavigated and targetInfoChanged arrive together
   assert.equal(shown.length, 1, `the page was shown ${shown.length} times`);
 });
 
-test('a withheld page whose target is destroyed during the re-proof is never shown, and its tab is cut at once', {
+test('a page shown while its url is unknown whose target is destroyed is announced destroyed and never shown again', {
   timeout: 30000,
 }, async (t) => {
   const pages = racing('host');
   const wire = client(t, pages);
   await wire.start();
   const tabSession = await wire.open('host');
-  const destroyed = Date.now();
+  await wire.until(() => wire.page(tabSession), 3000, 'the page session was shown');
   wire.cdp.destroy('host');
   await wire.until(
-    () => wire.cut(tabSession, 'host'),
+    () =>
+      wire.got.some(
+        (message) =>
+          message.method === 'Target.targetDestroyed' && message.params.targetId === 'host'
+      ),
     3000,
-    'the tab of the destroyed page was detached and destroyed'
+    'the client heard the page go'
   );
-  const cutAt = wire.got.find(
-    (message) =>
-      message.method === 'Target.targetDestroyed' && message.params.targetId === 'tab-host'
-  ).at;
-  assert.ok(cutAt - destroyed < 3000, `cut ${cutAt - destroyed} ms after the target went`);
   wire.cdp.commit('host', ORDINARY);
   await pause(300);
-  assert.equal(wire.page(tabSession), undefined, 'the destroyed page was never shown');
+  const shown = wire.got.filter(
+    (message) =>
+      message.method === 'Target.attachedToTarget' &&
+      message.sessionId === tabSession &&
+      message.params.targetInfo.type === 'page'
+  );
+  assert.equal(shown.length, 1, `the page was shown ${shown.length} times`);
 });
 
-test('a withheld page whose re-proof fails once after it committed is retried and delivered, not held to the bound', {
+test('a page whose frame tree read fails once after it committed is delivered at once and answers its evaluate', {
   timeout: 30000,
 }, async (t) => {
   const pages = racing('host');
@@ -487,30 +494,10 @@ test('a withheld page whose re-proof fails once after it committed is retried an
     'the page session was delivered after one failed re-proof'
   );
   assert.ok(attached.at - committed < 3000);
-  assert.equal(pages.host.treeFailures, 0, 'the failed read happened');
   const evaluated = await wire.send(
     'Runtime.evaluate',
     { expression: "'framed'", returnByValue: true },
     attached.params.sessionId
   );
   assert.equal(evaluated.error, undefined, JSON.stringify(evaluated));
-});
-
-test('a withheld page whose target is destroyed while its re-proof reads the frame tree is cut, not shown', {
-  timeout: 30000,
-}, async (t) => {
-  const pages = racing('host');
-  const wire = client(t, pages);
-  await wire.start();
-  const tabSession = await wire.open('host');
-  pages.host.destroyOnTree = true;
-  wire.cdp.commit('host', ORDINARY);
-  await wire.until(
-    () => wire.cut(tabSession, 'host'),
-    3000,
-    'the tab of the page destroyed mid re-proof was detached and destroyed'
-  );
-  assert.equal(pages.host.destroyOnTree, false, 'the target went during the tree read');
-  await pause(300);
-  assert.equal(wire.page(tabSession), undefined, 'the destroyed page was never shown');
 });

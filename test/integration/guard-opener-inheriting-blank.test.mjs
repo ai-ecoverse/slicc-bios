@@ -15,7 +15,12 @@ const routes = [
 const seven = `${protectedOrigin}/seven`;
 const ordinaryOpener = `${new URL(ordinary).origin}/opener`;
 const READ = 'opener.location.href';
-const blank = (id, loaderId) => ({ id, url: 'about:blank', securityOrigin: '://', loaderId });
+const blank = (id, loaderId, securityOrigin = '://') => ({
+  id,
+  url: 'about:blank',
+  securityOrigin,
+  loaderId,
+});
 
 const committed = (id, url) => ({
   id,
@@ -41,7 +46,7 @@ const unusable = {
 function openerWire(
   t,
   { route, connection },
-  { openerUrl, reported, commit, popup = false, settled = false }
+  { openerUrl, reported, commit, popup = false, settled = false, blankOrigin }
 ) {
   const id = `inheriting-blank-${Math.random().toString(36).slice(2, 8)}`;
   const opener = { targetId: `${id}-opener`, type: 'page', url: openerUrl };
@@ -59,7 +64,7 @@ function openerWire(
     url: popup ? reported : 'about:blank',
     ...(popup ? related : {}),
   };
-  let frame = settled ? committed(id, reported) : blank(id, 'blank-document');
+  let frame = settled ? committed(id, reported) : blank(id, 'blank-document', blankOrigin);
   let broken;
   const cdp = {
     on(listener) {
@@ -270,7 +275,7 @@ for (const entry of routes) {
   });
 
   for (const kind of Object.keys(unusable)) {
-    test(`an inheriting blank stays refused when the fresh opener read answers ${kind} over ${entry.name}`, {
+    test(`an inheriting blank of an ordinary opener is ordinary when the fresh opener read answers ${kind} over ${entry.name}`, {
       timeout: 8000,
     }, async (t) => {
       const wire = openerWire(t, entry, {
@@ -288,16 +293,22 @@ for (const entry of routes) {
       wire.breakOpener(kind);
       wire.reblank();
       const answer = await readOpener(wire, attached.result.sessionId);
-      assert.equal(answer.error?.message, PROTECTED, JSON.stringify(answer));
-      assert.equal(answer.result, undefined);
-      assert.deepEqual(wire.forwarded, [], 'the opener read reached the browser');
-      assert.equal(leaked(wire), false);
+      assert.equal(answer.error, undefined, JSON.stringify(answer));
+      assert.equal(answer.result.result.value, `${ordinaryOpener}#session-secret`);
+      assert.deepEqual(wire.forwarded, [READ]);
     });
+  }
 
-    test(`a window.open popup still on its inheriting blank stays refused when its opener read answers ${kind} over ${entry.name}`, {
+  for (const kind of ['error', 'wrong target', 'no URL']) {
+    test(`a window.open popup still on its inheriting blank that reports seven's origin is refused when its opener read answers ${kind} over ${entry.name}`, {
       timeout: 8000,
     }, async (t) => {
-      const wire = openerWire(t, entry, { openerUrl: seven, reported: ordinary, popup: true });
+      const wire = openerWire(t, entry, {
+        openerUrl: seven,
+        reported: ordinary,
+        popup: true,
+        blankOrigin: new URL(seven).origin,
+      });
       wire.breakOpener(kind);
       const answer = await readOpener(wire);
       assert.equal(answer.error?.message, PROTECTED, JSON.stringify(answer));
@@ -306,6 +317,18 @@ for (const entry of routes) {
       assert.equal(leaked(wire), false);
     });
   }
+
+  test(`a window.open popup still on its inheriting blank stays refused when its opener read answers a disagreeing event naming a protected opener over ${entry.name}`, {
+    timeout: 8000,
+  }, async (t) => {
+    const wire = openerWire(t, entry, { openerUrl: seven, reported: ordinary, popup: true });
+    wire.breakOpener('a disagreeing event');
+    const answer = await readOpener(wire);
+    assert.equal(answer.error?.message, PROTECTED, JSON.stringify(answer));
+    assert.equal(answer.result, undefined);
+    assert.deepEqual(wire.forwarded, [], 'the opener read reached the browser');
+    assert.equal(leaked(wire), false);
+  });
 
   test(`a window.open popup of a protected opener that committed an ordinary page is still admitted over ${entry.name}`, {
     timeout: 8000,

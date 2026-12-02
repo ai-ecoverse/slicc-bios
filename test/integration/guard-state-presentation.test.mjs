@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { errorFrame, failed, flush, plainFrame, protocol } from './guard-state-fixture.mjs';
 
-for (const [kind, value] of [
-  ['empty', ''],
-  ['invalid', '://'],
-  ['null', null],
-  ['token', 'synthetic-unknown-state'],
+for (const [kind, value, kept] of [
+  ['empty', '', true],
+  ['invalid', '://', true],
+  ['null', null, true],
+  ['token', 'synthetic-unknown-state', true],
 ]) {
   for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
     test(`state presentation ${kind} ${method}`, async (t) => {
@@ -27,7 +27,8 @@ for (const [kind, value] of [
       wire.release(held, { result: { frameTree: entry.tree } });
       const answer = await read.answer;
       assert.equal(answer.error, undefined);
-      assert.equal(Object.hasOwn(answer.result.frameTree.frame, 'unreachableUrl'), false);
+      if (kept) assert.equal(answer.result.frameTree.frame.unreachableUrl, value);
+      else assert.equal(Object.hasOwn(answer.result.frameTree.frame, 'unreachableUrl'), false);
       assert.equal(answer.result.frameTree.frame.url, 'chrome-error://chromewebdata/');
     });
   }
@@ -64,12 +65,12 @@ for (const [kind, value] of [
           message.method === 'Page.frameNavigated' && message.params?.frame?.id === frame.id
       );
     assert.ok(navigation);
-    assert.equal(navigation.params.frame.unreachableUrl, 'chrome-error://chromewebdata/');
-    assert.equal(navigation.params.frame.url, 'chrome-error://chromewebdata/');
     assert.equal(
-      JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-unsafe-log'),
-      false
+      navigation.params.frame.unreachableUrl,
+      kept ? value : 'chrome-error://chromewebdata/'
     );
+    assert.equal(navigation.params.frame.url, 'chrome-error://chromewebdata/');
+    assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-unsafe-log'), kept);
   });
 }
 

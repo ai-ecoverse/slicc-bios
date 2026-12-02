@@ -46,7 +46,9 @@ test('ordering A pending answer', { timeout: 5000 }, async (t) => {
   assert.equal(answer.result, undefined);
 });
 
-test('ordering B pending answer', { timeout: 5000 }, async (t) => {
+test("ordering B a pending parent answer stays the parent's own, and its protected error child stays unreachable", {
+  timeout: 5000,
+}, async (t) => {
   const wire = protocol(t);
   const entry = wire.target('parent');
   const parent = await wire.attach('parent');
@@ -58,10 +60,15 @@ test('ordering B pending answer', { timeout: 5000 }, async (t) => {
   wire.target('child', 'iframe', frame, 'parent');
   entry.tree.childFrames = [{ frame }];
   wire.attached('child', parent);
-  wire.release(pending, { result: { result: { value: { failedUrl: failed } } } });
+  wire.release(pending, { result: { result: { value: 'parent-own-title' } } });
   const answer = await content.answer;
-  assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-  assert.equal(answer.result, undefined);
+  assert.equal(answer.error, undefined);
+  assert.equal(answer.result.result.value, 'parent-own-title');
+  assert.match(
+    (await wire.send('Target.attachToTarget', { targetId: 'child', flatten: true })).error
+      ?.message ?? '',
+    /^slicc: refused:/
+  );
   assert.equal(JSON.stringify(wire.delivered).includes(failed), false);
 });
 

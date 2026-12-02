@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { run, summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
+import { engine } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { MIN_EXTENSION_VERSION } from '../../src/seed/extension.js';
 import { boot } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
@@ -1113,7 +1114,7 @@ export function shared(path, { variants, except = [], group } = {}) {
         (row.control === 'fail' || row.guarded === 'fail' || row.live === 'fail') && known(row)
     );
     const lines = [
-      report.line,
+      `${report.line} engine=${engine().info().digest}`,
       ...(exposure.listed
         ? [`GUARD-LISTED a target list showed more than an origin: ${exposure.sample}`]
         : []),

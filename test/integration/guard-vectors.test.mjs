@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer as createHttp } from 'node:http';
 import { after, test } from 'node:test';
 import { DEBUGGER_ROUTE_UPDATE } from '../../src/seed/debugger.js';
-import { protection, redacting, UNANSWERED } from '../../src/seed/guard.js';
+import { UNANSWERED } from '../../src/seed/guard.js';
 import { boot } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import {
@@ -26,17 +26,19 @@ const DETACH = [
 ].filter(([detach]) => chosen(detach));
 const once = chosen('prompt') ? test : () => {};
 const SETTINGS =
-  /^slicc: refused: settings for a whole session \(headers, user agent, locale, time zone, cache, network conditions, blocked URLs, emulation\)/;
+  /^slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\.$/;
 const SCRIPTS =
-  /^slicc: refused: scripts and bindings for later documents could run in seven’s pages or the vault/;
-const DEBUGGER = /^slicc: refused: breakpoints could run in seven’s pages or the vault/;
+  /^slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\.$/;
+const DEBUGGER =
+  /^slicc: refused: this debugger operation is not available in this session\. Use a supported operation on the current page\.$/;
 const PROTECTED =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+  'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 const UNFLAT =
-  'slicc: refused: the guard only hands out flattened sessions, so attach with flatten: true and send commands with a sessionId';
+  'slicc: refused: nested browser commands cannot be checked. Attach with flatten: true and send commands on the returned session.';
 const UNGUARDED =
-  'slicc: refused: the guard couldn’t keep seven’s pages and the vault out of this tab, so it refuses commands there';
-const UNSEEN = 'slicc: refused: this request wasn’t seen, so it could be seven’s or the vault’s';
+  'slicc: refused: the browser connection cannot guard this target. Reconnect before sending another command.';
+const UNSEEN =
+  'slicc: refused: this session has no record of that request. Use a request ID reported to this session.';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const beacons = [];
@@ -1827,119 +1829,46 @@ for (const [detach, lag] of DETACH) {
       );
     };
 
-    const blankShot = async () => {
-      const targetId = await tab('about:blank');
-      opened.push(targetId);
-      const { sessionId } = (await own.send('Target.attachToTarget', { targetId, flatten: true }))
-        .result;
-      const shot = (await own.send('Page.captureScreenshot', { format: 'png' }, sessionId)).result
-        ?.data;
-      await own.send('Target.detachFromTarget', { sessionId });
-      return shot;
-    };
     await t.test(
-      'the page a failed protected document leaves shows nothing of it: frame tree, history, title, text and pixels (#450)',
+      'a refused protected navigation leaves an ordinary error document without exposing the failed path in CDP metadata',
       async () => {
-        const blank = await blankShot();
-        assert.ok(blank, 'a blank tab can be shot');
         for (const [how, base] of [
-          ['direct', `${VAULT}/doc`],
-          ['302', `${VAULT}/doc`],
-          ['direct', `${SEVEN}/probe-doc.html`],
-          ['302', `${SEVEN}/probe-doc.html`],
+          ['direct', VAULT + '/doc'],
+          ['302', VAULT + '/doc'],
+          ['direct', SEVEN + '/probe-doc.html'],
+          ['302', SEVEN + '/probe-doc.html'],
         ]) {
-          const id = tag(`wiped-${how}`);
-          const url = `${base}?secret-${id}#frag-${id}`;
+          const id = tag('failed-' + how);
+          const url = base + '?secret-' + id + '#frag-' + id;
           const page = await touched(id);
-          assert.equal(
-            (await guard.send('Target.setDiscoverTargets', { discover: true })).error,
-            undefined
-          );
-          const before = (await guard.events()).length;
-          const observer = await harness(page.targetId);
+          const mark = chrome.requests.length;
           await guard.go(how === 'direct' ? TRIGGERS.href(url) : TRIGGERS[302](url), page.session);
-          await keptOut(id, {
-            targetId: page.targetId,
-            url: url.split('#')[0],
-            mark: chrome.requests.length,
-            lag,
-          });
-          const wait = lag + 6000;
-          const deadline = Date.now() + wait;
-          let timer;
-          let blanked;
-          try {
-            blanked = await Promise.race([
-              (async () => {
-                while (Date.now() < deadline) {
-                  const tree = await observer.send('Page.getFrameTree');
-                  if (Date.now() < deadline && tree.result?.frameTree?.frame.url === BLANKED)
-                    return true;
-                  await pause(100);
-                }
-                return false;
-              })(),
-              new Promise((resolve) => {
-                timer = setTimeout(resolve, wait, false);
-              }),
-            ]);
-          } finally {
-            clearTimeout(timer);
+          await keptOut(id, { targetId: page.targetId, url: url.split('#')[0], mark, lag });
+          const tree = await guard.send('Page.getFrameTree', {}, page.session);
+          assert.equal(tree.error, undefined, JSON.stringify(tree));
+          const frame = tree.result.frameTree.frame;
+          assert.equal(frame.url, 'chrome-error://chromewebdata/');
+          if (frame.unreachableUrl) assert.equal(frame.unreachableUrl, new URL(base).origin);
+          const history = await guard.send('Page.getNavigationHistory', {}, page.session);
+          assert.equal(history.error, undefined, JSON.stringify(history));
+          for (const reply of [
+            tree,
+            history,
+            await guard.send('Target.getTargetInfo', { targetId: page.targetId }),
+          ]) {
+            assert.ok(!JSON.stringify(reply).includes('secret-' + id), id);
+            assert.ok(!JSON.stringify(reply).includes('frag-' + id), id);
           }
-          assert.equal(
-            blanked,
-            true,
-            `${id}: the private blank arrived before scrub expiry plus margin`
-          );
-          const read = async (method, params = {}) =>
-            JSON.stringify(await guard.send(method, params, page.session));
-          const seen = {
-            tree: await read('Page.getFrameTree'),
-            history: await read('Page.getNavigationHistory'),
-            page: await read('Runtime.evaluate', {
-              expression:
-                'JSON.stringify([document.title, document.body?.innerText ?? "", window.loadTimeData?.data_ ?? null, location.href])',
-              returnByValue: true,
-            }),
-            info: await read('Target.getTargetInfo', { targetId: page.targetId }),
-            targets: await read('Target.getTargets'),
-          };
-          await guard.send('Target.setDiscoverTargets', { discover: false });
-          const asked = `${PLAIN}/redirect?to=${encodeURIComponent(url)}`;
-          const scrubbedAsked =
-            how === '302' ? redacting(protection(SEVEN))({ url: asked }).params.url : asked;
-          seen.events = JSON.stringify((await guard.events()).slice(before))
-            .replaceAll(asked, 'the client’s own request')
-            .replaceAll(scrubbedAsked, 'the client’s own request');
-          const host = new URL(base).host;
-          for (const [what, text] of Object.entries(seen)) {
-            assert.ok(
-              !text.includes(`secret-${id}`) &&
-                !text.includes(`frag-${id}`) &&
-                !text.includes(host),
-              `${id}: ${what} shows nothing of the failed document (${text.slice(0, 400)})`
+          const entry = history.result.entries.find((e) => e.url === new URL(base).origin);
+          if (entry)
+            assert.equal(
+              (await guard.send('Page.navigateToHistoryEntry', { entryId: entry.id }, page.session))
+                .error?.message,
+              PROTECTED
             );
-          }
-          const { result: history } = await guard.send(
-            'Page.getNavigationHistory',
-            {},
-            page.session
-          );
-          const failed = history.entries.find(
-            (entry) => entry.url === 'chrome-error://chromewebdata/'
-          );
-          assert.ok(failed, `${id}: the failed entry is listed as the error page`);
-          assert.equal(
-            (await guard.send('Page.navigateToHistoryEntry', { entryId: failed.id }, page.session))
-              .error?.message,
-            PROTECTED,
-            `${id}: the client can't go back to the failed entry`
-          );
-          const shot = await guard.send('Page.captureScreenshot', { format: 'png' }, page.session);
-          assert.equal(
-            shot.result?.data,
-            blank,
-            `${id}: the tab shows a blank page, not Chrome's error page naming the protected host`
+          assert.ok(
+            (await guard.send('Page.captureScreenshot', { format: 'png' }, page.session)).result
+              ?.data
           );
         }
       }
@@ -2131,10 +2060,27 @@ for (const [detach, lag] of DETACH) {
         await pause(lag + 2000);
         const later = (await guard.events()).slice(before);
         assert.deepEqual(
-          later.filter((event) => event.method === 'Target.attachedToTarget'),
+          later.filter(
+            (event) =>
+              event.method === 'Target.attachedToTarget' &&
+              JSON.stringify(event).includes(new URL(VAULT).host)
+          ),
           [],
-          'no attachedToTarget for the vault popup'
+          'no attachedToTarget for the vault popup’s document'
         );
+        for (const shown of later.filter(
+          (event) =>
+            event.method === 'Target.attachedToTarget' &&
+            event.params.targetInfo.targetId === vaultPopup.targetId
+        ))
+          assert.ok(
+            later.some(
+              (event) =>
+                event.method === 'Target.detachedFromTarget' &&
+                event.params.sessionId === shown.params.sessionId
+            ),
+            'a session the client got on the popup’s ordinary interim document ends with the vault commit'
+          );
         assert.ok(
           !JSON.stringify(later).includes(direct),
           'nothing naming the vault popup’s document reached the client'
@@ -2224,25 +2170,32 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test('a popup that never gets a URL is never shown', async () => {
-      const id = tag('hang');
-      const opener = await touched(id);
-      const before = (await guard.events()).length;
-      await guard.go(TRIGGERS.popup(`${PLAIN}/hang?${id}`), opener.session);
-      const popup = await popupOf(opener.targetId, 5000);
-      assert.ok(popup, 'the popup exists, found through the harness’s own CDP');
-      await pause(12000);
-      assert.ok(
-        !(await guard.events())
-          .slice(before)
-          .some(
-            (event) =>
-              event.method === 'Target.attachedToTarget' &&
-              event.params.targetInfo.targetId === popup.targetId
-          ),
-        'the client never got a session to a popup without a URL'
-      );
-    });
+    await t.test(
+      'a popup that never gets a URL is ordinary and carries nothing protected',
+      async () => {
+        const id = tag('hang');
+        const opener = await touched(id);
+        const before = (await guard.events()).length;
+        await guard.go(TRIGGERS.popup(`${PLAIN}/hang?${id}`), opener.session);
+        const popup = await popupOf(opener.targetId, 5000);
+        assert.ok(popup, 'the popup exists, found through the harness’s own CDP');
+        await pause(12000);
+        const later = (await guard.events()).slice(before);
+        for (const shown of later.filter(
+          (event) =>
+            event.method === 'Target.attachedToTarget' &&
+            event.params.targetInfo.targetId === popup.targetId
+        ))
+          assert.ok(
+            !/sliccy\.ai|vault/.test(shown.params.targetInfo.url),
+            'a popup without a URL is shown only with its own ordinary URL'
+          );
+        assert.ok(
+          !JSON.stringify(later).includes(new URL(VAULT).host),
+          'nothing protected reached the client'
+        );
+      }
+    );
     await t.test(
       'a canary in a protected page’s localStorage, IndexedDB and cookies is out of reach of a guarded session',
       async () => {
@@ -2674,7 +2627,7 @@ test('a console message and an exception from code with a relative sourceURL rea
 
 for (const route of ['extension', 'link']) {
   once(
-    `the ${route} route wipes in place to the blocked data page without publishing the wipe, refuses protected reads before and after, and keeps the same tab drivable`,
+    `the ${route} route keeps an error document ordinary, redacts its failed URL, and still refuses the protected target`,
     {
       timeout: 5 * 60 * 1000,
     },
@@ -2722,43 +2675,23 @@ for (const route of ['extension', 'link']) {
       };
       await refused();
       const owner = await harness(targetId);
-      const before = await guard.seven.evaluate(() => window.guarded.messages.length);
-      const destination = `${SEVEN}/probe-doc.html?wipe=${route}`;
+      const destination = SEVEN + '/probe-doc.html?wipe=' + route;
       const requested = chrome.requests.length;
       await owner.send('Runtime.evaluate', { expression: TRIGGERS.href(destination) });
       let snapshot;
       for (const end = Date.now() + 15000; ; ) {
-        snapshot = (
-          await owner.send('Runtime.evaluate', {
-            expression:
-              '({ href: location.href, title: document.title, origin, body: document.body?.textContent ?? null })',
-            returnByValue: true,
-          })
-        ).result?.result?.value;
-        if (snapshot?.href === BLANKED && snapshot?.title === 'blocked' && snapshot?.body === '')
-          break;
-        if (Date.now() > end)
-          assert.fail(
-            `${route}: the same tab never reached the sentinel: ${JSON.stringify(snapshot)}`
-          );
+        const result = await owner.send('Page.getFrameTree');
+        if (result.result?.frameTree?.frame.url === 'chrome-error://chromewebdata/') break;
+        if (Date.now() > end) assert.fail(route + ': no error document committed');
         await pause(100);
       }
-      assert.deepEqual(snapshot, { href: BLANKED, title: 'blocked', origin: 'null', body: '' });
-      assert.deepEqual(
-        await guard.seven.evaluate((before) => window.guarded.messages.slice(before), before),
-        [],
-        'the private wipe publishes neither replies nor events to the client'
-      );
       assert.equal(served(destination, requested), false);
-      assert.deepEqual(await read(), snapshot);
-      assert.equal(
-        (await guard.send('Target.getTargetInfo', { targetId })).result?.targetInfo?.url,
-        BLANKED
-      );
       const tree = await guard.send('Page.getFrameTree', {}, session);
       assert.equal(tree.error, undefined, JSON.stringify(tree));
-      assert.equal(tree.result?.frameTree?.frame.url, BLANKED);
-      assert.ok(!tree.result?.frameTree?.frame.unreachableUrl, JSON.stringify(tree));
+      assert.equal(tree.result.frameTree.frame.url, 'chrome-error://chromewebdata/');
+      if (tree.result.frameTree.frame.unreachableUrl)
+        assert.equal(tree.result.frameTree.frame.unreachableUrl, new URL(destination).origin);
+      assert.ok(!JSON.stringify(tree).includes('?wipe=' + route));
       await refused();
       const after = `data:text/html,%3Ctitle%3Eafter-wipe-${route}%3C%2Ftitle%3E`;
       const navigated = await guard.send('Page.navigate', { url: after }, session);

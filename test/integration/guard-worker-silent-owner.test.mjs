@@ -201,57 +201,55 @@ const routes = [
 ];
 
 for (const [name, route] of routes) {
-  for (const moved of ['page', 'iframe']) {
-    test(`over ${name}, a shown worker refuses commands once its ${moved} moved onto seven without an event, after the bound`, async () => {
-      const { h, infos, session } = await shownWorker(route);
-      const id = moved === 'page' ? 'host' : 'kid';
-      infos[id] = { ...infos[id], url: SEVEN_PAGE };
-      await later(BOUND + 200);
-      const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
-      assert.ok(read?.error, 'the command is refused');
-      assert.equal(h.evaluations(session), 1, 'the second evaluate never reaches Chrome');
-    });
-
-    test(`over ${name}, a shown worker's events stop once its ${moved} moved onto seven without an event, after the bound`, async () => {
-      const { h, infos, session } = await shownWorker(route);
-      const id = moved === 'page' ? 'host' : 'kid';
-      h.consoleEvent(session, `BEFORE-${name}`);
-      for (let n = 0; n < 100 && !JSON.stringify(h.got).includes(`BEFORE-${name}`); n++)
-        await tick();
-      assert.ok(JSON.stringify(h.got).includes(`BEFORE-${name}`), 'events flow while ordinary');
-      infos[id] = { ...infos[id], url: SEVEN_PAGE };
-      await later(BOUND + 200);
-      const after = h.got.length;
-      h.consoleEvent(session, `AFTER-${name}`);
-      await later(200);
-      assert.ok(!JSON.stringify(h.got.slice(after)).includes(`AFTER-${name}`));
-    });
-
-    test(`over ${name}, an answer a shown worker gives after its ${moved} moved onto seven without an event is refused`, async () => {
-      const { h, infos, session } = await shownWorker(route);
-      const mine = h.post('Runtime.evaluate', { expression: 'slow' }, session);
-      for (let n = 0; n < 200 && h.raw.slow.length === 0; n++) await tick();
-      assert.equal(h.raw.slow.length, 1, 'the evaluate reaches Chrome while the chain is ordinary');
-      const id = moved === 'page' ? 'host' : 'kid';
-      infos[id] = { ...infos[id], url: SEVEN_PAGE };
-      await later(BOUND + 200);
-      h.raw.slow[0]();
-      const answer = await h.reply(mine);
-      assert.ok(answer?.error, 'the answer is refused');
-      assert.ok(!JSON.stringify(answer).includes(SECRET));
-    });
-  }
-
-  test(`over ${name}, a shown worker refuses commands once a re-read of its creator chain fails, after the bound`, async () => {
+  test(`over ${name}, a shown worker of an ordinary iframe stays ordinary when the iframe's page moves onto seven without an event`, async () => {
     const { h, infos, session } = await shownWorker(route);
-    delete infos.host;
+    infos.host = { ...infos.host, url: SEVEN_PAGE };
     await later(BOUND + 200);
     const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
-    assert.ok(read?.error, 'the command is refused');
-    assert.equal(h.evaluations(session), 1, 'the second evaluate never reaches Chrome');
-    const reads = h.reads('host');
-    await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
-    assert.ok(h.reads('host') - reads <= 1, 'a failed read is not repeated within the bound');
+    assert.equal(read?.error, undefined, JSON.stringify(read?.error));
+    assert.equal(h.evaluations(session), 2, 'the second evaluate reaches Chrome');
+  });
+
+  test(`over ${name}, a shown worker with its own ordinary url keeps answering once its iframe moved onto seven without an event`, async () => {
+    const { h, infos, session } = await shownWorker(route);
+    const before = h.reads('kid');
+    infos.kid = { ...infos.kid, url: SEVEN_PAGE };
+    await later(BOUND + 200);
+    const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
+    assert.equal(read?.error, undefined, JSON.stringify(read?.error));
+    assert.equal(h.evaluations(session), 2, 'the second evaluate reaches Chrome');
+    assert.equal(h.reads('kid'), before, 'the creator iframe is never read for the worker');
+  });
+
+  test(`over ${name}, a shown worker's events keep flowing once its iframe moved onto seven without an event`, async () => {
+    const { h, infos, session } = await shownWorker(route);
+    infos.kid = { ...infos.kid, url: SEVEN_PAGE };
+    await later(BOUND + 200);
+    h.consoleEvent(session, `AFTER-${name}`);
+    for (let n = 0; n < 100 && !JSON.stringify(h.got).includes(`AFTER-${name}`); n++) await tick();
+    assert.ok(JSON.stringify(h.got).includes(`AFTER-${name}`), 'the worker keeps its events');
+    assert.ok(!JSON.stringify(h.got).includes(SEVEN_PAGE), 'the iframe address is not delivered');
+  });
+
+  test(`over ${name}, an answer a shown worker gives after its iframe moved onto seven without an event is delivered`, async () => {
+    const { h, infos, session } = await shownWorker(route);
+    const mine = h.post('Runtime.evaluate', { expression: 'slow' }, session);
+    for (let n = 0; n < 200 && h.raw.slow.length === 0; n++) await tick();
+    assert.equal(h.raw.slow.length, 1, 'the evaluate reaches Chrome');
+    infos.kid = { ...infos.kid, url: SEVEN_PAGE };
+    await later(BOUND + 200);
+    h.raw.slow[0]();
+    const answer = await h.reply(mine);
+    assert.equal(answer?.error, undefined, JSON.stringify(answer?.error));
+  });
+
+  test(`over ${name}, a shown worker keeps answering when its creator iframe can no longer be read`, async () => {
+    const { h, infos, session } = await shownWorker(route);
+    delete infos.kid;
+    await later(BOUND + 200);
+    const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
+    assert.equal(read?.error, undefined, JSON.stringify(read?.error));
+    assert.equal(h.evaluations(session), 2, 'the second evaluate reaches Chrome');
   });
 
   const reattach = async (h, infos, kid, sessionId) => {
@@ -265,54 +263,28 @@ for (const [name, route] of routes) {
         waitingForDebugger: false,
       },
     });
-    await later(300);
+    for (let n = 0; n < 100 && !h.shown(sessionId); n++) await tick();
     const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, sessionId);
     return { shown: h.shown(sessionId), read, evaluated: h.evaluations(sessionId) };
   };
 
-  test(`over ${name}, a worker cut for a failed creator read stays cut when it attaches again after its page moved onto seven`, async () => {
+  test(`over ${name}, a worker whose creator read fails is published on every attach without reading its creator`, async () => {
     const { h, infos, session, kid } = await shownWorker(route);
-    h.raw.failing.add('host');
-    const mark = h.got.length;
+    h.raw.failing.add('kid');
     await later(BOUND + 200);
-    const refused = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
-    assert.ok(refused?.error, 'the command is refused while the read fails');
-    h.raw.failing.delete('host');
-    infos.host = { ...infos.host, url: SEVEN_PAGE };
-    const again = await reattach(h, infos, kid, 'worker~91');
-    assert.ok(!again.shown, 'the second attachment is not published');
-    assert.ok(again.read?.error, 'its command is refused');
-    assert.equal(again.evaluated, 0, 'no Runtime.evaluate reaches the worker');
-    assert.ok(
-      !JSON.stringify(h.got.slice(mark)).includes(SECRET),
-      'nothing of the worker reaches the client'
-    );
-  });
-
-  test(`over ${name}, a worker whose creator read keeps failing is refused on every attach without a read storm`, async () => {
-    const { h, infos, session, kid } = await shownWorker(route);
-    h.raw.failing.add('host');
-    const mark = h.got.length;
-    await later(BOUND + 200);
-    const before = h.reads('host');
-    const refused = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
-    assert.ok(refused?.error, 'the command is refused while the read fails');
-    const start = Date.now();
+    const before = h.reads('kid');
+    const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
+    assert.equal(read?.error, undefined, JSON.stringify(read?.error));
     for (let i = 0; i < 4; i++) {
       const again = await reattach(h, infos, kid, `worker~${92 + i}`);
-      assert.ok(!again.shown, `attachment ${i} is not published`);
-      assert.ok(again.read?.error, `attachment ${i} refuses its command`);
-      assert.equal(again.evaluated, 0, `attachment ${i} gets no Runtime.evaluate`);
+      assert.ok(again.shown, `attachment ${i} is published`);
+      assert.equal(again.read?.error, undefined, `attachment ${i} answers`);
+      assert.equal(again.evaluated, 1, `attachment ${i} gets its Runtime.evaluate`);
     }
-    const windows = Math.ceil((Date.now() - start) / BOUND) + 1;
-    assert.ok(
-      h.reads('host') - before <= windows,
-      `at most one failing read per bound, got ${h.reads('host') - before}`
-    );
-    assert.ok(!JSON.stringify(h.got.slice(mark)).includes(SECRET));
+    assert.equal(h.reads('kid'), before, 'the creator is never read for its workers');
   });
 
-  test(`over ${name}, a second shown worker of the same chain is unlisted once a creator read failed`, async () => {
+  test(`over ${name}, a failed creator read does not poison a second shown worker of the same iframe`, async () => {
     const { h, infos, session, kid } = await shownWorker(route);
     infos.other = { type: 'worker', url: `${WORKER}?other`, title: 'Other', parentId: 'kid' };
     h.raw.owners.set('other~1', 'other');
@@ -329,12 +301,14 @@ for (const [name, route] of routes) {
     assert.ok(h.shown('other~1'), 'the second worker is shown');
     const listed = async () =>
       ((await h.send('Target.getTargets')).result?.targetInfos ?? []).map((info) => info.targetId);
-    assert.ok((await listed()).includes('other'), 'and listed while its chain reads');
-    h.raw.failing.add('host');
+    assert.ok((await listed()).includes('other'), 'and listed');
+    h.raw.failing.add('kid');
     await later(BOUND + 200);
-    const refused = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
-    assert.ok(refused?.error, 'the first worker is refused when the read fails');
-    assert.ok(!(await listed()).includes('other'), 'the second worker is no longer listed');
+    const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
+    assert.equal(read?.error, undefined, 'the first worker still answers');
+    assert.ok((await listed()).includes('other'), 'the second worker stays listed');
+    const other = await h.send('Runtime.evaluate', { expression: '1' }, 'other~1');
+    assert.equal(other?.error, undefined, 'the second worker still answers');
   });
 
   test(`over ${name}, a burst of worker events reads the creator chain at most once per bound`, async () => {

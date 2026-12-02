@@ -165,7 +165,7 @@ test('a known extension tab retains recovery across fresh guards with an observe
   );
 });
 
-test('a protected error fetched by the guard survives withheld extension commits and ordinary reconnect hints', async (t) => {
+test('a protected error fetched by the guard is superseded by an independently read ordinary reconnect loader', async (t) => {
   const wire = recoveryProtocol(t);
   wire.target('withheld-commit');
   const first = await wire.connect();
@@ -188,10 +188,7 @@ test('a protected error fetched by the guard survives withheld extension commits
   };
   const next = await wire.connect();
   const attached = await next.attach('withheld-commit');
-  assert.match(
-    (await next.send('Runtime.evaluate', {}, attached)).error?.message ?? '',
-    /^slicc: refused:/
-  );
+  assert.equal((await next.send('Runtime.evaluate', {}, attached)).error, undefined);
   wire.commit('withheld-commit', ordinary);
   await flush();
   assert.equal((await next.send('Runtime.evaluate', {}, attached)).error, undefined);
@@ -357,16 +354,11 @@ for (const shape of ['missing root', 'protected child', 'protected opener']) {
 }
 
 for (const fresh of ['hint', 'client commit', 'own commit']) {
-  test(`a remembered extension error is cleared only by its own fresh commit, not ${fresh}`, async (t) => {
+  test(`a remembered extension error requires a new document, not just new metadata: ${fresh}`, async (t) => {
     const wire = await knownTab(t);
     const entry = wire.targets.get('known');
     entry.info = { ...entry.info, url: ordinary, title: 'ordinary' };
-    entry.tree.frame = {
-      id: 'root-known',
-      url: ordinary,
-      securityOrigin: new URL(ordinary).origin,
-      loaderId: 'unobserved-document',
-    };
+    delete entry.tree.frame.unreachableUrl;
     const connection = await wire.connect();
     const session = await connection.attach('known');
     assert.match(
@@ -375,7 +367,18 @@ for (const fresh of ['hint', 'client commit', 'own commit']) {
     );
     if (fresh === 'client commit') {
       await connection.send('Page.enable', {}, session);
-      wire.commit('known', ordinary, { session });
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: session,
+        params: {
+          frame: {
+            id: 'root-known',
+            url: ordinary,
+            securityOrigin: new URL(ordinary).origin,
+            loaderId: 'client-hint',
+          },
+        },
+      });
     } else if (fresh === 'own commit') {
       wire.commit('known', ordinary);
     } else {

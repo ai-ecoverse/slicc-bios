@@ -153,7 +153,7 @@ test('an ordinary cross-site iframe is held until placed, then shown with its ta
   assert.match(
     (await p.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.x = 1' }, child)).error
       ?.message,
-    /slicc: refused: scripts and bindings for later documents/
+    /slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\./
   );
 });
 

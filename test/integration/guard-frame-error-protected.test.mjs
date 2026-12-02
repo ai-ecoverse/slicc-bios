@@ -60,6 +60,9 @@ const refused = (answer, what) =>
     `${what}: ${JSON.stringify(answer)}`
   );
 
+const drivable = (answer, what) =>
+  assert.equal(answer.error, undefined, `${what}: ${JSON.stringify(answer)}`);
+
 test('an error iframe the extension marks errorProtected: false is an ordinary frame, and its page is placed and drivable', async (t) => {
   const { p, debug, read, shot } = await drive(
     t,
@@ -90,20 +93,22 @@ for (const [name, entry] of [
   ['errorProtected: {}', { kind: 'error', errorProtected: {} }],
   ['errorProtected: false on an unknown kind', { kind: 'unknown', errorProtected: false }],
 ]) {
-  test(`an error iframe with ${name} keeps its page locked for debugger, DOM and paint`, async (t) => {
+  test(`an error iframe with ${name} leaves its page drivable for DOM and paint and refuses the debugger`, async (t) => {
     const { p, debug, read, shot } = await drive(t, placeable([entry]));
     refused(debug, 'Debugger.enable');
-    refused(read, 'DOM.getDocument');
-    refused(shot, 'Page.captureScreenshot');
-    assert.doesNotMatch(JSON.stringify(p.delivered), /ordinary-cross\.test/);
-    assert.equal(
-      p.clients().some(({ method }) => ['Debugger.enable', 'DOM.getDocument'].includes(method)),
-      false
+    drivable(read, 'DOM.getDocument');
+    drivable(shot, 'Page.captureScreenshot');
+    assert.deepEqual(
+      p
+        .clients()
+        .filter(({ method }) => ['Debugger.enable', 'DOM.getDocument'].includes(method))
+        .map(({ method }) => method),
+      ['DOM.getDocument']
     );
   });
 }
 
-test('a protected error iframe next to an ordinary error iframe and an ordinary frame keeps the page locked', async (t) => {
+test('a protected error iframe next to an ordinary error iframe and an ordinary frame leaves the page drivable and refuses the debugger', async (t) => {
   const { debug, read, shot } = await drive(
     t,
     placeable([
@@ -113,15 +118,15 @@ test('a protected error iframe next to an ordinary error iframe and an ordinary 
     ])
   );
   refused(debug, 'Debugger.enable');
-  refused(read, 'DOM.getDocument');
-  refused(shot, 'Page.captureScreenshot');
+  drivable(read, 'DOM.getDocument');
+  drivable(shot, 'Page.captureScreenshot');
 });
 
-test('a protected frame next to an ordinary error iframe revokes the page', async (t) => {
+test('a protected cross-process frame next to an ordinary error iframe revokes the debugger and leaves the page readable', async (t) => {
   const { debug, read } = await drive(
     t,
     placeable([{ kind: 'error', errorProtected: false }, { kind: 'protected' }])
   );
   refused(debug, 'Debugger.enable');
-  refused(read, 'DOM.getDocument');
+  drivable(read, 'DOM.getDocument');
 });

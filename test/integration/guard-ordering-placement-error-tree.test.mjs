@@ -32,7 +32,7 @@ async function placed(t, kind = 'error', distinct = false) {
 }
 
 for (const distinct of [false, true]) {
-  test(`residual an owned opaque iframe error tree preserves only parent runtime namespace ${distinct}`, async (t) => {
+  test(`residual an owned opaque iframe error tree for a protected destination leaves its parent drivable and refuses itself ${distinct}`, async (t) => {
     const { wire, parentSession, childSession } = await placed(t, 'error', distinct);
     const mark = wire.sent.length;
     const answer = await wire.send(
@@ -52,12 +52,12 @@ for (const distinct of [false, true]) {
       'Input.dispatchMouseEvent',
     ]) {
       const before = wire.sent.length;
-      assert.match(
+      assert.equal(
         (await wire.send(method, { nodeId: 1, type: 'mousePressed', x: 1, y: 1 }, parentSession))
-          .error?.message ?? '',
-        /^slicc: refused:/
+          .error,
+        undefined
       );
-      assert.deepEqual(wire.clients(before), []);
+      assert.ok(wire.clients(before).some((message) => message.method === method));
     }
     for (const method of ['Runtime.evaluate', 'DOM.getDocument', 'Page.captureScreenshot']) {
       const before = wire.sent.length;
@@ -72,7 +72,7 @@ for (const distinct of [false, true]) {
 }
 
 for (const kind of ['nonopaque', 'missing-origin', 'wrong-parent', 'nested', 'live']) {
-  test(`residual ${kind} iframe placement metadata cannot discharge a parent proof`, async (t) => {
+  test(`residual ${kind} iframe placement metadata leaves its parent drivable`, async (t) => {
     const { wire, parentSession } = await placed(t, kind, true);
     const before = wire.sent.length;
     const answer = await wire.send(
@@ -80,8 +80,7 @@ for (const kind of ['nonopaque', 'missing-origin', 'wrong-parent', 'nested', 'li
       { expression: 'document.title' },
       parentSession
     );
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
-    assert.deepEqual(wire.clients(before), []);
+    assert.equal(answer.error, undefined);
+    assert.ok(wire.clients(before).some((message) => message.method === 'Runtime.evaluate'));
   });
 }

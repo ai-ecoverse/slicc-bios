@@ -45,7 +45,24 @@ for (const history of [
   });
 }
 
-for (const unreachableUrl of [undefined, '', 'not a URL', 'https://protected.invalid/private']) {
+for (const unreachableUrl of [undefined, '', 'not a URL']) {
+  test(`restored state an error with an unknown failed url discovered by a read probe is ordinary ${String(unreachableUrl)}`, async (t) => {
+    const wire = protocol(t);
+    const entry = wire.target('restored-error');
+    const session = await wire.attach('restored-error');
+    entry.tree.frame = { ...errorFrame('restored-error'), unreachableUrl };
+    const mark = wire.sent.length;
+    const answer = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
+    assert.equal(answer.error, undefined);
+    assert.equal(answer.result.result.value, 'synthetic-content');
+    assert.equal(
+      wire.clients(mark).filter((message) => message.method === 'Runtime.evaluate').length,
+      1
+    );
+  });
+}
+
+for (const unreachableUrl of ['https://protected.invalid/private']) {
   test(`restored state an error discovered by a read probe stays closed ${String(unreachableUrl)}`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('restored-error');
@@ -80,14 +97,21 @@ for (const unreachableUrl of [undefined, '', 'not a URL', 'https://protected.inv
   });
 }
 
-test('restored state screenshot receipt checks the newly failed document', async (t) => {
-  const wire = protocol(t);
-  const entry = wire.target('restored-pixels');
-  const session = await wire.attach('restored-pixels');
-  wire.hold((message) => message.id < 2 ** 30 && message.method === 'Page.captureScreenshot');
-  const pending = wire.request('Page.captureScreenshot', {}, session);
-  await flush();
-  entry.tree.frame = { ...errorFrame('restored-pixels'), unreachableUrl: undefined };
-  wire.release(wire.held[0]);
-  assert.equal((await pending.answer).error?.message, PROTECTED);
-});
+for (const [unreachableUrl, refused] of [
+  [undefined, false],
+  ['https://protected.invalid/private', true],
+]) {
+  test(`restored state screenshot receipt checks the newly failed document ${String(unreachableUrl)}`, async (t) => {
+    const wire = protocol(t);
+    const entry = wire.target('restored-pixels');
+    const session = await wire.attach('restored-pixels');
+    wire.hold((message) => message.id < 2 ** 30 && message.method === 'Page.captureScreenshot');
+    const pending = wire.request('Page.captureScreenshot', {}, session);
+    await flush();
+    entry.tree.frame = { ...errorFrame('restored-pixels'), unreachableUrl };
+    wire.release(wire.held[0]);
+    const shot = await pending.answer;
+    if (refused) assert.equal(shot.error?.message, PROTECTED);
+    else assert.equal(shot.result.data, 'c3ludGhldGlj');
+  });
+}

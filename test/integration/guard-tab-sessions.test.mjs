@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extensionConnection } from '../../src/seed/cdp.js';
-import { guardProtected, NO_AUTO_ATTACH, PROTECTED, TAB_FOREIGN } from '../../src/seed/guard.js';
+import {
+  guardProtected,
+  PROTECTED,
+  TAB_FOREIGN,
+  TRANSPORT_NO_AUTO_ATTACH,
+} from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 
 const SEVEN = 'https://seven.invalid';
@@ -30,7 +35,7 @@ function extension(pages) {
   const info = (targetId) => ({ targetId, attached: false, ...pages[targetId] });
   const answers = {
     'Target.setAutoAttach': () => {
-      throw new Error(NO_AUTO_ATTACH);
+      throw new Error(TRANSPORT_NO_AUTO_ATTACH);
     },
     'Target.getTargets': () => ({ targetInfos: Object.keys(pages).map(info) }),
     'Target.getTargetInfo': ({ targetId }, sessionId) => ({

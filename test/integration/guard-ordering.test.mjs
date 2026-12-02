@@ -106,3 +106,28 @@ for (const initial of ['error', 'ordinary']) {
     assert.equal(recovered.result?.result?.value, 'synthetic-content');
   });
 }
+
+test('ordering B pixels and input: a page holding a proven seven error child keeps refusing input and MHTML', {
+  timeout: 5000,
+}, async (t) => {
+  const wire = protocol(t);
+  const parent = wire.target('parent');
+  const session = await wire.attach('parent');
+  const frame = errorFrame('child', 'parent');
+  wire.target('child', 'iframe', frame, 'parent');
+  parent.tree.childFrames = [{ frame }];
+  wire.attached('child', session);
+  await flush();
+  const mark = wire.sent.length;
+  const answers = await Promise.all([
+    wire.send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: 1, y: 1, button: 'left', clickCount: 1 },
+      session
+    ),
+    wire.send('Input.insertText', { text: 'x' }, session),
+    wire.send('Page.captureSnapshot', {}, session),
+  ]);
+  assert.deepEqual(wire.clients(mark), [], 'the protocol forwarded no pixel or input command');
+  answers.forEach(refusal);
+});

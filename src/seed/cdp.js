@@ -4,10 +4,10 @@ import { EXTENSION_UPDATE, extensionAutomationSupported } from './extension.js';
 import {
   admits,
   guardProtected,
-  NO_AUTO_ATTACH,
   PROTECTED,
   TAB_ONLY,
   TAB_PREFIX,
+  TRANSPORT_NO_AUTO_ATTACH,
 } from './guard.js';
 import { isHeld, LINKED, MARK } from './held.js';
 
@@ -329,7 +329,7 @@ export function syntheticAutoAttach(
       const refused = state.on;
       state.on = false;
       stop();
-      if (refused) return refuse(envelope, NO_AUTO_ATTACH);
+      if (refused) return refuse(envelope, TRANSPORT_NO_AUTO_ATTACH);
     }
     answer(envelope, {});
   };
@@ -572,7 +572,10 @@ export function devtoolsConnection(
         const refused = attaching.delete(message.id) && message.error?.code === NOT_FOUND;
         connection.onmessage?.(
           refused
-            ? JSON.stringify({ ...message, error: { ...message.error, message: NO_AUTO_ATTACH } })
+            ? JSON.stringify({
+                ...message,
+                error: { ...message.error, message: TRANSPORT_NO_AUTO_ATTACH },
+              })
             : data
         );
       };
