@@ -54,6 +54,13 @@
       "allowedVersions": "!/^12\\.9\\.1-1[12]$/"
     },
     {
+      "description": "The browser-engine alias has a verdict-neutrality contract. Each new engine version needs its own PR and independent read.",
+      "matchManagers": ["npm"],
+      "matchDepNames": ["@ai-ecoverse/slicc-browsers-engine"],
+      "groupName": "slicc-browsers-engine",
+      "automerge": false
+    },
+    {
       "description": "The Tailscale project (src/packages/tailscale) is pinned by hand: Renovate lists it on the dependency dashboard and opens a PR only when it is ticked there.",
       "matchFileNames": ["src/packages/tailscale/package.json"],
       "matchPackageNames": ["@ai-ecoverse/**"],
