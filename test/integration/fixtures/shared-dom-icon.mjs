@@ -91,6 +91,9 @@ export function sharedIconBrowser(
         };
       }
       if (method === 'Target.attachToTarget') return { sessionId: `virtual-${++nextSession}` };
+      if (method === 'Target.createTarget') return { targetId: 'tab' };
+      if (method === 'Page.getFrameTree')
+        return { frameTree: { frame: { id: 'tab', url: liveURL, securityOrigin: 'null' } } };
       if (method === 'Page.getLayoutMetrics')
         return { cssVisualViewport: { clientWidth: 100, clientHeight: 100 } };
       if (method === 'Page.captureScreenshot') {
@@ -151,7 +154,18 @@ export function sharedIconBrowser(
   function client() {
     const connection = browser.observe(extensionConnection(api));
     clients.push(connection);
-    return { connection, call: pageClient(async () => connection, globalThis).call };
+    const call = pageClient(async () => connection, globalThis).call;
+    const look = async (targetId = 'tab') => {
+      const attached = await call('Target.attachToTarget', { targetId, flatten: true });
+      await call('Page.getFrameTree', {}, attached.sessionId);
+      return attached;
+    };
+    const attach = async (targetId = 'tab') => {
+      const attached = await look(targetId);
+      await call('Runtime.enable', {}, attached.sessionId);
+      return attached;
+    };
+    return { connection, call, look, attach };
   }
   t.after(() => {
     for (const stop of stops) stop();
