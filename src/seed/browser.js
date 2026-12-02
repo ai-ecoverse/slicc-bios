@@ -24,6 +24,7 @@ const ICON_TYPES = new Set([
   'image/svg+xml',
 ]);
 const SCREENCAST = new Set(['Page.screencastFrame', 'Page.screencastVisibilityChanged']);
+const LOOKS = new Set(['Page.getFrameTree']);
 export const STOPPED_WITHIN = 2000;
 const KEY = 'slicc-os.browser.tabs';
 const KINDS = new Set([
@@ -1046,6 +1047,7 @@ function annotate(browser, link, message) {
 
 function observeConnection(browser, connection, { caller } = {}) {
   const sessions = new Map();
+  const looking = new Map();
   const touched = new Set();
   const calls = new Map();
   let closed = false;
@@ -1070,6 +1072,7 @@ function observeConnection(browser, connection, { caller } = {}) {
   const unlink = browser.link(link);
 
   const gone = (sessionId) => {
+    looking.delete(sessionId);
     const target = sessions.get(sessionId);
     if (!target) return;
     sessions.delete(sessionId);
@@ -1096,6 +1099,15 @@ function observeConnection(browser, connection, { caller } = {}) {
     }
   };
 
+  const drive = (sessionId) => {
+    const target = looking.get(sessionId);
+    looking.delete(sessionId);
+    browser.own(target, link.agent);
+    sessions.set(sessionId, target);
+    browser.touch(target, 1);
+    reached(target);
+  };
+
   const answered = (call, message) => {
     const result = message.result ?? {};
     if (message.error) return;
@@ -1103,12 +1115,7 @@ function observeConnection(browser, connection, { caller } = {}) {
       browser.own(result.targetId, link.agent);
       reached(result.targetId, true);
     }
-    if (call.attach && result.sessionId) {
-      browser.own(call.attach, link.agent);
-      sessions.set(result.sessionId, call.attach);
-      browser.touch(call.attach, 1);
-      reached(call.attach);
-    }
+    if (call.attach && result.sessionId) looking.set(result.sessionId, call.attach);
     if (call.detached) gone(call.detached);
     if (call.closed) {
       browser.forget(call.closed);
@@ -1135,6 +1142,7 @@ function observeConnection(browser, connection, { caller } = {}) {
       if (message.method === 'Page.startScreencast') casting = true;
       const track = TRACKED[message.method];
       if (track) calls.set(message.id, track(message.params));
+      if (looking.has(message.sessionId) && !LOOKS.has(message.method)) drive(message.sessionId);
       const target = sessions.get(message.sessionId);
       if (target) browser.touch(target);
       connection.send(text);

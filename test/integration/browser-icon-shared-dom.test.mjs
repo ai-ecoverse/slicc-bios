@@ -7,7 +7,7 @@ const icon = 'data:image/svg+xml,%3Csvg/%3E';
 test('favicon capture leaves an existing client frontend node usable on the shared extension DOM agent', async (t) => {
   const { browser, calls, client } = sharedIconBrowser(t);
   const c = client();
-  const attached = await c.call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  const attached = await c.attach();
   const document = await c.call('DOM.getDocument', { depth: 1, pierce: false }, attached.sessionId);
   await browser.port.screenshot('tab');
   assert.deepEqual(
@@ -33,8 +33,8 @@ test('settling another observed client also samples without replacing existing f
   const { calls, client, privateRead } = sharedIconBrowser(t);
   const a = client(),
     b = client();
-  const first = await a.call('Target.attachToTarget', { targetId: 'tab', flatten: true });
-  const second = await b.call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  const first = await a.attach();
+  const second = await b.attach();
   const document = await a.call('DOM.getDocument', { depth: 1, pierce: false }, first.sessionId);
   await b.call('Target.detachFromTarget', { sessionId: second.sessionId });
   t.mock.timers.tick(1000);
@@ -70,7 +70,7 @@ test('snapshot favicon selection keeps case-insensitive light-DOM matching and i
     ],
   });
   const { browser, calls, client } = sharedIconBrowser(t, snapshot);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   await browser.port.screenshot('tab');
   assert.equal((await browser.port.list())[0].favicon, icon);
   await browser.port.screenshot('tab');
@@ -85,7 +85,7 @@ for (const url of [
   test(`known protected or sign-in tab is never DOM-snapshotted: ${url}`, async (t) => {
     const snapshot = iconSnapshot({ url, links: [{ attributes: { rel: 'icon', href: icon } }] });
     const { browser, calls, client } = sharedIconBrowser(t, snapshot, { tabURL: url });
-    await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+    await client().attach();
     await assert.rejects(() => browser.port.screenshot('tab'), /not a tab SLICC is using/);
     assert.equal(
       calls.some((call) => call.method === 'DOMSnapshot.captureSnapshot'),
@@ -109,7 +109,7 @@ test('flattened Chromium shadow-tree links are ignored before the light-DOM icon
   });
   assert.equal(snapshot.strings.includes('#document-fragment'), false);
   const { browser, client } = sharedIconBrowser(t, snapshot);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   await browser.port.screenshot('tab');
   assert.equal((await browser.port.list())[0].favicon, icon);
 });
@@ -120,7 +120,7 @@ test('a page that changes to a protected snapshot document URL remains undisplay
     links: [{ attributes: { rel: 'icon', href: icon } }],
   });
   const { browser, client } = sharedIconBrowser(t, snapshot);
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   await browser.port.screenshot('tab');
   assert.equal((await browser.port.list())[0].favicon, undefined);
 });
@@ -134,7 +134,7 @@ test('a failed screenshot still samples the data: favicon from the DOM snapshot'
       throw new Error('Page.captureScreenshot timed out');
     },
   });
-  await client().call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  await client().attach();
   await assert.rejects(() => browser.port.screenshot('tab'), /timed out/);
   assert.equal(
     calls.some((call) => call.method === 'DOMSnapshot.captureSnapshot'),
@@ -148,8 +148,8 @@ test('a finished open action settles the tab so its favicon is sampled without a
     links: [{ attributes: { rel: 'icon', href: icon } }],
   });
   const { browser, calls, client } = sharedIconBrowser(t, snapshot);
-  const { connection, call } = client();
-  await call('Target.attachToTarget', { targetId: 'tab', flatten: true });
+  const { connection, attach } = client();
+  await attach();
   const before = calls.filter((row) => row.method === 'DOMSnapshot.captureSnapshot').length;
   connection.send(
     JSON.stringify({
