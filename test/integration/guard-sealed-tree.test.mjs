@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import {
   errorFrame,
   failed,
@@ -78,29 +79,60 @@ test('resource-tree evidence is released only for the same frame and loader and 
   ]);
 });
 
-test('a locked public ordinary top uses the projected tree, never a stand-in for a retired session', {
-  timeout: 5000,
-}, async (t) => {
-  const w = protocol(t),
-    root = { ...plainFrame('root'), loaderId: 'L' };
-  w.target('page', 'page', root);
-  const session = await w.attach('page');
-  const g = w.inner();
-  g.pendingHistory.add(session);
-  const mark = w.sent.length;
-  const allowed = await w.send('Page.getFrameTree', {}, session);
-  assert.equal(allowed.error, undefined, JSON.stringify(allowed));
-  assert.equal(allowed.result.frameTree.frame.id, root.id);
-  assert.equal(w.clients(mark).filter((m) => m.id === allowed.id).length, 1);
-  g.blocked.add(session);
-  const gone = await w.send('Page.getFrameTree', {}, session);
-  assert.match(gone.error?.message ?? '', /^slicc: refused:/);
-  assert.equal(gone.result, undefined);
-  assert.equal(
-    w.clients(mark).some((m) => m.id === gone.id),
-    false
-  );
-});
+for (const method of catalog.protectedOrigins.documentLock.projectedTreeReads) {
+  test(`a history-locked public top projects ${method} and refuses a retired session`, {
+    timeout: 5000,
+  }, async (t) => {
+    const w = protocol(t);
+    const root = {
+      ...plainFrame('root'),
+      loaderId: 'L',
+      url: ordinary + '?private-path',
+      name: 'private-root',
+    };
+    const child = {
+      ...plainFrame('child', root.id),
+      loaderId: 'C',
+      url: protectedOrigin + '/private-child',
+      securityOrigin: protectedOrigin,
+      name: 'private-name',
+    };
+    const resources = [{ url: protectedOrigin + '/private-resource', type: 'Script' }];
+    const page = w.target('page', 'page', root);
+    page.tree = { frame: root, resources, childFrames: [{ frame: child, resources }] };
+    const session = await w.attach('page');
+    const g = w.inner();
+    g.pendingHistory.add(session);
+    const mark = w.sent.length;
+    w.hold((m) => m.id < 2 ** 30 && m.method === method);
+    const request = w.request(method, {}, session);
+    await flush();
+    const forwarded = w.held.find((m) => m.id === request.id && m.sessionId === session);
+    assert.ok(forwarded, method + ' must reach the browser on the public session');
+    w.release(forwarded, { result: { frameTree: page.tree, extra: 'private-envelope' } });
+    const allowed = await request.answer;
+    assert.equal(allowed.error, undefined, JSON.stringify(allowed));
+    const tree = allowed.result.frameTree;
+    assert.equal(tree.frame.id, root.id);
+    assert.equal(tree.frame.url, new URL(root.url).origin);
+    assert.equal(tree.childFrames[0].frame.url, protectedOrigin);
+    assert.equal(JSON.stringify(allowed).includes('private-'), false);
+    if (method === 'Page.getResourceTree') {
+      assert.deepEqual(tree.resources, []);
+      assert.deepEqual(tree.childFrames[0].resources, []);
+    }
+    assert.equal(w.clients(mark).filter((m) => m.id === allowed.id).length, 1);
+    w.hold(() => false);
+    g.blocked.add(session);
+    const gone = await w.send(method, {}, session);
+    assert.match(gone.error?.message ?? '', /^slicc: refused:/);
+    assert.equal(gone.result, undefined);
+    assert.equal(
+      w.clients(mark).some((m) => m.id === gone.id),
+      false
+    );
+  });
+}
 
 for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
   test(`sealed top forwards ${method} but only releases the engine projection`, {
