@@ -73,7 +73,7 @@ test('a BIOS whose packages wait for another tab says who holds them, says how l
     const text = document.querySelector('.diagnostics [data-key="locks"]')?.textContent ?? '';
     return text.includes('waiting') && text;
   });
-  assert.equal(locks, 'held slicc-packages; waiting slicc-packages');
+  assert.equal(locks, 'held slicc-packages, slicc-storage-writers ×2; waiting slicc-packages');
   assert.equal(
     await page.evaluate(() => document.querySelector('.diagnostics [data-key="six"]').textContent),
     'none'
@@ -99,10 +99,13 @@ test('a BIOS that finds the installer stuck in a packages run for two minutes st
     window.installer = { port, note: '', result: null };
     port.onmessage = ({ data }) => {
       if ('progress' in data) window.installer.note = data.progress.note ?? window.installer.note;
+      else if (data.id === 1) window.installer.hello = data;
       else if (data.id === 2) window.installer.result = data;
     };
     port.postMessage({ id: 1, op: 'hello' });
   });
+  const hello = await holder.within(30000, () => window.installer.hello);
+  assert.equal(typeof hello.result?.born, 'number', JSON.stringify(hello));
   const installer = await installerWorker(t);
   assert.equal(
     await installer(`(() => {

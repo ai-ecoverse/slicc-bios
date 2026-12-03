@@ -36,19 +36,16 @@ test('a probe that gets no answer while a packages run still receives data from 
   await holder.goto('/hold.html');
   await holder.evaluate(() => {
     const { port } = new SharedWorker('/installer.js', 'slicc-installer');
-    port.start();
     window.kept = port;
-  });
-  const installer = await installerWorker(t);
-  const born = await installer(`new Promise((resolve, reject) => {
-    const until = Date.now() + 10000;
-    const look = () => {
-      if (typeof born === 'number') resolve(born);
-      else if (Date.now() > until) reject(new Error('the installer held by the other tab never finished loading: born is ' + typeof born));
-      else setTimeout(look, 25);
+    port.onmessage = ({ data }) => {
+      window.installerHello = data;
     };
-    look();
-  })`);
+    port.postMessage({ id: 1, op: 'hello' });
+  });
+  const hello = await holder.within(30000, () => window.installerHello);
+  const born = hello.result?.born;
+  assert.equal(typeof born, 'number', JSON.stringify(hello));
+  const installer = await installerWorker(t);
   await installer(`(() => {
     const work = { key: -1, port: { postMessage() {} }, id: 0, op: 'packages', phase: 'running', since: Date.now(), at: Date.now(), note: 'downloading node_modules/pako', inflight: new Set(['node_modules/pako']) };
     running.set(-1, work);

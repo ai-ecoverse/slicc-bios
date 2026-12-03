@@ -40,7 +40,7 @@ function cutoverMock() {
   if (scenario.debug !== false) globalThis.sliccKernelDebug = true;
   const query = navigator.locks.query.bind(navigator.locks);
   const names = (list) => list.map(({ name, mode }) => `${name} ${mode}`).sort();
-  const scope = { key: 'opfs:disposable-test-context' };
+  const scope = scenario.unscoped ? {} : { key: 'opfs:disposable-test-context' };
   const attempt = new AbortController();
   globalThis.sliccCutoverKernel = (create) => async (options) => {
     const { cutover, ...rest } = options;
@@ -228,9 +228,12 @@ async function photos(page, name, reason) {
     ['light', 420],
     ['dark', 420],
   ]) {
+    await page.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value: color }],
+    });
     await page.evaluate((wanted) => {
       const app = document.querySelector('slicc-app');
-      if (app.color !== wanted) app.toggleColor();
+      if (app && app.color !== wanted) app.toggleColor();
     }, color);
     await page.send('Emulation.setDeviceMetricsOverride', {
       width,
@@ -241,13 +244,17 @@ async function photos(page, name, reason) {
     await page.until(
       ([wanted, wide, reason]) => {
         const app = document.querySelector('slicc-app');
-        const host = app.shadowRoot.querySelector('[data-cutover]');
-        const box = host?.shadowRoot?.querySelector('dialog')?.getBoundingClientRect();
+        const host =
+          app?.shadowRoot.querySelector('[data-cutover]') ??
+          document.querySelector('main[data-cutover]');
+        const box = (host?.shadowRoot?.querySelector('dialog') ?? host)?.getBoundingClientRect();
         return (
-          app.color === wanted &&
+          (!app || app.color === wanted) &&
+          matchMedia(`(prefers-color-scheme: ${wanted})`).matches &&
           innerWidth === wide &&
           host?.dataset.cutover === reason &&
           box?.width > 0 &&
+          box.left >= 0 &&
           box.right <= wide &&
           document.fonts.status === 'loaded'
         );
@@ -257,9 +264,10 @@ async function photos(page, name, reason) {
     await page.screenshot(new URL(`cutover-${name}-${color}-${width}.png`, page.dir));
   }
   await page.send('Emulation.clearDeviceMetricsOverride');
+  await page.send('Emulation.setEmulatedMedia', { features: [] });
   await page.evaluate(() => {
     const app = document.querySelector('slicc-app');
-    if (app.color !== 'light') app.toggleColor();
+    if (app && app.color !== 'light') app.toggleColor();
   });
 }
 
@@ -348,6 +356,7 @@ test('cutover-required asks before anything changes, says what the update means,
   });
   await photos(page, 'required', 'cutover-required');
   await untouchedAfterCancel(page, 'cutover-required');
+  await photos(page, 'cancelled', 'cancelled');
   assert.deepEqual(await steps(page, 'lease'), []);
   assert.deepEqual(
     (await page.evaluate(() => globalThis.sliccLiveWorkers())).filter((name) =>
@@ -433,6 +442,7 @@ test('close-other-tabs: a follower makes the lease busy, closing it retries noth
   );
   assert.ok((await locks(a)).pending.includes(`${WRITERS} shared`));
 
+  await a.send('Page.bringToFront');
   await a.evaluate(() => globalThis.sliccCutoverCommit());
   await ready(a, [prompt], { tools: false });
   const [released] = await steps(a, 'released');
@@ -502,6 +512,7 @@ test('ambiguous-legacy-rename asks for a verified export, offers nothing but Can
   await photos(page, 'ambiguous', 'ambiguous-legacy-rename');
   const said = await untouchedAfterCancel(page, 'ambiguous-legacy-rename');
   assert.match(said, /left both copies and their metadata as they were/);
+  await photos(page, 'kept-both', 'cancelled');
   await blockedBy(page, { first: 'ambiguous-legacy-rename' });
   await asked(page, 'ambiguous-legacy-rename');
   const before = await page.evaluate(snapshot);
@@ -511,9 +522,12 @@ test('ambiguous-legacy-rename asks for a verified export, offers nothing but Can
 
 test('a kernel that fails with no known outcome while holding the lease keeps it, so no managed writer starts until the tab goes, and seven never claims it left the storage alone', async (t) => {
   const a = await seeded(t);
-  await blockedBy(a, { first: 'cutover-required', fail: 'unknown' });
+  await blockedBy(a, { first: 'cutover-required', hold: true, fail: 'unknown' });
   await asked(a, 'cutover-required');
   await press(a, 'confirm');
+  await a.until(() => globalThis.sliccCutoverLog.some(({ step }) => step === 'holding'));
+  await photos(a, 'working', 'working');
+  await a.evaluate(() => globalThis.sliccCutoverCommit());
   const said = await a.until(
     () => document.querySelector('main[data-cutover="interrupted"]')?.textContent
   );
@@ -521,6 +535,7 @@ test('a kernel that fails with no known outcome while holding the lease keeps it
   assert.match(said, /doesn’t know whether the update finished/);
   assert.match(said, /Error: the mock kernel lost its worker during the commit/);
   assert.doesNotMatch(said, /left this storage as it was/);
+  await photos(a, 'interrupted', 'interrupted');
   const [lease] = await steps(a, 'lease');
   assert.equal(lease.status, 'held');
   assert.ok((await locks(a)).held.includes(`${WRITERS} exclusive`));
@@ -545,12 +560,28 @@ test('a kernel that aborts before its commit while holding the lease gets it rel
   );
   assert.match(said, /stopped the update before it changed anything/);
   assert.deepEqual(await page.evaluate(snapshot), before);
+  await photos(page, 'stopped-before-commit', 'cancelled');
   const [lease] = await steps(page, 'lease');
   assert.equal(lease.status, 'held');
   assert.ok(lease.held.includes(`${WRITERS} exclusive`));
   const now = await locks(page);
   assert.ok(now.held.includes(`${WRITERS} shared`), JSON.stringify(now));
   assert.ok(!now.held.includes(`${WRITERS} exclusive`), JSON.stringify(now));
+});
+
+test('unknown notices and notices without a scope offer only Cancel', async (t) => {
+  const page = await seeded(t);
+  for (const [scenario, state] of [
+    [{ first: 'unexpected-reason' }, 'blocked'],
+    [{ first: 'cutover-required', unscoped: true }, 'unscoped'],
+  ]) {
+    await blockedBy(page, scenario);
+    const shown = await asked(page, state);
+    assert.deepEqual(shown.choices, [['cancel', 'Cancel']]);
+    assert.equal(Boolean(shown.scope), !scenario.unscoped);
+    await photos(page, state, state);
+    await untouchedAfterCancel(page, scenario.first);
+  }
 });
 
 function pendingWriter() {

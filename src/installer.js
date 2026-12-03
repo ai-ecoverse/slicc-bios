@@ -10,6 +10,7 @@ const SETTLE = 2000;
 const born = Date.now();
 const running = new Map();
 let serial = 0;
+let stopping = null;
 let ledger;
 let decoder;
 
@@ -687,12 +688,13 @@ function busy(except) {
 }
 
 async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {}, _progress, work) {
+  stopping = `the installer stopped: ${reason}`;
   let left = 0;
   const others = [];
   for (const [key, { port, id, done }] of running) {
     if (key === work.key) continue;
     running.delete(key);
-    port.postMessage({ id, error: `the installer stopped: ${reason}` });
+    port.postMessage({ id, error: stopping });
     left += 1;
     others.push(done.then(() => (left -= 1)));
   }
@@ -731,6 +733,7 @@ function noted(value) {
 self.onconnect = ({ ports: [port] }) => {
   connections += 1;
   port.onmessage = async ({ data: { id, op, args } }) => {
+    if (stopping) return port.postMessage({ id, error: stopping });
     root = navigator.storage.getDirectory();
     handles = new Map();
     const key = ++serial;

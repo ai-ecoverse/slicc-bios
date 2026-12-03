@@ -13,6 +13,7 @@ import { openIntegrity } from '../../src/sw/integrity.js';
 import { BROWSERS, LOCK_CACHE, lockKey, lockPin, releaseLock } from '../../src/sw/lock.js';
 import { intercept } from '../../src/sw/register.js';
 import { AGENT, AGENT_REFUSED, MCP_CALLBACK } from '../../src/sw/seven-agent.js';
+import { eventually } from './bios.mjs';
 import { seedPlan } from './seed.mjs';
 import {
   assertWorkerProbeRecorded,
@@ -1189,17 +1190,20 @@ test('a changed seed file’s integrity.log line is appended under the shared st
 });
 
 test('an installer reset waits a bounded time for the calls it stops and reports how many hadn’t settled', async (t) => {
-  const closed = [];
+  let closed = 0;
   const answers = [];
   t.mock.method(globalThis, 'fetch', (url) => {
     const { promise, resolve } = Promise.withResolvers();
     answers.push(() => resolve(new Response(`bytes of ${new URL(url).pathname}`)));
     return promise;
   });
-  globalThis.self = { location: new URL('installer.js', SRC), close: () => closed.push('closed') };
-  const url = new URL('../../src/installer.js', import.meta.url);
-  url.searchParams.set('reset', String(++instance));
-  await import(url.href);
+  globalThis.self = { location: new URL('installer.js', SRC), close: () => ++closed };
+  const start = async () => {
+    const url = new URL('../../src/installer.js', import.meta.url);
+    url.searchParams.set('reset', String(++instance));
+    await import(url.href);
+  };
+  await start();
   const connect = () => {
     const messages = [];
     const port = { postMessage: (message) => messages.push(message) };
@@ -1216,6 +1220,10 @@ test('an installer reset waits a bounded time for the calls it stops and reports
   await tick();
   assert.equal(answers.length, 1);
   const stopped = call('reset', { reason: 'a test replaced it', settle: 20 }, 2);
+  const late = call('install', { from, to: 'plain/', files: ['late.js'] }, 5);
+  await late.done;
+  assert.deepEqual(late.messages, [{ id: 5, error: 'the installer stopped: a test replaced it' }]);
+  assert.equal(answers.length, 1, 'no new task started during the drain');
   await stopped.done;
   assert.deepEqual(stopped.messages.at(-1), { id: 2, result: { closed: true, unsettled: 1 } });
   assert.deepEqual(slow.messages.at(-1), {
@@ -1228,6 +1236,8 @@ test('an installer reset waits a bounded time for the calls it stops and reports
     !slow.messages.some((message) => 'result' in message),
     'a stopped call reports no result after its error'
   );
+  await eventually(() => assert.equal(closed, 1, 'the timed-out installer closed'));
+  await start();
   const quick = call('install', { from, to: 'plain/', files: ['quick.js'] }, 3);
   await tick();
   const settling = call('reset', { reason: 'replaced again', settle: 60000 }, 4);
@@ -1236,6 +1246,5 @@ test('an installer reset waits a bounded time for the calls it stops and reports
   await settling.done;
   assert.deepEqual(settling.messages.at(-1), { id: 4, result: { closed: true, unsettled: 0 } });
   await quick.done;
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.deepEqual(closed, ['closed', 'closed']);
+  await eventually(() => assert.equal(closed, 2, 'the settled installer closed'));
 });

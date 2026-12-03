@@ -54,14 +54,17 @@ export function unsettled(storage, why, now = Date.now()) {
 
 function request(locks, options, granted) {
   return new Promise((resolve) => {
-    locks
+    const finished = locks
       .request(WRITERS, { mode: 'shared', ...options }, (lock) => {
         if (!lock) {
           resolve(null);
           return undefined;
         }
         return new Promise((release) => {
-          granted(release);
+          granted(() => {
+            release();
+            return finished;
+          });
           resolve(true);
         });
       })
@@ -86,9 +89,10 @@ export function writers(locks = globalThis.navigator?.locks) {
       return taken;
     },
     drop() {
-      release?.();
+      const dropped = release?.();
       release = null;
       taken = null;
+      return dropped;
     },
   };
 }

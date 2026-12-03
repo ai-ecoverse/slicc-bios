@@ -300,6 +300,7 @@ export function prompter({ app, doc = app?.ownerDocument ?? globalThis.document 
       body.append(working);
     }
     alert.append(title, body);
+    const answer = settle;
     const buttons = view.actions.map(({ choice, label }) => {
       const button = doc.createElement('swc-button');
       button.slot = 'button';
@@ -309,7 +310,9 @@ export function prompter({ app, doc = app?.ownerDocument ?? globalThis.document 
         button.setAttribute('fill-style', 'outline');
       } else button.setAttribute('variant', 'accent');
       button.textContent = label;
-      button.addEventListener('click', () => settle?.(choice));
+      button.addEventListener('click', () => {
+        if (settle === answer) answer(choice);
+      });
       return button;
     });
     alert.append(...buttons);
@@ -362,56 +365,80 @@ export function managedWriters({
   drain = async () => {},
   writes = own,
   wait = GRANT,
+  uncertain = () => false,
 } = {}) {
+  let draining = null;
+  let restoring = null;
+  function reopen(waitForShared) {
+    const queued = Promise.withResolvers();
+    restoring = hold.take(queued.resolve).then((held) => {
+      if (held) writes.open();
+      restoring = null;
+    });
+    return waitForShared ? restoring : Promise.race([restoring, queued.promise]);
+  }
   return async function acquireManagedWriters(scope, signal) {
-    if (!scoped(scope)) return { status: 'unknown' };
+    signal?.throwIfAborted();
+    if (!scoped(scope) || uncertain()) return { status: 'unknown' };
     if (typeof locks?.request !== 'function' || typeof locks?.query !== 'function')
       return { status: 'unknown' };
-    signal?.throwIfAborted();
+    if (restoring) return { status: 'busy' };
     let release = null;
     const limit = AbortSignal.timeout(wait);
     const stop = signal ? AbortSignal.any([signal, limit]) : limit;
     writes.close();
+    let released;
     const gate = new Promise((resolve) => {
-      locks
-        .request(
-          WRITERS,
-          { mode: 'exclusive', signal: stop },
-          () =>
-            new Promise((done) => {
-              release = done;
-              resolve(true);
-            })
-        )
+      released = locks
+        .request(WRITERS, { mode: 'exclusive', signal: stop }, () => {
+          if (stop.aborted) return resolve(false);
+          return new Promise((done) => {
+            release = done;
+            resolve(true);
+          });
+        })
         .catch(() => resolve(false));
     });
     hold.drop();
-    const reopen = async () => {
-      await hold.take();
-      writes.open();
-    };
-    if (!(await gate)) {
-      await reopen();
-      signal?.throwIfAborted();
-      return { status: 'busy' };
-    }
-    const free = once(async () => {
-      release();
-      await reopen();
-    });
-    let status;
+    const stopped = Promise.withResolvers();
+    let expired = 'busy';
+    const timeout = () => stopped.resolve(expired);
+    stop.addEventListener('abort', timeout, { once: true });
+    const bounded = (task) => Promise.race([task, stopped.promise]);
     try {
-      await drain();
-      status = (await writes.settle(stop)) ? await census() : 'busy';
-    } catch {
-      status = 'unknown';
-    }
-    if (status !== 'clear' || signal?.aborted) {
-      await free();
+      if ((await bounded(gate)) !== true) {
+        await reopen(false);
+        signal?.throwIfAborted();
+        return { status: limit.aborted && !uncertain() ? 'busy' : 'unknown' };
+      }
+      const drop = async (waitForShared) => {
+        release();
+        await released;
+        await reopen(waitForShared);
+      };
+      const check = async () => {
+        stop.throwIfAborted();
+        draining ??= Promise.resolve()
+          .then(drain)
+          .finally(() => {
+            draining = null;
+          });
+        await draining;
+        stop.throwIfAborted();
+        if (!(await writes.settle(stop))) return 'busy';
+        stop.throwIfAborted();
+        expired = 'unknown';
+        return census(stop);
+      };
+      const status = await bounded(check()).catch(() => 'unknown');
+      if (status === 'clear' && !stop.aborted)
+        return { status: 'held', release: once(() => drop(true)) };
+      await drop(false);
       signal?.throwIfAborted();
-      return { status: status === 'busy' ? 'busy' : 'unknown' };
+      return { status: status === 'busy' && !uncertain() ? 'busy' : 'unknown' };
+    } finally {
+      stop.removeEventListener('abort', timeout);
     }
-    return { status: 'held', release: free };
   };
 }
 
@@ -422,12 +449,14 @@ export function busyLock({ name }, tab, held) {
   return RUNS.includes(name);
 }
 
-export async function serviceClients(fetcher = globalThis.fetch, url = CLIENTS) {
+export async function serviceClients(fetcher = globalThis.fetch, url = CLIENTS, signal) {
   try {
-    const response = await fetcher(url, { cache: 'no-store', credentials: 'omit' });
+    const response = await fetcher(url, { cache: 'no-store', credentials: 'omit', signal });
     if (!response.ok || response.headers.get('x-served-from') !== 'sw') return null;
     const { windows, shared } = await response.json();
-    return Number.isInteger(windows) && Number.isInteger(shared) ? { windows, shared } : null;
+    return [windows, shared].every((n) => Number.isSafeInteger(n) && n >= 0)
+      ? { windows, shared }
+      : null;
   } catch {
     return null;
   }
@@ -447,14 +476,14 @@ export function census({
   clients = serviceClients,
   storage = null,
 }) {
-  return async () => {
+  return async (signal) => {
     if (recorded(storage)) return 'unknown';
     const { held = [], pending = [] } = await locks.query();
     const busy =
       held.some((lock) => busyLock(lock, tab, true)) ||
       pending.some((lock) => busyLock(lock, tab, false));
     if (busy) return 'busy';
-    const seen = await clients();
+    const seen = await clients(signal);
     if (!seen) return 'unknown';
     return seen.windows > 0 || seen.shared > 0 ? 'busy' : 'clear';
   };
@@ -582,7 +611,7 @@ export function storageCutover({
   scope = globalThis,
   doc = app?.ownerDocument ?? scope.document,
   locks = scope.navigator?.locks,
-  clients = () => serviceClients(scope.fetch?.bind(scope)),
+  clients = (signal) => serviceClients(scope.fetch?.bind(scope), CLIENTS, signal),
   storage = scope.localStorage,
   writes = own,
   wait = GRANT,
@@ -609,6 +638,7 @@ export function storageCutover({
         drain,
         writes,
         wait,
+        uncertain: () => recorded(storage),
         census: census({ locks, tab, clients, storage }),
       }),
       signal: leaving.signal,

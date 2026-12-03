@@ -165,9 +165,10 @@ function baseProject() {
 
 const repaired = [];
 const stopped = [];
+const writing = writers();
 
 await step('opfs', async (report) => {
-  await writers().take(report);
+  await writing.take(report);
   await navigator.storage.getDirectory();
   const persisted = await navigator.storage.persist();
   const { quota, usage } = await navigator.storage.estimate();
@@ -372,6 +373,7 @@ await step('navigate', async () => {
   remember('slicc-bios.stopped', stopped);
   const ui = new URL(uiPage(location.hash), scope);
   ui.hash = location.hash;
+  await writing.drop();
   location.replace(ui);
   return ui.pathname;
 });

@@ -355,8 +355,17 @@ test('the prompt is a modal in spectrum’s theme, focuses Cancel, and answers o
   assert.equal(page.dialogs().length, 0);
   assert.equal(await prompt.ask(view, AbortSignal.abort()), 'cancel');
   const first = prompt.ask(view);
-  const second = prompt.ask(describe({ reason: 'ambiguous-legacy-rename' }, 'h'));
+  const oldRetry = page.button('retry');
+  const next = prompt.ask(view);
   assert.equal(await first, 'cancel');
+  oldRetry.click();
+  assert.equal(
+    page.button('retry')?.isConnected,
+    true,
+    'a stale click did not answer the new prompt'
+  );
+  const second = prompt.ask(describe({ reason: 'ambiguous-legacy-rename' }, 'h'));
+  assert.equal(await next, 'cancel');
   assert.deepEqual(
     page.buttons().map((button) => button.dataset.choice),
     ['cancel']
@@ -419,6 +428,107 @@ test('a lease gates new writers before this tab drops its own shared hold, is he
     ['shared', 'late'],
     ['shared', 'mine'],
   ]);
+});
+
+test('the same deadline bounds an unresponsive drain or census; a late answer cannot grant a lease', {
+  timeout: 2000,
+}, async () => {
+  for (const phase of ['drain', 'census']) {
+    const locks = fakeLocks().client('mine');
+    const hold = fakeHold(locks);
+    await hold.take();
+    const pause = Promise.withResolvers();
+    let drains = 0;
+    let counts = 0;
+    const acquire = managedWriters({
+      locks,
+      hold,
+      wait: 30,
+      drain: () => {
+        drains++;
+        return phase === 'drain' ? pause.promise : undefined;
+      },
+      census: () => {
+        counts++;
+        return phase === 'census' ? pause.promise : 'clear';
+      },
+    });
+    const status = phase === 'drain' ? 'busy' : 'unknown';
+    assert.deepEqual(await acquire({ key: 'k' }), { status }, phase);
+    await flush();
+    assert.deepEqual(await acquire({ key: 'k' }), { status }, 'fresh request while still stalled');
+    pause.resolve('clear');
+    await flush();
+    assert.equal(drains, phase === 'drain' ? 1 : 2);
+    assert.equal(counts, phase === 'drain' ? 0 : 2);
+    assert.deepEqual(
+      (await locks.query()).held.map(({ mode }) => mode),
+      ['shared']
+    );
+    const fresh = await acquire({ key: 'k' });
+    assert.equal(fresh.status, 'held');
+    await fresh.release();
+  }
+});
+
+test('a late lock callback after timeout immediately gives the grant back; an uncertain profile never requests it', {
+  timeout: 2000,
+}, async () => {
+  const mine = fakeLocks().client('mine');
+  const hold = fakeHold(mine);
+  await hold.take();
+  let grant;
+  let uncertain = false;
+  let drains = 0;
+  const acquire = managedWriters({
+    locks: {
+      query: mine.query,
+      request: (_name, _options, callback) =>
+        new Promise((resolve) => {
+          grant = () => resolve(callback());
+        }),
+    },
+    hold,
+    wait: 30,
+    drain: () => drains++,
+    census: async () => 'clear',
+    uncertain: () => uncertain,
+  });
+  assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
+  grant();
+  await flush();
+  assert.equal(drains, 0, 'no work from the expired grant');
+  uncertain = true;
+  grant = null;
+  assert.deepEqual(await acquire({ key: 'some other root' }), { status: 'unknown' });
+  assert.equal(grant, null, 'an unscoped marker vetoes every root before acquisition');
+});
+
+test('a competing exclusive keeps page writes gated, not the busy answer or a new prompt', {
+  timeout: 2000,
+}, async () => {
+  const manager = fakeLocks();
+  const locks = manager.client('mine');
+  const hold = fakeHold(locks);
+  const writes = tracker();
+  await hold.take();
+  const release = Promise.withResolvers();
+  const other = manager
+    .client('other')
+    .request(WRITERS, { mode: 'exclusive' }, () => release.promise);
+  const acquire = managedWriters({ locks, hold, writes, census: async () => 'clear', wait: 30 });
+  assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
+  assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
+  let wrote = false;
+  const writing = writes.run(() => {
+    wrote = true;
+  });
+  await flush();
+  assert.equal(wrote, false);
+  release.resolve();
+  await other;
+  await writing;
+  assert.equal(wrote, true);
 });
 
 test('another writer that keeps its shared hold makes the lease busy within the bounded wait, and this tab keeps writing', async () => {
@@ -555,7 +665,7 @@ test('the service worker’s client count is believed only from the service work
     (body, { status = 200, from = 'sw' } = {}) =>
     async (url, init) => {
       assert.equal(url, CLIENTS);
-      assert.deepEqual(init, { cache: 'no-store', credentials: 'omit' });
+      assert.deepEqual(init, { cache: 'no-store', credentials: 'omit', signal: undefined });
       return {
         ok: status === 200,
         headers: new Map([['x-served-from', from]]),
@@ -569,6 +679,7 @@ test('the service worker’s client count is believed only from the service work
   assert.equal(await serviceClients(answer({ windows: 0, shared: 0 }, { from: 'network' })), null);
   assert.equal(await serviceClients(answer({ windows: 0, shared: 0 }, { status: 404 })), null);
   assert.equal(await serviceClients(answer({ windows: '0', shared: 0 })), null);
+  assert.equal(await serviceClients(answer({ windows: -1, shared: 0 })), null);
   assert.equal(await serviceClients(answer({ windows: 0 })), null);
   assert.equal(
     await serviceClients(async () => {
