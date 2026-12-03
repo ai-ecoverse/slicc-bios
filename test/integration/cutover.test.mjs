@@ -195,6 +195,7 @@ function shownPrompt(reason) {
 const asked = (page, reason, ms = 120000) => page.within(ms, shownPrompt, reason);
 
 async function press(page, choice) {
+  await page.send('Page.bringToFront');
   await page.evaluate(
     (choice) => globalThis.sliccCutoverLog.push({ step: 'click', choice }),
     choice
@@ -213,6 +214,7 @@ const locks = (page) =>
   });
 
 async function photos(page, name, reason) {
+  await page.send('Page.bringToFront');
   for (const [color, width] of [
     ['light', 1280],
     ['dark', 1280],
