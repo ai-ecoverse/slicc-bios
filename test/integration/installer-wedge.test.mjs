@@ -187,4 +187,15 @@ test('a BIOS that finds the installer stuck in a packages run for two minutes st
     return item?.dataset.state === 'failed' && item.querySelector('output').value;
   });
   assert.match(left, stopped);
+  const pending = await next.evaluate(() =>
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith('slicc-bios.unsettled.'))
+      .map((key) => JSON.parse(localStorage.getItem(key)).why)
+  );
+  assert.equal(
+    pending.length,
+    1,
+    'the replacement preserved the pending token from the wedged reset'
+  );
+  assert.match(pending[0], why);
 });

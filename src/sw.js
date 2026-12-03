@@ -1,4 +1,4 @@
-import { appendLog, described, openIntegrity, sha256, treeOf } from './sw/integrity.js';
+import { append, described, openIntegrity, sha256, treeOf, withWriter } from './sw/integrity.js';
 import { kernelPort, loopback, Unreachable } from './sw/loopback.js';
 import { joined, opfsReader } from './sw/opfs.js';
 import { createResolver, NODE_STUBS } from './sw/resolve.js';
@@ -128,9 +128,11 @@ async function checked(path, file) {
   if (!tree) return file;
   const key = `${path}\n${file.size}\n${file.lastModified}`;
   if (trusted.has(key)) return file;
-  const store = await integrity();
-  if (!(await store.generation(tree))) throw new Changed(path, "isn't verified yet");
-  const record = await store.lookup(path);
+  const record = await withWriter(async () => {
+    const store = await integrity();
+    if (!(await store.generation(tree))) throw new Changed(path, "isn't verified yet");
+    return store.lookup(path);
+  });
   const bytes = await file.arrayBuffer();
   const actual = await sha256(bytes);
   if (record?.size !== bytes.byteLength || record.sha256 !== actual) {
@@ -144,7 +146,7 @@ async function checked(path, file) {
 }
 
 async function missing(path) {
-  const record = treeOf(path) && (await (await integrity()).lookup(path));
+  const record = treeOf(path) && (await withWriter(async () => (await integrity()).lookup(path)));
   if (record) {
     throw new Changed(path, 'was removed after seven installed it', {
       expected: record.sha256,
@@ -170,7 +172,28 @@ async function heal(scope, path) {
   }
 }
 
-async function census(asker) {
+async function census(request, asker) {
+  const denied = () => failed(403, 'sw: the storage census needs a controlled seven window');
+  if (
+    request.method !== 'GET' ||
+    request.mode === 'navigate' ||
+    request.destination !== '' ||
+    !asker
+  )
+    return denied();
+  const controlled = await self.clients.matchAll({ type: 'window' });
+  const os = new URL('os/', self.registration.scope);
+  if (
+    !controlled.some(({ id, type, url }) => {
+      if (id !== asker || type !== 'window' || !URL.canParse(url)) return false;
+      const page = new URL(url);
+      return (
+        page.origin === os.origin &&
+        (page.pathname === os.pathname || page.pathname === os.pathname + 'index.html')
+      );
+    })
+  )
+    return denied();
   const all = await self.clients.matchAll({ includeUncontrolled: true, type: 'all' });
   const quiet = new Set([
     new URL('installer.js', BIOS_URL).href,
@@ -183,7 +206,7 @@ async function census(asker) {
     if (type === 'window') windows += 1;
     else if (type === 'sharedworker' && !quiet.has(url.split(/[?#]/)[0])) shared += 1;
   }
-  return { windows, shared };
+  return respond(JSON.stringify({ windows, shared }), types.json, 'sw');
 }
 
 async function stop(path) {
@@ -195,13 +218,15 @@ async function refuse(error, request, scope) {
   if (!(error instanceof Changed)) throw error;
   if (await updating()) return failed(503, `sw: seven is updating ${error.path}, try again`);
   if (error.recorded) {
-    const { fresh, stopped, entry } = await (await integrity()).tamper(error.path, error.hashes);
-    if (fresh) {
-      await appendLog(
-        navigator.storage.getDirectory(),
-        described(entry, stopped ? 'stopped' : 'changed')
-      );
-    }
+    const { fresh, stopped } = await withWriter(async () => {
+      const result = await (await integrity()).tamper(error.path, error.hashes);
+      if (result.fresh)
+        await append(
+          navigator.storage.getDirectory(),
+          described(result.entry, result.stopped ? 'stopped' : 'changed')
+        );
+      return result;
+    });
     if (stopped) {
       if (fresh) await stop(error.path);
       return failed(500, `sw: ${error.path} keeps changing, so seven stopped restoring it`);
@@ -523,15 +548,17 @@ async function refreshPolicy() {
 }
 
 const recheckPolicy = joined(() =>
-  navigator.locks.request(
-    'slicc-packages',
-    { mode: 'shared', signal: AbortSignal.timeout(PATIENCE) },
-    refreshPolicy
+  withWriter(() =>
+    navigator.locks.request(
+      'slicc-packages',
+      { mode: 'shared', signal: AbortSignal.timeout(PATIENCE) },
+      refreshPolicy
+    )
   )
 );
 
 async function readPolicy() {
-  const state = await policyState();
+  const state = await withWriter(policyState);
   if (!state) return null;
   if (policyRetry?.installed !== state.installed) policyRetry = undefined;
   if (state.installed === state.last.pin) {
@@ -564,11 +591,13 @@ function plainFile(request, path, at, file, type) {
   return respond(body, type, 'opfs', status, headers);
 }
 
-async function serve(request, controller, client) {
+async function serve(request, controller, asker, resulting) {
+  const client = asker || resulting;
   const scope = new URL(self.registration.scope).pathname;
   const url = new URL(request.url);
   const asked = `/${url.pathname.slice(scope.length)}`;
   const path = aliases.get(asked) ?? asked;
+  if (path === CLIENTS) return census(request, asker);
   const base = scope.replace(/\/$/, '');
   const network = async () =>
     watched(await fetch(request, { signal: controller.signal }), request, controller, client);
@@ -582,9 +611,12 @@ async function serve(request, controller, client) {
   const served = kind(path);
   if (served === 'bios') return unkeptDocument(await network(), request);
   if (path === STATUS) {
-    return respond(JSON.stringify(await (await integrity()).status()), types.json, 'sw');
+    return respond(
+      JSON.stringify(await withWriter(async () => (await integrity()).status())),
+      types.json,
+      'sw'
+    );
   }
-  if (path === CLIENTS) return respond(JSON.stringify(await census(client)), types.json, 'sw');
   if (served === 'stub') {
     const name = path.slice(NODE_STUBS.length).replace(/\.js$/, '');
     const wanted = url.searchParams.get('names')?.split(',') ?? [];
@@ -648,8 +680,11 @@ self.addEventListener('fetch', (event) => {
       )
     );
   } else if (servable(request)) {
-    const client = clientId || event.resultingClientId;
-    event.respondWith(answer(request, (asked, controller) => serve(asked, controller, client)));
+    event.respondWith(
+      answer(request, (asked, controller) =>
+        serve(asked, controller, clientId, event.resultingClientId)
+      )
+    );
   }
 });
 async function prune() {

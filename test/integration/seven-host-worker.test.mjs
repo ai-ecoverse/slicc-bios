@@ -9,7 +9,7 @@ import { setImmediate as tick } from 'node:timers/promises';
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { init, parse } from 'es-module-lexer';
 import { publishBranch } from '../../edge/publish.mjs';
-import { openIntegrity } from '../../src/sw/integrity.js';
+import { appendLog, openIntegrity } from '../../src/sw/integrity.js';
 import { BROWSERS, LOCK_CACHE, lockKey, lockPin, releaseLock } from '../../src/sw/lock.js';
 import { intercept } from '../../src/sw/register.js';
 import { AGENT, AGENT_REFUSED, MCP_CALLBACK } from '../../src/sw/seven-agent.js';
@@ -63,6 +63,7 @@ const hashInCallOrder = (t) =>
     return Uint8Array.from(createHash('sha256').update(view).digest()).buffer;
   });
 
+const nativeLocks = navigator.locks;
 const files = new Map();
 const modified = new Map();
 let packageLocks = 0;
@@ -444,6 +445,7 @@ test('an agent request waits for the package writer before verifying newly insta
   const written = Promise.withResolvers();
   files.set(CATALOG, good.replace('lease-pilot', 'lease-pilox'));
   t.mock.method(navigator.locks, 'request', async (name, { mode }, read) => {
+    if (name === 'slicc-storage-writers') return read();
     assert.equal(name, 'slicc-packages');
     assert.equal(mode, 'shared');
     waiting.resolve();
@@ -1139,7 +1141,15 @@ test('the cutover census counts other windows and unknown shared workers, never 
     { id: 'kernel', type: 'worker', url: `${origin}/node_modules/kernel-worker.js` },
   ];
   let listed = seven;
+  let enumerated = 0;
+  const controlled = [
+    seven[0],
+    { id: 'outside', type: 'window', url: origin + '/elsewhere/' },
+    { id: 'foreign', type: 'window', url: 'https://other.invalid/os/' },
+  ];
   self.clients.matchAll = async (options) => {
+    if (options.type === 'window' && !options.includeUncontrolled) return controlled;
+    enumerated++;
     assert.deepEqual(options, { includeUncontrolled: true, type: 'all' });
     return listed;
   };
@@ -1148,6 +1158,22 @@ test('the cutover census counts other windows and unknown shared workers, never 
       status: 200,
       body: JSON.stringify({ windows: 0, shared: 0 }),
     });
+    const nav = new Request(new URL('/__slicc/clients', SCRIPT));
+    Object.defineProperty(nav, 'mode', { value: 'navigate' });
+    for (const extra of [
+      {},
+      { resultingClientId: 'asker' },
+      { clientId: 'asker', request: nav },
+      { clientId: 'uncontrolled' },
+      { clientId: 'outside' },
+      { clientId: 'foreign' },
+      { clientId: 'installer' },
+    ]) {
+      const { status, body } = await running.request('/__slicc/clients', extra);
+      assert.equal(status, 403);
+      assert.doesNotMatch(body, /windows|shared/);
+    }
+    assert.equal(enumerated, 1, 'rejected callers never enumerate the other clients');
     listed = [
       ...seven,
       { id: 'follower', type: 'window', url: `${origin}/os/` },
@@ -1163,30 +1189,217 @@ test('the cutover census counts other windows and unknown shared workers, never 
   }
 });
 
-test('a changed seed file’s integrity.log line is appended under the shared storage-writer lock', async () => {
+test('an exclusive writer bars SW ledger open, tamper transactions and the matching log append', {
+  timeout: 4000,
+}, async (t) => {
   await reset();
   const running = await start();
+  const name = 'slicc-storage-writers';
   const path = '/os/cutover-probe.js';
   const log = '/var/log/slicc/integrity.log';
+  const original = 'original';
   files.set(path, 'changed');
   files.set(log, '');
-  await ledger.record('cutover-probe', [
-    { path, size: Buffer.byteLength('original'), sha256: hash('original') },
-  ]);
+  await ledger.record('cutover-probe', [{ path, size: original.length, sha256: hash(original) }]);
   await ledger.bump('os');
   self.clients.matchAll = async () => [];
-  const writing = writerLocks;
+  const open = indexedDB.open.bind(indexedDB);
+  let opens = 0;
+  t.mock.method(indexedDB, 'open', (...args) => {
+    opens++;
+    return open(...args);
+  });
+  let entered = false;
+  let requested = 0;
+  t.mock.method(navigator.locks, 'request', (lock, options, task) => {
+    assert.equal(lock, name);
+    requested++;
+    return nativeLocks.request(lock, options, async () => {
+      entered = true;
+      try {
+        return await task();
+      } finally {
+        entered = false;
+      }
+    });
+  });
+  const put = IDBObjectStore.prototype.put;
+  const transactions = [];
+  t.mock.method(IDBObjectStore.prototype, 'put', function (...args) {
+    if (this.name === 'tampered') {
+      assert.ok(entered, 'tamper put without a writer hold');
+      this.transaction.addEventListener('complete', () => transactions.push(entered));
+    }
+    return put.apply(this, args);
+  });
+  async function exclusive() {
+    const release = Promise.withResolvers();
+    const granted = Promise.withResolvers();
+    void nativeLocks.request(name, () => {
+      granted.resolve();
+      return release.promise;
+    });
+    await granted.promise;
+    return release.resolve;
+  }
+  let release = await exclusive();
   try {
-    const answer = await running.request(path);
-    assert.equal(answer.status, 500, answer.body);
-    assert.equal(writerLocks - writing, 1, 'the log line waits for the shared writer lock');
+    const status = running.request('/__slicc/integrity');
+    await eventually(() => assert.ok(requested, 'the ledger open requested writer admission'));
+    assert.equal(opens, 0, 'no open or upgrade under exclusion');
+    release();
+    assert.equal((await status).status, 200);
+    assert.ok(opens > 0);
+    let blocked = false;
+    t.mock.method(navigator.locks, 'query', async () => {
+      release = await exclusive();
+      blocked = true;
+      return nativeLocks.query();
+    });
+    const before = requested;
+    const reply = running.request(path);
+    await eventually(() =>
+      assert.ok(blocked && requested >= before + 2, 'tamper requested admission after the check')
+    );
+    assert.ok(!(await ledger.status()).changed.includes(path));
+    assert.equal(files.get(log), '');
+    release();
+    assert.equal((await reply).status, 500);
+    assert.deepEqual(transactions, [true], 'the hold lasted through transaction completion');
+    assert.ok((await ledger.status()).changed.includes(path));
     assert.match(String(files.get(log)), /"event":"changed","path":"\/os\/cutover-probe\.js"/);
   } finally {
+    release();
     delete self.clients.matchAll;
     files.delete(path);
     files.delete(log);
     await ledger.forget('cutover-probe');
   }
+});
+
+test('a missing file that already needed repair records stopped and appends its log', async () => {
+  await reset();
+  const running = await start();
+  const path = '/os/removed-cutover-probe.js';
+  const log = '/var/log/slicc/integrity.log';
+  files.set(log, '');
+  self.clients.matchAll = async () => [];
+  try {
+    await ledger.record('missing-probe', [{ path, size: 1, sha256: hash('x') }]);
+    await ledger.tamper(path, { expected: hash('x') });
+    await ledger.heal(path);
+    assert.equal((await running.request(path)).status, 500);
+    assert.match(String(files.get(log)), /"event":"stopped"/);
+    const before = writerLocks;
+    await appendLog(directory(), { event: 'changed', path });
+    assert.equal(writerLocks, before + 1, 'the standalone log entry point also acquires admission');
+  } finally {
+    delete self.clients.matchAll;
+    files.delete(log);
+    await ledger.forget('missing-probe');
+  }
+});
+
+test('refreshing a changed agent catalog holds the storage writer before the package lock and through the tamper transaction', async (t) => {
+  await reset();
+  const running = await start();
+  files.set(CATALOG, good.replace('lease-pilot', 'lease-pilox'));
+  const stack = [];
+  const completed = [];
+  t.mock.method(navigator.locks, 'request', async (name, options, task) => {
+    if (name === 'slicc-packages') assert.deepEqual(stack, ['slicc-storage-writers']);
+    stack.push(name);
+    try {
+      return await task();
+    } finally {
+      assert.equal(stack.pop(), name);
+    }
+  });
+  const tx = IDBDatabase.prototype.transaction;
+  t.mock.method(IDBDatabase.prototype, 'transaction', function (stores, mode, ...args) {
+    const made = tx.call(this, stores, mode, ...args);
+    if (stores === 'tampered' && mode === 'readwrite') {
+      made.addEventListener('complete', () => completed.push([...stack]));
+    }
+    return made;
+  });
+  assert.equal((await running.request(MCP_CALLBACK)).status, 503);
+  assert.deepEqual(completed, [['slicc-storage-writers', 'slicc-packages']]);
+});
+
+test('a failed installer ledger open is reported without caching the failed connection', async (t) => {
+  globalThis.self = { location: new URL('installer.js', SRC) };
+  const url = new URL('../../src/installer.js', import.meta.url);
+  url.searchParams.set('failed-ledger', String(++instance));
+  await import(url.href);
+  const open = t.mock.method(indexedDB, 'open', () => {
+    throw new Error('ledger not available');
+  });
+  const messages = [];
+  const port = { postMessage: (message) => messages.push(message) };
+  self.onconnect({ ports: [port] });
+  for (const id of [1, 2]) {
+    await port.onmessage({
+      data: { id, op: 'install', args: { source: 'os', from: SRC.href, to: 'os/', files: [] } },
+    });
+    assert.deepEqual(messages.at(-1), { id, error: 'ledger not available' });
+  }
+  assert.equal(open.mock.callCount(), 2);
+});
+
+test('an installer that times out opening the ledger reports the deadline, but its hold and reset still account for the late upgrade', {
+  timeout: 5000,
+}, async (t) => {
+  globalThis.self = { location: new URL('installer.js', SRC), close() {} };
+  const url = new URL('../../src/installer.js', import.meta.url);
+  url.searchParams.set('late-ledger', String(++instance));
+  await import(url.href);
+  const request = {};
+  const schema = [];
+  request.result = {
+    createObjectStore(name) {
+      schema.push(name);
+      return { createIndex() {} };
+    },
+  };
+  const open = t.mock.method(indexedDB, 'open', () => request);
+  t.mock.method(navigator.locks, 'request', nativeLocks.request.bind(nativeLocks));
+  const later = globalThis.setTimeout;
+  let expire;
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms === 60000) expire = callback;
+    return later(callback, ms, ...args);
+  });
+  const messages = [];
+  const port = { postMessage: (message) => messages.push(message) };
+  self.onconnect({ ports: [port] });
+  const work = port.onmessage({
+    data: { id: 1, op: 'install', args: { source: 'os', from: SRC.href, to: 'os/', files: [] } },
+  });
+  await eventually(() => assert.equal(open.mock.callCount(), 1, 'the ledger open is in flight'));
+  const exclusive = nativeLocks.request('slicc-storage-writers', () => [...schema]);
+  expire();
+  await eventually(() =>
+    assert.match(
+      messages.find((x) => x.id === 1)?.error ?? '',
+      /the integrity ledger didn't answer/
+    )
+  );
+  await port.onmessage({ data: { id: 2, op: 'reset', args: { settle: 0 } } });
+  assert.deepEqual(messages.at(-1), { id: 2, result: { closed: true, unsettled: 1 } });
+  const { held, pending } = await nativeLocks.query();
+  assert.ok(held.some((x) => x.name === 'slicc-storage-writers' && x.mode === 'shared'));
+  assert.ok(pending.some((x) => x.name === 'slicc-storage-writers' && x.mode === 'exclusive'));
+  assert.deepEqual(schema, []);
+  request.onupgradeneeded();
+  request.onsuccess();
+  assert.deepEqual(await exclusive, ['files', 'sources', 'trees', 'tampered']);
+  await work;
+  assert.equal(
+    messages.filter((x) => x.id === 1).length,
+    1,
+    'no second answer for the expired call'
+  );
 });
 
 test('an installer probe reports the bytes received during the probe, not the stale snapshot from its start', async (t) => {

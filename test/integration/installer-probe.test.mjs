@@ -52,6 +52,7 @@ test('a probe that gets no answer while a packages run still receives data from 
     globalThis.flowing = setInterval(() => { work.at = Date.now(); heard = Date.now(); fetched = heard; }, 1000);
     return true;
   })()`);
+  registry.asked.length = 0;
   registry.hold = /^https:\/\/cdn\.jsdelivr\.net\/npm\/modern-tar@/;
 
   const next = await page.tab();

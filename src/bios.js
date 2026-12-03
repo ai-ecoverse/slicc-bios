@@ -2,7 +2,7 @@ import { activated } from './seed/activate.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
 import { neverCached } from './seed/site.js';
 import { usersMode } from './seed/users.js';
-import { unsettled, writers } from './seed/writers.js';
+import { resetInstaller, writers } from './seed/writers.js';
 import { disarmLine, disarmSix } from './sw/disarm.js';
 import { intercept } from './sw/register.js';
 import { sixStep } from './sw/six.js';
@@ -182,12 +182,11 @@ await step('installer', async (report) => {
   const why = wedged(hello);
   if (!why) return `connection #${hello.connections}${disarmLine(six)}`;
   report(`connection #${hello.connections}: ${why}, starting a new installer`);
-  const ended = await within(
-    installer('reset', { reason: `seven's BIOS replaced it: ${why}` }),
-    3000,
-    'reset'
-  ).catch(() => null);
-  if (ended?.unsettled !== 0) unsettled(localStorage, why);
+  await resetInstaller(localStorage, why, () =>
+    within(installer('reset', { reason: `seven's BIOS replaced it: ${why}` }), 3000, 'reset').catch(
+      () => null
+    )
+  );
   installer.close();
   const { next, hello: started } = await fresh(why, hello.born);
   installer = next;

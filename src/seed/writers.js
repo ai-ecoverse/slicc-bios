@@ -46,18 +46,23 @@ export function tracker() {
 
 export const own = tracker();
 
-export function unsettled(storage, why, now = Date.now()) {
-  try {
-    storage.setItem(UNSETTLED, JSON.stringify({ at: now, why }));
-  } catch {}
+export async function resetInstaller(storage, why, send) {
+  const key = `${UNSETTLED}.${crypto.randomUUID()}`;
+  const token = JSON.stringify({ at: Date.now(), why });
+  storage.setItem(key, token);
+  if (storage.getItem(key) !== token)
+    throw new Error('the BIOS could not record the pending installer reset');
+  const ended = await send();
+  if (ended?.closed === true && ended.unsettled === 0) storage.removeItem(key);
 }
 
 function request(locks, options, granted) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const finished = locks
       .request(WRITERS, { mode: 'shared', ...options }, (lock) => {
         if (!lock) {
-          resolve(null);
+          if (options.ifAvailable) resolve(null);
+          else reject(new Error('seven was not granted its storage-writer lock'));
           return undefined;
         }
         return new Promise((release) => {
@@ -68,7 +73,7 @@ function request(locks, options, granted) {
           resolve(true);
         });
       })
-      .catch(() => resolve(false));
+      .catch(reject);
   });
 }
 

@@ -375,11 +375,11 @@ test('cutover-required asks before anything changes, says what the update means,
   assert.deepEqual(shown, {
     title: 'Update seven’s storage?',
     scope: `Storage: seven’s files in this browser (${new URL(chrome.url).host})`,
-    lead: 'This seven keeps its files in a faster format, so it has to update this storage before it can open it. Nothing changes unless you choose Update storage.',
+    lead: 'This seven keeps its files in a faster format, so it has to update this storage before it can open it. Seven won’t convert this storage unless you choose Update storage.',
     steps: ['Before you update, close all other SLICC tabs and workers using this storage.'],
     facts: [
       'Older versions of SLICC can’t open this storage after the update.',
-      'Until the update commits, Cancel leaves everything as it was. Once it has committed, it can’t be undone.',
+      'Until the update commits, you can cancel the conversion. Once it has committed, it can’t be undone.',
       'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
     ],
     choices: [
@@ -554,12 +554,12 @@ test('ambiguous-legacy-rename asks for a verified export, offers nothing but Can
   await blockedBy(page, { first: 'ambiguous-legacy-rename' });
   const shown = await asked(page, 'ambiguous-legacy-rename');
   assert.equal(shown.title, 'This storage needs an export first');
-  assert.match(shown.lead, /won’t merge, delete, overwrite or hide either copy/);
+  assert.match(shown.lead, /won’t merge, delete, overwrite or hide either folder/);
   assert.match(shown.steps.join(' '), /export to separate storage, each verified on its own/);
   assert.deepEqual(shown.choices, [['cancel', 'Cancel']]);
   await photos(page, 'ambiguous', 'ambiguous-legacy-rename');
   const said = await untouchedAfterCancel(page, 'ambiguous-legacy-rename');
-  assert.match(said, /left both copies and their metadata as they were/);
+  assert.match(said, /left both folders and their metadata as they were/);
   await photos(page, 'kept-both', 'cancelled');
   await blockedBy(page, { first: 'ambiguous-legacy-rename' });
   await asked(page, 'ambiguous-legacy-rename');
@@ -606,7 +606,7 @@ test('a kernel that aborts before its commit while holding the lease gets it rel
   const said = await page.until(
     () => document.querySelector('main[data-cutover="cancelled"]')?.textContent
   );
-  assert.match(said, /stopped the update before it changed anything/);
+  assert.match(said, /stopped before the conversion committed/);
   assert.deepEqual(await page.evaluate(snapshot), before);
   await photos(page, 'stopped-before-commit', 'cancelled');
   const [lease] = await steps(page, 'lease');

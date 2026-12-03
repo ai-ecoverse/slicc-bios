@@ -122,8 +122,12 @@ export async function append(root, event, now = Date.now()) {
   postNotice({ paths: written(LOG) });
 }
 
+export function withWriter(task) {
+  return navigator.locks.request(WRITERS, { mode: 'shared' }, task);
+}
+
 export function appendLog(root, event, now = Date.now()) {
-  return navigator.locks.request(WRITERS, { mode: 'shared' }, () => append(root, event, now));
+  return withWriter(() => append(root, event, now));
 }
 
 export function described(entry, event) {

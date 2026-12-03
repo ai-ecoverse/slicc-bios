@@ -24,15 +24,13 @@ function bounded(promise, ms, what) {
 }
 
 function integrity() {
-  ledger ??= bounded(
-    import(INTEGRITY).then(({ openIntegrity }) => openIntegrity()),
-    IMPORT,
-    'the integrity ledger'
-  );
-  ledger.catch(() => {
-    ledger = null;
-  });
-  return ledger;
+  if (!ledger) {
+    ledger = import(INTEGRITY).then(({ openIntegrity }) => openIntegrity());
+    ledger.catch(() => {
+      ledger = null;
+    });
+  }
+  return bounded(ledger, IMPORT, 'the integrity ledger');
 }
 
 function tar() {
@@ -691,10 +689,10 @@ async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {},
   stopping = `the installer stopped: ${reason}`;
   let left = 0;
   const others = [];
-  for (const [key, { port, id, done }] of running) {
+  for (const [key, { port, id, done, answered }] of running) {
     if (key === work.key) continue;
     running.delete(key);
-    port.postMessage({ id, error: stopping });
+    if (!answered) port.postMessage({ id, error: stopping });
     left += 1;
     others.push(done.then(() => (left -= 1)));
   }
@@ -748,21 +746,35 @@ self.onconnect = ({ ports: [port] }) => {
       work.note = noted(value);
       port.postMessage({ id, progress: value });
     };
+    const writing = WRITES.has(op);
+    const answer = Promise.withResolvers();
+    const run = async () => {
+      try {
+        if (writing && stopping) throw new Error(stopping);
+        answer.resolve(await ops[op](args, progress, work));
+      } catch (error) {
+        answer.reject(error);
+      } finally {
+        if (writing && ledger) await ledger.catch(() => {});
+      }
+    };
+    const task = writing
+      ? Promise.resolve().then(() => navigator.locks.request(WRITERS, { mode: 'shared' }, run))
+      : run();
+    work.done = task.catch(answer.reject);
     try {
-      const run = () => ops[op](args, progress, work);
-      const task = WRITES.has(op)
-        ? navigator.locks.request(WRITERS, { mode: 'shared' }, run)
-        : run();
-      work.done = task.then(
-        () => undefined,
-        () => undefined
+      const reply = await answer.promise.then(
+        (result) => ({ result }),
+        (error) => ({ error: error.message })
       );
-      const result = await task;
       await announce();
-      if (running.delete(key)) port.postMessage({ id, result });
-    } catch (error) {
-      await announce();
-      if (running.delete(key)) port.postMessage({ id, error: error.message });
+      if (running.has(key)) {
+        work.answered = true;
+        port.postMessage({ id, ...reply });
+      }
+    } finally {
+      await work.done;
+      running.delete(key);
     }
   };
 };

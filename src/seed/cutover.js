@@ -12,7 +12,7 @@ export const CLOSE_OTHERS =
 
 export const FACTS = [
   'Older versions of SLICC can’t open this storage after the update.',
-  'Until the update commits, Cancel leaves everything as it was. Once it has committed, it can’t be undone.',
+  'Until the update commits, you can cancel the conversion. Once it has committed, it can’t be undone.',
   'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
 ];
 
@@ -32,7 +32,7 @@ const VIEWS = {
   'cutover-required': {
     tone: 'confirmation',
     title: 'Update seven’s storage?',
-    lead: 'This seven keeps its files in a faster format, so it has to update this storage before it can open it. Nothing changes unless you choose Update storage.',
+    lead: 'This seven keeps its files in a faster format, so it has to update this storage before it can open it. Seven won’t convert this storage unless you choose Update storage.',
     steps: ['Before you update, close all other SLICC tabs and workers using this storage.'],
     facts: true,
     actions: [
@@ -56,7 +56,7 @@ const VIEWS = {
     title: 'Seven can’t update this storage',
     lead: 'Seven can’t make sure that nothing else is writing to this storage, so it won’t update it. Retrying won’t change that.',
     steps: [
-      'Cancel leaves this storage as it is, and an older version of SLICC can still open it.',
+      'Cancel stops this conversion. Seven hasn’t verified that an older version of SLICC can open this storage.',
       'If you need this version, keep a separate backup of seven’s files first. Then quit the browser completely and open seven again in a single tab, with nothing else from SLICC running.',
     ],
     actions: [['cancel', 'Cancel']],
@@ -64,10 +64,10 @@ const VIEWS = {
   'ambiguous-legacy-rename': {
     tone: 'warning',
     title: 'This storage needs an export first',
-    lead: 'An older version of SLICC left two copies of a folder here when a rename was interrupted. Seven won’t merge, delete, overwrite or hide either copy.',
+    lead: 'An interrupted rename left a source folder and a destination folder. Each may hold the only copy of some files. Seven won’t merge, delete, overwrite or hide either folder.',
     steps: [
-      'Before seven can update this storage, both copies and their metadata need an export to separate storage, each verified on its own.',
-      'Cancel leaves both copies as they are.',
+      'Before seven can update this storage, both folders and their metadata need an export to separate storage, each verified on its own.',
+      'Cancel leaves both folders as they are.',
     ],
     actions: [['cancel', 'Cancel']],
   },
@@ -369,29 +369,39 @@ export function managedWriters({
 } = {}) {
   let draining = null;
   let restoring = null;
-  function reopen(waitForShared) {
-    const queued = Promise.withResolvers();
-    restoring = hold.take(queued.resolve).then((held) => {
-      if (held) writes.open();
-      restoring = null;
-    });
-    return waitForShared ? restoring : Promise.race([restoring, queued.promise]);
+  let refused = false;
+  function reopen() {
+    restoring = Promise.resolve()
+      .then(() => hold.take())
+      .then((held) => {
+        if (!held) throw new Error('seven could not restore its shared storage-writer lock');
+        writes.open();
+      });
+    restoring.then(
+      () => {
+        restoring = null;
+      },
+      () => {
+        refused = true;
+      }
+    );
+    return restoring;
   }
   return async function acquireManagedWriters(scope, signal) {
     signal?.throwIfAborted();
-    if (!scoped(scope) || uncertain()) return { status: 'unknown' };
+    if (!scoped(scope) || refused || uncertain()) return { status: 'unknown' };
     if (typeof locks?.request !== 'function' || typeof locks?.query !== 'function')
       return { status: 'unknown' };
-    if (restoring) return { status: 'busy' };
+    if (restoring !== null) return { status: 'busy' };
     let release = null;
     const limit = AbortSignal.timeout(wait);
     const stop = signal ? AbortSignal.any([signal, limit]) : limit;
     writes.close();
-    let released;
     const gate = new Promise((resolve) => {
-      released = locks
-        .request(WRITERS, { mode: 'exclusive', signal: stop }, () => {
-          if (stop.aborted) return resolve(false);
+      locks
+        .request(WRITERS, { mode: 'exclusive', signal: stop }, (lock) => {
+          if (stop.aborted || lock?.name !== WRITERS || lock.mode !== 'exclusive')
+            return resolve(false);
           return new Promise((done) => {
             release = done;
             resolve(true);
@@ -407,14 +417,13 @@ export function managedWriters({
     const bounded = (task) => Promise.race([task, stopped.promise]);
     try {
       if ((await bounded(gate)) !== true) {
-        await reopen(false);
+        void reopen();
         signal?.throwIfAborted();
         return { status: limit.aborted && !uncertain() ? 'busy' : 'unknown' };
       }
-      const drop = async (waitForShared) => {
+      const drop = () => {
         release();
-        await released;
-        await reopen(waitForShared);
+        return reopen();
       };
       const check = async () => {
         stop.throwIfAborted();
@@ -431,9 +440,8 @@ export function managedWriters({
         return census(stop);
       };
       const status = await bounded(check()).catch(() => 'unknown');
-      if (status === 'clear' && !stop.aborted)
-        return { status: 'held', release: once(() => drop(true)) };
-      await drop(false);
+      if (status === 'clear' && !stop.aborted) return { status: 'held', release: once(drop) };
+      void drop();
       signal?.throwIfAborted();
       return { status: status === 'busy' && !uncertain() ? 'busy' : 'unknown' };
     } finally {
@@ -464,7 +472,14 @@ export async function serviceClients(fetcher = globalThis.fetch, url = CLIENTS, 
 
 export function recorded(storage) {
   try {
-    return storage?.getItem(UNSETTLED) != null;
+    if (storage.getItem(UNSETTLED) !== null) return true;
+    const { length } = storage;
+    if (!Number.isSafeInteger(length) || length < 0) return true;
+    for (let i = 0; i < length; i++) {
+      const key = storage.key(i);
+      if (typeof key !== 'string' || key.startsWith(`${UNSETTLED}.`)) return true;
+    }
+    return false;
   } catch {
     return true;
   }
@@ -478,14 +493,32 @@ export function census({
 }) {
   return async (signal) => {
     if (recorded(storage)) return 'unknown';
-    const { held = [], pending = [] } = await locks.query();
-    const busy =
-      held.some((lock) => busyLock(lock, tab, true)) ||
-      pending.some((lock) => busyLock(lock, tab, false));
-    if (busy) return 'busy';
-    const seen = await clients(signal);
-    if (!seen) return 'unknown';
-    return seen.windows > 0 || seen.shared > 0 ? 'busy' : 'clear';
+    try {
+      const { held, pending } = await locks.query();
+      if (
+        !Array.isArray(held) ||
+        !Array.isArray(pending) ||
+        ![...held, ...pending].every(
+          (lock) =>
+            typeof lock?.name === 'string' &&
+            lock.name &&
+            typeof lock.clientId === 'string' &&
+            lock.clientId &&
+            ['shared', 'exclusive'].includes(lock.mode)
+        )
+      )
+        return 'unknown';
+      const busy =
+        held.some((lock) => busyLock(lock, tab, true)) ||
+        pending.some((lock) => busyLock(lock, tab, false));
+      if (busy) return 'busy';
+      const seen = await clients(signal);
+      if (!seen || ![seen.windows, seen.shared].every((n) => Number.isSafeInteger(n) && n >= 0))
+        return 'unknown';
+      return seen.windows > 0 || seen.shared > 0 ? 'busy' : 'clear';
+    } catch {
+      return 'unknown';
+    }
   };
 }
 
@@ -533,11 +566,11 @@ export function hostCutover({ ask, acquire, signal }) {
 }
 
 export const UNTOUCHED =
-  'You cancelled, so seven left this storage as it was and didn’t open it. Reload to be asked again.';
+  'You cancelled the update. Seven didn’t convert this storage. Reload to be asked again.';
 export const KEPT_BOTH =
-  'Seven left both copies and their metadata as they were and didn’t open this storage. Reload to be asked again.';
+  'Seven didn’t convert this storage. It left both folders and their metadata as they were. Reload to be asked again.';
 export const STOPPED =
-  'The kernel stopped the update before it changed anything, so seven left this storage as it was and didn’t open it. Reload to be asked again.';
+  'The kernel stopped before the conversion committed. Seven didn’t convert this storage. Reload to be asked again.';
 
 export function settledBefore(error) {
   return error?.name === 'AbortError' || error?.code === 'ECUTOVERUNAVAILABLE';
@@ -589,13 +622,22 @@ export function interrupted(doc, error, go) {
 
 export const OPT_IN = 'sliccCutover';
 
+function fixture(scope) {
+  const origin = scope.location?.origin;
+  return (
+    /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin) &&
+    (!globalThis.location || globalThis.location.origin === origin)
+  );
+}
+
 export function injected(scope = globalThis) {
-  const mock = scope.sliccKernelDebug === true ? scope[MOCK] : null;
+  const mock = fixture(scope) && scope.sliccKernelDebug === true ? scope[MOCK] : null;
   return typeof mock === 'function' && mock.protocol === PROTOCOL ? mock : null;
 }
 
 export function live(scope = globalThis, library = null) {
   return (
+    fixture(scope) &&
     scope.sliccKernelDebug === true &&
     scope[OPT_IN] === PROTOCOL &&
     library?.CUTOVER_PROTOCOL === PROTOCOL
@@ -656,7 +698,7 @@ export function storageCutover({
     } catch (error) {
       const known = settledBefore(error);
       if (known) await host.settle();
-      if (host.cancelled() || (known && host.confirmed()))
+      if (known && (host.cancelled() || host.confirmed()))
         untouched(doc, leftAlone(host.notice(), host.cancelled()), go);
       else if (host.confirmed()) interrupted(doc, error, go);
       else throw error;

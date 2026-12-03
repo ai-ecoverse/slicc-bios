@@ -35,10 +35,10 @@ import {
 import { makeDir, remove, write } from '../../src/seed/update.js';
 import {
   own,
+  resetInstaller,
   sharing,
   tracker,
   UNSETTLED,
-  unsettled,
   WAITING,
   WRITERS,
   writers,
@@ -219,6 +219,20 @@ function fakeDocument() {
   return { doc, app, theme, find, dialogs, buttons, button };
 }
 
+const fixture = { location: { origin: 'http://127.0.0.1:38131', host: '127.0.0.1:38131' } };
+
+function localStore(data = new Map()) {
+  return {
+    get length() {
+      return data.size;
+    },
+    key: (i) => [...data.keys()][i] ?? null,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: (key) => data.delete(key),
+  };
+}
+
 function fakeHold(locks) {
   return writers(locks);
 }
@@ -256,7 +270,10 @@ test('each kernel state maps onto one prompt: its storage, its words, and only t
     ['cancel']
   );
   const ambiguous = describe({ scope, reason: 'ambiguous-legacy-rename', retryable: false }, 'x');
-  assert.match(ambiguous.lead, /won’t merge, delete, overwrite or hide either copy/);
+  assert.match(ambiguous.lead, /won’t merge, delete, overwrite or hide either folder/);
+  assert.match(ambiguous.lead, /Each may hold the only copy of some files/);
+  assert.doesNotMatch(unavailable.steps.join(' '), /can still open/);
+  assert.match(required.lead, /won’t convert this storage unless you choose Update storage/);
   assert.match(ambiguous.steps.join(' '), /export to separate storage, each verified on its own/);
   assert.deepEqual(
     ambiguous.actions.map(({ choice }) => choice),
@@ -485,7 +502,11 @@ test('a late lock callback after timeout immediately gives the grant back; an un
       query: mine.query,
       request: (_name, _options, callback) =>
         new Promise((resolve) => {
-          grant = () => resolve(callback());
+          grant = () => {
+            const kept = callback({ name: WRITERS, mode: 'exclusive' });
+            resolve(kept);
+            return kept;
+          };
         }),
     },
     hold,
@@ -495,13 +516,49 @@ test('a late lock callback after timeout immediately gives the grant back; an un
     uncertain: () => uncertain,
   });
   assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
-  grant();
+  assert.equal(grant(), undefined, 'the late grant is given back at once');
   await flush();
   assert.equal(drains, 0, 'no work from the expired grant');
   uncertain = true;
   grant = null;
   assert.deepEqual(await acquire({ key: 'some other root' }), { status: 'unknown' });
   assert.equal(grant, null, 'an unscoped marker vetoes every root before acquisition');
+});
+
+test('a silent or refused shared restoration cannot delay the busy response or allow writes', {
+  timeout: 1500,
+}, async () => {
+  const restore = Promise.withResolvers();
+  const manager = fakeLocks();
+  const other = writers(manager.client('other'));
+  await other.take();
+  const writes = tracker();
+  let restores = 0;
+  const acquire = managedWriters({
+    locks: manager.client('mine'),
+    writes,
+    hold: {
+      drop() {},
+      take() {
+        restores++;
+        return restore.promise;
+      },
+    },
+    census: async () => 'clear',
+    wait: 30,
+  });
+  assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
+  assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
+  assert.equal(restores, 1);
+  let wrote = false;
+  void writes.run(() => {
+    wrote = true;
+  });
+  restore.reject(new Error('not granted'));
+  await flush();
+  assert.deepEqual(await acquire({ key: 'k' }), { status: 'unknown' });
+  assert.equal(wrote, false);
+  await other.drop();
 });
 
 test('a competing exclusive keeps page writes gated, not the busy answer or a new prompt', {
@@ -525,6 +582,11 @@ test('a competing exclusive keeps page writes gated, not the busy answer or a ne
   });
   await flush();
   assert.equal(wrote, false);
+  assert.equal(
+    manager.queue.filter(({ name }) => name === WRITERS).length,
+    1,
+    'only one shared restoration is queued'
+  );
   release.resolve();
   await other;
   await writing;
@@ -562,6 +624,7 @@ test('a census that finds work, or can’t be taken, gives the lease back as bus
     await hold.take();
     const acquire = managedWriters({ locks: mine, hold, census: async () => found, wait: 50 });
     assert.deepEqual(await acquire({ key: 'k' }), { status });
+    await flush();
     assert.deepEqual(
       locks.held.map(({ mode }) => mode),
       ['shared']
@@ -631,33 +694,115 @@ test('the census counts other tabs, a waiting owner, bios’s runs and other cli
   for (const name of ['slicc-kernel:1', 'slicc-kernel-meta:x', 'slicc-switchboard', 'other'])
     assert.equal(busyLock({ name }, 'me', true), false, name);
   assert.equal(busyLock({}, 'me', true), false);
-  const query = (held, pending = []) => ({ query: async () => ({ held, pending }) });
+  const complete = (list) =>
+    list.map((entry) => ({ mode: 'shared', clientId: 'window-id', ...entry }));
+  const query = (held, pending = []) => ({
+    query: async () => ({ held: complete(held), pending: complete(pending) }),
+  });
+  const count = (options) => census({ storage: localStore(), ...options });
   const clear = async () => ({ windows: 0, shared: 0 });
-  assert.equal(await census({ locks: query([mine]), tab: 'me', clients: clear })(), 'clear');
   assert.equal(
-    await census({ locks: { query: async () => ({}) }, tab: 'me', clients: clear })(),
-    'clear'
+    await count({
+      locks: {
+        query: async () => {
+          throw new Error('unreadable');
+        },
+      },
+      tab: 'me',
+      clients: clear,
+    })(),
+    'unknown'
   );
+  assert.equal(await count({ locks: query([mine]), tab: 'me', clients: clear })(), 'clear');
+  for (const snapshot of [
+    {},
+    { held: [] },
+    { pending: [] },
+    { held: null, pending: [] },
+    { held: [], pending: [{}] },
+    { held: [{ name: 'n', mode: 'shared' }], pending: [] },
+    { held: [], pending: [{ name: 'n', mode: 'other', clientId: 'c' }] },
+  ]) {
+    assert.equal(
+      await count({ locks: { query: async () => snapshot }, tab: 'me', clients: clear })(),
+      'unknown',
+      JSON.stringify(snapshot)
+    );
+  }
   assert.equal(
-    await census({ locks: query([mine, { name: 'slicc-tab:b' }]), tab: 'me', clients: clear })(),
+    await count({ locks: query([mine, { name: 'slicc-tab:b' }]), tab: 'me', clients: clear })(),
     'busy'
   );
   assert.equal(
-    await census({ locks: query([], [{ name: 'slicc-agent' }]), tab: 'me', clients: clear })(),
+    await count({ locks: query([], [{ name: 'slicc-agent' }]), tab: 'me', clients: clear })(),
     'busy'
   );
   for (const seen of [
     { windows: 1, shared: 0 },
     { windows: 0, shared: 1 },
   ])
-    assert.equal(
-      await census({ locks: query([]), tab: 'me', clients: async () => seen })(),
-      'busy'
-    );
+    assert.equal(await count({ locks: query([]), tab: 'me', clients: async () => seen })(), 'busy');
   assert.equal(
-    await census({ locks: query([]), tab: 'me', clients: async () => null })(),
+    await count({ locks: query([]), tab: 'me', clients: async () => null })(),
     'unknown'
   );
+});
+
+test('a lost reset request stays marked across restart; each verified reply retires only its own pending token', async () => {
+  const data = new Map();
+  const store = localStore(data);
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const launch = (reply) =>
+    resetInstaller(store, 'restarting', () => {
+      assert.equal(
+        recorded(localStore(data)),
+        true,
+        'intent already visible to a new page before reset'
+      );
+      return reply.promise;
+    });
+  const a = launch(first);
+  const b = launch(second);
+  assert.equal(data.size, 2);
+  second.resolve({ closed: true, unsettled: 0 });
+  await b;
+  assert.equal(data.size, 1);
+  first.reject(new Error('page left'));
+  await assert.rejects(a, /page left/);
+  const restart = localStore(data);
+  assert.equal(recorded(restart), true);
+  assert.equal(
+    await census({
+      storage: restart,
+      locks: { query: () => assert.fail('marker must veto another root') },
+      tab: 'other',
+    })(),
+    'unknown'
+  );
+  store.setItem(UNSETTLED, 'old sticky record');
+  await resetInstaller(store, 'clean', async () => ({ closed: true, unsettled: 0 }));
+  assert.equal(data.size, 2);
+  assert.equal(store.getItem(UNSETTLED), 'old sticky record');
+  const denied = {
+    ...store,
+    setItem() {
+      throw new DOMException('full', 'QuotaExceededError');
+    },
+  };
+  await assert.rejects(
+    resetInstaller(denied, 'lost', () => assert.fail('sent after a failed write')),
+    { name: 'QuotaExceededError' }
+  );
+  await assert.rejects(
+    resetInstaller({ ...localStore(), setItem() {} }, 'lost', () =>
+      assert.fail('sent without durable token')
+    ),
+    /could not record/
+  );
+  const clean = localStore();
+  await resetInstaller(clean, 'incomplete reply', async () => ({ unsettled: 0 }));
+  assert.equal(recorded(clean), true);
 });
 
 test('the service worker’s client count is believed only from the service worker, in its own shape', async () => {
@@ -786,14 +931,14 @@ test('after a cancel the page says the storage was left alone, and Reload goes b
 test('the cutover is off unless a test injects the mock kernel: createKernel gets exactly seven’s options and no cutover hook', async () => {
   assert.equal(injected({}), null);
   assert.equal(injected({ [MOCK]: () => {} }), null);
-  assert.equal(injected({ sliccKernelDebug: 'yes', [MOCK]: () => {} }), null);
-  assert.equal(injected({ sliccKernelDebug: true, [MOCK]: {} }), null);
+  assert.equal(injected({ ...fixture, sliccKernelDebug: 'yes', [MOCK]: () => {} }), null);
+  assert.equal(injected({ ...fixture, sliccKernelDebug: true, [MOCK]: {} }), null);
   const mock = () => {};
-  assert.equal(injected({ sliccKernelDebug: true, [MOCK]: mock }), null);
+  assert.equal(injected({ ...fixture, sliccKernelDebug: true, [MOCK]: mock }), null);
   mock.protocol = 'slicc7-cutover-v1';
-  assert.equal(injected({ sliccKernelDebug: true, [MOCK]: mock }), null);
+  assert.equal(injected({ ...fixture, sliccKernelDebug: true, [MOCK]: mock }), null);
   mock.protocol = PROTOCOL;
-  assert.equal(injected({ sliccKernelDebug: true, [MOCK]: mock }), mock);
+  assert.equal(injected({ ...fixture, sliccKernelDebug: true, [MOCK]: mock }), mock);
   assert.equal(injected({ [MOCK]: mock }), null);
   const page = fakeDocument();
   const calls = [];
@@ -816,7 +961,8 @@ function scopeWith(mock, page, locks) {
     sliccKernelDebug: true,
     [MOCK]: mock,
     document: page.doc,
-    location: { host: 'seven.test' },
+    ...fixture,
+    localStorage: localStore(),
     navigator: { locks },
     fetch: async () => ({
       ok: true,
@@ -832,6 +978,39 @@ function scopeWith(mock, page, locks) {
     listeners,
   };
 }
+
+test('even with both debug options and a capable library, a production origin calls only the real kernel without hooks', async () => {
+  const library = { CUTOVER_PROTOCOL: PROTOCOL };
+  const mock = Object.assign(() => assert.fail('stand-in ran outside the fixture'), {
+    protocol: PROTOCOL,
+  });
+  const options = { root: 'real' };
+  for (const origin of [
+    'https://seven.sliccy.ai',
+    'https://www.sliccy.ai',
+    'https://preview.sliccy.ai',
+    'http://localhost.invalid:3131',
+    'https://127.0.0.1:3131',
+  ]) {
+    const scope = {
+      location: { origin },
+      sliccKernelDebug: true,
+      [OPT_IN]: PROTOCOL,
+      [MOCK]: mock,
+    };
+    for (const standin of [mock, undefined]) {
+      scope[MOCK] = standin;
+      assert.equal(
+        await storageCutover({ scope, library })(async (actual) => {
+          assert.equal(actual, options);
+          assert.ok(!('cutover' in actual));
+          return 'real';
+        }, options),
+        'real'
+      );
+    }
+  }
+});
 
 test('with the mock, a confirmed cutover gets a held lease, boots, and leaves no lease or prompt behind', async () => {
   const page = fakeDocument();
@@ -856,7 +1035,10 @@ test('with the mock, a confirmed cutover gets a held lease, boots, and leaves no
   await flush();
   assert.equal(typeof scope.listeners.pagehide, 'function');
   assert.match(page.dialogs()[0].textContent, /Update seven’s storage\?/);
-  assert.match(page.dialogs()[0].textContent, /seven’s files in this browser \(seven\.test\)/);
+  assert.match(
+    page.dialogs()[0].textContent,
+    /seven’s files in this browser \(127\.0\.0\.1:38131\)/
+  );
   page.button('confirm').click();
   assert.deepEqual(await booting, { kernel: { root: 'root' } });
   assert.deepEqual(seen, [PROTOCOL, 'confirm', 'held', 'exclusive']);
@@ -946,7 +1128,17 @@ test('the page’s shared writer hold waits behind a cutover, and a browser with
   assert.equal(await writers({}).take(), false);
   assert.equal(await writers(null).take(), false);
   const refusing = { request: () => Promise.reject(new DOMException('no', 'SecurityError')) };
-  assert.equal(await writers(refusing).take(), false);
+  let wrote = false;
+  await assert.rejects(
+    async () => {
+      await writers(refusing).take();
+      wrote = true;
+    },
+    { name: 'SecurityError' }
+  );
+  assert.equal(wrote, false);
+  const noGrant = { request: (_name, _options, callback) => Promise.resolve(callback(null)) };
+  await assert.rejects(writers(noGrant).take(), /not granted/);
   const ran = [];
   assert.equal(
     await sharing(async () => {
@@ -1042,6 +1234,43 @@ test('a lease for a storage the kernel didn’t name is unknown, without touchin
   assert.deepEqual(locks.queue, []);
 });
 
+test('Confirm then Cancel on a later notice cannot turn a lost worker into a known rollback', async () => {
+  const page = fakeDocument();
+  const manager = fakeLocks();
+  const locks = manager.client('mine');
+  const hold = writers(locks);
+  await hold.take();
+  const mock =
+    () =>
+    async ({ cutover }) => {
+      const scope = { key: 'k' };
+      assert.equal(await cutover.onBlocked({ scope, reason: 'cutover-required' }), 'confirm');
+      assert.equal((await cutover.acquireManagedWriters(scope)).status, 'held');
+      assert.equal(
+        await cutover.onBlocked({ scope, reason: 'close-other-tabs', retryable: true }),
+        'cancel'
+      );
+      throw new Error('worker lost at the commit boundary');
+    };
+  const opening = storageCutover({
+    app: page.app,
+    scope: scopeWith(mock, page, locks),
+    hold,
+    tab: 'mine',
+  })(() => assert.fail('unexpected writable boot'), {});
+  await flush();
+  page.button('confirm').click();
+  await flush();
+  page.button('cancel').click();
+  assert.equal(await opening, null);
+  assert.ok(page.doc.body.textContent.includes(INTERRUPTED));
+  assert.ok(!page.doc.body.textContent.includes(UNTOUCHED));
+  assert.deepEqual(
+    manager.held.map(({ mode }) => mode),
+    ['exclusive']
+  );
+});
+
 test('a known pre-commit failure after a confirm releases the lease and says nothing changed', async () => {
   for (const failure of [
     new DOMException('aborted before commit', 'AbortError'),
@@ -1077,15 +1306,15 @@ test('a known pre-commit failure after a confirm releases the lease and says not
 
 test('the live adapter passes the hooks to the page library itself, only with the debug flag, the opt-in and the library’s exact protocol', async () => {
   const library = { CUTOVER_PROTOCOL: PROTOCOL };
-  assert.equal(live({ sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, library), true);
-  assert.equal(live({ [OPT_IN]: PROTOCOL }, library), false);
-  assert.equal(live({ sliccKernelDebug: true }, library), false);
-  assert.equal(live({ sliccKernelDebug: true, [OPT_IN]: 'v1' }, library), false);
-  assert.equal(live({ sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, {}), false);
-  assert.equal(live({ sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, null), false);
+  assert.equal(live({ ...fixture, sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, library), true);
+  assert.equal(live({ ...fixture, [OPT_IN]: PROTOCOL }, library), false);
+  assert.equal(live({ ...fixture, sliccKernelDebug: true }, library), false);
+  assert.equal(live({ ...fixture, sliccKernelDebug: true, [OPT_IN]: 'v1' }, library), false);
+  assert.equal(live({ ...fixture, sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, {}), false);
+  assert.equal(live({ ...fixture, sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, null), false);
   assert.equal(live(), false);
   assert.equal(adapter({}, library), null);
-  const direct = adapter({ sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, library);
+  const direct = adapter({ ...fixture, sliccKernelDebug: true, [OPT_IN]: PROTOCOL }, library);
   const create = () => {};
   assert.equal(direct(create), create);
   const page = fakeDocument();
@@ -1197,6 +1426,7 @@ test('a write whose close doesn’t settle within the bound makes the lease busy
   });
   assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
   assert.deepEqual(counted, []);
+  await flush();
   assert.deepEqual(
     locks.held.map(({ mode }) => mode),
     ['shared']
@@ -1244,20 +1474,18 @@ test('seven’s own page writes go through the tracker, and a recorded unsettled
   await Promise.all([writing, removing, making]);
   assert.deepEqual(made.sort(), ['close /var/x.txt', 'remove /var/y.txt', 'write /var/x.txt one']);
   const stored = new Map();
-  const storage = {
-    getItem: (key) => stored.get(key) ?? null,
-    setItem: (key, value) => stored.set(key, value),
-  };
+  const storage = localStore(stored);
   assert.equal(recorded(storage), false);
-  assert.equal(recorded(null), false);
+  assert.equal(recorded(null), true);
   const clear = async () => ({ windows: 0, shared: 0 });
   const query = { query: async () => ({ held: [], pending: [] }) };
   assert.equal(await census({ locks: query, tab: 'me', clients: clear, storage })(), 'clear');
-  unsettled(storage, 'its packages run made no progress', 5);
-  assert.deepEqual(JSON.parse(stored.get(UNSETTLED)), {
-    at: 5,
-    why: 'its packages run made no progress',
-  });
+  await resetInstaller(storage, 'its packages run made no progress', async () => ({
+    closed: true,
+    unsettled: 1,
+  }));
+  assert.equal(stored.size, 1);
+  assert.equal(JSON.parse([...stored.values()][0]).why, 'its packages run made no progress');
   assert.equal(recorded(storage), true);
   assert.equal(await census({ locks: query, tab: 'me', clients: clear, storage })(), 'unknown');
   const broken = {
@@ -1269,7 +1497,10 @@ test('seven’s own page writes go through the tracker, and a recorded unsettled
     },
   };
   assert.equal(recorded(broken), true, 'storage that can’t be read counts as recorded');
-  unsettled(broken, 'ignored');
+  await assert.rejects(
+    resetInstaller(broken, 'not reset', () => assert.fail('reset before recording')),
+    { name: 'SecurityError' }
+  );
   assert.equal(await tracker().settle(AbortSignal.abort()), true);
   const failing = tracker();
   const rejected = failing.run(async () => {

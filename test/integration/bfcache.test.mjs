@@ -97,10 +97,27 @@ async function comeBack(t, page, landed, label) {
 test("Back to seven's /os/, its guest page and the BIOS page from another page loads each fresh, because Chrome reports seven's unload handler as a reason not to keep them in the back/forward cache", async (t) => {
   const page = await chrome.page(t);
   await page.init(() => {
-    if (location.pathname === '/' && sessionStorage.getItem('test.hold-bios'))
-      globalThis.sliccDropped = ['proxy'];
+    if (location.pathname !== '/') return;
+    if (sessionStorage.getItem('test.hold-bios')) globalThis.sliccDropped = ['proxy'];
+    let hold = 'not requested';
+    const request = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = (name, ...args) => {
+      const done = request(name, ...args);
+      if (name !== 'slicc-storage-writers') return done;
+      hold = 'requested';
+      return done.then((value) => {
+        hold = 'released';
+        return value;
+      });
+    };
+    addEventListener('pagehide', () => sessionStorage.setItem('test.handoff-hold', hold));
   });
   await boot(page);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('test.handoff-hold')),
+    'released',
+    'BIOS released its own writer request before handoff'
+  );
   await comeBack(
     t,
     page,
@@ -138,6 +155,20 @@ test("Back to seven's /os/, its guest page and the BIOS page from another page l
       { cause }
     );
   });
+  assert.equal(
+    await page.evaluate(() =>
+      navigator.locks.request('test.halted-bios', async () => {
+        const { held } = await navigator.locks.query();
+        const me = held.find(({ name }) => name === 'test.halted-bios').clientId;
+        return held.some(
+          ({ clientId, name, mode }) =>
+            clientId === me && name === 'slicc-storage-writers' && mode === 'shared'
+        );
+      })
+    ),
+    true,
+    'halted BIOS still owns its shared writer hold'
+  );
   await comeBack(t, page, halted, 'BIOS page');
   const held = /^Error: Seven couldn’t store the settings from the link \(proxy\)/;
   assert.deepEqual(
