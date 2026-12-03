@@ -149,6 +149,8 @@ async function exerciseRaw(t, base, { vaultTab, sevenTab, sevenUrl }) {
     }
   }
   assert.equal(title, 'PLAIN-MARK');
+  const front = await browser.call('Page.bringToFront', {}, sessionId);
+  assert.equal(front.error, undefined, JSON.stringify(front));
   const shot = await browser.call('Page.captureScreenshot', { format: 'png' }, sessionId);
   assert.equal(shot.error, undefined, JSON.stringify(shot));
   assert.match(shot.result.data, /^[A-Za-z0-9+/=]+$/);

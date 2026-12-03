@@ -1,3 +1,11 @@
 assert_lefthook_installed: true
 extends:
   - node_modules/@ai-ecoverse/slicc-shared-web/lefthook.yml
+
+pre-commit:
+  jobs:
+    - name: diff coverage
+      skip: true
+    - name: diff coverage with the changed browser-free integration tests
+      run: node test/integration/browser-free.mjs --cover
+      glob: "*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"

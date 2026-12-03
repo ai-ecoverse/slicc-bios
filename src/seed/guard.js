@@ -1,5 +1,6 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
+import { protectedOrigins as engineOrigins } from '@ai-ecoverse/slicc-browsers-engine/protected.mjs';
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
 import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
@@ -906,8 +907,17 @@ const hopKey = (url) => {
   return `${parsed.protocol}//${normalHost(parsed.hostname)}${parsed.port ? `:${parsed.port}` : ''}${parsed.pathname}`;
 };
 
+function boundedEntry(cache, key, value, max) {
+  if (cache.size >= max) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+  return value;
+}
+
 export function redacting(is) {
   let webs = 0;
+  const checked = new Map();
+  const check = (url) =>
+    checked.has(url) ? checked.get(url) : boundedEntry(checked, url, is.url(url), 128);
   const past = (text, shown) => {
     if (/^(?:https?|wss?):/i.test(text) && text.length > shown.length && !readable(text)) {
       webs += 1;
@@ -916,7 +926,7 @@ export function redacting(is) {
   const origin = (text) => {
     const shown = authority(text);
     if (shown === null) return text.slice(0, text.indexOf('://') + 3);
-    if (!is.url(`${shown}/`)) return null;
+    if (!check(`${shown}/`)) return null;
     if (URL.canParse(`${shown}/`)) past(text, shown);
     return shown;
   };
@@ -924,14 +934,14 @@ export function redacting(is) {
     if (token.length > AUTHORITY) return false;
     const http = `http://${token}/`;
     const https = `https://${token}/`;
-    return (URL.canParse(http) && is.url(http)) || (URL.canParse(https) && is.url(https));
+    return (URL.canParse(http) && check(http)) || (URL.canParse(https) && check(https));
   };
   const scrub = (value) => {
     const raw = scanned(value, STARTS, STOPS, origin);
     const known = raw.replace(HOSTS, (found, host, port, offset) => {
       const labels = labelsBefore(raw, offset);
       const candidate = decoded(`${labels}${host}${port}`).text;
-      if (!is.url(`http://${candidate}/`) && !is.url(`https://${candidate}/`)) return found;
+      if (!check(`http://${candidate}/`) && !check(`https://${candidate}/`)) return found;
       if (!readable(`http://${labels}${found}`)) webs += 1;
       return `${host}${port}`;
     });
@@ -1016,13 +1026,17 @@ export function redacting(is) {
   return (params) => {
     const changed = [];
     webs = 0;
-    const out = walk(params, [], changed);
-    return {
-      params: out,
-      changed,
-      named: webs > 0,
-      answered: changed.some((path) => path.length > 0),
-    };
+    try {
+      const out = walk(params, [], changed);
+      return {
+        params: out,
+        changed,
+        named: webs > 0,
+        answered: changed.some((path) => path.length > 0),
+      };
+    } finally {
+      checked.clear();
+    }
   };
 }
 
@@ -1076,11 +1090,79 @@ export function signsIn(url, { cut = false } = {}) {
   return true;
 }
 
+const SIMPLE_AUTHORITY = /^(https?:\/\/[a-z0-9.-]+(?::[0-9]+)?)(?:[/?#]|$)/;
+const SIMPLE_EXTRA = /^(?:https?|chrome-extension|moz-extension):\/\/[a-z0-9.-]+(?::[0-9]+)?\/?$/;
+const SIMPLE_DOMAIN = /^\.?(?:[a-z0-9-]+\.)*[a-z0-9-]+\.?$/i;
+
+const bindings = new WeakMap();
+function sharedBinding(rules, origins) {
+  let configs = bindings.get(rules);
+  if (!configs) {
+    configs = new Map();
+    bindings.set(rules, configs);
+  }
+  const key = JSON.stringify(origins);
+  if (configs.has(key)) return configs.get(key);
+  return boundedEntry(
+    configs,
+    key,
+    { matcher: engineOrigins(rules, origins), url: [new Map(), new Map()] },
+    8
+  );
+}
+
+function sharedOrigin(text, cache) {
+  const origin = SIMPLE_AUTHORITY.exec(text)?.[1];
+  if (!origin || origin.length > AUTHORITY || origin.includes('xn--')) return null;
+  if (cache?.has(origin)) return origin;
+  const canonical = URL.parse(origin)?.origin;
+  return canonical === origin ? canonical : null;
+}
+
 export function protection(own, { cut = false } = {}) {
-  const matcher = protectedOrigins(catalog.protectedOrigins, owned(own));
-  const web = (url, options) =>
-    typeof url === 'string' &&
-    (matcher.url(url.replace(/^ws(s?):/i, 'http$1:'), options) || signsIn(url, { cut }));
+  const origins = owned(own);
+  const matcher = protectedOrigins(catalog.protectedOrigins, origins);
+  const compatible =
+    origins.length <= 32 &&
+    origins.every(
+      (origin) =>
+        typeof origin === 'string' &&
+        origin.length <= AUTHORITY &&
+        SIMPLE_EXTRA.test(origin) &&
+        !origin.includes('xn--') &&
+        URL.canParse(origin)
+    );
+  let shared;
+  if (compatible) {
+    try {
+      shared = sharedBinding(catalog.protectedOrigins, origins);
+    } catch {}
+  }
+  const matched = (method, input, original = input, options, cache) => {
+    if (cache?.has(input)) return cache.get(input);
+    if (shared) {
+      try {
+        const answer = shared.matcher[method](input, options);
+        if (typeof answer === 'boolean')
+          return cache ? boundedEntry(cache, input, answer, 128) : answer;
+      } catch {}
+    }
+    try {
+      return matcher[method](original, options) !== false;
+    } catch {
+      return true;
+    }
+  };
+  const web = (url, options) => {
+    if (typeof url !== 'string') return false;
+    const text = url.replace(/^ws(s?):/i, 'http$1:');
+    const cache = text.length <= AUTHORITY ? shared?.url[options?.readOnly ? 1 : 0] : undefined;
+    const origin = sharedOrigin(text, cache);
+    return (
+      (origin ? matched('url', origin, text, options, cache) : matcher.url(text, options)) ||
+      signsIn(url, { cut })
+    );
+  };
   const target = (info) =>
     matcher.target(info) || (!info.type?.endsWith('worker') && signsIn(info.url, { cut }));
   const contextOrigin = (origin) => {
@@ -1088,16 +1170,34 @@ export function protection(own, { cut = false } = {}) {
     if (typeof origin === 'string' && origin.toLowerCase().startsWith('about:')) return true;
     return web(origin);
   };
+  const cookieDomain = (domain) =>
+    typeof domain === 'string' && SIMPLE_DOMAIN.test(domain)
+      ? matched('cookieDomain', domain)
+      : matcher.cookieDomain(domain);
   const siteDomain = (text) =>
-    typeof text === 'string' && matcher.cookieDomain(URL.parse(text)?.hostname ?? '');
+    typeof text === 'string' && cookieDomain(URL.parse(text)?.hostname ?? '');
   const site = (text, options) => web(text, options) || siteDomain(text);
-  const storageKey = (key) =>
-    matcher.storageKey(key) ||
-    key
-      .split('^')
-      .slice(1)
-      .some((part) => part.startsWith('0') && siteDomain(part.slice(1)));
-  return { ...matcher, url: web, target, contextOrigin, site, storageKey };
+  const storageKey = (key) => {
+    const origin = !key.includes('^') && sharedOrigin(key);
+    if (origin) return matched('storageKey', origin, key);
+    return (
+      matcher.storageKey(key) ||
+      key
+        .split('^')
+        .slice(1)
+        .some((part) => part.startsWith('0') && siteDomain(part.slice(1)))
+    );
+  };
+  return {
+    ...matcher,
+    url: web,
+    target,
+    contextOrigin,
+    site,
+    cookieDomain,
+    storageKey,
+    extensionFrame: (value) => matched('extensionFrame', value),
+  };
 }
 
 export function ordinaryFailedUrl(failed, is) {
@@ -6854,6 +6954,26 @@ class Guard {
     return Boolean(now && this.blankFrames(now));
   }
 
+  nudgePendingShot(message) {
+    if (message.method !== 'Page.captureScreenshot') return;
+    const nav = this.navs.get(this.scopeTarget(message.sessionId));
+    if (!nav?.focused || !nav.session) return;
+    const session = nav.session;
+    const redraw = async () => {
+      if (
+        !this.owns(message) ||
+        this.finished.has(message) ||
+        this.asked.get(requestKey(message)) !== message
+      )
+        return;
+      const rect = { x: 0, y: 0, width: 0, height: 0 };
+      const contentColor = { r: 0, g: 0, b: 0, a: 0 };
+      await this.call('Overlay.setShowHinge', { hingeConfig: { rect, contentColor } }, session);
+      await this.call('Overlay.setShowHinge', {}, session);
+    };
+    setTimeout(() => void redraw().catch(() => {}), 700).unref?.();
+  }
+
   async noteShot(message) {
     if (message.method !== 'Page.captureScreenshot') return;
     if (
@@ -8353,6 +8473,7 @@ class Guard {
     if (!QUIET.has(method)) this.changed();
     this.takeTurn(message);
     this.connection.send(JSON.stringify(outgoing));
+    this.nudgePendingShot(message);
   }
 
   noteTurn(message) {

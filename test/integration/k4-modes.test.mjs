@@ -46,6 +46,22 @@ const agentRow = (page) =>
       .find((item) => item.id === 'agent')
   );
 
+async function agentSettled(page) {
+  await page
+    .within(BINS, () => {
+      const { updates } = document.querySelector('slicc-app')?.model ?? {};
+      return updates?.ready?.() || updates?.get?.('agent')?.state === 'failed';
+    })
+    .catch(async (error) => {
+      const row = await agentRow(page).catch(() => null);
+      throw new Error(
+        `the agent row never got past its start, last ${row?.state ?? 'unknown'}: ${error.message}`
+      );
+    });
+  await rowSettled(page, 'agent', BINS);
+  return agentRow(page);
+}
+
 async function said(page, command, mark) {
   await run(page, `printf '\\033[H\\033[2J\\033[3J'; ${command}; echo ${mark}-$((40 + 2))`);
   await shows(page, `${mark}-42`, BINS);
@@ -65,8 +81,7 @@ test('a profile whose /opt/agent was installed on kernel 1.67.1 keeps its bin sc
   chrome.overrides.set('/packages/package-lock.json', JSON.stringify(olderLock(shipped)));
   await page.goto('/#users=off');
   await ready(page, ['slicc:/home# ']);
-  await rowSettled(page, 'agent', BINS);
-  const installed = await agentRow(page);
+  const installed = await agentSettled(page);
   assert.equal(installed.state, 'installed', installed.log);
   assert.match(installed.log, /\+ n 10\.2\.0/);
   const old = await said(
@@ -90,8 +105,7 @@ test('a profile whose /opt/agent was installed on kernel 1.67.1 keeps its bin sc
   }
   const fetched = chrome.cdn.requests.filter((url) => url.endsWith('.tgz'));
   t.diagnostic(`the repair fetched ${fetched.length} tarballs: ${fetched.join(' ')}`);
-  await rowSettled(page, 'agent', BINS);
-  assert.equal((await agentRow(page)).state, 'current');
+  assert.equal((await agentSettled(page)).state, 'current');
   const now = await said(
     page,
     'for b in /opt/agent/node_modules/.bin/*; do [ -x "$b" ] || echo "noexec $b"; done; stat -L -c \'now %a %n\' /opt/agent/node_modules/.bin/n /opt/agent/node_modules/.bin/semver; sudo -u cone bash -c "/opt/agent/node_modules/.bin/n --version"; echo n=$?; sudo -u cone bash -c "/opt/agent/node_modules/.bin/semver 1.2.3"; echo semver=$?; i --help > /dev/null 2>&1; echo i=$?; md5sum /opt/agent/node_modules/.modules.yaml',
