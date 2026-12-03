@@ -35,6 +35,15 @@ export const LINK = {
   },
 };
 
+function titleDisclosesUrl(title) {
+  if (typeof title !== 'string') return false;
+  const origins = title.match(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>/?#\\]+[/\\?#]?/gi) ?? [];
+  return origins.some((ref) => {
+    const url = URL.parse(ref);
+    return url && protectedHost(url.hostname) && ref !== url.origin;
+  });
+}
+
 export function listedWrong(text) {
   let message;
   try {
@@ -48,6 +57,7 @@ export function listedWrong(text) {
     message?.params?.targetInfo,
   ].filter((info) => info && typeof info === 'object');
   return infos.some((info) => {
+    if (titleDisclosesUrl(info.title)) return true;
     const parsed = URL.canParse(info.url) ? new URL(info.url) : null;
     const guarded = parsed
       ? protectedHost(parsed.hostname)

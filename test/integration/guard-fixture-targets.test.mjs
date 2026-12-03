@@ -49,6 +49,31 @@ test('the historical apex shard runs the active apex or preview target, never an
   assert.ok(set.vectors.some((vector) => vector.targets.includes(target)));
 });
 
+test('target titles cannot disclose a protected URL even when the target URL is masked', () => {
+  const { seven, ordinary } = fixtureTargets((host) => `http://${host}:43210`);
+  const nest = `${ordinary}/nest/path-secret-1?query-secret=1#fragment-secret-1`;
+  for (const url of ['chrome-error://chromewebdata/', '', 'about:blank', nest]) {
+    for (const [title, leaked] of [
+      [`${seven}/failed`, true],
+      [`${seven}?query-secret=1`, true],
+      [`Failed to load <${seven}#fragment-secret-1>`, true],
+      [`${ordinary}/?failed=${seven}/failed`, true],
+      [seven, false],
+      [nest, false],
+    ]) {
+      const info = { url, title };
+      for (const message of [
+        { result: { targetInfo: info } },
+        { result: { targetInfos: [{ url: nest, title: nest }, info] } },
+        { params: { targetInfo: info } },
+      ]) {
+        const text = JSON.stringify(message);
+        assert.equal(listedWrong(text), leaked, text);
+      }
+    }
+  }
+});
+
 test('target listings and protected-host evidence distinguish zone-protected pages from ordinary same-site pages', () => {
   const wrong = (host) =>
     listedWrong(
