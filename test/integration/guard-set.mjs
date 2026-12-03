@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { run, summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
@@ -19,12 +20,12 @@ import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
+import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const exposure = { listed: false, sample: null };
-const known = (row) => knownRow(row, exposure);
-
-import { linkNode } from './linked-node.mjs';
+const bundledCli = CLI_OVERRIDE === undefined ? cli.version : undefined;
+const known = (row) => knownRow(row, { listed: exposure.listed, bundledCli });
 
 export const fixture = await fixtureServer();
 const certs = mkdtempSync(join(tmpdir(), 'slicc-guard-set-'));
