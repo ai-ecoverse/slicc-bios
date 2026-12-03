@@ -27,7 +27,7 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: node --test --test-concurrency=1 --test-timeout=900000 --test-global-setup=test/integration/global.mjs test/integration/chat.test.mjs
+      test: npx --no-install slicc-cdp install-browser && node --test --test-concurrency=1 --test-timeout=900000 --test-global-setup=test/integration/global.mjs test/integration/chat.test.mjs
       test-glob: test/integration/chat.test.mjs
       shards: 1
       timeout-minutes: 90
