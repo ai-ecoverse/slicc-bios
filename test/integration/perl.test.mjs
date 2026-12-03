@@ -4,7 +4,7 @@ import { actPackage, boot, run, shows } from './bios.mjs';
 import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 
-const PINNED = await offered('@ai-ecoverse/wasix-perl');
+const PERL = '@ai-ecoverse/wasix-perl';
 
 const chrome = await launch({ timeout: 120000 });
 after(() => chrome.close());
@@ -39,7 +39,7 @@ test('prove runs a cone’s Perl tests through TAP::Harness', async (t) => {
     'perl'
   );
   assert.equal(await actPackage(page, 'perl', 'install'), 'ok');
-  assert.equal((await row(page, 'perl')).version, PINNED);
+  assert.equal((await row(page, 'perl')).version, await offered(PERL));
   const tap = Buffer.from(
     'use strict;\nuse Test::More tests => 2;\nok(1, "one");\nis(6 * 7, 42, "answer");\n'
   ).toString('base64');

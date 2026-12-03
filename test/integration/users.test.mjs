@@ -15,7 +15,7 @@ import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 
 const chrome = await launch({ timeout: 120000, agent: true });
-const RSYNC = await offered('@ai-ecoverse/wasm-rsync');
+const RSYNC = '@ai-ecoverse/wasm-rsync';
 const TREES = ['/opt/agent', '/node_modules'];
 const SCAN = 5 * 60 * 1000;
 after(() => chrome.close());
@@ -127,6 +127,7 @@ test('optional packages installed before the upgrade come back for root, in the 
       .model.updates.packages()
       .some((item) => item.id === 'rsync')
   );
+  const planted = await offered(RSYNC);
   await page.evaluate(async (version) => {
     const put = async (path, text) => {
       let dir = await navigator.storage.getDirectory();
@@ -146,7 +147,7 @@ test('optional packages installed before the upgrade come back for root, in the 
       `${old}/node_modules/@ai-ecoverse/wasm-rsync/package.json`,
       JSON.stringify({ name: '@ai-ecoverse/wasm-rsync', version })
     );
-  }, RSYNC);
+  }, planted);
   await page.reload();
   await ready(page);
   await page
@@ -161,11 +162,12 @@ test('optional packages installed before the upgrade come back for root, in the 
         `${error.message}\nrsync waits for the pnpm store behind the agent's install\n${await agentState(page)}`
       );
     });
-  assert.equal((await row(page, 'rsync')).version, RSYNC);
+  const version = await offered(RSYNC);
+  assert.equal((await row(page, 'rsync')).version, version);
   assert.equal((await row(page, 'git')).state, 'available');
   await run(
     page,
-    `rsync --version | head -1 | grep -c "version ${RSYNC.split('-')[0]}" | sed "s/^/rsync ran /"`
+    `rsync --version | head -1 | grep -c "version ${version.split('-')[0]}" | sed "s/^/rsync ran /"`
   );
   await shows(page, 'rsync ran 1');
 
