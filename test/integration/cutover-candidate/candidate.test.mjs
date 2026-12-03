@@ -132,7 +132,7 @@ function begin(worker) {
         (kernel) => ({ kernel: kernel === null ? null : 'writable' }),
         (error) => ({ error: [error.name, error.code ?? null] })
       );
-    return { protocol: library.CUTOVER_PROTOCOL, before };
+    return { protocol: library.CUTOVER_PROTOCOL, before, scope };
   })();
 }
 
@@ -261,6 +261,59 @@ test('another seven writer makes the lease busy, the candidate asks to close oth
       ['cutover-unavailable', null],
     ]
   );
+  assert.deepEqual(await fixture(page), before);
+  assert.deepEqual(await holds(page), { held: ['shared'], pending: [] });
+});
+
+test('a kernel writer lock seven doesn’t count still vetoes the held lease: the candidate gives the lease back before it asks to close other tabs, and Retry rechecks', async (t) => {
+  const page = await opened(t);
+  const { before, scope } = await page.evaluate(begin, 'candidate');
+  await page.evaluate(async (name) => {
+    const entered = Promise.withResolvers();
+    const leave = Promise.withResolvers();
+    globalThis.sliccOldWatch = {
+      leave: leave.resolve,
+      done: navigator.locks.request(name, async () => {
+        entered.resolve();
+        await leave.promise;
+      }),
+    };
+    await entered.promise;
+  }, `slicc-kernel-dirs:${scope}:watch:old`);
+  await page.until(shown, 'cutover-required');
+  await pressDeep(page, '[data-choice="confirm"]');
+  const close = await page.within(60000, shown, 'close-other-tabs');
+  assert.deepEqual(close.choices, ['cancel', 'retry']);
+  const first = (await log(page)).map(([step, reason]) =>
+    reason === undefined ? step : `${step} ${reason}`
+  );
+  assert.deepEqual(first, [
+    'blocked cutover-required',
+    'choice confirm',
+    'lease held',
+    'release',
+    'blocked close-other-tabs',
+  ]);
+  assert.deepEqual(await holds(page), { held: ['shared'], pending: [] });
+  await page.evaluate(async () => {
+    globalThis.sliccOldWatch.leave();
+    await globalThis.sliccOldWatch.done;
+  });
+  assert.ok(await page.evaluate(shown, 'close-other-tabs'), 'the lock leaving retried nothing');
+  await pressDeep(page, '[data-choice="retry"]');
+  await page.until(shown, 'cutover-unavailable');
+  await pressDeep(page, '[data-choice="cancel"]');
+  assert.deepEqual(await outcome(page), { kernel: null });
+  const all = (await log(page)).map(([step, reason]) =>
+    reason === undefined ? step : `${step} ${reason}`
+  );
+  assert.deepEqual(all.slice(first.length), [
+    'choice retry',
+    'lease held',
+    'release',
+    'blocked cutover-unavailable',
+    'choice cancel',
+  ]);
   assert.deepEqual(await fixture(page), before);
   assert.deepEqual(await holds(page), { held: ['shared'], pending: [] });
 });
