@@ -64,6 +64,7 @@ function navigationProtocol(t, transport) {
   });
   return {
     calls,
+    sessions,
     async commit(destination) {
       url = destination;
       serial += 1;
@@ -98,13 +99,16 @@ function navigationProtocol(t, transport) {
           : await extension({ runtime: 'extension' });
       guards.add(guard);
       const waiting = new Map();
+      const events = [];
       let next = 0;
       guard.onmessage = (text) => {
         const message = JSON.parse(text);
+        if (message.method) events.push(message);
         waiting.get(message.id)?.(message);
         waiting.delete(message.id);
       };
       return {
+        events,
         close: () => guard.close(),
         send(method, params = {}, sessionId) {
           const id = ++next;
@@ -145,7 +149,7 @@ for (const transport of ['direct', 'extension-browser']) {
       ['Page.reload', {}],
       ['Page.navigateToHistoryEntry', { entryId: 1 }],
     ]) {
-      test(`live protected ${site} returns a stand-in tree and refuses ${method} over ${transport}`, {
+      test(`a session for live protected ${site} discloses no tree or history and refuses ${method} over ${transport}`, {
         timeout: 5000,
       }, async (t) => {
         const wire = navigationProtocol(t, transport);
@@ -157,15 +161,8 @@ for (const transport of ['direct', 'extension-browser']) {
         await wire.commit(destination);
         const mark = wire.calls.length;
         const tree = await client.send('Page.getFrameTree', {}, session);
-        assert.deepEqual(tree, {
-          id: tree.id,
-          sessionId: session,
-          result: {
-            frameTree: {
-              frame: { id: '0', url: 'chrome-error://chromewebdata/', securityOrigin: '://' },
-            },
-          },
-        });
+        assert.equal(tree.error?.message, PROTECTED);
+        assert.equal(tree.result, undefined);
         sealed(await client.send('Page.getNavigationHistory', {}, session), session, {
           currentIndex: 0,
           entries: [
@@ -197,13 +194,26 @@ for (const transport of ['direct', 'extension-browser']) {
       await wire.commit(destination);
       const fresh = await wire.connect();
       const mark = wire.calls.length;
+      const before = new Set(wire.sessions.keys());
       const refused = await fresh.attach();
       assert.equal(refused.error?.message, PROTECTED);
       assert.equal(refused.result, undefined);
-      assert.equal(
-        wire.calls.slice(mark).some((call) => call.method === 'Target.attachToTarget'),
-        false,
-        'a fresh guard never issues a session for the live protected tab'
+      assert.ok(
+        !fresh.events.some((event) => event.method === 'Target.attachedToTarget'),
+        'no new session was published'
+      );
+      assert.deepEqual(
+        [...wire.sessions.keys()].filter((id) => !before.has(id)),
+        [],
+        'a refused private check leaves no attached session'
+      );
+      assert.ok(
+        !wire.calls
+          .slice(mark)
+          .some((call) =>
+            ['Runtime.evaluate', 'DOM.getDocument', 'Page.captureScreenshot'].includes(call.method)
+          ),
+        'a private placement check does not execute a client content read'
       );
     });
   }
