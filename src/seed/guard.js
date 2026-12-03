@@ -753,6 +753,38 @@ function selected(method, params) {
   return found;
 }
 
+function sameWorldDocument(a, b) {
+  return (
+    a && b && a.targetId === b.targetId && a.frameId === b.frameId && a.loaderId === b.loaderId
+  );
+}
+
+function forgetWorld(world, id) {
+  const entry = world.ids.get(id);
+  world.ids.delete(id);
+  world.isolated.delete(id);
+  if (entry?.uniqueId !== undefined) {
+    world.uniques.delete(entry.uniqueId);
+    if (world.main === entry.uniqueId) delete world.main;
+  }
+}
+
+function rememberWorld(world, context, doc, hidden) {
+  const { id, uniqueId } = context;
+  const prior = world.ids.get(id);
+  if (sameWorldDocument(prior, doc) && prior.uniqueId === uniqueId && prior.hidden === hidden)
+    return;
+  forgetWorld(world, id);
+  const entry = {
+    ...doc,
+    uniqueId,
+    hidden,
+    unplaced: !doc.loaderId && context.auxData ? context : undefined,
+  };
+  world.ids.set(id, entry);
+  if (uniqueId !== undefined) world.uniques.set(uniqueId, entry);
+}
+
 function mentioned(value, found = []) {
   if (value === null || typeof value !== 'object') return found;
   if (Array.isArray(value)) {
@@ -1144,7 +1176,45 @@ function sharedOrigin(text, cache) {
   return canonical === origin ? canonical : null;
 }
 
-export function protection(own, { cut = false, onError } = {}) {
+function memoizedProtection(classify, revision) {
+  const cache = new Map();
+  let previous;
+  return (facts) => {
+    const current = revision?.(facts);
+    if (previous !== current) {
+      cache.clear();
+      previous = current;
+    }
+    const { url, type, documentURL, securityOrigin, contextOrigin, id, targetId, loaderId } =
+      facts ?? {};
+    if (
+      current === undefined ||
+      (!id && !targetId) ||
+      facts.sealed !== undefined ||
+      typeof url !== 'string' ||
+      !(url.startsWith('https://') || url.startsWith('http://')) ||
+      (type !== undefined && type !== 'page') ||
+      (documentURL !== undefined && documentURL !== url) ||
+      facts.originRead !== undefined ||
+      facts.unreachableUrl !== undefined ||
+      facts.unreachableURL !== undefined
+    )
+      return classify(facts).protected;
+    const fields = [id, targetId, loaderId, url, type, documentURL, securityOrigin, contextOrigin];
+    if (
+      fields.some(
+        (field) => field !== undefined && (typeof field !== 'string' || field.length > 512)
+      )
+    )
+      return classify(facts).protected;
+    const key = JSON.stringify(fields);
+    if (cache.has(key)) return cache.get(key);
+    const verdict = classify({ url, type, documentURL, securityOrigin, contextOrigin }).protected;
+    return boundedEntry(cache, key, verdict, 32);
+  };
+}
+
+export function protection(own, { cut = false, onError, documentRevision } = {}) {
   const shared = sharedBinding(catalog.protectedOrigins, owned(own));
   let matcher = { ...shared.matcher, foreignWorld };
   if (onError) {
@@ -1174,13 +1244,12 @@ export function protection(own, { cut = false, onError } = {}) {
         : matcher.url(origin ?? url, options);
     return verdict || signsIn(url, { cut });
   };
+  const targetProtected = memoizedProtection(matcher.targetClass, documentRevision);
+  const frameProtected = memoizedProtection(matcher.frameClass, documentRevision);
   const target = (facts) =>
-    matcher.targetClass(facts).protected ||
-    (!WORKER_TYPES.has(facts?.type) && signsIn(facts?.url, { cut }));
+    targetProtected(facts) || (!WORKER_TYPES.has(facts?.type) && signsIn(facts?.url, { cut }));
   const frame = (facts) =>
-    matcher.frameClass(facts).protected ||
-    signsIn(facts.url, { cut }) ||
-    signsIn(facts.securityOrigin, { cut });
+    frameProtected(facts) || signsIn(facts.url, { cut }) || signsIn(facts.securityOrigin, { cut });
   const contextOrigin = (origin) =>
     matcher.frameClass({ contextOrigin: origin }).protected || signsIn(origin, { cut });
   const siteDomain = (text) =>
@@ -1206,6 +1275,10 @@ function documentStore(host) {
 }
 
 class Guard {
+  worldDocuments = new WeakMap();
+  selectedWorlds = new WeakMap();
+  documentVersion = 0;
+
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
     this.privateFrames = route?.kind === 'extension' ? privateFrames : undefined;
@@ -1222,6 +1295,7 @@ class Guard {
     try {
       this.is = protection(own, {
         cut: this.route === 'link',
+        documentRevision: (facts) => this.classificationRevision(facts),
         onError: () => this.disconnect(ENGINE_FAILURE, true),
       });
     } catch (cause) {
@@ -1292,7 +1366,6 @@ class Guard {
     this.frameRoots = new Map();
     this.ownOrigins = new Map();
     this.documentRoots = new Map();
-    this.documentVersion = 0;
     this.replacedLoaders = new Map();
     this.treeVersions = new WeakMap();
     this.unsafe = new WeakSet();
@@ -1559,6 +1632,9 @@ class Guard {
     return (
       this.heldCommand(caller) ||
       this.issuedProtected(caller) ||
+      (this.worldDocuments.has(caller) &&
+        !this.sameWorldDocument(caller.sessionId, this.worldDocuments.get(caller))) ||
+      this.staleSelectors(caller) ||
       this.hostLive(this.scopeTarget(caller.sessionId)) ||
       this.sealedErrorContent(caller.sessionId, caller.method) ||
       this.mixedRead(caller) ||
@@ -1940,6 +2016,32 @@ class Guard {
     return frame?.loaderId && this.hostDocuments.get(owner)?.get(frame.id)?.get(frame.loaderId);
   }
 
+  classificationRevision(facts) {
+    if (!facts?.targetId && !facts?.id) return undefined;
+    const target = facts?.targetId ?? this.frameTarget(facts?.id);
+    const frame =
+      facts?.id ?? this.documentRoots.get(target) ?? this.frameRoots.get(target) ?? target;
+    const seen = this.ownOrigins.get(frame);
+    if (
+      !target ||
+      !seen?.loader ||
+      seen.frame !== frame ||
+      seen.positive ||
+      seen.errorPage ||
+      (facts.loaderId !== undefined && facts.loaderId !== seen.loader) ||
+      this.closed ||
+      this.closing ||
+      this.currentHostFact(target, frame) ||
+      this.errorFrames.has(frame) ||
+      this.contentErrors.has(frame) ||
+      this.failedOriginReads.has(frame) ||
+      this.pendingCommit.size ||
+      this.quarantined.size
+    )
+      return undefined;
+    return this.changes + this.documentVersion;
+  }
+
   currentHostFact(owner, frameId) {
     const frames = this.hostDocuments.get(owner);
     const seen = this.ownOrigins.get(frameId);
@@ -2032,6 +2134,8 @@ class Guard {
     this.observeErrorContent(targetId, error, replace && order === 'current');
     replace = replace && frame.loaderId && order === 'current';
     if (replace) {
+      if (this.ownOrigins.get(frame.id)?.loader !== frame.loaderId)
+        this.dropFrameWorlds(owner, frame.id, frame.loaderId);
       this.rememberDocument(owner, frame, live, this.contentErrors.get(frame.id)?.unreachableUrl);
       this.replaceErrorLoader(frame);
       const failedRead = this.failedOriginReads.get(frame.id);
@@ -2571,7 +2675,12 @@ class Guard {
         this.errorFrames.has(id) ||
         this.contentErrors.has(id) ||
         this.failedOriginReads.has(id) ||
-        this.is.frame({ url: this.frames.get(id) })
+        this.is.frame({
+          id,
+          targetId,
+          loaderId: this.ownOrigins.get(id)?.loader,
+          url: this.frames.get(id),
+        })
       )
         return true;
     }
@@ -3136,7 +3245,7 @@ class Guard {
       this.is.contextOrigin(params.context?.origin)
     ) {
       this.commitScope(targetId);
-      this.contextDocument(sessionId, params.context, params.context.origin);
+      this.contextDocument(sessionId, params.context);
       const id = params.context.auxData?.frameId;
       if (id) {
         this.scope(targetId).frames.add(id);
@@ -3144,10 +3253,8 @@ class Guard {
       } else this.scope(targetId).ready = false;
     }
     if (method === 'Page.frameDetached') {
-      if (params.reason === 'swap') {
-        this.frames.set(params.frameId, '');
-        for (const [id, scope] of this.scopes) if (scope.root === params.frameId) this.refresh(id);
-      } else this.removeFrame(params.frameId);
+      if (params.reason === 'swap') this.swappedFrame(targetId, params.frameId);
+      else this.removeFrame(params.frameId, targetId);
       this.refresh(targetId);
     }
   }
@@ -3161,7 +3268,7 @@ class Guard {
         this.frames.delete(scope.root);
         this.parents.delete(scope.root);
       } else {
-        for (const id of scope.frames) if (id !== targetId) this.removeFrame(id);
+        for (const id of scope.frames) if (id !== targetId) this.removeFrame(id, targetId);
       }
       scope.root = frame.id;
       scope.frames.clear();
@@ -3192,7 +3299,13 @@ class Guard {
     if (frame.id === root && !this.errorFrames.has(frame.id)) this.forgetFailedUrl(targetId);
   }
 
-  removeFrame(frameId) {
+  swappedFrame(targetId, frameId) {
+    for (const id of this.relatedFrames([frameId])) this.dropFrameWorlds(targetId, id);
+    this.frames.set(frameId, '');
+    for (const [id, scope] of this.scopes) if (scope.root === frameId) this.refresh(id);
+  }
+
+  removeFrame(frameId, targetId) {
     const gone = new Set([frameId]);
     for (let size = 0; size !== gone.size; ) {
       size = gone.size;
@@ -3200,6 +3313,7 @@ class Guard {
       for (const [id, scope] of this.scopes) if (gone.has(scope.parent)) gone.add(id);
     }
     for (const id of gone) {
+      this.dropFrameWorlds(targetId, id);
       this.frames.delete(id);
       this.parents.delete(id);
       this.frameLoaders.delete(id);
@@ -3552,8 +3666,12 @@ class Guard {
     return this.workerStates.get(worker);
   }
 
-  async withheld(sessionId, foreign) {
-    return this.hidden(sessionId) || foreign || (await this.creatorTurned(sessionId));
+  async withheld(sessionId, foreign, message) {
+    return (
+      this.hidden(sessionId) ||
+      (foreign && (await this.unplacedEvent(message))) ||
+      (await this.creatorTurned(sessionId))
+    );
   }
 
   async creatorTurned(sessionId) {
@@ -3890,12 +4008,18 @@ class Guard {
 
   receiveContext(message) {
     const { method, sessionId, params = {} } = message;
-    if (method === 'Runtime.executionContextsCleared') this.contextChecks.delete(sessionId);
-    if (method === 'Runtime.executionContextDestroyed')
-      this.contextChecks.get(sessionId)?.delete(params.executionContextId);
+    if (method === 'Runtime.executionContextsCleared') {
+      this.contextChecks.delete(sessionId);
+      this.worlds.delete(sessionId);
+      this.forgetProbeSession(sessionId);
+    }
+    if (method === 'Runtime.executionContextDestroyed') this.destroyedWorld(sessionId, params);
     const context = params.context;
-    if (method === 'Runtime.executionContextCreated' && context)
-      this.contextDocument(sessionId, context, context.origin);
+    if (method === 'Runtime.executionContextCreated' && context) {
+      const doc = this.worldDocument(sessionId, context.auxData?.frameId);
+      this.contextDocument(sessionId, context);
+      this.worldDocuments.set(context, this.createdWorld(sessionId, context, doc));
+    }
     if (
       method !== 'Runtime.executionContextCreated' ||
       !context?.auxData?.isDefault ||
@@ -3904,12 +4028,8 @@ class Guard {
       return;
     const records = this.contextChecks.get(sessionId) ?? new Map();
     this.contextChecks.set(sessionId, records);
-    const record = {
-      message,
-      done: false,
-      targetId: this.sessions.get(sessionId)?.targetId,
-      loader: this.ownOrigins.get(context.auxData.frameId)?.loader,
-    };
+    const { targetId, loaderId } = this.worldDocuments.get(context);
+    const record = { message, done: false, targetId, loader: loaderId };
     records.set(context.id, record);
     this.readContext(record);
   }
@@ -4067,11 +4187,16 @@ class Guard {
       typeof context.uniqueId === 'string'
         ? { uniqueContextId: context.uniqueId }
         : { contextId: context.id };
+    const doc = {
+      targetId: record.targetId,
+      frameId: context.auxData?.frameId,
+      loaderId: record.loader,
+    };
     const started = Date.now();
     const answer = await this.contextAnswer(record, where).catch(() => null);
     if (
       this.contextChecks.get(sessionId)?.get(context.id) !== record ||
-      (record.loader && record.loader !== this.ownOrigins.get(context.auxData?.frameId)?.loader)
+      !this.sameWorldDocument(sessionId, doc)
     )
       return false;
     this.noteOriginRead(record, answer);
@@ -4095,8 +4220,7 @@ class Guard {
     this.contextDocument(sessionId, context, value, record.loader);
     const world = this.world(sessionId);
     if (world.main === context.uniqueId) delete world.main;
-    world.ids.set(context.id, true);
-    if (context.uniqueId) world.uniques.set(context.uniqueId, true);
+    rememberWorld(world, context, doc, true);
     if (
       context.auxData?.isDefault &&
       context.auxData.frameId === this.mainFrame(sessionId) &&
@@ -4145,6 +4269,7 @@ class Guard {
       this.proofCommits.delete(targetId);
     if (method !== 'Page.frameNavigated' || !params.frame) return;
     const frame = params.frame;
+    this.dropFrameWorlds(targetId, frame.id, frame.loaderId);
     const commit = this.proofCommits.get(targetId);
     const root = this.frameRoots.get(targetId);
     const own = !frame.parentId || frame.id === root || frame.id === targetId;
@@ -5831,6 +5956,57 @@ class Guard {
     return world;
   }
 
+  worldDocument(sessionId, frameId) {
+    const targetId = this.scopeTarget(sessionId);
+    const seen = this.ownOrigins.get(frameId);
+    const loaderId =
+      (seen && seen.frame === frameId ? seen.loader : undefined) ?? this.frameLoaders.get(frameId);
+    return { targetId, frameId, loaderId };
+  }
+
+  sameWorldDocument(sessionId, doc) {
+    return doc && sameWorldDocument(doc, this.worldDocument(sessionId, doc.frameId));
+  }
+
+  worldStatus(sessionId, entry) {
+    if (
+      !entry?.targetId ||
+      !entry.frameId ||
+      !entry.loaderId ||
+      !this.sameWorldDocument(sessionId, entry)
+    )
+      return undefined;
+    const { targetId, frameId } = entry;
+    return (
+      entry.hidden ||
+      this.ownOrigin(frameId) ||
+      this.hostSealed(targetId, frameId) ||
+      this.contentErrors.has(frameId) ||
+      this.failedOriginReads.has(frameId)
+    );
+  }
+
+  dropFrameWorlds(targetId, frameId, loaderId) {
+    for (const world of this.worlds.values())
+      for (const [id, entry] of world.ids)
+        if (
+          entry.targetId === targetId &&
+          entry.frameId === frameId &&
+          (!loaderId || entry.loaderId !== loaderId)
+        )
+          forgetWorld(world, id);
+  }
+
+  staleSelectors(message) {
+    return this.selectedWorlds
+      .get(message)
+      ?.some(
+        ([kind, value, entry]) =>
+          this.worlds.get(message.sessionId)?.[kind]?.get(value) !== entry ||
+          this.worldStatus(message.sessionId, entry) !== false
+      );
+  }
+
   hiddenContext(sessionId, { name, origin, auxData }) {
     if (name === EXTENSION_WORLD) return true;
     if (auxData?.type === 'isolated' && this.is.foreignWorld(origin ?? '')) return true;
@@ -5838,43 +6014,110 @@ class Guard {
     return this.hiddenFrames().has(auxData?.frameId);
   }
 
-  foreign({ method, params = {}, sessionId }) {
-    if (method === 'Runtime.executionContextsCleared') {
-      this.worlds.delete(sessionId);
-      this.forgetProbeSession(sessionId);
-      return false;
-    }
-    if (method === 'Runtime.executionContextCreated' && params.context) {
-      const { id, uniqueId, name, origin, auxData } = params.context;
-      const hidden = this.hiddenContext(sessionId, params.context);
-      const world = this.world(sessionId);
-      world.ids.set(id, hidden);
-      if (uniqueId !== undefined) world.uniques.set(uniqueId, hidden);
-      if (hidden && name) world.names.add(name);
-      const judgedMain =
-        !hidden &&
-        !this.is.contextOrigin(origin) &&
+  createdWorld(sessionId, context, doc) {
+    const { id, uniqueId, name, origin, auxData } = context;
+    const hidden = this.hiddenContext(sessionId, context);
+    const world = this.world(sessionId);
+    rememberWorld(world, context, doc, hidden);
+    if (hidden && name) world.names.add(name);
+    if (!hidden && !this.is.contextOrigin(origin)) {
+      if (auxData?.type === 'isolated') world.isolated.add(id);
+      const root = this.mainFrame(sessionId);
+      if (
         uniqueId &&
         !world.main &&
-        (!auxData?.frameId ||
-          !this.mainFrame(sessionId) ||
-          auxData.frameId === this.mainFrame(sessionId)) &&
-        (auxData?.isDefault === true || (auxData?.type === 'default' && !name));
-      if (judgedMain) world.main = uniqueId;
-      if (hidden) return true;
-      if (auxData?.type === 'isolated' && !this.is.contextOrigin(origin)) world.isolated.add(id);
+        (!auxData?.frameId || !root || auxData.frameId === root) &&
+        (auxData?.isDefault === true || (auxData?.type === 'default' && !name))
+      )
+        world.main = uniqueId;
+    }
+    return world.ids.get(id);
+  }
+
+  destroyedWorld(sessionId, params) {
+    const world = this.worlds.get(sessionId);
+    const id = params.executionContextId;
+    const entry = world?.ids.get(id);
+    if (
+      entry &&
+      (!params.executionContextUniqueId || params.executionContextUniqueId === entry.uniqueId)
+    ) {
+      this.worldDocuments.set(params, entry);
+      forgetWorld(world, id);
+      this.contextChecks.get(sessionId)?.delete(id);
+    }
+  }
+
+  foreign({ method, params = {}, sessionId }) {
+    const world = this.worlds.get(sessionId);
+    if (method === 'Runtime.executionContextCreated' && params.context) {
+      const entry = this.worldDocuments.get(params.context);
+      return (
+        !entry ||
+        world?.ids.get(params.context.id) !== entry ||
+        !this.sameWorldDocument(sessionId, entry) ||
+        entry.hidden ||
+        this.hiddenContext(sessionId, params.context)
+      );
     }
     if (method === 'Runtime.executionContextDestroyed')
-      this.worlds.get(sessionId)?.isolated.delete(params.executionContextId);
+      return this.worldStatus(sessionId, this.worldDocuments.get(params)) !== false;
+    if (!world || !method.startsWith('Runtime.')) return method === 'Runtime.bindingCalled';
+    const hidden = mentioned(params).some(
+      ([kind, value]) => this.worldStatus(sessionId, world[kind]?.get(value)) !== false
+    );
+    if (method === 'Runtime.bindingCalled')
+      return hidden || !world.isolated.has(params.executionContextId);
+    return hidden;
+  }
+
+  unplacedRoot(sessionId, entry) {
+    return (
+      entry?.unplaced?.uniqueId &&
+      !entry.hidden &&
+      entry.targetId &&
+      entry.frameId &&
+      entry.frameId === this.mainFrame(sessionId) &&
+      this.sameWorldDocument(sessionId, entry) &&
+      this.worlds.get(sessionId)?.uniques.get(entry.uniqueId) === entry &&
+      !this.hiddenContext(sessionId, entry.unplaced) &&
+      !this.ownOrigin(entry.frameId) &&
+      !this.rootSealed(sessionId)
+    );
+  }
+
+  async unplacedEvent({ method, sessionId, params = {} }) {
     const world = this.worlds.get(sessionId);
-    if (method === 'Runtime.bindingCalled') return !world?.isolated.has(params.executionContextId);
-    if (!world || !method.startsWith('Runtime.')) return false;
-    return mentioned(params).some(([kind, value]) => world[kind]?.get(value) === true);
+    if (
+      !world ||
+      !method.startsWith('Runtime.') ||
+      method.startsWith('Runtime.executionContext') ||
+      (method === 'Runtime.bindingCalled' && !world.isolated.has(params.executionContextId))
+    )
+      return true;
+    const entries = new Set(mentioned(params).map(([kind, id]) => world[kind]?.get(id)));
+    const [entry] = entries;
+    if (entries.size !== 1 || !this.unplacedRoot(sessionId, entry)) return true;
+    const context = entry.unplaced;
+    const answer = await this.contextAnswer(
+      { message: { sessionId, params: { context } }, targetId: entry.targetId },
+      { uniqueContextId: context.uniqueId }
+    );
+    const value = answer?.result?.result?.value;
+    return (
+      answer?.error ||
+      answer?.result?.exceptionDetails ||
+      typeof value !== 'string' ||
+      this.is.frame({ url: value, contextOrigin: context.origin }) ||
+      !this.unplacedRoot(sessionId, entry)
+    );
   }
 
   verdict(found, sessionId) {
     const world = this.worlds.get(sessionId);
-    const known = found.map(([kind, value]) => world?.[kind]?.get(value));
+    const known = found.map(([kind, value]) =>
+      this.worldStatus(sessionId, world?.[kind]?.get(value))
+    );
     if (known.includes(true)) return WORLD;
     return known.includes(undefined) ? UNSEEN_CONTEXT : null;
   }
@@ -5896,7 +6139,11 @@ class Guard {
       return (await this.learned(sessionId)).names.has(params.worldName) ? WORLD : null;
     }
     if (PROFILERS.some((domain) => method.startsWith(domain)) || debuggerAdmitted(method)) {
-      return [...(await this.learned(sessionId)).ids.values()].includes(true) ? PROFILED : null;
+      return [...(await this.learned(sessionId)).ids.values()].some(
+        (entry) => this.worldStatus(sessionId, entry) !== false
+      )
+        ? PROFILED
+        : null;
     }
     return null;
   }
@@ -5912,9 +6159,9 @@ class Guard {
         sessionId
       );
       const extension = probed.result?.result?.value;
-      if (typeof extension === 'boolean' && !probed.result.exceptionDetails)
-        world[kind].set(value, extension);
+      if (extension === true && !probed.result.exceptionDetails) return WORLD;
     }
+    return this.verdict(found, sessionId);
   }
 
   async selecting(method, params, sessionId) {
@@ -5926,8 +6173,7 @@ class Guard {
     if (verdict !== UNSEEN_CONTEXT || !sessionId) return verdict;
     await this.learned(sessionId);
     if (this.verdict(found, sessionId) !== UNSEEN_CONTEXT) return this.verdict(found, sessionId);
-    await this.probe(found, sessionId);
-    return this.verdict(found, sessionId);
+    return this.probe(found, sessionId);
   }
 
   hides(entry) {
@@ -6441,7 +6687,6 @@ class Guard {
       message.sessionId,
       this.eventFrames(message.method)
     );
-    if (named && message.method === 'Runtime.executionContextCreated') this.foreign(message);
     if (
       this.quarantined.has(message.sessionId) ||
       named ||
@@ -7474,7 +7719,7 @@ class Guard {
     if (this.protectedDocumentEvent(message)) return this.discardDocumentEvent(message);
     if (this.deferredStyle(message) || this.lockedEvent(message)) return;
     if (this.blocked.has(sessionId) && PAUSES.has(method)) return this.release(message);
-    if (await this.withheld(sessionId, foreign)) return;
+    if (await this.withheld(sessionId, foreign, message)) return;
     if (await this.contentEvent(message)) return;
     if (this.walked({ ...message, method })) return this.cut(sessionId);
     if (sessionId && method.startsWith('Runtime.') && !this.runtimes.has(sessionId)) return;
@@ -7750,10 +7995,19 @@ class Guard {
     if (was?.method === 'Page.createIsolatedWorld' && result?.executionContextId !== undefined) {
       const world = this.world(was.sessionId);
       const hidden = was.params?.worldName === EXTENSION_WORLD;
-      if (!world.ids.has(result.executionContextId) || hidden)
-        world.ids.set(result.executionContextId, hidden);
+      const id = result.executionContextId;
+      const doc = this.worldDocuments.get(was);
+      if (!this.sameWorldDocument(was.sessionId, doc)) return;
+      const prior = world.ids.get(id);
+      if (hidden || !sameWorldDocument(prior, doc))
+        rememberWorld(
+          world,
+          { id, uniqueId: prior && sameWorldDocument(prior, doc) ? prior.uniqueId : undefined },
+          doc,
+          hidden
+        );
       if (hidden) world.names.add(EXTENSION_WORLD);
-      else if (world.ids.get(result.executionContextId) === false)
+      else if (this.worldStatus(was.sessionId, world.ids.get(result.executionContextId)) === false)
         world.isolated.add(result.executionContextId);
     }
     if (
@@ -8283,7 +8537,8 @@ class Guard {
   }
 
   async extensionProbeContext(guard, parent) {
-    const loaderId = this.frameLoaders.get(parent) ?? '';
+    const doc = this.worldDocument(guard, parent);
+    const loaderId = doc.loaderId ?? '';
     const key = `${guard}\0${parent}`;
     const cached = this.probeContexts.get(key);
     if (cached && cached.loaderId === loaderId && Number.isSafeInteger(cached.contextId)) {
@@ -8295,9 +8550,10 @@ class Guard {
       guard
     );
     const context = world.result?.executionContextId;
-    if (world.error || !Number.isSafeInteger(context)) return null;
+    if (world.error || !Number.isSafeInteger(context) || !this.sameWorldDocument(guard, doc))
+      return null;
     const book = this.world(guard);
-    book.ids.set(context, true);
+    rememberWorld(book, { id: context }, doc, true);
     book.names.add(EXTENSION_WORLD);
     this.probeContexts.set(key, { loaderId, contextId: context });
     return context;
@@ -8795,7 +9051,7 @@ class Guard {
     }
     await this.queues.get(sessionId);
     const uniqueContextId = this.worlds.get(sessionId)?.main;
-    if (!uniqueContextId) return message;
+    if (!uniqueContextId || this.verdict([['uniques', uniqueContextId]], sessionId)) return message;
     return { ...message, params: { ...params, uniqueContextId } };
   }
 
@@ -8907,6 +9163,19 @@ class Guard {
       this.lockedWorld(message.sessionId, message.method)
     )
       return this.refuse(message);
+    const { method, sessionId, params = {} } = outgoing;
+    const selectors = typeof method === 'string' ? selected(method, params) : [];
+    if (selectors.length) {
+      const refusal = this.verdict(selectors, sessionId);
+      if (refusal) return this.refuse(message, refusal);
+      const world = this.worlds.get(sessionId);
+      this.selectedWorlds.set(
+        message,
+        selectors.map(([kind, value]) => [kind, value, world[kind].get(value)])
+      );
+    }
+    if (method === 'Page.createIsolatedWorld')
+      this.worldDocuments.set(message, this.worldDocument(sessionId, params.frameId));
     this.recordIssued(message);
     this.timeAttach(message);
     this.asked.set(requestKey(message), message);

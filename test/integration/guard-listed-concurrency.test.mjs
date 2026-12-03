@@ -539,17 +539,32 @@ test('listed phase1 peak bound and phase2 skips fresh getTargetInfo without open
   timeout: 30000,
 }, async (t) => {
   const wire = await protocol(t);
-  for (let i = 0; i < 45; i++) wire.target(`t${i}`);
-  wire.latency(() => 8);
+  const count = 45;
+  const latency = 8;
+  for (let i = 0; i < count; i++) wire.target(`t${i}`);
+  wire.latency(() => latency);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const before = wire.sent.length;
-  const answer = await wire.send('Target.getTargets');
+  const listing = wire.request('Target.getTargets');
+  await flush();
+  assert.equal(wire.stats.inFlight, LISTED_CHECKS);
+  for (let sent = 0; sent < count; sent += LISTED_CHECKS) {
+    t.mock.timers.tick(latency);
+    await flush();
+  }
+  assert.equal(
+    wire.stats.inFlight,
+    0,
+    'all prefetched replies are under the 100 ms freshness limit'
+  );
+  const answer = await listing.answer;
   assert.equal(answer.error, undefined);
   assert.ok(wire.stats.peak > 1);
   assert.ok(wire.stats.peak <= LISTED_CHECKS);
   const probes = wire.sent
     .slice(before)
     .filter((message) => message.method === 'Target.getTargetInfo');
-  assert.equal(probes.length, 45);
+  assert.equal(probes.length, count);
   assert.ok(wire.stats.overlaps > 0);
 });
 

@@ -329,6 +329,71 @@ test('isolated world tracking ignores a protected isolated origin', {
   );
 });
 
+for (const outcome of ['protected', 'failed', 'replaced', 'destroyed', 'cleared']) {
+  test(`an unplaced root binding event stays withheld when its fresh origin proof is ${outcome}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const step =
+      outcome === 'failed'
+        ? { error: 'origin unavailable' }
+        : { value: outcome === 'protected' ? OWN : 'null' };
+    const wire = blankWire(t, { locationPlan: [step] });
+    const session = await wire.ready();
+    const context = wire.contextCreated(session, 'about://', {
+      id: 33,
+      uniqueId: 'unplaced-binding',
+      type: 'isolated',
+      isDefault: false,
+      name: 'binding-world',
+    });
+    await flush();
+    const mark = wire.delivered.length;
+    wire.hold(
+      (m) =>
+        m.method === 'Runtime.evaluate' &&
+        m.params.expression === 'self.origin' &&
+        m.params.uniqueContextId === context.uniqueId
+    );
+    wire.emit({
+      method: 'Runtime.bindingCalled',
+      sessionId: session,
+      params: { name: 'probe', executionContextId: context.id },
+    });
+    await flush();
+    const proof = wire.held.find((m) => m.params?.uniqueContextId === context.uniqueId);
+    assert.ok(proof, `no fresh origin read: ${JSON.stringify(wire.held)}`);
+    assert.ok(proof.id >= 2 ** 30);
+    if (outcome === 'replaced')
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'guard-blank',
+        params: {
+          frame: {
+            id: 'blank',
+            loaderId: 'next-document',
+            url: 'about:blank',
+            securityOrigin: '://',
+          },
+        },
+      });
+    if (outcome === 'destroyed')
+      wire.emit({
+        method: 'Runtime.executionContextDestroyed',
+        sessionId: session,
+        params: { executionContextId: context.id, executionContextUniqueId: context.uniqueId },
+      });
+    if (outcome === 'cleared')
+      wire.emit({ method: 'Runtime.executionContextsCleared', sessionId: session, params: {} });
+    wire.hold(() => false);
+    wire.release(proof);
+    await flush();
+    assert.equal(
+      wire.delivered.slice(mark).some((m) => m.method === 'Runtime.bindingCalled'),
+      false
+    );
+  });
+}
+
 test('isolated world tracking admits an ordinary about:// isolated origin', {
   timeout: 5000,
 }, async (t) => {

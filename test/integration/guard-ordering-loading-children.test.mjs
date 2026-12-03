@@ -132,18 +132,29 @@ for (const commit of ['ordinary', 'protected', 'error']) {
     entry.tree.frame.loaderId = 'ordinary-context-root';
     const session = await wire.attach(id);
     await wire.send('Runtime.enable', {}, session);
-    const child = { ...plainFrame('context-editor', id), url: '', securityOrigin: '://' };
+    const child = {
+      ...plainFrame('context-editor', id),
+      url: 'about:blank',
+      loaderId: 'initial-editor-loader',
+      securityOrigin: '://',
+    };
     entry.tree.childFrames = [{ frame: child }];
     wire.emit({
       method: 'Page.frameAttached',
       sessionId: `guard-${id}`,
       params: { frameId: child.id, parentFrameId: id },
     });
+    wire.emit({
+      method: 'Page.frameNavigated',
+      sessionId: `guard-${id}`,
+      params: { frame: child },
+    });
     wire.hold(
       (message) =>
         message.id >= 2 ** 30 &&
         message.method === 'Runtime.evaluate' &&
-        message.params.expression === 'location.href'
+        message.params.expression === 'self.origin' &&
+        message.params.uniqueContextId === 'initial-editor-context'
     );
     wire.emit({
       method: 'Runtime.executionContextCreated',
@@ -161,7 +172,7 @@ for (const commit of ['ordinary', 'protected', 'error']) {
     const pending = wire.held.find((message) => message.method === 'Runtime.evaluate');
     assert.ok(pending);
     wire.hold(() => false);
-    wire.release(pending, { result: { result: { type: 'string', value: 'about:blank' } } });
+    wire.release(pending, { result: { result: { type: 'string', value: 'null' } } });
     const read = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
     assert.equal(read.error, undefined);
     const forwarded = wire.clients().filter((message) => message.method === 'Runtime.evaluate');
@@ -170,20 +181,18 @@ for (const commit of ['ordinary', 'protected', 'error']) {
       wire.delivered.some(
         (message) => message.params?.context?.uniqueId === 'initial-editor-context'
       ),
-      false
+      true,
+      'the successful opaque-origin read does not seal the editor'
     );
-    const mark = wire.sent.length;
-    assert.match(
-      (
-        await wire.send(
-          'Runtime.evaluate',
-          { expression: 'document.title', contextId: 401 },
-          session
-        )
-      ).error?.message ?? '',
-      /^slicc: refused:/
-    );
-    assert.deepEqual(wire.clients(mark), []);
+    const selectors = [{ contextId: 401 }, { uniqueContextId: 'initial-editor-context' }];
+    const evaluate = (selector) =>
+      wire.send('Runtime.evaluate', { expression: '1', ...selector }, session);
+    for (const selector of selectors) {
+      const mark = wire.sent.length;
+      const read = await evaluate(selector);
+      assert.equal(read.error, undefined, JSON.stringify(read));
+      assert.ok(wire.clients(mark).some((m) => m.id === read.id && m.sessionId === session));
+    }
     for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
       assert.equal((await wire.send(method, {}, session)).error, undefined);
     entry.tree.childFrames[0].frame =
@@ -210,16 +219,33 @@ for (const commit of ['ordinary', 'protected', 'error']) {
     if (commit === 'protected') {
       const root = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
       assert.equal(root.error, undefined, JSON.stringify(root));
-      assert.match(
-        (
-          await wire.send(
-            'Runtime.evaluate',
-            { expression: 'document.title', contextId: 401 },
-            session
-          )
-        ).error?.message ?? '',
-        /^slicc: refused:/
+    }
+    const mark = wire.sent.length;
+    for (const selector of selectors) {
+      const answer = await evaluate(selector);
+      assert.match(answer.error?.message ?? '', /^slicc: refused:/, JSON.stringify(answer));
+      assert.equal(
+        wire.clients(mark).some((m) => m.id === answer.id),
+        false
       );
+    }
+    if (commit === 'ordinary') {
+      wire.emit({
+        method: 'Runtime.executionContextCreated',
+        sessionId: session,
+        params: {
+          context: {
+            id: 401,
+            uniqueId: 'new-editor-context',
+            origin: new URL(ordinary).origin,
+            auxData: { frameId: child.id, isDefault: true, type: 'default' },
+          },
+        },
+      });
+      await flush();
+      for (const selector of [{ contextId: 401 }, { uniqueContextId: 'new-editor-context' }])
+        assert.equal((await evaluate(selector)).error, undefined);
+      assert.match((await evaluate(selectors[1])).error?.message ?? '', /^slicc: refused:/);
     }
   });
 }
