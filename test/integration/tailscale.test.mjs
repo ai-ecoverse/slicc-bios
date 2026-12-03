@@ -579,16 +579,35 @@ const WS_SCRIPT = [
 const hex = (text) => Buffer.from(text).toString('hex');
 const PLACEHOLDER = 'fnox_proxy_0123456789abcdef01234567';
 
-test('a program WebSocket goes through the Tailscale exit to a tailnet peer, a silent one times out, and a vault placeholder never leaves', {
-  skip: !(tailnetAvailable && (usable || online)),
-}, async (t) => {
-  const { tailnet, page } = await joinLocal(t, { handshakeMs: 5000 });
+async function joinForWebSockets(t) {
+  const joined = await joinLocal(t, { handshakeMs: 5000 });
+  const { tailnet, page } = joined;
+  const began = Date.now();
+  const reached = await curled(
+    page,
+    `--noproxy '*' --max-time 30 ${tailnet.peer.web}`,
+    'ts-ws-peer'
+  );
+  console.log(JSON.stringify({ peerReached: reached.code, ms: Date.now() - began }));
+  assert.equal(
+    reached.code,
+    '0',
+    `the peer's web page over the tailnet, before any program WebSocket: curl exited ${reached.code}`
+  );
+  assert.match(reached.body, /hello from the local tailnet/);
   await page.evaluate(async (script) => {
     const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
     const writable = await (await home.getFileHandle('ws.sh', { create: true })).createWritable();
     await writable.write(script);
     await writable.close();
   }, WS_SCRIPT);
+  return joined;
+}
+
+test('a program WebSocket goes through the Tailscale exit to a tailnet peer, a silent one times out, and a vault placeholder never leaves', {
+  skip: !(tailnetAvailable && (usable || online)),
+}, async (t) => {
+  const { tailnet, page } = await joinForWebSockets(t);
   const ws = (name, ...args) =>
     curled(
       page,
@@ -661,13 +680,7 @@ test('a program WebSocket goes through the Tailscale exit to a tailnet peer, a s
 test('after a program closes its WebSocket to a tailnet peer, the peer’s last message and its own close code still arrive (wasm-tailscale#18)', {
   skip: !(tailnetAvailable && (usable || online)),
 }, async (t) => {
-  const { tailnet, page } = await joinLocal(t, { handshakeMs: 5000 });
-  await page.evaluate(async (script) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    const writable = await (await home.getFileHandle('ws.sh', { create: true })).createWritable();
-    await writable.write(script);
-    await writable.close();
-  }, WS_SCRIPT);
+  const { tailnet, page } = await joinForWebSockets(t);
   const closed = await curled(
     page,
     '',
