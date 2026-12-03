@@ -40,7 +40,15 @@ test('a probe that gets no answer while a packages run still receives data from 
     window.kept = port;
   });
   const installer = await installerWorker(t);
-  const born = await installer('born');
+  const born = await installer(`new Promise((resolve, reject) => {
+    const until = Date.now() + 10000;
+    const look = () => {
+      if (typeof born === 'number') resolve(born);
+      else if (Date.now() > until) reject(new Error('the installer held by the other tab never finished loading: born is ' + typeof born));
+      else setTimeout(look, 25);
+    };
+    look();
+  })`);
   await installer(`(() => {
     const work = { key: -1, port: { postMessage() {} }, id: 0, op: 'packages', phase: 'running', since: Date.now(), at: Date.now(), note: 'downloading node_modules/pako', inflight: new Set(['node_modules/pako']) };
     running.set(-1, work);
