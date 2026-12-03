@@ -106,7 +106,7 @@ test('vault drift compares vault-preview to the root pin on main and on a schedu
 test('CI runs on pull requests, merge groups and pushes to main, cancels a superseded run only on a pull request, and keys a pull request run by its number so it never joins main', () => {
   assert.match(
     ci,
-    /\non:\n {2}pull_request:\n {2}merge_group:\n {2}push:\n {4}branches: \[main\]\n/
+    /\non:\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}merge_group:\n {2}push:\n {4}branches: \[main\]\n/
   );
   assert.match(
     ci,

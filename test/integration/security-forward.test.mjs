@@ -12,7 +12,7 @@ const ORDINARY = 'synthetic-ordinary-credential-00000000';
 const MCP = 'synthetic-mcp-credential-00000000';
 const MODEL = 'synthetic-model-credential+/00000000';
 const GRANT = 'synthetic-grant-credential+/00000000';
-const chrome = await launch({ vault: false });
+const chrome = await launch({ vault: false, intercept: [] });
 const vault = await realVault(new URL(chrome.url).origin, {
   version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
 });
