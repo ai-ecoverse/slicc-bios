@@ -308,6 +308,13 @@ test('the guard-set split covers every path, target and variant, including every
   assert.throws(() => sevenLaggingVectors(SEVEN_LAGGING_PARTS + 1), RangeError);
 });
 
+test('paint failures identify the test file that the hosted retry can rerun', async () => {
+  for (const route of ['extension', 'link', 'extension-frameless']) {
+    const path = `test/integration/guard-paint-${route}.test.mjs`;
+    assert.match(await read(path), /\(\.\.\.row\) => test\(\.\.\.row\)/, path);
+  }
+});
+
 test('the pre-commit diff coverage measures every directory of code outside the tests: src and edge', () => {
   assert.deepEqual(pkg.slicc?.unitSources, ['src', 'edge']);
   const root = fileURLToPath(new URL('../../', import.meta.url));

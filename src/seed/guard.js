@@ -1631,6 +1631,7 @@ class Guard {
   replyLocked(caller) {
     return (
       this.heldCommand(caller) ||
+      this.pendingPaint(caller) ||
       this.issuedProtected(caller) ||
       (this.worldDocuments.has(caller) &&
         !this.sameWorldDocument(caller.sessionId, this.worldDocuments.get(caller))) ||
@@ -1654,7 +1655,7 @@ class Guard {
         return;
       }
     }
-    if (!this.guarded.onmessage) return;
+    if (!this.guarded.onmessage || this.withheldCast(message)) return;
     if (message.id === undefined) {
       if (message.method === 'Target.detachedFromTarget') {
         if (!this.published.delete(message.params.sessionId)) return;
@@ -2744,9 +2745,33 @@ class Guard {
     );
   }
 
+  paintPlacementPending(sessionId) {
+    if (!this.placementsPending.size) return false;
+    const scopes = this.placementPromises(sessionId);
+    return !scopes || [...scopes.keys()].some((id) => this.placementsPending.has(id));
+  }
+
+  pendingPaint({ method, sessionId }) {
+    return (
+      (method === 'Page.captureScreenshot' || method === 'Page.startScreencast') &&
+      this.paintPlacementPending(sessionId)
+    );
+  }
+
   shouldStopCast(sessionId) {
     const targetId = this.scopeTarget(sessionId);
-    return this.locked(sessionId) || Boolean(targetId && this.extensionPresent(targetId));
+    return (
+      this.paintPlacementPending(sessionId) ||
+      this.locked(sessionId) ||
+      Boolean(targetId && this.extensionPresent(targetId))
+    );
+  }
+
+  withheldCast({ method, sessionId }) {
+    return (
+      method === 'Page.screencastFrame' &&
+      (!this.casts.has(sessionId) || this.shouldStopCast(sessionId))
+    );
   }
 
   forgetCast(sessionId) {
@@ -2765,9 +2790,10 @@ class Guard {
   stopCasts() {
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
-        this.scopedRead(message.method, message.sessionId) &&
-        (this.locked(message.sessionId) || this.debuggerReplyLocked(message)) &&
-        !this.blankAdmission(message)
+        this.pendingPaint(message) ||
+        (this.scopedRead(message.method, message.sessionId) &&
+          (this.locked(message.sessionId) || this.debuggerReplyLocked(message)) &&
+          !this.blankAdmission(message))
       ) {
         message.locked = true;
         this.refuse(message);
@@ -3031,11 +3057,11 @@ class Guard {
       return active.promise;
     }
     this.scope(targetId).ready = false;
-    this.stopCasts();
     const entry = { sessionId, again: false };
     this.placementsPending.set(targetId, entry);
     entry.promise = Promise.resolve().then(() => this.placeNext(targetId, entry));
     this.placing.set(targetId, entry.promise);
+    this.stopCasts();
     return entry.promise;
   }
 
@@ -9135,7 +9161,6 @@ class Guard {
     }
     const turn = this.turnRefusal(message);
     if (turn) return this.refuse(message, turn);
-    if (method === 'Page.startScreencast') this.casts.add(sessionId);
     if (method === 'Page.stopScreencast') this.casts.delete(sessionId);
     if (sessionId && method === 'Runtime.enable') this.runtimes.add(sessionId);
     if (sessionId && method === 'Runtime.disable') {
@@ -9157,6 +9182,7 @@ class Guard {
     if (this.finished.has(message) || !this.owns(message)) return;
     if (this.heldCommand(message)) return this.refuseHeld(message);
     if (
+      this.pendingPaint(message) ||
       this.hostLive(this.scopeTarget(message.sessionId)) ||
       this.sealedErrorContent(message.sessionId, message.method) ||
       this.mixedRead(outgoing) ||
@@ -9176,6 +9202,7 @@ class Guard {
     }
     if (method === 'Page.createIsolatedWorld')
       this.worldDocuments.set(message, this.worldDocument(sessionId, params.frameId));
+    if (method === 'Page.startScreencast') this.casts.add(sessionId);
     this.recordIssued(message);
     this.timeAttach(message);
     this.asked.set(requestKey(message), message);

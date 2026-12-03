@@ -24,6 +24,7 @@ import {
   sevenLaggingVectors,
 } from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
+import { markerPixels } from './guard-paint-pixels.mjs';
 import { connectSocket, OBSERVER_MS, observerReplies, rowBudget } from './guard-vector-bounds.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
@@ -450,7 +451,36 @@ export async function guardHost(
     const lagged = (connection, lag, paintDelay, row) => {
       const send = connection.send.bind(connection);
       const shots = new Set();
-      const relay = { onmessage: null, onclose: null, close: () => connection.close() };
+      const trace = [];
+      const relay = { onmessage: null, onclose: null, close: () => connection.close(), trace };
+      const paintEvent = (direction, { method, params, sessionId }, at) => {
+        if (
+          !paintDelay ||
+          ![
+            'Page.frameStartedNavigating',
+            'Page.frameNavigated',
+            'Page.screencastFrame',
+            'Target.attachedToTarget',
+            'Page.startScreencast',
+            'Page.stopScreencast',
+          ].includes(method)
+        )
+          return;
+        trace.push({
+          seq: trace.length + 1,
+          at,
+          direction,
+          method,
+          sessionId,
+          image: method === 'Page.screencastFrame' && direction === 'in' ? params.data : undefined,
+          frameId: params?.frame?.id ?? params?.frameId,
+          loaderId: params?.frame?.loaderId ?? params?.loaderId,
+          navigationType: params?.type ?? params?.navigationType,
+          targetId: params?.targetInfo?.targetId,
+          castSession: method === 'Page.screencastFrame' ? params.sessionId : undefined,
+          timestamp: params?.metadata?.timestamp,
+        });
+      };
       connection.onmessage = (text) => {
         const message = JSON.parse(text);
         if (message.method === 'Target.attachedToTarget')
@@ -467,6 +497,7 @@ export async function guardHost(
               },
             ])
           );
+        paintEvent('in', message, Date.now());
         if (shots.delete(message.id)) setTimeout(() => relay.onmessage?.(text), paintDelay);
         else relay.onmessage?.(text);
       };
@@ -484,10 +515,12 @@ export async function guardHost(
               },
             ])
           );
+        paintEvent('out', message, Date.now());
         if (paintDelay && message.method === 'Page.captureScreenshot') shots.add(message.id);
         if (lag && message.method === 'Target.detachFromTarget') setTimeout(() => send(text), lag);
         else send(text);
       };
+      relay.paintEvent = paintEvent;
       return relay;
     };
     const remember = (flags, value) => {
@@ -617,7 +650,8 @@ export async function guardHost(
     const guards = new Map();
     window.guards = {
       async open(row, own, path, lag, paintDelay, capture) {
-        const gated = gateWrap(lagged(await hosts[path](), lag, paintDelay, row), capture);
+        const relay = lagged(await hosts[path](), lag, paintDelay, row);
+        const gated = gateWrap(relay, capture);
         const { tabs, route, frames } = routes[path]();
         void window.guardFrames(
           JSON.stringify([
@@ -637,6 +671,7 @@ export async function guardHost(
         connection.onmessage = (text) => {
           void window.guardRaw(JSON.stringify([row, text]));
           const message = JSON.parse(text);
+          if (paintDelay) relay.paintEvent('delivered', message, Date.now());
           if (message.id === undefined) {
             return void window.guardEvent(JSON.stringify([row, text]));
           }
@@ -645,7 +680,7 @@ export async function guardHost(
           caller?.(message);
           pending.delete(message.id);
         };
-        const guard = { connection, pending, gated, next: () => ++next };
+        const guard = { connection, pending, gated, trace: relay.trace, next: () => ++next };
         connection.onclose = () => {
           guard.closed = true;
           for (const [id, receive] of pending)
@@ -656,6 +691,9 @@ export async function guardHost(
           pending.clear();
         };
         guards.set(row, guard);
+      },
+      paintTrace(row) {
+        return guards.get(row).trace;
       },
       evidence(row, id) {
         return guards.get(row)?.gated.takeEvidence(id);
@@ -792,6 +830,12 @@ export async function guardHost(
       const client = {
         get forwarded() {
           return ledger;
+        },
+        async paintTrace() {
+          const trace = await seven.evaluate((row) => window.guards.paintTrace(row), row);
+          return trace.map(({ image, ...entry }) =>
+            image ? { ...entry, pixels: markerPixels(image) } : entry
+          );
         },
         close,
         transport: path,

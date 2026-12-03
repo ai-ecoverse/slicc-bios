@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { after, test } from 'node:test';
+import { after } from 'node:test';
 import { markerPixels, safeCast, safeImage } from './guard-paint-pixels.mjs';
 import { guardHost } from './guard-set.mjs';
 
@@ -92,7 +92,11 @@ async function cast(client, session, ms, during) {
     for (; read < client.events.length; read += 1) {
       const event = client.events[read];
       if (event.method !== 'Page.screencastFrame' || event.sessionId !== session) continue;
-      frames.push(markerPixels(event.params.data));
+      frames.push({
+        pixels: markerPixels(event.params.data),
+        castSession: event.params.sessionId,
+        timestamp: event.params.metadata?.timestamp,
+      });
       void outcome(
         client.send('Page.screencastFrameAck', { sessionId: event.params.sessionId }, session)
       );
@@ -117,7 +121,8 @@ async function cast(client, session, ms, during) {
     before: since ?? frames.length,
     start: start.ok ? 'ok' : REFUSED.test(start.error) ? 'refused' : `error: ${start.error}`,
     frames: later.length,
-    marked: frames.filter((pixels) => pixels >= MARKED).length,
+    marked: frames.filter(({ pixels }) => pixels >= MARKED).length,
+    ...(during ? { images: frames.map((f, index) => ({ ordinal: index + 1, ...f })) } : {}),
   };
 }
 
@@ -477,18 +482,35 @@ async function measureLate(factory, unguarded, own, route, layout) {
       const mark = unguarded.events.length;
       let pendingShot;
       let settled = false;
+      row.timeline = [];
       row.cast = await cast(client, session, 6000, async (mark) => {
+        row.timeline.push({ event: 'pending-shot-requested', at: Date.now() });
         pendingShot = shot(client, session).then((result) => {
           settled = true;
           return result;
         });
         await pause(100);
         row.pending = !settled;
+        row.timeline.push({
+          event: 'history-back-requested',
+          at: Date.now(),
+          targetId,
+          sessionId: raw,
+          entryId: entry.id,
+        });
         await unguarded.send('Page.navigateToHistoryEntry', { entryId: entry.id }, raw);
+        row.timeline.push({ event: 'history-back-answered', at: Date.now() });
         row.locked = await shot(client, session);
+        row.timeline.push({
+          event: 'first-post-back-shot-answered',
+          at: Date.now(),
+          outcome: row.locked,
+        });
         mark();
       });
       row.lateShot = await pendingShot;
+      row.timeline.push(...(await client.paintTrace()));
+      row.timeline.sort((a, b) => a.at - b.at);
       row.restore = unguarded.events
         .slice(mark)
         .find(
@@ -609,7 +631,7 @@ function ordinary(row, label) {
   );
 }
 
-export function paint(route) {
+export function paint(route, test) {
   test(`an ordinary page remains attachable without disclosing its protected child on the ${route} path`, {
     timeout: 30 * 60 * 1000,
   }, async (t) => {
@@ -723,7 +745,7 @@ export function paint(route) {
   });
 }
 
-export function paintWithoutFrames() {
+export function paintWithoutFrames(test) {
   test('through an extension without frames(), an ordinary page with a cross-site iframe it can’t place stays drivable for paint, DOM and input', {
     timeout: 10 * 60 * 1000,
   }, async (t) => {
