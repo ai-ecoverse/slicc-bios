@@ -15,8 +15,8 @@ importers:
         specifier: 1.46.0
         version: 1.46.0
       '@ai-ecoverse/slicc-browsers-engine':
-        specifier: npm:@ai-ecoverse/slicc-browsers@1.52.0
-        version: '@ai-ecoverse/slicc-browsers@1.52.0'
+        specifier: npm:@ai-ecoverse/slicc-browsers@1.56.2
+        version: '@ai-ecoverse/slicc-browsers@1.56.2'
       '@ai-ecoverse/slicc-capture':
         specifier: 1.5.0
         version: 1.5.0
@@ -59,8 +59,8 @@ packages:
     resolution: {integrity: sha512-/j+Am3PXgRp4W1GekazaZpiPtFq5Ru3nD+VlmPVU/pCxGkRvag9cSXpeJyRiJ980EaF4WUgrun8cT2A3Rmx3ZA==}
     engines: {node: '>=24'}
 
-  '@ai-ecoverse/slicc-browsers@1.52.0':
-    resolution: {integrity: sha512-v+52y26CNb22tutC6dh58UlFBVAxyFXKhrk2+C5Ll0JoJu7a7hgOKguYB0n5GbQtJ0kiZaebnotAy3TKt1gyUQ==}
+  '@ai-ecoverse/slicc-browsers@1.56.2':
+    resolution: {integrity: sha512-jIvqcdoDMjc31zQ6X3/Pi+7d/5aSAPuSTn2oJWcaFcmp3exsL3vdFC5SOC7H2UZ746HthxXUoGdYcrnemaLBxg==}
     engines: {node: '>=24'}
 
   '@ai-ecoverse/slicc-capture@1.5.0':
@@ -273,7 +273,7 @@ snapshots:
 
   '@ai-ecoverse/slicc-browsers@1.46.0': {}
 
-  '@ai-ecoverse/slicc-browsers@1.52.0': {}
+  '@ai-ecoverse/slicc-browsers@1.56.2': {}
 
   '@ai-ecoverse/slicc-capture@1.5.0': {}
 
