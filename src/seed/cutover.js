@@ -1,4 +1,4 @@
-import { WRITERS } from './writers.js';
+import { own, UNSETTLED, WRITERS } from './writers.js';
 
 export const PROTOCOL = 'slicc7-cutover-v0';
 export const MOCK = 'sliccCutoverKernel';
@@ -360,6 +360,7 @@ export function managedWriters({
   hold,
   census,
   drain = async () => {},
+  writes = own,
   wait = GRANT,
 } = {}) {
   return async function acquireManagedWriters(scope, signal) {
@@ -370,6 +371,7 @@ export function managedWriters({
     let release = null;
     const limit = AbortSignal.timeout(wait);
     const stop = signal ? AbortSignal.any([signal, limit]) : limit;
+    writes.close();
     const gate = new Promise((resolve) => {
       locks
         .request(
@@ -384,19 +386,23 @@ export function managedWriters({
         .catch(() => resolve(false));
     });
     hold.drop();
-    if (!(await gate)) {
+    const reopen = async () => {
       await hold.take();
+      writes.open();
+    };
+    if (!(await gate)) {
+      await reopen();
       signal?.throwIfAborted();
       return { status: 'busy' };
     }
     const free = once(async () => {
       release();
-      await hold.take();
+      await reopen();
     });
     let status;
     try {
       await drain();
-      status = await census();
+      status = (await writes.settle(stop)) ? await census() : 'busy';
     } catch {
       status = 'unknown';
     }
@@ -427,8 +433,22 @@ export async function serviceClients(fetcher = globalThis.fetch, url = CLIENTS) 
   }
 }
 
-export function census({ locks = globalThis.navigator?.locks, tab, clients = serviceClients }) {
+export function recorded(storage) {
+  try {
+    return storage?.getItem(UNSETTLED) != null;
+  } catch {
+    return true;
+  }
+}
+
+export function census({
+  locks = globalThis.navigator?.locks,
+  tab,
+  clients = serviceClients,
+  storage = null,
+}) {
   return async () => {
+    if (recorded(storage)) return 'unknown';
     const { held = [], pending = [] } = await locks.query();
     const busy =
       held.some((lock) => busyLock(lock, tab, true)) ||
@@ -563,6 +583,8 @@ export function storageCutover({
   doc = app?.ownerDocument ?? scope.document,
   locks = scope.navigator?.locks,
   clients = () => serviceClients(scope.fetch?.bind(scope)),
+  storage = scope.localStorage,
+  writes = own,
   wait = GRANT,
   library = null,
 }) {
@@ -585,8 +607,9 @@ export function storageCutover({
         locks,
         hold,
         drain,
+        writes,
         wait,
-        census: census({ locks, tab, clients }),
+        census: census({ locks, tab, clients, storage }),
       }),
       signal: leaving.signal,
     });

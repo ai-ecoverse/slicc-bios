@@ -108,7 +108,7 @@ export function postNotice({ paths = [], trees = [] }) {
 
 export const WRITERS = 'slicc-storage-writers';
 
-async function append(root, event, now) {
+export async function append(root, event, now = Date.now()) {
   const names = LOG.split('/');
   const name = names.pop();
   let dir = await root;

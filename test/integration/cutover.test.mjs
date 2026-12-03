@@ -73,6 +73,13 @@ function cutoverMock() {
         pending: names(pending),
         census,
         workers: [...live.values()],
+        landed: await navigator.storage
+          .getDirectory()
+          .then((root) => root.getDirectoryHandle('home'))
+          .then((home) => home.getFileHandle('pending.txt'))
+          .then((handle) => handle.getFile())
+          .then((file) => file.text())
+          .catch(() => null),
       });
       if (lease.status === 'held') {
         if (scenario.hold)
@@ -544,4 +551,71 @@ test('a kernel that aborts before its commit while holding the lease gets it rel
   const now = await locks(page);
   assert.ok(now.held.includes(`${WRITERS} shared`), JSON.stringify(now));
   assert.ok(!now.held.includes(`${WRITERS} exclusive`), JSON.stringify(now));
+});
+
+function pendingWriter() {
+  const code = `
+    onmessage = async ({ data }) => {
+      if (data !== 'start') return;
+      await navigator.locks.request('slicc-storage-writers', { mode: 'shared' }, async () => {
+        const root = await navigator.storage.getDirectory();
+        const home = await root.getDirectoryHandle('home');
+        const handle = await home.getFileHandle('pending.txt', { create: true });
+        const writable = await handle.createWritable();
+        await writable.write('after');
+        postMessage('written');
+        await new Promise((resolve) => {
+          onmessage = ({ data }) => data === 'close' && resolve();
+        });
+        await writable.close();
+        postMessage('closed');
+      });
+    };
+  `;
+  const said = [];
+  const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+  worker.onmessage = ({ data }) => said.push(data);
+  worker.postMessage('start');
+  globalThis.sliccPendingWriter = { worker, said };
+}
+
+const pendingText = (page) =>
+  page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const home = await root.getDirectoryHandle('home');
+    return (await (await home.getFileHandle('pending.txt')).getFile()).text();
+  });
+
+test('a managed writer with a close still pending keeps the lease from being held: past the bound it is busy, and once the close lands Retry gets a lease that sees it', async (t) => {
+  const page = await seeded(t);
+  await run(page, 'printf before > /home/pending.txt && echo seeded-$((50+5))');
+  await shows(page, 'seeded-55');
+  await blockedBy(page, { first: 'cutover-required' });
+  await asked(page, 'cutover-required');
+  await page.evaluate(pendingWriter);
+  await page.until(() => globalThis.sliccPendingWriter.said.includes('written'));
+  assert.equal(await pendingText(page), 'before', 'the write is issued, its close is not');
+  await press(page, 'confirm');
+  await page.until(async () => {
+    const { pending = [] } = await navigator.locks.query();
+    return pending.some(
+      ({ name, mode }) => name === 'slicc-storage-writers' && mode === 'exclusive'
+    );
+  });
+  assert.deepEqual(await steps(page, 'lease'), [], 'no lease while the close is pending');
+  await asked(page, 'close-other-tabs', 30000);
+  const [busy] = await steps(page, 'lease');
+  assert.equal(busy.status, 'busy');
+  assert.equal(busy.landed, 'before');
+  assert.equal(await pendingText(page), 'before');
+  await page.evaluate(() => globalThis.sliccPendingWriter.worker.postMessage('close'));
+  await page.until(() => globalThis.sliccPendingWriter.said.includes('closed'));
+  assert.equal(await pendingText(page), 'after');
+  assert.equal((await steps(page, 'lease')).length, 1, 'the close landing retried nothing');
+  await press(page, 'retry');
+  await ready(page, [prompt], { tools: false });
+  const [, held] = await steps(page, 'lease');
+  assert.equal(held.status, 'held');
+  assert.equal(held.landed, 'after', 'the held lease came after the close landed');
+  assert.ok(held.held.includes(`${WRITERS} exclusive`), JSON.stringify(held));
 });

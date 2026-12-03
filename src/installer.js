@@ -6,6 +6,7 @@ const LISTED = 30000;
 const LOCK_NOTE = 30000;
 const WRITERS = 'slicc-storage-writers';
 const WRITES = new Set(['install', 'packages', 'retire']);
+const SETTLE = 2000;
 const born = Date.now();
 const running = new Map();
 let serial = 0;
@@ -544,7 +545,7 @@ async function retireRoot(deployed) {
 }
 
 async function outcome(ledger, prefix, task) {
-  const { appendLog, described } = await import(INTEGRITY);
+  const { append: appendLog, described } = await import(INTEGRITY);
   let result;
   try {
     result = await task();
@@ -685,14 +686,25 @@ function busy(except) {
     }));
 }
 
-function reset({ reason = 'the BIOS restarted it' } = {}, _progress, work) {
-  for (const [key, { port, id }] of running) {
+async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {}, _progress, work) {
+  let left = 0;
+  const others = [];
+  for (const [key, { port, id, done }] of running) {
     if (key === work.key) continue;
     running.delete(key);
     port.postMessage({ id, error: `the installer stopped: ${reason}` });
+    left += 1;
+    others.push(done.then(() => (left -= 1)));
   }
+  let timer;
+  const wait = Math.min(Math.max(Number(settle) || 0, 0), SETTLE);
+  await Promise.race([
+    Promise.all(others),
+    new Promise((resolve) => (timer = setTimeout(resolve, wait))),
+  ]);
+  clearTimeout(timer);
   setTimeout(() => self.close(), 0);
-  return { closed: true };
+  return { closed: true, unsettled: left };
 }
 
 const ops = {
@@ -731,9 +743,14 @@ self.onconnect = ({ ports: [port] }) => {
     };
     try {
       const run = () => ops[op](args, progress, work);
-      const result = await (WRITES.has(op)
+      const task = WRITES.has(op)
         ? navigator.locks.request(WRITERS, { mode: 'shared' }, run)
-        : run());
+        : run();
+      work.done = task.then(
+        () => undefined,
+        () => undefined
+      );
+      const result = await task;
       await announce();
       if (running.delete(key)) port.postMessage({ id, result });
     } catch (error) {

@@ -23,6 +23,7 @@ import {
   PROTOCOL,
   prompter,
   RUNS,
+  recorded,
   STOPPED,
   serviceClients,
   settledBefore,
@@ -31,7 +32,17 @@ import {
   UNTOUCHED,
   untouched,
 } from '../../src/seed/cutover.js';
-import { sharing, WAITING, WRITERS, writers } from '../../src/seed/writers.js';
+import { makeDir, remove, write } from '../../src/seed/update.js';
+import {
+  own,
+  sharing,
+  tracker,
+  UNSETTLED,
+  unsettled,
+  WAITING,
+  WRITERS,
+  writers,
+} from '../../src/seed/writers.js';
 
 const source = (path) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
 
@@ -977,4 +988,158 @@ test('the live adapter passes the hooks to the page library itself, only with th
   assert.equal(bare.find((node) => node.dataset.cutover !== undefined)[0].parent, bare.doc.body);
   bare.button('cancel').click();
   assert.equal(await unthemed, 'cancel');
+});
+
+function pendingClose() {
+  const file = { data: 'before' };
+  const closing = Promise.withResolvers();
+  const closed = [];
+  const write = async () => {
+    await closing.promise;
+    file.data = 'after';
+    closed.push('closed');
+  };
+  return { file, closing, closed, write };
+}
+
+test('a lease waits for a write this tab already issued, with its close still pending, and only then counts the others', async () => {
+  const locks = fakeLocks();
+  const mine = locks.client('mine');
+  const hold = fakeHold(mine);
+  await hold.take();
+  const writes = tracker();
+  const close = pendingClose();
+  const issued = writes.run(close.write);
+  const seen = [];
+  const acquire = managedWriters({
+    locks: mine,
+    hold,
+    writes,
+    census: async () => {
+      seen.push(`census ${close.file.data}`);
+      return 'clear';
+    },
+    wait: 1000,
+  });
+  const leasing = acquire({ key: 'k' });
+  await flush();
+  await flush();
+  assert.deepEqual(seen, [], 'no census while the close is pending');
+  assert.equal(writes.pending(), 1);
+  const late = writes.run(async () => seen.push('a write that started after the gate'));
+  await flush();
+  assert.deepEqual(seen, []);
+  close.closing.resolve();
+  await issued;
+  const lease = await leasing;
+  assert.equal(lease.status, 'held');
+  assert.deepEqual(seen, ['census after']);
+  assert.deepEqual(close.closed, ['closed']);
+  await flush();
+  assert.deepEqual(seen, ['census after'], 'a new write waits while the lease is held');
+  await lease.release();
+  await late;
+  assert.deepEqual(seen, ['census after', 'a write that started after the gate']);
+  assert.equal(writes.pending(), 0);
+});
+
+test('a write whose close doesn’t settle within the bound makes the lease busy, never held, and writing goes on afterwards', async () => {
+  const locks = fakeLocks();
+  const mine = locks.client('mine');
+  const hold = fakeHold(mine);
+  await hold.take();
+  const writes = tracker();
+  const close = pendingClose();
+  const issued = writes.run(close.write);
+  const counted = [];
+  const acquire = managedWriters({
+    locks: mine,
+    hold,
+    writes,
+    census: async () => counted.push('census') && 'clear',
+    wait: 50,
+  });
+  assert.deepEqual(await acquire({ key: 'k' }), { status: 'busy' });
+  assert.deepEqual(counted, []);
+  assert.deepEqual(
+    locks.held.map(({ mode }) => mode),
+    ['shared']
+  );
+  assert.equal(await writes.run(async () => 'next'), 'next', 'the gate opened again');
+  close.closing.resolve();
+  await issued;
+  assert.equal(close.file.data, 'after');
+  const stuck = pendingClose();
+  const pending = tracker();
+  void pending.run(stuck.write);
+  const stop = new AbortController();
+  const asking = managedWriters({
+    locks: mine,
+    hold,
+    writes: pending,
+    census: async () => 'clear',
+  })({ key: 'k' }, stop.signal);
+  await flush();
+  await flush();
+  stop.abort(new Error('the kernel gave up'));
+  await assert.rejects(asking, /the kernel gave up/);
+  stuck.closing.resolve();
+});
+
+test('seven’s own page writes go through the tracker, and a recorded unsettled installer reset makes the census unknown', async () => {
+  const made = [];
+  const dir = (path = '') => ({
+    getDirectoryHandle: async (name) => dir(`${path}/${name}`),
+    getFileHandle: async (name) => ({
+      createWritable: async () => ({
+        write: async (data) => made.push(`write ${path}/${name} ${data}`),
+        close: async () => made.push(`close ${path}/${name}`),
+      }),
+    }),
+    removeEntry: async (name) => made.push(`remove ${path}/${name}`),
+  });
+  own.close();
+  const writing = write(dir(), 'var/x.txt', 'one');
+  const removing = remove(dir(), 'var/y.txt');
+  const making = makeDir(dir(), 'var/z');
+  await flush();
+  assert.deepEqual(made, []);
+  own.open();
+  await Promise.all([writing, removing, making]);
+  assert.deepEqual(made.sort(), ['close /var/x.txt', 'remove /var/y.txt', 'write /var/x.txt one']);
+  const stored = new Map();
+  const storage = {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+  };
+  assert.equal(recorded(storage), false);
+  assert.equal(recorded(null), false);
+  const clear = async () => ({ windows: 0, shared: 0 });
+  const query = { query: async () => ({ held: [], pending: [] }) };
+  assert.equal(await census({ locks: query, tab: 'me', clients: clear, storage })(), 'clear');
+  unsettled(storage, 'its packages run made no progress', 5);
+  assert.deepEqual(JSON.parse(stored.get(UNSETTLED)), {
+    at: 5,
+    why: 'its packages run made no progress',
+  });
+  assert.equal(recorded(storage), true);
+  assert.equal(await census({ locks: query, tab: 'me', clients: clear, storage })(), 'unknown');
+  const broken = {
+    getItem() {
+      throw new DOMException('denied', 'SecurityError');
+    },
+    setItem() {
+      throw new DOMException('denied', 'SecurityError');
+    },
+  };
+  assert.equal(recorded(broken), true, 'storage that can’t be read counts as recorded');
+  unsettled(broken, 'ignored');
+  assert.equal(await tracker().settle(AbortSignal.abort()), true);
+  const failing = tracker();
+  const rejected = failing.run(async () => {
+    throw new Error('the disk is full');
+  });
+  await assert.rejects(rejected, /the disk is full/);
+  assert.equal(failing.pending(), 0);
+  assert.equal(await failing.settle(AbortSignal.timeout(1000)), true);
 });

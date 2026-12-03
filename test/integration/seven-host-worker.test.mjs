@@ -1187,3 +1187,55 @@ test('a changed seed file’s integrity.log line is appended under the shared st
     await ledger.forget('cutover-probe');
   }
 });
+
+test('an installer reset waits a bounded time for the calls it stops and reports how many hadn’t settled', async (t) => {
+  const closed = [];
+  const answers = [];
+  t.mock.method(globalThis, 'fetch', (url) => {
+    const { promise, resolve } = Promise.withResolvers();
+    answers.push(() => resolve(new Response(`bytes of ${new URL(url).pathname}`)));
+    return promise;
+  });
+  globalThis.self = { location: new URL('installer.js', SRC), close: () => closed.push('closed') };
+  const url = new URL('../../src/installer.js', import.meta.url);
+  url.searchParams.set('reset', String(++instance));
+  await import(url.href);
+  const connect = () => {
+    const messages = [];
+    const port = { postMessage: (message) => messages.push(message) };
+    self.onconnect({ ports: [port] });
+    return { port, messages };
+  };
+  const call = (op, args, id) => {
+    const { port, messages } = connect();
+    const done = port.onmessage({ data: { op, id, args } });
+    return { messages, done };
+  };
+  const from = new URL('seed/', SRC).href;
+  const slow = call('install', { from, to: 'plain/', files: ['slow.js'] }, 1);
+  await tick();
+  assert.equal(answers.length, 1);
+  const stopped = call('reset', { reason: 'a test replaced it', settle: 20 }, 2);
+  await stopped.done;
+  assert.deepEqual(stopped.messages.at(-1), { id: 2, result: { closed: true, unsettled: 1 } });
+  assert.deepEqual(slow.messages.at(-1), {
+    id: 1,
+    error: 'the installer stopped: a test replaced it',
+  });
+  answers[0]();
+  await slow.done;
+  assert.ok(
+    !slow.messages.some((message) => 'result' in message),
+    'a stopped call reports no result after its error'
+  );
+  const quick = call('install', { from, to: 'plain/', files: ['quick.js'] }, 3);
+  await tick();
+  const settling = call('reset', { reason: 'replaced again', settle: 60000 }, 4);
+  await tick();
+  answers[1]();
+  await settling.done;
+  assert.deepEqual(settling.messages.at(-1), { id: 4, result: { closed: true, unsettled: 0 } });
+  await quick.done;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(closed, ['closed', 'closed']);
+});

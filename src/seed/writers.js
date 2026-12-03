@@ -1,6 +1,56 @@
 export const WRITERS = 'slicc-storage-writers';
 
 export const WAITING = 'waiting for another SLICC tab to finish updating seven’s storage';
+export const UNSETTLED = 'slicc-bios.unsettled';
+
+function aborted(signal) {
+  return new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+}
+
+export function tracker() {
+  const pending = new Set();
+  let gate = null;
+  return {
+    async run(task) {
+      while (gate) await gate.promise;
+      const work = Promise.resolve().then(task);
+      const settled = work.then(
+        () => undefined,
+        () => undefined
+      );
+      pending.add(settled);
+      try {
+        return await work;
+      } finally {
+        pending.delete(settled);
+      }
+    },
+    close() {
+      gate ??= Promise.withResolvers();
+    },
+    open() {
+      const was = gate;
+      gate = null;
+      was?.resolve();
+    },
+    async settle(signal) {
+      for (;;) {
+        if (!pending.size) return true;
+        if (signal.aborted) return false;
+        await Promise.race([Promise.all(pending), aborted(signal)]);
+      }
+    },
+    pending: () => pending.size,
+  };
+}
+
+export const own = tracker();
+
+export function unsettled(storage, why, now = Date.now()) {
+  try {
+    storage.setItem(UNSETTLED, JSON.stringify({ at: now, why }));
+  } catch {}
+}
 
 function request(locks, options, granted) {
   return new Promise((resolve) => {
