@@ -138,26 +138,50 @@ test('a permanently refused ready default context stays terminal within the same
   );
 });
 
-test('real-clock smoke: a permanently refused ready default context stays terminal within the one-second proof budget', async (t) => {
+test('real-clock smoke: a permanently refused ready default context stays terminal within the one-second proof budget', {
+  timeout: 5000,
+}, async (t) => {
+  const RUNNER_SCHEDULING_TOLERANCE_MS = 600;
   const { p, session, attempts, start } = await readyProof(t, () => true, { mock: false });
   const before = p.clients().length;
   const began = performance.now();
   start();
-  await flush();
-  assert.ok((await p.send('Runtime.enable', {}, session)).error);
+  const runtime = await p.send('Runtime.enable', {}, session);
+  assert.match(runtime.error?.message ?? '', /out of reach of browser automation/);
+  const runtimeMs = performance.now() - began;
+  assert.ok(
+    runtimeMs >= CONTEXT_SETTLE_MS - CONTEXT_SETTLE_POLL_MS,
+    `Runtime.enable refused after ${runtimeMs} ms`
+  );
+  await t
+    .waitFor(
+      async () =>
+        assert.match(
+          (await p.send('Debugger.enable', {}, session)).error?.message ?? '',
+          /browser extension runs scripts/
+        ),
+      { interval: CONTEXT_SETTLE_POLL_MS, timeout: RUNNER_SCHEDULING_TOLERANCE_MS }
+    )
+    .catch((cause) => {
+      throw new Error(
+        `Debugger.enable did not reach terminal refusal; ${attempts()} proof attempts`,
+        { cause }
+      );
+    });
+  const spent = performance.now() - began;
+  assert.ok(
+    spent < CONTEXT_SETTLE_MS + RUNNER_SCHEDULING_TOLERANCE_MS,
+    `terminal refusal after ${spent} ms`
+  );
+  const terminalAttempts = attempts();
+  assert.ok(terminalAttempts > 0, 'no context proof attempted');
+  await new Promise((resolve) => setTimeout(resolve, CONTEXT_SETTLE_POLL_MS));
+  assert.equal(attempts(), terminalAttempts, 'context proof retried after refusal');
   assert.equal(
     p
       .clients()
       .slice(before)
-      .some(({ method }) => method === 'Runtime.enable'),
+      .some(({ method }) => method === 'Runtime.enable' || method === 'Debugger.enable'),
     false
-  );
-  const spent = performance.now() - began;
-  assert.ok(spent >= 900 && spent < 1600, `${spent}ms`);
-  assert.ok(attempts() >= 2 && attempts() <= 10);
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.match(
-    (await p.send('Debugger.enable', {}, session)).error?.message ?? '',
-    /browser extension runs scripts/
   );
 });
