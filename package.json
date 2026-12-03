@@ -58,7 +58,7 @@
     "@ai-ecoverse/slicc-browsers-engine": "npm:@ai-ecoverse/slicc-browsers@1.52.0",
     "@ai-ecoverse/slicc-cdp": "2.9.2",
     "@ai-ecoverse/slicc-kernel": "1.198.1",
-    "@ai-ecoverse/slicc-shared-web": "3.4.1",
+    "@ai-ecoverse/slicc-shared-web": "3.5.0",
     "@ai-ecoverse/slicc-spectrum": "2.22.4",
     "@ai-ecoverse/slicc-vault": "1.30.8",
     "@biomejs/biome": "2.6.9",
