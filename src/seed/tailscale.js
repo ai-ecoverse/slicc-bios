@@ -6,7 +6,7 @@ import { cut, inbox, sendable, WS_MAX } from './link-ws.js';
 import { checkRedirect, manualRedirects, redirectMode } from './redirects.js';
 import { BIOS } from './site.js';
 import { stored } from './transport.js';
-import { fetchText, pnpm, text, versions, write } from './update.js';
+import { AGAIN, fetchText, pnpm, text, versions, write } from './update.js';
 
 const CONFIG = 'tailscale';
 const STATE = 'tailscale-state';
@@ -592,9 +592,9 @@ export function installTailscale(start, options = {}) {
   const { from = deployed, report = () => {}, locks = navigator.locks, root } = options;
   return locks.request('slicc-tailscale', async () => {
     const dir = root ?? (await navigator.storage.getDirectory());
-    const lock = await fetchText('pnpm-lock.yaml', from);
+    const lock = await fetchText('pnpm-lock.yaml', from, AGAIN);
     if (lock === (await text(dir, RECEIPT))) return false;
-    const manifest = await fetchText('package.json', from);
+    const manifest = await fetchText('package.json', from, AGAIN);
     await write(dir, `${FOLDER}/package.json`, manifest);
     await write(dir, `${FOLDER}/pnpm-lock.yaml`, lock);
     const kernel = await start();

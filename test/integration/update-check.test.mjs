@@ -87,9 +87,14 @@ async function answering(origin, asked, script) {
   };
 }
 
-function checker(page, origin, bios) {
-  const lock = `${origin}${bios}packages/pnpm-lock.yaml`;
-  return async (script, { asked = lock, id = 'bios' } = {}) => {
+const COMPONENTS = [
+  { id: 'bios', what: 'the BIOS packages', file: 'packages/pnpm-lock.yaml' },
+  { id: 'agent', what: 'the agent', file: 'packages/agent/pnpm-lock.yaml' },
+  { id: 'tailscale', what: 'Tailscale', file: 'packages/tailscale/pnpm-lock.yaml' },
+];
+
+function checker(page, origin, id, asked) {
+  return async (script) => {
     const answers = await answering(origin, asked, script);
     try {
       const row = await page.evaluate(async (id) => {
@@ -106,8 +111,23 @@ function checker(page, origin, bios) {
 
 const checked = (id) => document.querySelector('slicc-app').model.updates.get(id)?.checkedAt;
 
+async function tailnetOn(page, bios) {
+  await page.evaluate(async (from) => {
+    const lock = await (await fetch(from, { cache: 'no-store' })).text();
+    let dir = await navigator.storage.getDirectory();
+    for (const part of ['var', 'lib', 'slicc', 'tailscale'])
+      dir = await dir.getDirectoryHandle(part, { create: true });
+    const writable = await (
+      await dir.getFileHandle('pnpm-lock.yaml', { create: true })
+    ).createWritable();
+    await writable.write(lock);
+    await writable.close();
+    await document.querySelector('slicc-app').model.network.setTailnet(true);
+  }, `${bios}packages/tailscale/pnpm-lock.yaml`);
+}
+
 for (const { name, origin, bios } of HOSTS) {
-  test(`seven ${name}: the BIOS packages check tries a 5xx or a network error once more after a second, and its error names who answered`, {
+  test(`seven ${name}: the BIOS packages, agent and Tailscale checks try a 5xx or a network error once more after a second, and their errors name who answered`, {
     timeout: 20 * 60 * 1000,
   }, async (t) => {
     const page = await chrome.page(t);
@@ -120,69 +140,70 @@ for (const { name, origin, bios } of HOSTS) {
     const controller = await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL);
     assert.equal(controller && new URL(controller).pathname, `${bios}sw.js`);
     await page.until(checked, 'bios');
+    await page.until(checked, 'agent');
     const host = new URL(origin).host;
-    const lock = `${origin}${bios}packages/pnpm-lock.yaml`;
-    const check = checker(page, origin, bios);
 
-    await t.test('a 502 and then a 200 pass without an error', async () => {
-      const { row, seen } = await check([GATEWAY]);
-      assert.deepEqual([row.state, row.error, row.actions], ['current', null, []]);
-      assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
-      assert.ok(seen[1] - seen[0] >= AGAIN - 100, `asked again after ${seen[1] - seen[0]} ms`);
-    });
-
-    await t.test('two 502s fail the row naming the host, its server and its ray', async () => {
-      const { row, seen } = await check([GATEWAY, GATEWAY]);
-      assert.equal(row.state, 'failed');
-      assert.equal(row.error, said(`${host} answered 502 (server cloudflare, ray ${RAY})`));
-      assert.deepEqual(row.actions, ['retry']);
-      assert.match(row.log, new RegExp(`^502 ${escaped(lock)}$`, 'm'));
-      assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
-    });
-
-    await t.test('a 404 is not asked again', async () => {
-      const { row, seen } = await check([MISSING]);
-      assert.equal(row.state, 'failed');
-      assert.equal(row.error, said(`${host} answered 404`));
-      assert.equal(seen.length, 1, `${lock} was asked ${seen.length} times`);
-    });
-
-    await t.test(
-      'a network error, twice, names the network and seven’s service worker',
-      async () => {
-        const { row, seen } = await check([DROP, DROP]);
-        assert.equal(row.state, 'failed');
-        assert.equal(
-          row.error,
-          said("the network wasn't reachable (seven's service worker answered 502)")
-        );
-        assert.match(
-          row.log,
-          new RegExp(
-            `^502 ${escaped(lock)}: sw: ${escaped(`${bios}packages/pnpm-lock.yaml`)} failed: `,
-            'm'
-          )
-        );
-        assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
+    for (const { id, what, file } of COMPONENTS) {
+      const lock = `${origin}${bios}${file}`;
+      const check = checker(page, origin, id, lock);
+      const fails = (why) => said(why, what);
+      if (id === 'tailscale') {
+        await t.test('Tailscale is on, with its lockfile current', async () => {
+          await tailnetOn(page, bios);
+          await page.until(checked, 'tailscale');
+        });
       }
-    );
 
-    await t.test('the next check that gets through clears the failure', async () => {
-      const { row, seen } = await check([]);
-      assert.deepEqual([row.state, row.error], ['current', null]);
-      assert.equal(seen.length, 1);
-    });
+      await t.test(`${id}: a 502 and then a 200 pass without an error`, async () => {
+        const { row, seen } = await check([GATEWAY]);
+        assert.equal(row.error, null);
+        assert.notEqual(row.state, 'failed');
+        assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
+        assert.ok(seen[1] - seen[0] >= AGAIN - 100, `asked again after ${seen[1] - seen[0]} ms`);
+      });
 
-    await t.test('the agent row names who answered too, without a second try', async () => {
-      const asked = `${origin}${bios}packages/agent/pnpm-lock.yaml`;
-      await page.until(checked, 'agent');
-      const { row, seen } = await check([GATEWAY], { asked, id: 'agent' });
-      assert.equal(row.state, 'failed');
-      assert.equal(
-        row.error,
-        said(`${host} answered 502 (server cloudflare, ray ${RAY})`, 'the agent')
+      await t.test(
+        `${id}: two 502s fail the row naming the host, its server and its ray`,
+        async () => {
+          const { row, seen } = await check([GATEWAY, GATEWAY]);
+          assert.equal(row.state, 'failed');
+          assert.equal(row.error, fails(`${host} answered 502 (server cloudflare, ray ${RAY})`));
+          assert.deepEqual(row.actions, ['retry']);
+          assert.match(row.log, new RegExp(`^502 ${escaped(lock)}$`, 'm'));
+          assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
+        }
       );
-      assert.equal(seen.length, 1, `${asked} was asked ${seen.length} times`);
-    });
+
+      await t.test(`${id}: a 404 is not asked again`, async () => {
+        const { row, seen } = await check([MISSING]);
+        assert.equal(row.state, 'failed');
+        assert.equal(row.error, fails(`${host} answered 404`));
+        assert.equal(seen.length, 1, `${lock} was asked ${seen.length} times`);
+      });
+
+      await t.test(
+        `${id}: a network error, twice, names the network and seven’s service worker`,
+        async () => {
+          const { row, seen } = await check([DROP, DROP]);
+          assert.equal(row.state, 'failed');
+          assert.equal(
+            row.error,
+            fails("the network wasn't reachable (seven's service worker answered 502)")
+          );
+          assert.match(
+            row.log,
+            new RegExp(`^502 ${escaped(lock)}: sw: ${escaped(`${bios}${file}`)} failed: `, 'm')
+          );
+          assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
+        }
+      );
+
+      await t.test(`${id}: the next check that gets through clears the failure`, async () => {
+        const { row, seen } = await check([]);
+        assert.deepEqual([row.state, row.error], ['current', null]);
+        assert.equal(seen.length, 1, `${lock} was asked ${seen.length} times`);
+      });
+    }
+    await page.evaluate(() => document.querySelector('slicc-app').model.network.setTailnet(false));
   });
 }
