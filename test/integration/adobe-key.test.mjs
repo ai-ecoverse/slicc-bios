@@ -12,7 +12,7 @@ const KEY = 'sk-presto-v1-dummy0000';
 let exchange = () => ({ status: 500, headers: [], body: Buffer.alloc(0) });
 const exchanges = [];
 
-const chrome = await launch({ tools: false });
+const chrome = await launch({ tools: false, intercept: [] });
 const llm = await fakeLlm(chrome.cdp, {
   hosts: [PROXY, ELSEWHERE],
   answer: async (request, raw) => {
