@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { boot, ready, watch } from './bios.mjs';
+import { boot, handedOff, ready, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
 
@@ -57,6 +57,7 @@ test('a probe that gets no answer while a packages run still receives data from 
   const next = await page.tab();
   const bios = await watch(next);
   await next.goto('/');
+  await handedOff(next);
   await ready(next, undefined, { tools: false });
   assert.ok(
     registry.asked.some((url) => registry.hold.test(url)),

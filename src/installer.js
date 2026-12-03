@@ -710,13 +710,17 @@ async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {},
 }
 
 const ops = {
-  hello: async (_args, _progress, work) => ({
-    connections,
-    born,
-    received: fetched ? Date.now() - fetched : null,
-    busy: busy(work.key),
-    reach: connections > 1 ? await reach() : null,
-  }),
+  hello: async (_args, _progress, work) => {
+    const count = connections;
+    const route = count > 1 ? await reach() : null;
+    return {
+      connections: count,
+      born,
+      received: fetched ? Date.now() - fetched : null,
+      busy: busy(work.key),
+      reach: route,
+    };
+  },
   install,
   list: async () => (await list(await root, '')).sort((a, b) => (a.path < b.path ? -1 : 1)),
   packages,

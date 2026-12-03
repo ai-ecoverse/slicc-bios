@@ -1189,6 +1189,42 @@ test('a changed seed file’s integrity.log line is appended under the shared st
   }
 });
 
+test('an installer probe reports the bytes received during the probe, not the stale snapshot from its start', async (t) => {
+  const probe = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).startsWith('https://cdn.jsdelivr.net/')) return probe.promise;
+    assert.equal(String(url), 'https://registry.npmjs.org/during-probe.js');
+    const response = new Response('downloaded while the probe was pending');
+    Object.defineProperty(response, 'type', { value: 'cors' });
+    return response;
+  });
+  globalThis.self = { location: new URL('installer.js', SRC) };
+  const url = new URL('../../src/installer.js', import.meta.url);
+  url.searchParams.set('probe', String(++instance));
+  await import(url.href);
+  const connect = () => {
+    const messages = [];
+    const port = { postMessage: (message) => messages.push(message) };
+    self.onconnect({ ports: [port] });
+    return { messages, ask: (id, op, args) => port.onmessage({ data: { id, op, args } }) };
+  };
+  const first = connect();
+  await first.ask(1, 'hello');
+  assert.equal(first.messages.at(-1).result.received, null);
+  const second = connect();
+  const probing = second.ask(1, 'hello');
+  await first.ask(2, 'install', {
+    from: 'https://registry.npmjs.org/',
+    files: ['during-probe.js'],
+  });
+  assert.deepEqual(first.messages.at(-1), { id: 2, result: { files: 1, bytes: 38 } });
+  probe.reject(new DOMException('no probe reply', 'TimeoutError'));
+  await probing;
+  const { received, reach } = second.messages.at(-1).result;
+  assert.equal(reach, 'silent');
+  assert.equal(typeof received, 'number', 'the installer heard from npm after the probe began');
+});
+
 test('an installer reset waits a bounded time for the calls it stops and reports how many hadn’t settled', async (t) => {
   let closed = 0;
   const answers = [];

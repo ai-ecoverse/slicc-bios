@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
-import { boot, ready } from './bios.mjs';
+import { boot, ready, watch } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 
 const chrome = await launch({ tools: false });
@@ -119,13 +119,25 @@ test("Back to seven's /os/, its guest page and the BIOS page from another page l
     'guest page'
   );
 
+  const bios = await watch(page);
   await page.evaluate(() => sessionStorage.setItem('test.hold-bios', '1'));
   await page.goto('/');
   const halted = () =>
     location.pathname === '/' &&
     !!navigator.serviceWorker.controller &&
     document.querySelector('[data-step="navigate"]')?.dataset.state === 'failed';
-  await page.until(halted);
+  await page.until(halted).catch(async (cause) => {
+    const seen = await page.evaluate(() => ({
+      page: location.pathname,
+      hold: sessionStorage.getItem('test.hold-bios'),
+      dropped: globalThis.sliccDropped,
+      controlled: Boolean(navigator.serviceWorker.controller),
+    }));
+    throw new Error(
+      `BIOS did not stop before handoff: ${JSON.stringify(seen)}; navigate: ${JSON.stringify(bios.texts('navigate'))}; errors: ${JSON.stringify(page.errors)}`,
+      { cause }
+    );
+  });
   await comeBack(t, page, halted, 'BIOS page');
   const held = /^Error: Seven couldn’t store the settings from the link \(proxy\)/;
   assert.deepEqual(

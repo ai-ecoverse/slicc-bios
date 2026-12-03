@@ -444,7 +444,21 @@ test('close-other-tabs: a follower makes the lease busy, closing it retries noth
 
   await a.send('Page.bringToFront');
   await a.evaluate(() => globalThis.sliccCutoverCommit());
-  await ready(a, [prompt], { tools: false });
+  await ready(a, [prompt], { tools: false }).catch(async (cause) => {
+    const seen = await a.evaluate(() => {
+      const app = document.querySelector('slicc-app');
+      return {
+        visible: document.visibilityState,
+        role: app?.model?.tabs?.state(),
+        panels: app?.dock?.api.panels.map(({ id }) => id),
+        cutover: globalThis.sliccCutoverLog.map(({ step }) => step),
+      };
+    });
+    throw new Error(
+      `no owner shell after release: ${JSON.stringify(seen)}; errors: ${JSON.stringify(a.errors)}`,
+      { cause }
+    );
+  });
   const [released] = await steps(a, 'released');
   assert.ok(released.held.includes(`${WRITERS} shared`), JSON.stringify(released));
   assert.ok(!released.held.includes(`${WRITERS} exclusive`), JSON.stringify(released));
