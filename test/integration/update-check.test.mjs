@@ -31,8 +31,21 @@ const DROP = 'drop';
 const said = (why, what = 'the BIOS packages') =>
   `Couldn't check ${what} for updates: ${why}. Retry, or check the network.`;
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const BROKE = 'seven broke while it answered';
+const BREAK = `(() => { globalThis.sliccStream ??= ReadableStream; globalThis.ReadableStream = function ReadableStream() { throw new TypeError(${JSON.stringify(BROKE)}); }; return true; })()`;
+const MEND =
+  '(() => { if (globalThis.sliccStream) globalThis.ReadableStream = globalThis.sliccStream; delete globalThis.sliccStream; return true; })()';
 
-async function answering(origin, asked, script) {
+async function inWorker(sessionId, expression) {
+  const { result, exceptionDetails } = await chrome.cdp.send(
+    'Runtime.evaluate',
+    { expression, returnByValue: true },
+    sessionId
+  );
+  assert.equal(result?.value, true, exceptionDetails?.text ?? `${expression} gave ${result?.type}`);
+}
+
+async function answering(origin, asked, script, { broken = false } = {}) {
   const seen = [];
   const sessions = new Set();
   const enabled = new Set();
@@ -77,14 +90,21 @@ async function answering(origin, asked, script) {
       .catch(() => undefined);
   }
   assert.ok(enabled.size > 0, `no service worker of ${origin} to answer for ${asked}`);
-  return {
-    seen,
-    async stop() {
-      off();
-      for (const sessionId of sessions)
-        await chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
-    },
+  const stop = async () => {
+    off();
+    if (broken) for (const sessionId of enabled) await inWorker(sessionId, MEND);
+    for (const sessionId of sessions)
+      await chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
   };
+  if (broken) {
+    try {
+      for (const sessionId of enabled) await inWorker(sessionId, BREAK);
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+  }
+  return { seen, stop };
 }
 
 const COMPONENTS = [
@@ -94,8 +114,8 @@ const COMPONENTS = [
 ];
 
 function checker(page, origin, id, asked) {
-  return async (script) => {
-    const answers = await answering(origin, asked, script);
+  return async (script, options) => {
+    const answers = await answering(origin, asked, script, options);
     try {
       const row = await page.evaluate(async (id) => {
         const { updates } = document.querySelector('slicc-app').model;
@@ -197,6 +217,25 @@ for (const { name, origin, bios } of HOSTS) {
           assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
         }
       );
+
+      if (id === 'bios') {
+        await t.test(
+          `${id}: a 502 the worker makes for an error of its own names the worker, not the network`,
+          async () => {
+            const { row, seen } = await check([], { broken: true });
+            assert.equal(row.state, 'failed');
+            assert.equal(row.error, fails("seven's service worker answered 502"));
+            assert.match(
+              row.log,
+              new RegExp(
+                `^502 ${escaped(lock)}: sw: ${escaped(`${bios}${file}`)} failed: ${BROKE}$`,
+                'm'
+              )
+            );
+            assert.equal(seen.length, 2, `${lock} was asked ${seen.length} times`);
+          }
+        );
+      }
 
       await t.test(`${id}: the next check that gets through clears the failure`, async () => {
         const { row, seen } = await check([]);
