@@ -13,7 +13,7 @@ export const CLOSE_OTHERS =
 export const FACTS = [
   'Older versions of SLICC can’t open this storage after the update.',
   'Until the update commits, Cancel leaves everything as it was. Once it has committed, it can’t be undone.',
-  'Going back to an older SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
+  'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
 ];
 
 export const RUNS = [
@@ -56,7 +56,7 @@ const VIEWS = {
     title: 'Seven can’t update this storage',
     lead: 'Seven can’t make sure that nothing else is writing to this storage, so it won’t update it. Retrying won’t change that.',
     steps: [
-      'Cancel leaves this storage as it is, and an older SLICC can still open it.',
+      'Cancel leaves this storage as it is, and an older version of SLICC can still open it.',
       'If you need this version, keep a separate backup of seven’s files first. Then quit the browser completely and open seven again in a single tab, with nothing else from SLICC running.',
     ],
     actions: [['cancel', 'Cancel']],
@@ -64,7 +64,7 @@ const VIEWS = {
   'ambiguous-legacy-rename': {
     tone: 'warning',
     title: 'This storage needs an export first',
-    lead: 'An older SLICC left two copies of a folder here when a rename was interrupted. Seven won’t merge, delete, overwrite or hide either copy.',
+    lead: 'An older version of SLICC left two copies of a folder here when a rename was interrupted. Seven won’t merge, delete, overwrite or hide either copy.',
     steps: [
       'Before seven can update this storage, both copies and their metadata need an export to separate storage, each verified on its own.',
       'Cancel leaves both copies as they are.',
@@ -566,7 +566,7 @@ export function untouched(doc, said, go) {
 }
 
 export const INTERRUPTED =
-  'Seven doesn’t know whether the update finished. Don’t open this storage with an older SLICC. Reload so seven can check it again.';
+  'Seven doesn’t know whether the update finished. Don’t open this storage with an older version of SLICC. Reload so seven can check it again.';
 
 export function interrupted(doc, error, go) {
   const box = doc.createElement('main');

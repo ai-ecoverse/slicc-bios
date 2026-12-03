@@ -220,55 +220,89 @@ const locks = (page) =>
     return { held: names(held), pending: names(pending) };
   });
 
+async function renderedCutover({ color, system, width, reason }) {
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  const app = document.querySelector('slicc-app');
+  const theme = app?.shadowRoot.querySelector('sp-theme');
+  const host =
+    theme?.querySelector('[data-cutover]') ?? document.querySelector('main[data-cutover]');
+  const dialog = host?.shadowRoot?.querySelector('dialog:modal');
+  const box = (dialog ?? host)?.getBoundingClientRect();
+  const style = (node) => node && getComputedStyle(node);
+  const surface = style(app ? dialog : document.documentElement);
+  const background = style(app ? theme : host?.querySelector('button'))?.backgroundColor;
+  const seen = {
+    state: host?.dataset.cutover,
+    width: innerWidth,
+    system: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    model: app?.color,
+    provider: theme?.getAttribute('color'),
+    scheme: surface?.colorScheme,
+    surface: surface?.backgroundColor,
+    background,
+  };
+  const matchesTone = (value) => {
+    const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(value);
+    return rgb?.slice(1).every((c) => (color === 'dark' ? Number(c) < 128 : Number(c) > 128));
+  };
+  if (app && (seen.model !== color || seen.provider !== color || seen.scheme !== color))
+    throw new Error(`waiting for ${color} on the mounted dialog: ${JSON.stringify(seen)}`);
+  if (!matchesTone(seen.surface) || !matchesTone(background))
+    throw new Error(`waiting for two opaque ${color} backgrounds: ${JSON.stringify(seen)}`);
+  if (
+    seen.state !== reason ||
+    seen.system !== system ||
+    innerWidth !== width ||
+    !(box?.width > 0 && box.left >= 0 && box.right <= width) ||
+    document.fonts.status !== 'loaded'
+  )
+    throw new Error(`waiting for ${reason} laid out at ${width}: ${JSON.stringify(seen)}`);
+  return seen;
+}
+
 async function photos(page, name, reason) {
   await page.send('Page.bringToFront');
+  const original = await page.evaluate(
+    () => document.querySelector('slicc-app')?.model.settings.get().color ?? null
+  );
   for (const [color, width] of [
     ['light', 1280],
     ['dark', 1280],
     ['light', 420],
     ['dark', 420],
   ]) {
-    await page.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-color-scheme', value: color }],
-    });
-    await page.evaluate((wanted) => {
-      const app = document.querySelector('slicc-app');
-      if (app && app.color !== wanted) app.toggleColor();
-    }, color);
+    const useSetting = original !== null && width === 420;
+    const system = useSetting ? (color === 'dark' ? 'light' : 'dark') : color;
     await page.send('Emulation.setDeviceMetricsOverride', {
       width,
       height: 800,
       deviceScaleFactor: 1,
       mobile: false,
     });
-    await page.until(
-      ([wanted, wide, reason]) => {
+    await page.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value: system }],
+    });
+    const initial = await page.evaluate(
+      (setting) => {
         const app = document.querySelector('slicc-app');
-        const host =
-          app?.shadowRoot.querySelector('[data-cutover]') ??
-          document.querySelector('main[data-cutover]');
-        const box = (host?.shadowRoot?.querySelector('dialog') ?? host)?.getBoundingClientRect();
-        return (
-          (!app || app.color === wanted) &&
-          matchMedia(`(prefers-color-scheme: ${wanted})`).matches &&
-          innerWidth === wide &&
-          host?.dataset.cutover === reason &&
-          box?.width > 0 &&
-          box.left >= 0 &&
-          box.right <= wide &&
-          document.fonts.status === 'loaded'
-        );
+        const settings = app?.model.settings;
+        if (settings && settings.get().color !== setting) settings.update({ color: setting });
+        return [app?.color, app?.shadowRoot.querySelector('sp-theme')?.getAttribute('color')];
       },
-      [color, width, reason]
+      useSetting ? color : 'system'
+    );
+    const seen = await page.within(10000, renderedCutover, { color, system, width, reason });
+    console.log(
+      `cutover photo ${name} ${color} ${width}: initial model/provider ${initial}, rendered ${JSON.stringify(seen)}`
     );
     await page.screenshot(new URL(`cutover-${name}-${color}-${width}.png`, page.dir));
   }
   await page.send('Emulation.clearDeviceMetricsOverride');
   await page.send('Emulation.setEmulatedMedia', { features: [] });
-  await page.evaluate(() => {
-    const app = document.querySelector('slicc-app');
-    if (app && app.color !== 'light') app.toggleColor();
-  });
+  await page.evaluate((setting) => {
+    const settings = document.querySelector('slicc-app')?.model.settings;
+    if (settings && settings.get().color !== setting) settings.update({ color: setting });
+  }, original);
 }
 
 async function seeded(t) {
@@ -346,7 +380,7 @@ test('cutover-required asks before anything changes, says what the update means,
     facts: [
       'Older versions of SLICC can’t open this storage after the update.',
       'Until the update commits, Cancel leaves everything as it was. Once it has committed, it can’t be undone.',
-      'Going back to an older SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
+      'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
     ],
     choices: [
       ['cancel', 'Cancel'],
