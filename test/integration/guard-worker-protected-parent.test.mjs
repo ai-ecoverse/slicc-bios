@@ -243,23 +243,36 @@ for (const [name, route] of routes) {
           );
         });
 
-        test(`over ${name}, for ${who}, a worker whose parent is ${parent} and ${own} is never listed or discovered${refused ? '' : ' unless shown'}`, async () => {
+        test(`over ${name}, for ${who}, listing and discovery classify an unattached worker by its own script: ${parent}, ${own}`, async () => {
           const infos = world(url);
           const h = harness(infos, route, caller);
-          assert.ok(!(await listedIds(h)).includes('worker'), 'an unattached worker is not listed');
+          const first = await listedIds(h);
+          assert.equal(first.includes('worker'), !refused);
+          assert.equal(first.includes('outer'), Boolean(infos.outer) && !caller);
+          assert.equal(first.includes('seven'), false);
           await h.send('Target.setDiscoverTargets', { discover: true });
           for (const method of ['Target.targetCreated', 'Target.targetInfoChanged'])
             h.raw.emit({
               method,
               params: { targetInfo: { targetId: 'worker', attached: false, ...infos.worker } },
             });
-          await new Promise((resolve) => setTimeout(resolve, 200));
-          assert.ok(!(await listedIds(h)).includes('worker'), 'the worker is still not listed');
+          const published = () =>
+            h.got.filter(
+              (m) =>
+                m.params?.targetInfo?.targetId === 'worker' &&
+                ['Target.targetCreated', 'Target.targetInfoChanged'].includes(m.method)
+            );
+          const ids = await listedIds(h);
+          assert.equal(ids.includes('worker'), !refused);
+          assert.equal(ids.includes('outer'), Boolean(infos.outer) && !caller);
+          if (!refused) await h.settle(() => published().length > 0);
+          assert.equal(published().length > 0, !refused);
+          for (const event of published()) assert.equal(event.params.targetInfo.url, url);
           assert.deepEqual(
             h.leaked(
               SEVEN_PAGE,
-              OUTER,
-              ...(refused ? [SECRET] : []),
+              ...(caller ? [OUTER] : []),
+              SECRET,
               ...(protectedOwn ? [url] : [])
             ),
             []
