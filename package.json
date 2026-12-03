@@ -53,7 +53,7 @@
   },
   "devDependencies": {
     "@ai-ecoverse/cherry": "6.260.21",
-    "@ai-ecoverse/slicc": "1.76.7",
+    "@ai-ecoverse/slicc": "1.76.8",
     "@ai-ecoverse/slicc-browsers": "1.46.0",
     "@ai-ecoverse/slicc-browsers-engine": "npm:@ai-ecoverse/slicc-browsers@1.52.0",
     "@ai-ecoverse/slicc-cdp": "2.9.2",
