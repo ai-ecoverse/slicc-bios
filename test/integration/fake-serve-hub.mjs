@@ -24,7 +24,7 @@ const hex = (bytes) => randomBytes(bytes).toString('hex');
 let bootstrapJs;
 const bootstrap = () =>
   (bootstrapJs ??= readFileSync(
-    createRequire(import.meta.url).resolve('@ai-ecoverse/cherry/preview-bridge.js')
+    createRequire(import.meta.url).resolve('@ai-ecoverse/slicc-serve-bridge/preview-bridge.js')
   ));
 
 function frame(id, bytes) {
