@@ -55,6 +55,12 @@ const stale = JSON.stringify({
   },
 });
 const hash = (text) => createHash('sha256').update(text).digest('hex');
+const hashInCallOrder = (t) =>
+  t.mock.method(crypto.subtle, 'digest', async (algorithm, bytes) => {
+    assert.equal(algorithm, 'SHA-256');
+    const view = ArrayBuffer.isView(bytes) ? bytes : new Uint8Array(bytes);
+    return Uint8Array.from(createHash('sha256').update(view).digest()).buffer;
+  });
 
 const files = new Map();
 const modified = new Map();
@@ -319,7 +325,8 @@ test('a changed catalog file identity discards its verified SHA-256 memo', async
   await denied(running);
 });
 
-test('two package bumps serve before and after installation and advance only on a matching catalog', async () => {
+test('two package bumps serve before and after installation and advance only on a matching catalog', async (t) => {
+  hashInCallOrder(t);
   await reset();
   const running = await start();
   const active = await pointer('active');
