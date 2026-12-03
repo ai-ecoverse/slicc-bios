@@ -19,7 +19,11 @@ test('/opt/agent pins the same slicc-kernel as the base set, and pnpm resolves o
   assert.deepEqual([...new Set(resolved)], [base]);
 });
 
-const SHIPPED_AT_ROOT = ['@ai-ecoverse/slicc-spectrum'];
+const SHIPPED_AT_ROOT = [
+  '@ai-ecoverse/slicc-spectrum',
+  '@ai-ecoverse/slicc-browsers',
+  '@ai-ecoverse/slicc-browsers-engine',
+];
 
 test('a package whose shipped code the unit tests load from the root is pinned at the root as in the base set', async () => {
   const root = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -437,6 +441,7 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
   assert.deepEqual(base, [
     '@ai-ecoverse/slicc-audio',
     '@ai-ecoverse/slicc-browsers',
+    '@ai-ecoverse/slicc-browsers-engine',
     '@ai-ecoverse/slicc-capture',
     '@ai-ecoverse/slicc-devices',
     '@ai-ecoverse/slicc-kernel',

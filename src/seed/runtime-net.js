@@ -9,7 +9,7 @@ export const ADVISORY_HEADERS = [
   'if-none-match',
 ];
 export const ADVISORY_PREFIXES = ['npm-', 'pacote-', 'sec-fetch-'];
-const LOOPBACK = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])$/i;
+const LOOPBACK = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -60,30 +60,50 @@ export function createRelay({
   let running = null;
   let starting = null;
 
+  function closer(kernel) {
+    let closed;
+    return () => {
+      closed ??= Promise.resolve()
+        .then(() => kernel.close?.())
+        .catch(() => {});
+      return closed;
+    };
+  }
+
   async function spawn() {
     const token = hex(random());
     const kernel = await client();
+    const close = closer(kernel);
     let out = '';
     let said;
     const port = new Promise((resolve, reject) => {
       said = { resolve, reject };
     });
-    const proc = await kernel.spawn([NET_COMMAND], {
-      stdin: `${token}\n`,
-      tag: NET_TAG,
-      ...(kernel.users === 'off' ? {} : { user: 'nobody' }),
-      onStdout: (bytes) => {
-        out += decoder.decode(bytes);
-        const at = out.indexOf('\n');
-        if (at >= 0) said.resolve(JSON.parse(out.slice(0, at)).port);
-      },
-    });
+    let proc;
+    try {
+      proc = await kernel.spawn([NET_COMMAND], {
+        stdin: `${token}\n`,
+        tag: NET_TAG,
+        ...(kernel.users === 'off' ? {} : { user: 'nobody' }),
+        onStdout: (bytes) => {
+          out += decoder.decode(bytes);
+          const at = out.indexOf('\n');
+          if (at >= 0) said.resolve(JSON.parse(out.slice(0, at)).port);
+        },
+      });
+    } catch (error) {
+      await close();
+      throw error;
+    }
     const relay = { pid: proc.pid, token, kernel, port: null };
-    void proc.ended.then(() => {
+    let stopped = false;
+    const gone = () => {
+      stopped = true;
       if (running === relay) running = null;
       said.reject(new Error('the runtime network relay stopped'));
-      return Promise.resolve(kernel.close?.()).catch(() => {});
-    });
+      return close();
+    };
+    void proc.ended.then(gone, gone);
     let timer;
     const late = new Promise((_, reject) => {
       timer = setTimeout(
@@ -93,8 +113,10 @@ export function createRelay({
     });
     try {
       relay.port = await Promise.race([port, late]);
+      if (stopped) throw new Error('the runtime network relay stopped');
     } catch (error) {
       await proc.signal('SIGKILL').catch(() => {});
+      await close();
       throw error;
     } finally {
       clearTimeout(timer);

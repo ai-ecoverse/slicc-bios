@@ -97,17 +97,38 @@ async function bootOlder(page) {
 
 test('pins the same packages in the bootstrap and the pnpm lockfile', async () => {
   const source = (file) => readFile(new URL(`../../src/packages/${file}`, import.meta.url), 'utf8');
-  const npm = Object.entries(JSON.parse(await source('package-lock.json')).packages)
+  const lock = JSON.parse(await source('package-lock.json')).packages;
+  const manifest = JSON.parse(await source('package.json')).dependencies;
+  const yaml = await source('pnpm-lock.yaml');
+  const importer = yaml.match(/(?:^|\n) {2}\.:\n {4}dependencies:\n((?: {6}[^\n]*\n)+)/)?.[1];
+  assert.ok(importer, 'the root pnpm importer contains the base dependencies');
+  assert.deepEqual(lock[''].dependencies, manifest);
+  for (const [installed, spec] of Object.entries(manifest)) {
+    const entry = lock['node_modules/' + installed];
+    assert.ok(entry, installed + ' must be in the bootstrap lock');
+    if (!spec.startsWith('npm:')) continue;
+    const resolved = entry.name + '@' + entry.version;
+    assert.equal(spec, 'npm:' + resolved);
+    assert.ok(
+      importer.includes(
+        `      '${installed}':\n        specifier: ${spec}\n        version: '${resolved}'\n`
+      ),
+      installed + ' must resolve to the same physical package in pnpm'
+    );
+  }
+  const npm = Object.entries(lock)
     .filter(([path]) => path)
     .map(
-      ([path, { version, integrity }]) =>
-        `${path.split('node_modules/').at(-1)}@${version} ${integrity}`
+      ([path, entry]) =>
+        (entry.name ?? path.split('node_modules/').at(-1)) +
+        '@' +
+        entry.version +
+        ' ' +
+        entry.integrity
     );
-  const pnpm = [
-    ...(await source('pnpm-lock.yaml')).matchAll(
-      /^ {2}'?(\S+?)'?:\n {4}resolution: \{integrity: (\S+)\}/gm
-    ),
-  ].map(([, id, integrity]) => `${id} ${integrity}`);
+  const pnpm = [...yaml.matchAll(/^ {2}'?(\S+?)'?:\n {4}resolution: \{integrity: (\S+)\}/gm)].map(
+    ([, id, integrity]) => `${id} ${integrity}`
+  );
   assert.ok(npm.length >= 7, `${npm.length} packages`);
   assert.deepEqual(npm.sort(), pnpm.sort());
 });
