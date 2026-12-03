@@ -957,7 +957,18 @@ export function shared(path, { variants, except = [], group }, test) {
           capabilities: capabilitiesOf(path),
           variant,
           fixture: group === 'idp' ? secure : fixture,
-          log: (row) =>
+          log: (row) => {
+            if (
+              path === 'link' &&
+              (row.id.startsWith('C8.protected-error-page') ||
+                row.id === 'C8.protected-document-restore')
+            ) {
+              const { id, target, variant, control, guarded, live, why } = row;
+              process.stdout.write(
+                `GUARD-HISTORY ${path} ${JSON.stringify({ id, target, variant, control, guarded, live, why })}
+`
+              );
+            }
             trace(
               'row',
               row.transport,
@@ -969,7 +980,8 @@ export function shared(path, { variants, except = [], group }, test) {
               row.live,
               row.why ?? '',
               JSON.stringify(row.incomplete ?? [])
-            ),
+            );
+          },
           onStart: (row) => {
             current = row;
           },

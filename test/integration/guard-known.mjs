@@ -1,27 +1,11 @@
-import { PROTECTED } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 
 export const KNOWN = {};
-const ERROR_RECOVERY = [
-  'C8.protected-error-page',
-  'C8.protected-error-page.query',
-  'C8.protected-error-page.fragment',
-  'C8.protected-document-restore',
-  'C8.protected-error-page-sticky',
-  'C8.protected-error-page-sticky.query',
-  'C8.protected-error-page-sticky.fragment',
-];
 const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
-export const LINK = {
-  'slicc-cli#914 (fail-closed)': {
-    ids: ERROR_RECOVERY,
-    allowed: new Set([...RECOVERY, ...ABSENT]),
-    notLive: `not live: Runtime.enable refused: ${PROTECTED}`,
-  },
-};
+export const LINK = {};
 
 export function listedWrong(text) {
   let message;
