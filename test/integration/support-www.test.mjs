@@ -96,7 +96,7 @@ const front = createServer(await certificate(), (req, res) => {
   const answer =
     url.hostname === 'ims-na1.adobelogin.com'
       ? ims(req, res, url)
-      : url.hostname === 'adobe-llm-proxy.paolo-moz.workers.dev'
+      : url.hostname === 'presto.aem.new'
         ? Promise.resolve(
             res.writeHead(200, { 'content-type': 'application/json', ...cors(req) }).end(
               JSON.stringify({
@@ -119,7 +119,7 @@ const chrome = await launch({
   args: [
     '--ignore-certificate-errors',
     '--no-proxy-server',
-    `--host-resolver-rules=MAP *.sliccy.ai 127.0.0.1:${port}, MAP ims-na1.adobelogin.com 127.0.0.1:${port}, MAP adobe-llm-proxy.paolo-moz.workers.dev 127.0.0.1:${port}, MAP sliccy.ai ~NOTFOUND`,
+    `--host-resolver-rules=MAP *.sliccy.ai 127.0.0.1:${port}, MAP ims-na1.adobelogin.com 127.0.0.1:${port}, MAP presto.aem.new 127.0.0.1:${port}, MAP sliccy.ai ~NOTFOUND`,
   ],
 });
 seven = new URL(chrome.url);
