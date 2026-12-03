@@ -15,6 +15,8 @@ const SITE = [
   'https://guest.test/',
   'http://203.0.113.7/',
   'https://203.0.113.7/',
+  'http://[2001:db8::7]/',
+  'https://[2001:db8::7]/',
 ];
 const BIG = 16 * 1024 * 1024;
 const seen = [];
@@ -96,7 +98,7 @@ function exchange(page, how, path, host = 'guest.test') {
     async (how, head, host) => {
       const started = performance.now();
       let conn;
-      if (how === 'guest') conn = await globalThis.guestDial(host, 80);
+      if (how === 'guest') conn = await globalThis.guestDial(host.replace(/^\[(.*)\]$/, '$1'), 80);
       else {
         globalThis.directClient ??= await globalThis.sliccKernelClient();
         const raw = await globalThis.directClient.dial({ port: 3128 });
@@ -142,6 +144,12 @@ test("a runtime guest's http is upgraded and its advisory headers are dropped", 
     seen.find(({ url }) => url.endsWith('/by-address')).url,
     'https://203.0.113.7/by-address'
   );
+  const v6 = await exchange(page, 'guest', '/by-v6-address', '[2001:db8::7]');
+  assert.match(v6.text, /^HTTP\/1\.1 200/, v6.text);
+  assert.equal(
+    seen.find(({ url }) => url.endsWith('/by-v6-address')).url,
+    'https://[2001:db8::7]/by-v6-address'
+  );
   const names = Object.keys(asked.headers).map((name) => name.toLowerCase());
   assert.ok(names.includes('x-kept'), names.join());
   assert.ok(!names.includes('cache-control'), names.join());
@@ -170,6 +178,28 @@ test("everyone else's requests keep their scheme and headers", async (t) => {
   const names = Object.keys(asked.headers).map((name) => name.toLowerCase());
   assert.ok(names.includes('cache-control'), names.join());
   assert.ok(names.includes('npm-session'), names.join());
+});
+
+test("a guest's loopback keeps http and every other host, IP literals too, gets https", async (t) => {
+  const page = await seven(t);
+  const kept = ['http://127.0.0.2/a', 'http://localhost./a', 'http://foo.localhost/a'];
+  const upgrades = {
+    'http://203.0.113.7/a': 'https://203.0.113.7/a',
+    'http://[2001:db8::7]/a': 'https://[2001:db8::7]/a',
+    'http://0.0.0.0/a': 'https://0.0.0.0/a',
+    'http://[::]/a': 'https://[::]/a',
+  };
+  const sent = await page.evaluate(
+    async (urls) => {
+      const { guestTransport } = await import('/os/runtime-net.js');
+      const out = [];
+      const transport = guestTransport({ fetch: async ({ url }) => out.push(url) }, () => true);
+      for (const url of urls) await transport.fetch({ url, headers: [] }, 1);
+      return out;
+    },
+    [...kept, ...Object.keys(upgrades)]
+  );
+  assert.deepEqual(sent, [...kept, ...Object.values(upgrades)]);
 });
 
 test('the relay costs this much throughput', async (t) => {

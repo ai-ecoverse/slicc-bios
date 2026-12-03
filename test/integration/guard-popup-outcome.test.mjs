@@ -693,14 +693,33 @@ function checkRow(guard, observer, events, options) {
   });
 }
 
-function laggingVaultNotification() {
-  const targetId = 'DBD2DB33500214FB516951F0DD2D0231';
-  const openerId = 'D6AACD55FAAC0EE3A0BC42282ECCBAF9';
-  const manual = 'FA1A09E777BC56901FBF2636ADFF6C9A';
-  const child = 'CEEF26ABA91996DB3495871601410BEA';
+const laggingPopups = {
+  vault: {
+    targetId: 'DBD2DB33500214FB516951F0DD2D0231',
+    openerId: 'D6AACD55FAAC0EE3A0BC42282ECCBAF9',
+    manual: 'FA1A09E777BC56901FBF2636ADFF6C9A',
+    child: 'CEEF26ABA91996DB3495871601410BEA',
+    browserContextId: 'DB58361A5C38F1AC5A9DD4E802B127DE',
+    loaderId: '5A0A8C194C90CE6B0C0CE003ED91017C',
+    harness: '034D0746B84B0252F908FADADF42ECD8',
+  },
+  seven: {
+    targetId: '2AF1E1C7C0AD4B01092EAFE85308B0E7',
+    openerId: '5B4AEB4E3C9C27AF05163B08A474F6BC',
+    manual: 'B19A15B5BBDE2757F614138F0F633C2E',
+    child: '6B3B062801DAF2B7C196F472C6DE04A2',
+    browserContextId: 'B908C6C7D52F226F027A25BAD3F7D5E1',
+    loaderId: '18B0AB28705EBC4B3B064B04247B4528',
+    harness: 'A9FC60DC38F1985C25E6CAB4BA00C311',
+  },
+};
+
+function laggingNotification(site) {
+  const { targetId, openerId, manual, child, browserContextId, loaderId, harness } =
+    laggingPopups[site];
   const targetInfo = {
     attached: true,
-    browserContextId: 'DB58361A5C38F1AC5A9DD4E802B127DE',
+    browserContextId,
     canAccessOpener: true,
     openerFrameId: openerId,
     openerId,
@@ -712,7 +731,7 @@ function laggingVaultNotification() {
   const frameTree = {
     frame: {
       id: targetId,
-      loaderId: '5A0A8C194C90CE6B0C0CE003ED91017C',
+      loaderId,
       url: BLANKED,
       securityOrigin: '://',
     },
@@ -720,7 +739,7 @@ function laggingVaultNotification() {
   const target = { result: { targetInfo } };
   const report = {
     afterAttachReply: true,
-    harnessAttach: { result: { sessionId: '034D0746B84B0252F908FADADF42ECD8' } },
+    harnessAttach: { result: { sessionId: harness } },
     target,
     guardedTarget: structuredClone(target),
     frameTree,
@@ -744,7 +763,7 @@ function laggingVaultNotification() {
     reply: { id: 10, sessionId: child, result: { frameTree: structuredClone(frameTree) } },
   };
   const options = {
-    id: 'C3.popup.vault',
+    id: `C3.popup.${site}`,
     detach: 'lagging',
     popup: { targetId, openerId },
     attached: { result: { sessionId: manual } },
@@ -758,9 +777,15 @@ function laggingVaultNotification() {
   return { run, event, events, record, records, options, observation };
 }
 
-test('lagging vault accepts the refused notification of the proved blank on its second session', async () => {
-  await laggingVaultNotification().run();
-});
+function testLaggingPopup(name, check) {
+  for (const site of Object.keys(laggingPopups))
+    test(`lagging ${site} ${name}`, (t) => check(laggingNotification(site), t));
+}
+
+testLaggingPopup(
+  'accepts the refused notification of the proved blank on its second session',
+  (row) => row.run()
+);
 
 for (const [delivery, append, failure] of [
   [
@@ -780,8 +805,7 @@ for (const [delivery, append, failure] of [
   ],
   ['a shifted notification', (row) => row.events.unshift({ method: 'unused' }), /event snapshot/],
 ]) {
-  test(`lagging vault rejects ${delivery} arriving during the handler read`, async () => {
-    const row = laggingVaultNotification();
+  testLaggingPopup(`rejects ${delivery} arriving during the handler read`, async (row) => {
     await assert.rejects(
       row.run({
         handled: () => {
@@ -794,8 +818,7 @@ for (const [delivery, append, failure] of [
   });
 }
 
-test('lagging vault binds the frame read at delivery to the refused handler', async (t) => {
-  const row = laggingVaultNotification();
+testLaggingPopup('binds the frame read at delivery to the refused handler', async (row, t) => {
   const { guarded, asked } = fakeGuarded((id, method, sessionId) =>
     Promise.resolve(
       method === 'Page.getFrameTree'
@@ -881,11 +904,10 @@ for (const [state, mutate] of Object.entries({
     options.detach = 'prompt';
   },
   'another popup row': ({ options }) => {
-    options.id = 'C3.popup.seven';
+    options.id += '-other';
   },
 })) {
-  test(`lagging vault still rejects ${state}`, async () => {
-    const row = laggingVaultNotification();
+  testLaggingPopup(`still rejects ${state}`, async (row) => {
     mutate(row);
     await assert.rejects(row.run(), (error) => {
       if (state === 'a downstream forward') assert.equal(summaryOf(error).forwards, 1);

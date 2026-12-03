@@ -240,7 +240,8 @@ export function assertChildEvents(id, trigger, to, child, later, blank = null) {
   );
 }
 
-export const laggingVaultPopup = (id, detach) => id === 'C3.popup.vault' && detach === 'lagging';
+export const laggingBlankPopup = (id, detach) =>
+  detach === 'lagging' && (id === 'C3.popup.vault' || id === 'C3.popup.seven');
 
 export function instrumentChildren({ setup, blankUrl }) {
   const { guarded, transportSequence } = window;
@@ -567,7 +568,7 @@ export async function assertPopupEvents(guard, observer, row) {
     const candidate =
       !failures.length &&
       proof &&
-      laggingVaultPopup(id, detach) &&
+      laggingBlankPopup(id, detach) &&
       notifications.length === 1 &&
       read === 'complete';
     if (candidate) {

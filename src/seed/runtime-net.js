@@ -9,7 +9,7 @@ export const ADVISORY_HEADERS = [
   'if-none-match',
 ];
 export const ADVISORY_PREFIXES = ['npm-', 'pacote-', 'sec-fetch-'];
-const LOOPBACK = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])$/i;
+const LOOPBACK = /^(localhost|.+\.localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
