@@ -2779,9 +2779,18 @@ class Guard {
   }
 
   pendingPaint({ method, sessionId }) {
+    if (method !== 'Page.captureScreenshot' && method !== 'Page.startScreencast') return false;
+    return this.paintPlacementPending(sessionId) || this.unplacedRemotePixels(sessionId);
+  }
+
+  unplacedRemotePixels(sessionId) {
+    if (!this.extensionFrames || typeof this.privateFrames !== 'function') return false;
+    const target = this.scopeTarget(sessionId);
+    const scope = this.scopes.get(target);
+    if (!scope?.ownersReady) return true;
+    if (!scope.remoteBackendOwners?.size) return false;
     return (
-      (method === 'Page.captureScreenshot' || method === 'Page.startScreencast') &&
-      this.paintPlacementPending(sessionId)
+      !scope.privatePlaced || scope.privatePlacement?.tabRevision !== this.revisions.get(target)
     );
   }
 
@@ -2789,6 +2798,7 @@ class Guard {
     const targetId = this.scopeTarget(sessionId);
     return (
       this.paintPlacementPending(sessionId) ||
+      this.unplacedRemotePixels(sessionId) ||
       this.locked(sessionId) ||
       Boolean(targetId && this.extensionPresent(targetId))
     );

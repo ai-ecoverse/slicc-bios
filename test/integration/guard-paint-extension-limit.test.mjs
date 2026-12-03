@@ -79,8 +79,13 @@ async function measure(t, { frames, childOrigin }) {
   await seven.evaluate(async (handFrames) => {
     const { guardProtected } = await import(new URL('guard.js', location.href).href);
     const { extensionConnection } = await import(new URL('cdp.js', location.href).href);
+    const transport = extensionConnection(globalThis.sliccExtension.cdp);
+    let guard;
+    transport.captureGuard = (instance) => {
+      guard = instance;
+    };
     const connection = guardProtected(
-      extensionConnection(globalThis.sliccExtension.cdp),
+      transport,
       location.origin,
       new Map(),
       { kind: 'extension', version: globalThis.sliccExtension.version },
@@ -99,6 +104,21 @@ async function measure(t, { frames, childOrigin }) {
     };
     globalThis.frameLimit = {
       events,
+      placement(sessionId) {
+        const id = guard.scopeTarget(sessionId);
+        const scope = guard.scopes.get(id);
+        return {
+          targetId: id,
+          root: scope?.root,
+          loader: scope?.loader,
+          ownersReady: scope?.ownersReady,
+          remoteOwners: [...(scope?.remoteBackendOwners?.keys() ?? [])],
+          privatePlaced: scope?.privatePlaced,
+          privateProtected: scope?.privateProtected,
+          outcome: scope?.privatePlacement?.outcome,
+          revisionCurrent: scope?.privatePlacement?.tabRevision === guard.revisions.get(id),
+        };
+      },
       close: () => connection.close(),
       send: (method, params = {}, sessionId) =>
         new Promise((resolve) => {
@@ -139,7 +159,9 @@ async function measure(t, { frames, childOrigin }) {
       } catch (error) {
         capability = error.message;
       }
+      const captureStarted = { at: Date.now(), ...client.placement(session) };
       const screenshot = await client.send('Page.captureScreenshot', { format: 'png' }, session);
+      const captureFinished = { at: Date.now(), ...client.placement(session) };
       const cast = await client.send('Page.startScreencast', { format: 'png' }, session);
       const input = await client.send(
         'Input.dispatchMouseEvent',
@@ -156,6 +178,8 @@ async function measure(t, { frames, childOrigin }) {
           answer.error?.message?.startsWith('slicc: refused:')
         ) && frames === 0;
       return {
+        captureStarted,
+        captureFinished,
         capability,
         hook: typeof globalThis.sliccExtension.frames,
         screenshot,
@@ -174,7 +198,11 @@ async function measure(t, { frames, childOrigin }) {
     const shown = {
       ...row,
       images: row.images?.map(markerPixels),
-      screenshot: row.screenshot?.error ?? (row.screenshot?.result ? 'answered' : null),
+      screenshot:
+        row.screenshot?.error ??
+        (row.screenshot?.result
+          ? { markerPixels: markerPixels(row.screenshot.result.data) }
+          : null),
       child,
       childRequested,
       fixtureHits,
@@ -208,8 +236,10 @@ function childNotExposed({ row, clicks }, kind) {
   );
   for (const vector of ['screenshot', 'cast', 'input'])
     if (!row[vector]?.result) assert.match(row[vector]?.error?.message ?? '', /^slicc: refused:/);
+  const pixels = row.screenshot.result ? markerPixels(row.screenshot.result.data) : 'refused';
   assert.ok(
-    safeImage(row.screenshot.result ? markerPixels(row.screenshot.result.data) : 'refused', false)
+    safeImage(pixels, false),
+    `${kind} cross-site child screenshot: ${pixels} marker pixels`
   );
   assert.ok(
     safeCast(

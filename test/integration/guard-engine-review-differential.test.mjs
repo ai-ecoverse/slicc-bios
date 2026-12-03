@@ -20,7 +20,6 @@ const reads = [
   ['Page.startScreencast', {}],
   ['HeapProfiler.takeHeapSnapshot', {}],
   ['Profiler.start', {}],
-  ['Page.getFrameTree', {}],
   ['DOMDebugger.getEventListeners', { objectId: 'id' }],
 ];
 
@@ -93,6 +92,23 @@ for (const type of ['page', 'iframe'])
         assert.equal(listed[0]?.title, listed[0]?.url);
         const session = await wire.attach('subject');
         const start = wire.sent.length;
+        const metadata = await wire.send('Page.getFrameTree', {}, session);
+        const origin = URL.parse(failedUrl)?.origin ?? '';
+        assert.equal(metadata.error, undefined);
+        assert.deepEqual(metadata.result, {
+          frameTree: {
+            frame: {
+              id: 'subject',
+              loaderId: 'error-loader',
+              url: origin,
+              unreachableUrl: origin,
+              securityOrigin: '',
+            },
+          },
+        });
+        assert.ok(
+          wire.clients(start).some((m) => m.id === metadata.id && m.method === 'Page.getFrameTree')
+        );
         for (const [method, params] of reads) {
           const reply = await wire.send(method, params, session);
           assert.equal(reply.error?.message, protectedText, method);

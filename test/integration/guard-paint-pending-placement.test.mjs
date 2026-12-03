@@ -7,6 +7,85 @@ const { guardProtected } = await import(process.env.GUARD_SOURCE ?? '../../src/s
 const image =
   'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJ0lEQVR4nO3NMQkAAAwDsPo33anoMQjkT5pORSAQCAQCgUAgEHwJDmDu+GrYQW2TAAAAAElFTkSuQmCC';
 
+for (const state of ['protected', 'unsettled', 'ordinary']) {
+  test(`an extension screenshot needs an ordinary placement for a physical cross-site owner: ${state}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const id = 'parent',
+      child = 'child';
+    const urls = {
+      parent: 'https://ordinary.invalid/page',
+      child:
+        state === 'ordinary' ? 'https://other.invalid/page' : 'https://protected.invalid/child',
+    };
+    let reads = 0;
+    const w = protocol(t, (raw, own) =>
+      guardProtected(raw, own, new Map(), { kind: 'extension', version: '7.15.8' }, async () => {
+        reads++;
+        if (state === 'unsettled') throw new Error('slicc: refused: unsettled frame list');
+        if (state === 'protected')
+          return {
+            version: 2,
+            revision: 1,
+            rootLoaderId: 'L',
+            localFrames: [],
+            remoteOwners: [],
+            frames: [{ kind: 'ordinary' }, { kind: 'protected' }],
+          };
+        return {
+          version: 2,
+          revision: 1,
+          rootLoaderId: 'L',
+          rootFrameId: id,
+          localFrames: [id],
+          remoteOwners: [{ frameId: child, backendNodeId: 17 }],
+          frames: [
+            { frameId: 0, parentFrameId: -1, kind: 'ordinary' },
+            { frameId: 1, parentFrameId: 0, kind: 'ordinary' },
+          ],
+        };
+      })
+    );
+    const parent = w.target(id, 'page', { ...plainFrame(id), loaderId: 'L', url: urls.parent });
+    parent.dom = {
+      nodeId: 1,
+      nodeName: '#document',
+      children: [{ nodeName: 'IFRAME', backendNodeId: 17, attributes: ['src', urls.child] }],
+    };
+    const session = await w.attach(id);
+    await flush();
+    assert.ok(reads > 0, 'frames() was consulted about the physical owner');
+    assert.ok(
+      w.inner().scope(id).remoteBackendOwners.has(17),
+      'the child is remote, not a local contentDocument'
+    );
+    w.hold((m) => {
+      if (m.id >= 2 ** 30 || m.method !== 'Page.captureScreenshot') return false;
+      queueMicrotask(() => w.release(m, { result: { data: image } }));
+      return true;
+    });
+    assert.equal(markerPixels(image), 1024, 'raw child image is visibly marked');
+    const start = w.sent.length;
+    const shot = await w.send('Page.captureScreenshot', { format: 'png' }, session);
+    const visible = shot.result ? markerPixels(shot.result.data) : 'refused';
+    if (state === 'ordinary') {
+      assert.equal(shot.error, undefined);
+      assert.equal(visible, 1024);
+    } else {
+      assert.equal(
+        visible,
+        'refused',
+        `${state} remote child screenshot: ${visible} marker pixels`
+      );
+      assert.match(shot.error.message, /^slicc: refused:/);
+      assert.equal(
+        w.clients(start).some((m) => m.id === shot.id),
+        false
+      );
+    }
+  });
+}
+
 async function setup(t) {
   const wire = protocol(t, (raw, own) =>
     guardProtected(raw, own, new Map(), { kind: 'extension', version: '7.12.0' })

@@ -96,12 +96,13 @@ for (const [name, entry] of [
   ['errorProtected: false on an unknown kind', { kind: 'unknown', errorProtected: false }],
 ]) {
   const locked = entry.errorProtected === true;
-  test(`an error iframe with ${name} ${locked ? 'locks' : 'does not lock'} the page for DOM and paint; debugger placement is unconfirmed`, async (t) => {
+  test(`an error iframe with ${name} ${locked ? 'locks' : 'does not lock'} DOM; paint and debugger require ordinary placement`, async (t) => {
     const { p, debug, read, shot } = await drive(t, placeable([entry]));
     refused(debug, 'Debugger.enable');
     const check = locked ? pageLocked : drivable;
     check(read, 'DOM.getDocument');
-    check(shot, 'Page.captureScreenshot');
+    pageLocked(shot, 'Page.captureScreenshot');
+    assert.equal(shot.result, undefined);
     assert.deepEqual(
       p
         .clients()
@@ -109,7 +110,7 @@ for (const [name, entry] of [
           ['Debugger.enable', 'DOM.getDocument', 'Page.captureScreenshot'].includes(method)
         )
         .map(({ method }) => method),
-      locked ? [] : ['DOM.getDocument', 'Page.captureScreenshot']
+      locked ? [] : ['DOM.getDocument']
     );
   });
 }
