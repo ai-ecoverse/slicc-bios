@@ -15,24 +15,24 @@ const tools = JSON.parse(
   readFileSync(new URL('../../src/packages/tools.json', import.meta.url), 'utf8')
 );
 const TOOLS = 'opt/slicc/tools/node_modules';
-const base = [
-  ...Object.entries(lock.packages)
-    .filter(([path, entry]) => path && entry.resolved && !entry.os && !entry.cpu && !entry.optional)
-    .map(([path, entry]) => ({
-      name: path.split('node_modules/').at(-1),
-      version: entry.version,
-      at: 'node_modules',
-    })),
-  ...(
-    await Promise.all(
-      Object.keys(tools).map(async (name) => ({
-        name,
-        version: await offered(name).catch(() => null),
-        at: TOOLS,
-      }))
-    )
-  ).filter(({ version }) => version),
-];
+const shipped = Object.entries(lock.packages)
+  .filter(([path, entry]) => path && entry.resolved && !entry.os && !entry.cpu && !entry.optional)
+  .map(([path, entry]) => ({
+    name: path.split('node_modules/').at(-1),
+    version: entry.version,
+    at: 'node_modules',
+  }));
+
+async function offeredBase() {
+  const found = await Promise.all(
+    Object.keys(tools).map(async (name) => ({
+      name,
+      version: await offered(name).catch(() => null),
+      at: TOOLS,
+    }))
+  );
+  return [...shipped, ...found.filter(({ version }) => version)];
+}
 
 const present = (command) => `command -v ${command}`;
 const CALLS = {
@@ -149,7 +149,7 @@ function script(commands) {
   return `${lines.join('\n')}\n`;
 }
 
-async function installed(page) {
+async function installed(page, base) {
   return page.evaluate(
     async (list) => {
       const root = await navigator.storage.getDirectory();
@@ -208,7 +208,8 @@ async function get(page, path) {
 test('every base-set and tool command answers --version or a trivial call, each tool at the version seven offers, and grep, sed, xz, jq, find, diff and patch do real work', async (t) => {
   const page = await chrome.page(t);
   await boot(page);
-  const found = await installed(page);
+  const base = await offeredBase();
+  const found = await installed(page, base);
   const commands = [];
   for (const { name, version } of base) {
     assert.equal(found[name]?.version, version, `${name} in OPFS: ${JSON.stringify(found[name])}`);

@@ -4,7 +4,7 @@ import { actPackage, boot, ready, run, shows } from './bios.mjs';
 import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 
-const PINNED = await offered('@ai-ecoverse/wasix-ruby');
+const RUBY = '@ai-ecoverse/wasix-ruby';
 
 const chrome = await launch({ timeout: 120000 });
 after(() => chrome.close());
@@ -52,7 +52,7 @@ test('a cone’s gem install puts a command on PATH, and a fresh login shell run
     'ruby'
   );
   assert.equal(await actPackage(page, 'ruby', 'install'), 'ok');
-  assert.equal((await row(page, 'ruby')).version, PINNED);
+  assert.equal((await row(page, 'ruby')).version, await offered(RUBY));
   await run(
     page,
     `clear; cd /; sudo -u cone bash -c 'cd && mkdir -p gem42/exe && echo ${b64(EXE)} | base64 -d > gem42/exe/hello42 && echo ${b64(SPEC)} | base64 -d > gem42/hello42.gemspec && cd gem42 && gem build hello42.gemspec > /dev/null 2>&1 && gem install --local ./hello42-0.1.0.gem 2>&1 | tail -1'; echo built-$((40 + 2))`

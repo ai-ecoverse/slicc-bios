@@ -29,7 +29,6 @@ const repo = new URL('../../', import.meta.url);
 const read = (path) => readFile(new URL(path, repo), 'utf8');
 
 async function shipped() {
-  const python = await latest(PYTHON);
   const project = JSON.parse(await read('src/packages/optional/projects/pydata/package.json'));
   const lock = await read('src/packages/optional/projects/pydata/pnpm-lock.yaml');
   const block = lock.slice(lock.indexOf('\npackages:\n'), lock.indexOf('\nsnapshots:\n'));
@@ -39,7 +38,7 @@ async function shipped() {
       at,
     ])
   );
-  return { python, version: project.version, locked };
+  return { version: project.version, locked };
 }
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -134,9 +133,10 @@ describe('a profile with the Python 3.14 data tools updates to 3.15 with Update:
     });
     const offered = await row(page, 'pydata');
     assert.deepEqual(offered.actions, ['update', 'remove']);
-    now = await shipped();
-    assert.equal(offered.offered, now.version);
+    const project = await shipped();
+    assert.equal(offered.offered, project.version);
     assert.equal(await actPackage(page, 'pydata', 'update', INSTALL), 'ok');
+    now = { ...project, python: await latest(PYTHON) };
     const python = await row(page, 'python');
     const tools = await row(page, 'pydata');
     assert.deepEqual(
