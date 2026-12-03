@@ -17,7 +17,12 @@ import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mj
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
-import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
+import {
+  ALL_TARGETS,
+  groupTargets,
+  SEVEN_LAGGING_PARTS,
+  sevenLaggingVectors,
+} from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
 import { connectSocket, OBSERVER_MS, observerReplies, rowBudget } from './guard-vector-bounds.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
@@ -924,7 +929,7 @@ const failing = (row) =>
 const SHA = process.env.GUARD_SHA ?? process.env.GITHUB_SHA;
 export const SCALE = { lagging: 3 };
 
-export function shared(path, { variants, except = [], group }, test) {
+export function shared(path, { variants, except = [], group, part }, test) {
   if (group === 'idp') secured = true;
   const grouped = group ? groupTargets(group) : ALL_TARGETS;
   const chosen = {
@@ -936,10 +941,12 @@ export function shared(path, { variants, except = [], group }, test) {
   const where = group
     ? `, ${group === 'rest' ? 'the other targets' : `target ${grouped.join(', ')}`}`
     : '';
+  const batch = part === undefined ? '' : `, part ${part}/${SEVEN_LAGGING_PARTS}`;
+  const vectors = part === undefined ? set.vectors : sevenLaggingVectors(part);
   const results = [];
   const subset = (target) => ({
     ...set,
-    vectors: set.vectors
+    vectors: vectors
       .filter(
         (vector) =>
           vector.targets.includes(target) &&
@@ -948,7 +955,7 @@ export function shared(path, { variants, except = [], group }, test) {
       .map((vector) => ({ ...vector, targets: [target] })),
   });
   for (const variant of chosen.variants) {
-    test(`the shared guard vectors (@ai-ecoverse/slicc-browsers@${set.setVersion}) against bios's guard on the ${path} path, ${variant} detach${where}`, {
+    test(`the shared guard vectors (@ai-ecoverse/slicc-browsers@${set.setVersion}) against bios's guard on the ${path} path, ${variant} detach${where}${batch}`, {
       timeout: 60 * 60 * 1000,
     }, async (t) => {
       const clientFactory = await guardHost(t, path);
@@ -998,6 +1005,8 @@ export function shared(path, { variants, except = [], group }, test) {
           onStart: (row) => {
             current = row;
             started = performance.now();
+            if (part !== undefined)
+              console.log('GUARD-ROW-START', path, target, variant, part, row.id);
           },
           debug: (data) => {
             if (
@@ -1117,14 +1126,14 @@ export function shared(path, { variants, except = [], group }, test) {
       : '';
   const covered = {
     ...set,
-    vectors: set.vectors
+    vectors: vectors
       .filter((vector) => vector.targets.some((target) => grouped.includes(target)))
       .map((vector) => ({
         ...vector,
         targets: vector.targets.filter((target) => grouped.includes(target)),
       })),
   };
-  test(`the shared set is complete on the ${path} path${scope}${where}: no row missing, none skipped for a missing observer`, async () => {
+  test(`the shared set is complete on the ${path} path${scope}${where}${batch}: no row missing, none skipped for a missing observer`, async () => {
     const report = summary({
       set: covered,
       results,
