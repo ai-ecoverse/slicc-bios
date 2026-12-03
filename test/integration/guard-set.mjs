@@ -19,7 +19,6 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
-import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
 import { connectSocket, OBSERVER_MS, observerReplies, rowBudget } from './guard-vector-bounds.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
@@ -903,7 +902,7 @@ export async function guardHost(
       };
       return {
         client,
-        unguarded: signInHoldObserver(unguarded, vector?.id),
+        unguarded,
         transportVariant: true,
         close,
       };
