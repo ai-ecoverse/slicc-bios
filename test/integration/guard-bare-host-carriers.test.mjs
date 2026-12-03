@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { PROTECTED, guardProtected as stockGuard } from '../../src/seed/guard.js';
+import { guardProtected as stockGuard } from '../../src/seed/guard.js';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 const own = 'https://seven.sliccy.ai';
 const vault = 'https://vault.sliccy.ai';
@@ -200,8 +201,7 @@ for (const [label, host, failed] of hosts) {
       const tree = await wire.send('Page.getFrameTree', {}, session);
       const history = await wire.send('Page.getNavigationHistory', {}, session);
       const info = await wire.send('Target.getTargetInfo', { targetId: entry.info.targetId });
-      assert.equal(tree.error?.message, PROTECTED);
-      assert.equal(tree.result, undefined);
+      assertSealedTree(tree, entry.tree.frame, failed);
       assert.equal(history.error, undefined);
       assert.deepEqual(history.result.entries, [
         { id: 2, url: new URL(failed).origin, userTypedURL: new URL(failed).origin, title: '' },

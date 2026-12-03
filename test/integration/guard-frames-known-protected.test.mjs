@@ -3,6 +3,7 @@ import test from 'node:test';
 import { hold } from '../../src/seed/held.js';
 import { eventually } from './bios.mjs';
 import { flush, plainFrame, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 const { FAILED, guardProtected, PROTECTED, SIGNIN_HELD } = await import(
   process.env.GUARD_SOURCE ?? '../../src/seed/guard.js'
@@ -1338,7 +1339,7 @@ for (const unreachableUrl of [undefined, SEVEN])
     });
     const session = await p.attach('subject');
     const tree = await p.send('Page.getFrameTree', {}, session);
-    if (unreachableUrl) assert.equal(tree.error?.message, PROTECTED);
+    if (unreachableUrl) assertSealedTree(tree, entry.tree.frame, unreachableUrl);
     else assert.equal(tree.result.frameTree.frame.unreachableUrl, undefined);
     assert.equal(
       (await evaluate(p, session)).error?.message,

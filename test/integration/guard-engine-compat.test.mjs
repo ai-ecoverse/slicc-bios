@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
+import { engine } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { guardProtected, protection, signsIn } from '../../src/seed/guard.js';
 import { guardOf } from '../../src/seed/held.js';
 import { frozenProtection } from './fixtures/guard-before-engine-146.mjs';
@@ -59,6 +60,7 @@ for (const [name, origins, cut] of [
   test('the G2 guard retains the verdict-neutral URL slice from #2029: ' + name, () => {
     const old = frozenProtection(origins, (url) => signsIn(url, { cut }));
     const current = protection(origins, { cut });
+    const released = engine({ extraOrigins: origins });
     const same = (op, ...args) =>
       assert.equal(current[op](...args), old[op](...args), JSON.stringify([op, ...args]));
     for (const { domain } of vectors.cookieDomains) same('cookieDomain', domain);
@@ -84,8 +86,14 @@ for (const [name, origins, cut] of [
           const url = scheme + '://' + host + path;
           same('url', url);
           same('url', url, { readOnly: true });
-          if (scheme === 'https' || scheme === 'http') same('storageKey', url);
-          same('storageKey', 'https://widget.example/^0' + url);
+          if (scheme === 'https' || scheme === 'http')
+            assert.equal(current.storageKey(url), released.storageKey(url).protected, url);
+          const partition = 'https://widget.example/^0' + url;
+          assert.equal(
+            current.storageKey(partition),
+            released.storageKey(partition).protected || old.cookieDomain(host),
+            partition
+          );
         }
       }
     }

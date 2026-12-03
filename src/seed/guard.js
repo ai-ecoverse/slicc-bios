@@ -1277,6 +1277,7 @@ function documentStore(host) {
 class Guard {
   worldDocuments = new WeakMap();
   selectedWorlds = new WeakMap();
+  treeReads = new WeakMap();
   documentVersion = 0;
 
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
@@ -2090,18 +2091,30 @@ class Guard {
     });
   }
 
-  rememberDocument(owner, frame, live, failed) {
+  rememberDocument(owner, frame, live, failed, source = 'frameTree') {
     if (!owner || !frame.id || !frame.loaderId || (!live && !failed)) return;
     const frames = this.hostDocuments.get(owner) ?? new Map();
     const loaders = frames.get(frame.id) ?? new Map();
     const prior = loaders.get(frame.loaderId) ?? {};
-    if (live)
+    if (live) {
+      const origin = this.is.frameClass(frame).origin;
+      if (!prior.live || prior.evidence?.origin !== origin) {
+        prior.evidence = {
+          frameId: frame.id,
+          loaderId: frame.loaderId,
+          protected: true,
+          source,
+          generation: ++this.documentVersion,
+          ...(origin ? { origin } : {}),
+        };
+      }
       prior.live = {
         url: frame.url,
         securityOrigin: frame.securityOrigin,
         contextOrigin: frame.contextOrigin,
         unreachableUrl: frame.unreachableUrl,
       };
+    }
     if (failed) prior.failed = failed;
     loaders.set(frame.loaderId, prior);
     frames.set(frame.id, loaders);
@@ -2114,7 +2127,8 @@ class Guard {
     replace = false,
     committed = false,
     version = this.documentVersion,
-    owner = targetId
+    owner = targetId,
+    source = 'frameTree'
   ) {
     if (!frame?.id) return true;
     const frameTarget = this.frameTarget(frame.id);
@@ -2137,7 +2151,13 @@ class Guard {
     if (replace) {
       if (this.ownOrigins.get(frame.id)?.loader !== frame.loaderId)
         this.dropFrameWorlds(owner, frame.id, frame.loaderId);
-      this.rememberDocument(owner, frame, live, this.contentErrors.get(frame.id)?.unreachableUrl);
+      this.rememberDocument(
+        owner,
+        frame,
+        live,
+        this.contentErrors.get(frame.id)?.unreachableUrl,
+        source
+      );
       this.replaceErrorLoader(frame);
       const failedRead = this.failedOriginReads.get(frame.id);
       if (failedRead && failedRead.loader !== frame.loaderId)
@@ -2204,7 +2224,13 @@ class Guard {
     if (isDefault || type === 'default') {
       const frame = { id: frameId, url, contextOrigin: context.origin };
       if (loader && loader === this.ownOrigins.get(frameId)?.loader)
-        this.rememberDocument(targetId, { ...frame, loaderId: loader }, true);
+        this.rememberDocument(
+          targetId,
+          { ...frame, loaderId: loader },
+          true,
+          undefined,
+          'runtimeContext'
+        );
       this.ownDocument(frameId === this.mainFrame(sessionId) ? targetId : undefined, frame);
     }
   }
@@ -2219,7 +2245,7 @@ class Guard {
     );
   }
 
-  observeDocuments(targetId, tree, version) {
+  observeDocuments(targetId, tree, version, source = 'frameTree') {
     if (!targetId) return true;
     const replace = this.documentFrames(tree) && !this.retiredTargets.has(targetId);
     let current = true;
@@ -2234,7 +2260,8 @@ class Guard {
           replace,
           false,
           version,
-          targetId
+          targetId,
+          source
         )
       )
         current = false;
@@ -6743,7 +6770,7 @@ class Guard {
     const failed = frame?.unreachableUrl ?? this.errorFailedKnown(targetId);
     const failedHere = this.ownOrigins.get(targetId)?.failedUrl ?? failed;
     if (current) {
-      if (this.sealedErrorContent(sessionId, 'Page.getFrameTree')) {
+      if (this.rootSealed(sessionId)) {
         known.set(entry.id, sealed ? this.publicFrame(sealed).unreachableUrl : ERROR_PAGE);
         this.historyEntries.set(targetId, known);
       } else if (neutral && failedHere && !this.is.url(failedHere)) {
@@ -8181,12 +8208,7 @@ class Guard {
     if (HISTORY.has(method) && Array.isArray(result?.entries)) {
       return this.deliver({ ...message, result: this.history(result, message.sessionId) });
     }
-    if (TREES.has(method) && result?.frameTree) {
-      return this.deliver({
-        ...message,
-        result: { ...result, frameTree: this.tree(result.frameTree, message.sessionId) },
-      });
-    }
+    if (TREES.has(method)) return this.treeAnswer(message, was);
     if (this.contents(message, was)) return;
     if (method === 'Target.getTargetInfo' && result?.targetInfo)
       return this.targetAnswer(message, was);
@@ -9174,7 +9196,7 @@ class Guard {
       return this.deliver({ id, sessionId, result: {} });
     }
     this.rememberFetchPattern(message, outgoing);
-    this.treeVersions.set(message, this.documentVersion);
+    if (TREES.has(method)) this.treeVersions.set(message, this.documentVersion);
     this.sendOwned(message, outgoing);
   }
 
@@ -9200,6 +9222,8 @@ class Guard {
         selectors.map(([kind, value]) => [kind, value, world[kind].get(value)])
       );
     }
+    if (TREES.has(method) && this.treeLocked(sessionId) && !this.treeReads.has(message))
+      return this.refuse(message);
     if (method === 'Page.createIsolatedWorld')
       this.worldDocuments.set(message, this.worldDocument(sessionId, params.frameId));
     if (method === 'Page.startScreencast') this.casts.add(sessionId);
@@ -9633,11 +9657,13 @@ class Guard {
       this.workerSubjects.set(message.result.sessionId, was.params.targetId);
     if (
       TREES.has(was?.method) &&
+      !this.treeReads.has(was) &&
       message.result?.frameTree &&
       !this.observeDocuments(
         this.scopeTarget(was.sessionId),
         message.result.frameTree,
-        this.treeVersions.get(was)
+        this.treeVersions.get(was),
+        was.method === 'Page.getResourceTree' ? 'resourceTree' : 'frameTree'
       )
     )
       this.refuse(was);
@@ -9836,10 +9862,174 @@ class Guard {
     this.pendingContent.delete(message);
   }
 
+  treeLocked(sessionId) {
+    return (
+      this.rootSealed(sessionId) ||
+      this.pendingHistory.has(sessionId) ||
+      this.pendingTarget(this.scopeTarget(sessionId)) ||
+      this.uncommitted.has(sessionId)
+    );
+  }
+
+  treeFacts(sessionId, frames) {
+    const targetId = this.sessions.get(sessionId)?.targetId;
+    const root = frames[0];
+    if (
+      !targetId ||
+      !root?.id ||
+      root.parentId ||
+      this.targets.get(targetId)?.type !== 'page' ||
+      !this.shown.has(sessionId) ||
+      !this.published.has(sessionId) ||
+      this.blocked.has(sessionId) ||
+      this.gone.has(sessionId) ||
+      this.privateSessions.has(sessionId) ||
+      this.mainFrame(sessionId) !== root.id ||
+      !root.loaderId
+    )
+      return null;
+    const evidence = [];
+    let generation = this.documentVersion;
+    const placed = frames.map((frame) => {
+      const saved = this.savedDocument(targetId, frame);
+      const records = frame.loaderId
+        ? [saved]
+        : (this.hostDocuments.get(targetId)?.get(frame.id)?.values() ?? []);
+      for (const record of records)
+        if (record?.evidence) {
+          evidence.push(record.evidence);
+          generation = Math.max(generation, record.evidence.generation);
+        }
+      const error = this.contentErrors.get(frame.id);
+      const failed =
+        saved?.failed || (error && error.loaderId === frame.loaderId && error.unreachableUrl);
+      return {
+        id: frame.id,
+        parentId: frame.parentId,
+        loaderId: frame.loaderId,
+        url: frame.url ?? '',
+        securityOrigin: frame.securityOrigin,
+        unreachableUrl: frame.unreachableUrl ?? (failed || undefined),
+        ...(this.failedOriginReads.has(frame.id) ? { originRead: 'failed' } : {}),
+      };
+    });
+    if (this.rootSealed(sessionId) && !this.is.frameClass(placed[0]).sealed) return null;
+    const revision = String(this.documentVersion);
+    const documentLocked = this.treeLocked(sessionId);
+    const page = { frames: placed, evidence, protectedGeneration: generation, revision };
+    const addressed = {
+      sessionId,
+      revision,
+      documentLocked,
+      level: 'page',
+      visibility: 'public',
+      boundFrames: [root.id],
+      frame: { sessionId, revision, frameId: root.id, loaderId: root.loaderId },
+    };
+    return {
+      page,
+      addressed,
+      targetId,
+      revision: this.revisions.get(targetId),
+      root: root.id,
+      loader: root.loaderId,
+    };
+  }
+
+  newTreeEvidence(was) {
+    const at = this.treeVersions.get(was);
+    const records = this.hostDocuments.get(this.scopeTarget(was.sessionId));
+    if (records && at !== this.documentVersion)
+      for (const loaders of records.values()) {
+        for (const record of loaders.values()) if (record.evidence?.generation > at) return true;
+      }
+    return false;
+  }
+
+  treeNeedsEvidence(sessionId, frames) {
+    const documents = this.hostDocuments.get(this.scopeTarget(sessionId));
+    return (
+      documents &&
+      frames?.some(
+        (frame) =>
+          !this.frameLive(frame) &&
+          (frame.loaderId
+            ? documents.get(frame.id)?.get(frame.loaderId)?.evidence
+            : documents.get(frame.id)?.size)
+      )
+    );
+  }
+
+  prepareTree(message, now) {
+    const { sessionId, method, params = {} } = message;
+    const facts = this.treeFacts(sessionId, now.frames);
+    if (!facts) return false;
+    const { page, addressed } = facts;
+    const permission = this.is.command({ page, addressed, method, params });
+    if (permission.action !== 'allow' || permission.replyFilter !== 'frameTree') return false;
+    this.treeReads.set(message, {
+      ...facts,
+      frames: now.frames,
+      observed: { revision: page.revision, mixed: this.is.page(page).mixed },
+      observedGeneration: page.protectedGeneration,
+    });
+    return true;
+  }
+
+  treeAnswer(message, was) {
+    const { result } = message;
+    if (this.treeReads.has(was)) {
+      if (!message.error && !result?.frameTree) return this.refuse(was);
+      return this.projectTreeReply(message, was);
+    }
+    if (
+      this.treeLocked(was.sessionId) ||
+      this.newTreeEvidence(was) ||
+      (result?.frameTree &&
+        this.treeNeedsEvidence(was.sessionId, this.documentFrames(result.frameTree)))
+    )
+      return this.refuse(was);
+    if (!result?.frameTree) return this.deliver(message);
+    return this.deliver({
+      ...message,
+      result: { ...result, frameTree: this.tree(result.frameTree, was.sessionId) },
+    });
+  }
+
+  projectTreeReply(message, was) {
+    const read = this.treeReads.get(was);
+    const facts = this.treeFacts(was.sessionId, read.frames);
+    if (
+      !facts ||
+      facts.targetId !== read.targetId ||
+      facts.revision !== read.revision ||
+      facts.root !== read.root ||
+      facts.loader !== read.loader ||
+      facts.addressed.documentLocked !== read.addressed.documentLocked
+    )
+      return this.refuse(was);
+    const projection = this.is.reply({
+      method: was.method,
+      params: was.params ?? {},
+      page: facts.page,
+      addressed: facts.addressed,
+      observed: read.observed,
+      observedGeneration: read.observedGeneration,
+      ...(message.error ? { backendError: message.error } : { result: message.result }),
+    });
+    if (!projection.result) return this.refuse(was);
+    this.deliver({ id: message.id, sessionId: message.sessionId, result: projection.result });
+  }
+
   async observing(message) {
     if (!OBSERVED.has(message.method)) return false;
     const { sessionId } = message;
-    if (!sessionId || this.pendingHistory.has(sessionId)) {
+    const lockedTree = TREES.has(message.method) && this.treeLocked(sessionId);
+    if (
+      !sessionId ||
+      (this.pendingHistory.has(sessionId) && !lockedTree) ||
+      (lockedTree && this.blocked.has(sessionId))
+    ) {
       this.refuse(message);
       return true;
     }
@@ -9858,6 +10048,22 @@ class Guard {
     this.note(sessionId, now);
     if (await this.sessionReserved(now.info)) {
       this.refuseHeld(message);
+      return true;
+    }
+    if (
+      !now.frames[0]?.loaderId &&
+      now.frames[0]?.url !== ERROR_PAGE &&
+      this.is.url(now.frames[0]?.unreachableUrl)
+    ) {
+      this.refuse(message);
+      return true;
+    }
+    if (
+      TREES.has(message.method) &&
+      (this.treeLocked(sessionId) || (!now.live && this.treeNeedsEvidence(sessionId, now.frames)))
+    ) {
+      if (this.prepareTree(message, now)) return false;
+      this.refuse(message);
       return true;
     }
     const blank = this.blankFrames(now) && !this.is.url(now.url) && !this.is.url(now.info?.url);

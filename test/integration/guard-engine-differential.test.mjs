@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
+import { engine } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { protection, signsIn } from '../../src/seed/guard.js';
 import { frozenProtection } from './fixtures/guard-before-engine-146.mjs';
 import sealedChanges from './fixtures/guard-engine-2c-differences.json' with { type: 'json' };
@@ -10,6 +11,8 @@ const before = frozenProtection(vectors.origins, signsIn);
 const after = protection(vectors.origins);
 const partitionDomains = new Set([
   'https://widget.example/^0ftp://sliccy.ai',
+  'https://widget.example/^0https://127.0.0.1',
+  'https://widget.example/^0http://example.test',
   'https://ordinary.example/^0wss://seven.example.test:444/',
   'https://ordinary.example/^0ws://seven.example.test:443/',
   'https://ordinary.example/^0ws://seven.example.test/',
@@ -77,16 +80,23 @@ test('the shipped engine and the last JS matcher agree on the protected.json cor
       after.cookieDomain(domain),
       expected
     );
-  for (const { key, protected: expected } of vectors.storageKeys) {
+  const storage = engine({ extraOrigins: vectors.origins });
+  for (const { key, role, protected: expected } of vectors.storageKeys) {
     const partition = partitionDomains.has(key);
     if (partition) assert.equal(before.storageKey(key), true, key);
-    compare(
-      'storageKey',
-      key,
-      before.storageKey(key),
-      after.storageKey(key),
-      partition || expected
-    );
+    if (role) {
+      const result = storage.storageKeyClass(key);
+      assert.equal(result.role, role, key);
+      assert.equal(result.protected, expected, key);
+      assert.equal(after.storageKey(key), partition || expected, key);
+    } else
+      compare(
+        'storageKey',
+        key,
+        before.storageKey(key),
+        after.storageKey(key),
+        partition || expected
+      );
   }
   for (const { host, protected: expected } of vectors.zoneHosts)
     compare('zoneHost', host, before.zoneHost(host), after.zoneHost(host), expected);

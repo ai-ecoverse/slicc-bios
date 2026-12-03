@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import {
-  PROTECTED,
   guardProtected as stockGuard,
   protection as stockProtection,
 } from '../../src/seed/guard.js';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 const own = 'https://seven.sliccy.ai';
 const vault = 'https://vault.sliccy.ai';
@@ -217,8 +217,7 @@ for (const [label, failed] of protectedSpellings) {
       const entry = wire.target(`prot-${label}-${routeName}`);
       const title = 'private error page title';
       const { tree, history, blob } = await surfaceAfterFailedLoad(wire, entry, failed, title);
-      assert.equal(tree.error?.message, PROTECTED);
-      assert.equal(tree.result, undefined);
+      assertSealedTree(tree, entry.tree.frame, failed);
       assert.equal(history.error, undefined, JSON.stringify(history));
       assert.deepEqual(history.result.entries, [
         { id: 1, url: new URL(failed).origin, userTypedURL: new URL(failed).origin, title: '' },

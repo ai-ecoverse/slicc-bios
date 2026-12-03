@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import {
-  BLANKED,
-  guardProtected,
-  PROTECTED,
-  protection,
-  SIGNIN_HELD,
-} from '../../src/seed/guard.js';
+import { BLANKED, guardProtected, protection, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 const ordinary = 'https://ordinary.invalid/page';
 const ordinaryFail = 'https://ordinary.invalid/unreachable';
@@ -343,8 +338,7 @@ async function assertRedactedAttach(wire, targetId, failed, label) {
   const blob = JSON.stringify({ info, tree, history });
   assert.equal(info.result.targetInfo.url, new URL(failed).origin, label);
   assert.equal(info.result.targetInfo.title, new URL(failed).origin, label);
-  assert.equal(tree.error?.message, PROTECTED, label);
-  assert.equal(tree.result, undefined, label);
+  assertSealedTree(tree, wire.targets.get(targetId).tree.frame, failed);
   assert.equal(blob.includes(failed), false, `${label}: no failed url`);
   assert.equal(blob.includes(`${host}/`), false, `${label}: no failed path`);
   assert.equal(history.result.entries[0].title, '', `${label}: history title is blank`);
@@ -569,7 +563,7 @@ for (const [hostName, own] of hosts) {
       assert.equal(JSON.stringify(info).includes(failed), false);
       const tree = await wire.send('Page.getFrameTree', {}, again.result.sessionId);
       assert.equal(JSON.stringify(tree).includes(failed), false);
-      assert.equal(JSON.stringify(tree).includes(hostOnly), false);
+      assertSealedTree(tree, entry.tree.frame, failed);
     });
 
     test(`D1 blank popup attach then client navigate to ${hostName} is attachable with redaction (${routeName})`, {
@@ -641,12 +635,11 @@ for (const [hostName, own] of hosts) {
       assert.equal(blob.includes('?own-tab'), false);
       assert.equal(info.result.targetInfo.url, own);
       assert.equal(info.result.targetInfo.title, own);
-      assert.equal(tree.error?.message, PROTECTED);
-      assert.equal(tree.result, undefined);
+      assertSealedTree(tree, entry.tree.frame, failed);
       assert.deepEqual(history.result.entries, [{ id: 1, url: own, userTypedURL: own, title: '' }]);
     });
 
-    test(`N1 sealed load withholds the frame tree and projects the history URL and title (${hostName}, ${routeName})`, {
+    test(`N1 sealed load projects the frame tree and redacts the history URL and title (${hostName}, ${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -682,8 +675,7 @@ for (const [hostName, own] of hosts) {
       }
       const tree = await wire.send('Page.getFrameTree', {}, attached.result.sessionId);
       const history = await wire.send('Page.getNavigationHistory', {}, attached.result.sessionId);
-      assert.equal(tree.error?.message, PROTECTED);
-      assert.equal(tree.result, undefined);
+      assertSealedTree(tree, entry.tree.frame, failed);
       assert.equal(history.error, undefined);
       assert.deepEqual(history.result.entries, [{ id: 1, url: own, userTypedURL: own, title: '' }]);
     });

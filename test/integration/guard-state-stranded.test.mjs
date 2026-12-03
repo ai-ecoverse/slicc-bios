@@ -10,6 +10,7 @@ import {
   protectedOrigin,
   protocol,
 } from './guard-state-fixture.mjs';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 async function stranded(t, type = 'page', root = 'stranded') {
   const wire = protocol(t);
@@ -159,7 +160,6 @@ for (const method of [
   'Runtime.evaluate',
   'DOM.getDocument',
   'Page.captureScreenshot',
-  'Page.getFrameTree',
   'Input.dispatchKeyEvent',
 ]) {
   test(`stranded non-exit ${method} remains sealed`, async (t) => {
@@ -167,6 +167,15 @@ for (const method of [
     assert.equal((await wire.send(method, {}, session)).error?.message, PROTECTED);
   });
 }
+
+test('stranded sealed top permits only origin-level frame tree metadata', async (t) => {
+  const { wire, entry, session } = await stranded(t);
+  assertSealedTree(
+    await wire.send('Page.getFrameTree', {}, session),
+    entry.tree.frame,
+    entry.tree.frame.unreachableUrl
+  );
+});
 
 for (const state of [
   'protected child',

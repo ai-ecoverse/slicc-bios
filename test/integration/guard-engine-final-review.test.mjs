@@ -18,8 +18,8 @@ import {
   protectedOrigin,
   protocol,
 } from './guard-ordering-fixture.mjs';
-
 import { recoveryProtocol } from './guard-recovery-fixture.mjs';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 test('positive document evidence follows the browser, target, frame and loader across independent connections', async (t) => {
   const wire = recoveryProtocol(t),
@@ -360,7 +360,11 @@ for (const route of ['devtools', 'extension', 'link'])
     );
     assert.ok(list.includes(top.info.targetId) && list.includes(leaf.info.targetId));
     const sealed = await w.attach(top.info.targetId);
-    assert.equal((await w.send('Page.getFrameTree', {}, sealed)).error?.message, PROTECTED);
+    assertSealedTree(
+      await w.send('Page.getFrameTree', {}, sealed),
+      top.tree.frame,
+      top.tree.frame.unreachableUrl
+    );
     assert.equal(
       (await w.send('Target.closeTarget', { targetId: top.info.targetId })).error,
       undefined
