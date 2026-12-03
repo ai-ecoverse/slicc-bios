@@ -5,7 +5,7 @@ import { ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeLlm } from './fake-llm.mjs';
 
-const PROXY = 'https://adobe-llm-proxy.paolo-moz.workers.dev/';
+const PROXY = 'https://presto.aem.new/';
 const ELSEWHERE = 'https://elsewhere.example/';
 const LEAK = 'sk-presto-v1-leaked0000';
 const KEY = 'sk-presto-v1-dummy0000';
