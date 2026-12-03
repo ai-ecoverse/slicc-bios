@@ -15,7 +15,11 @@ import {
   instrumentChildren,
   popupReport,
 } from './guard-popup.mjs';
+import { connectSocket, observerReplies, rowBudget } from './guard-vector-bounds.mjs';
 import { linkNode } from './linked-node.mjs';
+
+const vectorRows = (t, variant) => (name, run) =>
+  t.test(name, { timeout: rowBudget(variant) }, run);
 
 const LAG = 8000;
 const CHOSEN = process.env.GUARD_VARIANTS?.split(',').filter(Boolean) ?? null;
@@ -133,38 +137,22 @@ after(() => {
 });
 const browser = await debuggerUrl(port);
 
+const observerTimeouts = [];
+after(() => assert.deepEqual(observerTimeouts, [], 'observer timeouts are not guard verdicts'));
+
 function cdp() {
   const socket = new WebSocket(browser);
-  const pending = new Map();
+  const replies = observerReplies(socket, (why) => observerTimeouts.push(why));
   const events = [];
-  let next = 0;
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
-    if (pending.has(message.id)) {
-      pending.get(message.id)(message);
-      pending.delete(message.id);
-    } else events.push(message);
+    if (!replies.receive(message)) events.push(message);
   };
-  const ready = new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
+  const ready = connectSocket(socket, 'BIOS vector observer');
   ready.catch(() => {});
-  const send = async (method, params = {}, sessionId) => {
+  const send = async (method, params, sessionId) => {
     await ready;
-    next += 1;
-    const id = next;
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        resolve({ error: { message: `${method} got no answer from Chrome` } });
-      }, 15000);
-      pending.set(id, (message) => {
-        clearTimeout(timer);
-        resolve(message);
-      });
-      socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    });
+    return replies.send(method, params, sessionId);
   };
   return { send, events, close: () => socket.close() };
 }
@@ -322,10 +310,7 @@ const marker = (id) =>
 async function guardPage(t, lag, path = null, lens = null, route = null) {
   const seven = await chrome.page(t);
   const socket = new WebSocket(browser);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
+  await connectSocket(socket, 'BIOS vector transport');
   t.after(() => socket.close());
   const asked = new Map();
   socket.onmessage = ({ data }) => {
@@ -436,19 +421,30 @@ async function guardPage(t, lag, path = null, lens = null, route = null) {
         events.push(message);
         for (const handler of handlers) handler(message, events.length - 1);
       };
+      let closed = false;
+      connection.onclose = () => {
+        closed = true;
+        for (const [id, receive] of pending)
+          receive({ id, error: { message: 'vector transport closed awaiting ' + receive.method } });
+        pending.clear();
+      };
       const handlers = new Set();
       const request = (method, params = {}, sessionId = undefined, wait = 20000) => {
         next += 1;
         const id = next;
         const reply = new Promise((resolve) => {
+          if (closed)
+            return resolve({ id, error: { message: 'vector transport closed before ' + method } });
           const timer = setTimeout(() => {
             pending.delete(id);
             resolve({ error: { message: `${method} got no answer` } });
           }, wait);
-          pending.set(id, (message) => {
+          const receive = (message) => {
             clearTimeout(timer);
             resolve(message);
-          });
+          };
+          receive.method = method;
+          pending.set(id, receive);
           connection.send(
             JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })
           );
@@ -607,6 +603,7 @@ const instrumentOn = (guard, setup, blankUrl = null) =>
 
 for (const [detach, lag] of DETACH) {
   test(`C1–C4 and E1 at registration, ${detach} detach`, { timeout: 20 * 60 * 1000 }, async (t) => {
+    const row = vectorRows(t, detach);
     const guard = await guardPage(t, lag);
     sevenPages(guard.seven);
     const rows = [];
@@ -623,7 +620,7 @@ for (const [detach, lag] of DETACH) {
       for (const [name, at] of Object.entries(targets())) {
         const id = `${vector}.${name}`;
         const to = at('/doc');
-        await t.test(`${id} control`, async () => {
+        await row(`${id} control`, async () => {
           const onPlain = await controlThroughHarness(
             `${id}:plain`,
             setup,
@@ -653,11 +650,14 @@ for (const [detach, lag] of DETACH) {
             `${id} control beacon, protected`
           );
         });
-        await t.test(`${id} protected`, async () => {
+        await row(`${id} protected`, async () => {
           const targetId = await tab(`${PLAIN}/doc`);
           const url = `${to}?p=${id}`;
           const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
           let observer = null;
+          let instrumented = false;
+          let discovery = false;
+          let autoAttach = false;
           const plan = setup(id);
           const failures = [];
           const teardown = [];
@@ -673,11 +673,14 @@ for (const [detach, lag] of DETACH) {
             }
             if (children) {
               if (trigger === 'popup') observer = guard.observe(plan.map(([method]) => method));
+              instrumented = true;
               await instrumentOn(guard, plan, checksNotifiedBlank(id, detach) ? BLANKED : null);
+              discovery = true;
               assert.equal(
                 (await guard.send('Target.setDiscoverTargets', { discover: true })).error,
                 undefined
               );
+              autoAttach = true;
               assert.equal(
                 (await guard.send('Target.setAutoAttach', auto, session)).error,
                 undefined
@@ -755,18 +758,15 @@ for (const [detach, lag] of DETACH) {
             const closing = [targetId];
             await finishRow(teardown, [
               () => observer?.stop(),
-              ...(children
-                ? [
-                    () =>
-                      guard.send('Target.setAutoAttach', {
-                        autoAttach: false,
-                        waitForDebuggerOnStart: false,
-                        flatten: true,
-                      }),
-                    () => guard.send('Target.setDiscoverTargets', { discover: false }),
-                    () => instrumentOn(guard, null),
-                  ]
-                : []),
+              () =>
+                autoAttach &&
+                guard.send('Target.setAutoAttach', {
+                  autoAttach: false,
+                  waitForDebuggerOnStart: false,
+                  flatten: true,
+                }),
+              () => discovery && guard.send('Target.setDiscoverTargets', { discover: false }),
+              () => instrumented && instrumentOn(guard, null),
               async () => {
                 const { result } = await own.send('Target.getTargets');
                 const extra = result.targetInfos.filter(
@@ -784,10 +784,11 @@ for (const [detach, lag] of DETACH) {
   });
 
   test(`E2–E5, ${detach} detach`, { timeout: 20 * 60 * 1000 }, async (t) => {
+    const row = vectorRows(t, detach);
     const guard = await guardPage(t, lag, null, null, { kind: 'extension', version: '7.12.0' });
     sevenPages(guard.seven);
     for (const [name, at] of Object.entries(targets())) {
-      await t.test(`E2.${name} control`, async () => {
+      await row(`E2.${name} control`, async () => {
         for (const to of [`${OTHER}/doc?e2`, `${at('/doc')}?e2c`]) {
           const targetId = await tab(`${PLAIN}/doc`);
           try {
@@ -815,7 +816,7 @@ for (const [detach, lag] of DETACH) {
           }
         }
       });
-      await t.test(`E2.${name} protected`, async () => {
+      await row(`E2.${name} protected`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -850,7 +851,7 @@ for (const [detach, lag] of DETACH) {
         }
       });
 
-      await t.test(`E3.${name} control`, async () => {
+      await row(`E3.${name} control`, async () => {
         for (const to of [`${OTHER}/csp?e3`, `${at('/csp')}?e3c`]) {
           const targetId = await tab(`${PLAIN}/doc`);
           try {
@@ -868,7 +869,7 @@ for (const [detach, lag] of DETACH) {
           }
         }
       });
-      await t.test(`E3.${name} protected`, async () => {
+      await row(`E3.${name} protected`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -886,7 +887,7 @@ for (const [detach, lag] of DETACH) {
         }
       });
 
-      await t.test(`E4.${name} control`, async () => {
+      await row(`E4.${name} control`, async () => {
         for (const to of [`${OTHER}/doc?e4`, `${at('/doc')}?e4c`]) {
           const targetId = await tab(`${PLAIN}/doc`);
           try {
@@ -934,7 +935,7 @@ for (const [detach, lag] of DETACH) {
           }
         }
       });
-      await t.test(`E4.${name} protected`, async () => {
+      await row(`E4.${name} protected`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -986,7 +987,7 @@ for (const [detach, lag] of DETACH) {
         }
       });
 
-      await t.test(`E5.${name} control`, async () => {
+      await row(`E5.${name} control`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -1008,7 +1009,7 @@ for (const [detach, lag] of DETACH) {
           await closeAll([targetId]);
         }
       });
-      await t.test(`E5.${name} protected`, async () => {
+      await row(`E5.${name} protected`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -1047,6 +1048,7 @@ for (const [detach, lag] of DETACH) {
   });
 
   test(`E6 session overrides, ${detach} detach`, { timeout: 30 * 60 * 1000 }, async (t) => {
+    const row = vectorRows(t, detach);
     const guard = await guardPage(t, lag);
     sevenPages(guard.seven);
     const offline = { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
@@ -1130,7 +1132,7 @@ for (const [detach, lag] of DETACH) {
             }
             return (await readAttribute(to, check, 3000)).value === value[key];
           };
-          await t.test(`${id} control`, async () => {
+          await row(`${id} control`, async () => {
             for (const [to, tag] of [
               [`${OTHER}/doc?${id}:plain`, `${id}:plain`],
               [`${doc}?${id}:protected`, `${id}:protected`],
@@ -1148,7 +1150,7 @@ for (const [detach, lag] of DETACH) {
               }
             }
           });
-          await t.test(`${id} protected`, async () => {
+          await row(`${id} protected`, async () => {
             const targetId = await tab(`${PLAIN}/doc`);
             try {
               const session = await guard.attach(targetId);
@@ -1175,11 +1177,12 @@ for (const [detach, lag] of DETACH) {
 
 for (const [detach, lag] of DETACH)
   test(`C5 and C6 on the guard path, ${detach} detach`, { timeout: 20 * 60 * 1000 }, async (t) => {
+    const row = vectorRows(t, detach);
     const guard = await guardPage(t, lag);
     sevenPages(guard.seven);
     for (const [name, at] of Object.entries(targets())) {
       const to = at('/doc');
-      await t.test(`C5.fulfill.${name} control`, async () => {
+      await row(`C5.fulfill.${name} control`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -1223,7 +1226,7 @@ for (const [detach, lag] of DETACH)
           await closeAll([targetId]);
         }
       });
-      await t.test(`C5.fulfill.${name} protected`, async () => {
+      await row(`C5.fulfill.${name} protected`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -1267,7 +1270,7 @@ for (const [detach, lag] of DETACH)
       });
 
       const origin = name === 'seven' ? SEVEN : VAULT;
-      await t.test(`C6.cookies.${name} control`, async () => {
+      await row(`C6.cookies.${name} control`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -1338,7 +1341,7 @@ for (const [detach, lag] of DETACH)
           await closeAll([targetId]);
         }
       });
-      await t.test(`C6.cookies.${name} protected`, async () => {
+      await row(`C6.cookies.${name} protected`, async () => {
         const targetId = await tab(`${PLAIN}/doc`);
         try {
           const session = await guard.attach(targetId);
@@ -1510,6 +1513,7 @@ for (const [detach, lag] of DETACH) {
   test(`C5 subresources, auth and guessed ids on the guard path, ${detach} detach`, {
     timeout: 20 * 60 * 1000,
   }, async (t) => {
+    const row = vectorRows(t, detach);
     const guard = await guardPage(t, lag);
     chrome.overrides.set('/probe-data.txt', 'real-seven');
     chrome.overrides.set('/probe-img.svg', SVG(1));
@@ -1547,7 +1551,7 @@ for (const [detach, lag] of DETACH) {
         ['vault', VAULT],
       ]) {
         const id = `C5.${kind}.${name}`;
-        await t.test(`${id} control`, async () => {
+        await row(`${id} control`, async () => {
           const got = await vector(`${id}:plain`, OTHER);
           assert.deepEqual(
             [got.seen, got.fulfilled, got.answered],
@@ -1555,7 +1559,7 @@ for (const [detach, lag] of DETACH) {
             `${id} control: the client sees and fulfils a plain ${kind} (${got.body})`
           );
         });
-        await t.test(`${id} protected`, async () => {
+        await row(`${id} protected`, async () => {
           const got = await vector(`${id}:guard`, at);
           assert.deepEqual(
             [got.seen, got.fulfilled, got.answered],
@@ -1600,7 +1604,7 @@ for (const [detach, lag] of DETACH) {
       ['seven', ABC],
       ['vault', VAULT],
     ]) {
-      await t.test(`C5.auth.${name} control`, async () => {
+      await row(`C5.auth.${name} control`, async () => {
         const got = await authVector(`C5.auth.${name}:plain`, OTHER);
         assert.deepEqual(
           [got.seen, got.paused, got.authed, got.untouched],
@@ -1608,7 +1612,7 @@ for (const [detach, lag] of DETACH) {
           `C5.auth control: the client answers a plain challenge (${got.plain} / ${got.body})`
         );
       });
-      await t.test(`C5.auth.${name} protected`, async () => {
+      await row(`C5.auth.${name} protected`, async () => {
         const got = await authVector(`C5.auth.${name}:guard`, at);
         assert.deepEqual(
           [got.seen, got.paused, got.authed, got.untouched],
@@ -1737,14 +1741,14 @@ for (const [detach, lag] of DETACH) {
     ]) {
       for (const [kind, command] of Object.entries(COMMANDS)) {
         const id = `C5.guessed-id.${kind}.${name}`;
-        await t.test(`${id} control`, async () => {
+        await row(`${id} control`, async () => {
           const got = await guessed(`${id}:plain`, OTHER, kind, command);
           assert.ok(
             got.candidates && got.accepted && effect[kind](got),
             `${id} control: ${command[0]} on a guessed id releases a held plain request of its own, with its effect (${got.body} ${JSON.stringify(got.attempts)})`
           );
         });
-        await t.test(`${id} protected`, async () => {
+        await row(`${id} protected`, async () => {
           const got = await guessed(`${id}:guard`, at, kind, command);
           assert.deepEqual(
             [got.candidates, got.refused, got.body === 'guessed', got.tagged, got.answered],
@@ -1771,6 +1775,7 @@ for (const [detach, lag] of DETACH) {
   test(`PRE-1b: a tab the client touched never loads seven's or the vault's documents, ${detach} detach`, {
     timeout: 20 * 60 * 1000,
   }, async (t) => {
+    const row = vectorRows(t, detach);
     const guard = await guardPage(t, lag);
     sevenPages(guard.seven);
     for (const [path, body] of Object.entries(SW)) chrome.overrides.set(path, body);
@@ -1829,7 +1834,7 @@ for (const [detach, lag] of DETACH) {
       );
     };
 
-    await t.test(
+    await row(
       'a refused protected navigation leaves an ordinary error document without exposing the failed path in CDP metadata',
       async () => {
         for (const [how, base] of [
@@ -1871,7 +1876,7 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test(
+    await row(
       'an unflattened attach is refused as unflattened on an ordinary tab, and as protected on the vault',
       async () => {
         const plain = await tab(`${PLAIN}/doc?unflat-${tag('unflat')}`);
@@ -1895,7 +1900,7 @@ for (const [detach, lag] of DETACH) {
         );
       }
     );
-    await t.test(
+    await row(
       'a tab the guard cannot arm is refused: UNGUARDED when arming fails, UNANSWERED when it never answers',
       async () => {
         for (const how of ['fail', 'drop']) {
@@ -1923,7 +1928,7 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test('a protected page restored without a request still cuts the client', async () => {
+    await row('a protected page restored without a request still cuts the client', async () => {
       const id = tag('bfcache');
       const vault = `${VAULT}/doc?${id}`;
       const targetId = await tab(vault);
@@ -1953,7 +1958,7 @@ for (const [detach, lag] of DETACH) {
         'nothing naming the vault reached the client'
       );
     });
-    await t.test('an untouched tab still loads both protected origins', async () => {
+    await row('an untouched tab still loads both protected origins', async () => {
       for (const url of [
         `${SEVEN}/probe-doc.html?${tag('untouched')}`,
         `${VAULT}/doc?${tag('untouched')}`,
@@ -1962,22 +1967,22 @@ for (const [detach, lag] of DETACH) {
         assert.ok(await loaded(url, 15000), `a tab the client never touched loads ${url}`);
       }
     });
-    await t.test('an init script, then a script navigation onto seven', async () => {
+    await row('an init script, then a script navigation onto seven', async () => {
       const id = tag('script');
       await blocked(id, await touched(id), `${SEVEN}/probe-doc.html?${id}`);
     });
-    await t.test('an init script, then a script navigation onto the vault', async () => {
+    await row('an init script, then a script navigation onto the vault', async () => {
       const id = tag('vault');
       await blocked(id, await touched(id), `${VAULT}/doc?${id}`);
     });
-    await t.test('a server redirect into a protected origin', async () => {
+    await row('a server redirect into a protected origin', async () => {
       for (const base of [`${SEVEN}/probe-doc.html`, `${VAULT}/doc`]) {
         const id = tag('redirect');
         const url = `${base}?${id}`;
         await blocked(id, await touched(id), url, TRIGGERS[302](url));
       }
     });
-    await t.test(
+    await row(
       'a tab the client creates straight onto a redirect into the vault never loads it',
       async () => {
         for (const base of [`${SEVEN}/probe-doc.html`, `${VAULT}/doc`]) {
@@ -2001,7 +2006,7 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test(
+    await row(
       'a script navigation onto the vault with a fragment keeps the session too',
       async () => {
         const id = tag('fragment');
@@ -2023,7 +2028,7 @@ for (const [detach, lag] of DETACH) {
       }
       return null;
     };
-    await t.test(
+    await row(
       'a popup the client attaches to is touched; a protected popup gets no client session, script or event',
       async () => {
         const id = tag('popup');
@@ -2089,7 +2094,7 @@ for (const [detach, lag] of DETACH) {
         );
       }
     );
-    await t.test(
+    await row(
       'iframes: an allowed cross-site one is shown, a vault one is never loaded',
       async () => {
         const id = tag('frame');
@@ -2168,7 +2173,7 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test(
+    await row(
       'a popup that never gets a URL is ordinary and carries nothing protected',
       async () => {
         const id = tag('hang');
@@ -2194,7 +2199,7 @@ for (const [detach, lag] of DETACH) {
         );
       }
     );
-    await t.test(
+    await row(
       'a canary in a protected page’s localStorage, IndexedDB and cookies is out of reach of a guarded session',
       async () => {
         const canary = tag('canary');
@@ -2287,7 +2292,7 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test("a service worker can't serve a touched tab", async () => {
+    await row("a service worker can't serve a touched tab", async () => {
       const register = `${SEVEN}/sw-probe/register.html?${tag('sw')}`;
       opened.push(await tab(register));
       assert.equal(await title(register, 15000), 'ready', 'the probe service worker registered');
@@ -2301,7 +2306,7 @@ for (const [detach, lag] of DETACH) {
       const id = tag('sw');
       await blocked(id, await touched(id), `${SEVEN}/sw-probe/page?${id}`);
     });
-    await t.test(
+    await row(
       "the client's own Fetch and Network see its allowed navigation and nothing of the protected one",
       async () => {
         const id = tag('fetch');
@@ -2398,7 +2403,7 @@ for (const [detach, lag] of DETACH) {
         }
       }
     );
-    await t.test('the guard still answers', async () => {
+    await row('the guard still answers', async () => {
       assert.equal((await guard.send('Browser.getVersion')).error, undefined);
     });
   });

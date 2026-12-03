@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { guardProtected } from '../../src/seed/guard.js';
+import { guardProtected, PROTECTED } from '../../src/seed/guard.js';
 import { plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const route = { kind: 'extension', version: '7.15.0' };
@@ -60,6 +60,8 @@ const refused = (answer, what) =>
     `${what}: ${JSON.stringify(answer)}`
   );
 
+const pageLocked = (answer, what) => assert.equal(answer.error?.message, PROTECTED, what);
+
 const drivable = (answer, what) =>
   assert.equal(answer.error, undefined, `${what}: ${JSON.stringify(answer)}`);
 
@@ -93,22 +95,26 @@ for (const [name, entry] of [
   ['errorProtected: {}', { kind: 'error', errorProtected: {} }],
   ['errorProtected: false on an unknown kind', { kind: 'unknown', errorProtected: false }],
 ]) {
-  test(`an error iframe with ${name} leaves its page drivable for DOM and paint and refuses the debugger`, async (t) => {
+  const locked = entry.errorProtected === true;
+  test(`an error iframe with ${name} ${locked ? 'locks' : 'does not lock'} the page for DOM and paint; debugger placement is unconfirmed`, async (t) => {
     const { p, debug, read, shot } = await drive(t, placeable([entry]));
     refused(debug, 'Debugger.enable');
-    drivable(read, 'DOM.getDocument');
-    drivable(shot, 'Page.captureScreenshot');
+    const check = locked ? pageLocked : drivable;
+    check(read, 'DOM.getDocument');
+    check(shot, 'Page.captureScreenshot');
     assert.deepEqual(
       p
         .clients()
-        .filter(({ method }) => ['Debugger.enable', 'DOM.getDocument'].includes(method))
+        .filter(({ method }) =>
+          ['Debugger.enable', 'DOM.getDocument', 'Page.captureScreenshot'].includes(method)
+        )
         .map(({ method }) => method),
-      ['DOM.getDocument']
+      locked ? [] : ['DOM.getDocument', 'Page.captureScreenshot']
     );
   });
 }
 
-test('a protected error iframe next to an ordinary error iframe and an ordinary frame leaves the page drivable and refuses the debugger', async (t) => {
+test('one confirmed protected error among ordinary siblings locks whole-page DOM, paint and debugger access', async (t) => {
   const { debug, read, shot } = await drive(
     t,
     placeable([
@@ -118,15 +124,15 @@ test('a protected error iframe next to an ordinary error iframe and an ordinary 
     ])
   );
   refused(debug, 'Debugger.enable');
-  drivable(read, 'DOM.getDocument');
-  drivable(shot, 'Page.captureScreenshot');
+  pageLocked(read, 'DOM.getDocument');
+  pageLocked(shot, 'Page.captureScreenshot');
 });
 
-test('a protected cross-process frame next to an ordinary error iframe revokes the debugger and leaves the page readable', async (t) => {
+test('a confirmed protected cross-process frame next to an ordinary error frame locks whole-page DOM and debugger access', async (t) => {
   const { debug, read } = await drive(
     t,
     placeable([{ kind: 'error', errorProtected: false }, { kind: 'protected' }])
   );
   refused(debug, 'Debugger.enable');
-  drivable(read, 'DOM.getDocument');
+  pageLocked(read, 'DOM.getDocument');
 });

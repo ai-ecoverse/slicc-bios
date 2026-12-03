@@ -129,7 +129,8 @@ export function inFlight(now = Date.now, storage = globalThis.localStorage, link
   return Object.values(flights(storage, now)).some((entry) => linked || !entry.linked);
 }
 
-export const guardOf = (own) => protectedOrigins(catalog.protectedOrigins, own ? [own] : []);
+export const guardOf = (own) =>
+  protectedOrigins(catalog.protectedOrigins, own === undefined ? [] : [own]);
 export const emptyNoAccess = (info) => info.url === '' && info.canAccessOpener === false;
 
 export function crossOriginPage(info, openerUrl) {

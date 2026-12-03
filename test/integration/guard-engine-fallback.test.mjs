@@ -40,7 +40,12 @@ for (const mode of ['setup', 'decision'])
         },
       };
       if (mode === 'setup') {
-        assert.throws(() => guardProtected(raw, []), /setup failed/);
+        assert.throws(
+          () => guardProtected(raw, []),
+          (error) =>
+            error.message.startsWith('slicc: refused:') && error.cause?.message === 'setup failed'
+        );
+        assert.equal(closed, 1);
         assert.equal(guard, undefined);
         return;
       }

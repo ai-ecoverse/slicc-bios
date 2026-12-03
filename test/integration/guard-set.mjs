@@ -20,6 +20,7 @@ import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
+import { connectSocket, OBSERVER_MS, observerReplies, rowBudget } from './guard-vector-bounds.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const exposure = { listed: false, sample: null };
@@ -194,34 +195,27 @@ function eventsOf() {
       const waiter = { predicate, resolve };
       waiter.timer = setTimeout(() => {
         waiters.delete(waiter);
-        reject(new Error('event timed out'));
+        reject(
+          new Error(`no matching event in ${ms} ms; last: ${events.at(-1)?.method ?? 'none'}`)
+        );
       }, ms);
       waiters.add(waiter);
     });
   return { events, push, waitEvent };
 }
 
-async function unguardedClient(browser) {
+async function unguardedClient(browser, timedOut) {
   const socket = new WebSocket(browser);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
-  const pending = new Map();
+  await connectSocket(socket, 'unguarded vector observer');
+  const replies = observerReplies(socket, timedOut);
   const { events, push, waitEvent } = eventsOf();
   const messages = [];
   const forwards = [];
   const flags = { protectedObserved: false, ordinaryObserved: false };
   let gate = null;
-  let next = 0;
   const dispatch = (text, message) => {
     messages.push(text);
-    const call = message.id === undefined ? undefined : pending.get(message.id);
-    if (!call) return push(message);
-    pending.delete(message.id);
-    clearTimeout(call.timer);
-    if (message.error) call.reject(cdpError(message.error));
-    else call.resolve(message.result);
+    if (!replies.receive(message)) push(message);
   };
   socket.onmessage = ({ data }) => {
     const text = String(data);
@@ -280,21 +274,24 @@ async function unguardedClient(browser) {
     },
     releaseGate,
     async jsonList() {
-      const response = await fetch(new URL('/json/list', browser.replace(/^ws/, 'http')));
-      if (!response.ok) throw new Error(`/json/list answered ${response.status}`);
-      return response.json();
+      const signal = AbortSignal.timeout(OBSERVER_MS);
+      try {
+        const response = await fetch(new URL('/json/list', browser.replace(/^ws/, 'http')), {
+          signal,
+        });
+        if (!response.ok) throw new Error(`/json/list answered ${response.status}`);
+        return await response.json();
+      } catch (error) {
+        if (signal.aborted)
+          timedOut('observer /json/list had no complete reply in ' + OBSERVER_MS + ' ms');
+        throw error;
+      }
     },
-    send: (method, params = {}, sessionId) =>
-      new Promise((resolve, reject) => {
-        next += 1;
-        const id = next;
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`${method} got no answer from Chrome`));
-        }, COMMAND_MS);
-        pending.set(id, { resolve, reject, timer });
-        socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-      }),
+    async send(method, params, sessionId) {
+      const reply = await replies.send(method, params, sessionId);
+      if (reply.error) throw cdpError(reply.error);
+      return reply.result;
+    },
     close: () => socket.close(),
   };
 }
@@ -314,10 +311,7 @@ export async function guardHost(
   const { chrome, browser } = await launched();
   const seven = await chrome.page(t);
   const socket = new WebSocket(browser);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
+  await connectSocket(socket, path + ' vector transport');
   t.after(() => socket.close());
   socket.onmessage = ({ data }) =>
     void seven.evaluate((message) => window.cdpIn(message), data).catch(() => false);
@@ -647,7 +641,17 @@ export async function guardHost(
           caller?.(message);
           pending.delete(message.id);
         };
-        guards.set(row, { connection, pending, gated, next: () => ++next });
+        const guard = { connection, pending, gated, next: () => ++next };
+        connection.onclose = () => {
+          guard.closed = true;
+          for (const [id, receive] of pending)
+            receive({
+              id,
+              error: { message: 'vector transport closed awaiting ' + receive.command.method },
+            });
+          pending.clear();
+        };
+        guards.set(row, guard);
       },
       evidence(row, id) {
         return guards.get(row)?.gated.takeEvidence(id);
@@ -668,7 +672,8 @@ export async function guardHost(
       },
       send(row, method, params, sessionId, wait) {
         const guard = guards.get(row);
-        if (!guard) return { error: { message: 'the guard for this row is closed' } };
+        if (!guard || guard.closed)
+          return { error: { message: 'vector transport closed before ' + method } };
         const id = guard.next();
         return new Promise((resolve) => {
           const timer = setTimeout(() => {
@@ -749,8 +754,16 @@ export async function guardHost(
   };
   await ensure();
   let count = 0;
-  const unguarded = await unguardedClient(tabs.browser);
-  t.after(() => unguarded.close());
+  const observerTimeouts = [];
+  const unguarded = await unguardedClient(tabs.browser, (reason) => observerTimeouts.push(reason));
+  t.after(() => {
+    unguarded.close();
+    assert.deepEqual(
+      observerTimeouts,
+      [],
+      'an observer timeout is not evidence for a guard verdict'
+    );
+  });
   const clientFactory =
     (path) =>
     async ({ detachDelay, paintDelay, own = targets.own, vector, target, variant }) => {
@@ -910,7 +923,6 @@ const only = (list) => (list ? list.split(',') : null);
 const failing = (row) =>
   (row.control === 'fail' || row.guarded === 'fail' || row.live === 'fail') && !known(row);
 const SHA = process.env.GUARD_SHA ?? process.env.GITHUB_SHA;
-export const ROW_MS = 3 * 60 * 1000;
 export const SCALE = { lagging: 3 };
 
 export function shared(path, { variants, except = [], group }, test) {
@@ -944,6 +956,8 @@ export function shared(path, { variants, except = [], group }, test) {
       for (const target of chosen.targets) {
         trace('run', path, target, variant);
         let current;
+        let started;
+        const durations = [];
         let transportEvents;
         const evidence = new Map();
         const execution = await run(subset(target), {
@@ -952,13 +966,23 @@ export function shared(path, { variants, except = [], group }, test) {
             transportEvents = made.client.transportEvents;
             return made;
           },
-          rowTimeoutMs: ROW_MS,
+          rowTimeoutMs: rowBudget(variant),
           settleScale: SCALE[variant] ?? 1,
           targets: group === 'idp' ? secureTargets : targets,
           capabilities: capabilitiesOf(path),
           variant,
           fixture: group === 'idp' ? secure : fixture,
-          log: (row) =>
+          log: (row) => {
+            if (current && row.id === current.id) {
+              durations.push({
+                id: row.id,
+                ms: Math.round(performance.now() - started),
+                control: row.control,
+                guarded: row.guarded,
+                live: row.live,
+              });
+              current = undefined;
+            }
             trace(
               'row',
               row.transport,
@@ -970,9 +994,11 @@ export function shared(path, { variants, except = [], group }, test) {
               row.live,
               row.why ?? '',
               JSON.stringify(row.incomplete ?? [])
-            ),
+            );
+          },
           onStart: (row) => {
             current = row;
+            started = performance.now();
           },
           debug: (data) => {
             if (
@@ -1049,6 +1075,13 @@ export function shared(path, { variants, except = [], group }, test) {
             });
           },
         });
+        console.log(
+          'GUARD-SLOW-ROWS',
+          path,
+          target,
+          variant,
+          JSON.stringify(durations.sort((a, b) => b.ms - a.ms).slice(0, 5))
+        );
         results.push(...execution.results);
         for (const row of execution.results.filter(
           (row) => failing(row) || ['C4.static-cross-site', 'C4.script-cross-site'].includes(row.id)

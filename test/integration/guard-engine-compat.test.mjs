@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
 import { guardProtected, protection, signsIn } from '../../src/seed/guard.js';
+import { guardOf } from '../../src/seed/held.js';
 import { frozenProtection } from './fixtures/guard-before-engine-146.mjs';
 
 test('an unrepresentable configured HTTP origin refuses guard setup instead of dropping its cookie or storage protection', () => {
-  for (const origins of [
-    ['https://xn--a.example.com'],
-    ['https://own.test', 'https://xn--a.example.com'],
+  for (const { extraOrigins: origins, error } of [
+    { extraOrigins: ['https://xn--a.example.com'], error: 'invalid extraOrigins[0]' },
+    {
+      extraOrigins: ['https://own.test', 'https://xn--a.example.com'],
+      error: 'invalid extraOrigins[1]',
+    },
+    ...vectors.configErrors,
+    { extraOrigins: ['https://own.test', null], error: 'extraOrigins entries must be strings' },
+    { extraOrigins: [''], error: 'invalid extraOrigins[0]' },
+    { extraOrigins: [false], error: 'extraOrigins entries must be strings' },
   ]) {
     let closed = 0,
       published = 0,
@@ -23,11 +32,18 @@ test('an unrepresentable configured HTTP origin refuses guard setup instead of d
         published++;
       },
     };
-    assert.throws(() => guardProtected(raw, origins), /slicc: refused:/);
+    assert.throws(() => protection(origins), { message: error });
+    assert.throws(
+      () => guardProtected(raw, origins),
+      (failure) =>
+        failure.message === catalog.refusals['engine.failure'] && failure.cause?.message === error
+    );
+    if (origins.length === 1) assert.throws(() => guardOf(origins[0]), { message: error });
     assert.equal(closed, 1);
     assert.equal(published, 0);
     assert.equal(sent, 0);
   }
+  assert.equal(guardOf().url('https://ordinary.invalid/'), false);
   const next = protection(['https://own.test']);
   assert.ok(next.cookieDomain('own.test'));
   assert.ok(next.storageKey('https://own.test/'));

@@ -239,14 +239,32 @@ for (const [id, url] of [
       ['Fetch.continueRequest', { requestId: 'unissued' }],
       ['HeapProfiler.takeHeapSnapshot', {}],
       ['HeapProfiler.enable', {}],
-      ['Runtime.enable', {}],
-      ['Log.enable', {}],
-      ['Network.enable', {}],
+      ['Runtime.getProperties', { objectId: 'body' }],
+      ['Audits.getEncodedResponse', { requestId: 'image', encoding: 'png' }],
+      ['Network.getRequestPostData', { requestId: 'post' }],
     ]) {
       const mark = wire.sent.length;
       const result = await wire.send(method, params, session);
       assert.equal(result.error?.message, protectedText, method);
       assert.ok(!wire.clients(mark).some((cmd) => cmd.id === result.id), method);
+    }
+    for (const method of [
+      'Runtime.enable',
+      'Log.enable',
+      'Network.enable',
+      'DOM.enable',
+      'CSS.enable',
+      'Audits.enable',
+    ]) {
+      const mark = wire.sent.length;
+      const reply = await wire.send(method, {}, session);
+      assert.equal(reply.error, undefined, method);
+      assert.ok(
+        wire
+          .clients(mark)
+          .some((cmd) => cmd.id === reply.id && cmd.method === method && cmd.sessionId === session),
+        method
+      );
     }
     assert.equal(isHeld(entry.info.targetId), false);
     const metadata = await wire.send('Target.getTargetInfo', { targetId: id });

@@ -637,6 +637,17 @@ const contentRead = (method = '') =>
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
 const sealedAllowed = new Set(catalog.protectedOrigins.sealedAllowed);
 const sealable = (method = '') => Boolean(method) && !sealedAllowed.has(method);
+const subscriptionAck = (method = '') =>
+  sealedAllowed.has(method) &&
+  ((method.endsWith('.enable') && method !== 'Fetch.enable') ||
+    DISPLAY.has(method) ||
+    method === 'Runtime.runIfWaitingForDebugger' ||
+    method === 'Target.setAutoAttach');
+const invalidAck = (result) =>
+  !result ||
+  typeof result !== 'object' ||
+  Array.isArray(result) ||
+  Object.keys(result).length !== 0;
 const STREAMED = new Set([
   'Network.streamResourceContent',
   'Fetch.takeResponseBodyAsStream',
@@ -781,7 +792,7 @@ const inherits = (url) => {
   }
 };
 
-const owned = (own) => [own ?? []].flat().filter(Boolean);
+const owned = (own) => (own === undefined ? [] : Array.isArray(own) ? own : [own]);
 
 const STARTS = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\//gi;
 const STOPS = /[\s"'<>`]/g;
@@ -1109,20 +1120,11 @@ const SIMPLE_AUTHORITY = /^(https?:\/\/[a-z0-9.-]+(?::[0-9]+)?)(?:[/?#]|$)/;
 
 const bindings = new WeakMap();
 function createBinding(rules, origins) {
-  const matcher = protectedOrigins(rules, origins);
-  for (const extra of origins) {
-    const parsed = URL.parse(extra);
-    if (
-      (/^https?:/i.test(extra) || parsed?.protocol === 'https:' || parsed?.protocol === 'http:') &&
-      (!parsed || matcher.unparseable(extra) || !matcher.url(parsed.origin, { readOnly: true }))
-    )
-      throw new Error(ENGINE_FAILURE);
-  }
-  return { matcher, url: [new Map(), new Map()] };
+  return { matcher: protectedOrigins(rules, origins), url: [new Map(), new Map()] };
 }
 
 function sharedBinding(rules, origins) {
-  if (origins.length > 32 || origins.some((s) => s.length > AUTHORITY))
+  if (origins.length > 32 || origins.some((s) => typeof s !== 'string' || s.length > AUTHORITY))
     return createBinding(rules, origins);
   let configs = bindings.get(rules);
   if (!configs) {
@@ -1143,10 +1145,7 @@ function sharedOrigin(text, cache) {
 }
 
 export function protection(own, { cut = false, onError } = {}) {
-  const shared = sharedBinding(
-    catalog.protectedOrigins,
-    owned(own).filter((s) => typeof s === 'string')
-  );
+  const shared = sharedBinding(catalog.protectedOrigins, owned(own));
   let matcher = { ...shared.matcher, foreignWorld };
   if (onError) {
     matcher = Object.fromEntries(
@@ -1225,9 +1224,9 @@ class Guard {
         cut: this.route === 'link',
         onError: () => this.disconnect(ENGINE_FAILURE, true),
       });
-    } catch (error) {
+    } catch (cause) {
       connection.close();
-      throw error;
+      throw new Error(ENGINE_FAILURE, { cause });
     }
     this.redact = redacting(this.is);
     this.cookieUrls = new Set();
@@ -1515,6 +1514,8 @@ class Guard {
     const caller = this.callerIds.get(requestKey(message));
     if (caller && !message.error && this.finished.has(caller)) return;
     if (caller && !message.error && this.replyLocked(caller)) return this.refuse(caller);
+    if (!message.error && subscriptionAck(caller?.method) && invalidAck(message.result))
+      return this.refuse(caller, FAILED);
     if (
       message.id !== undefined &&
       !message.error &&
@@ -2588,6 +2589,13 @@ class Guard {
     if (!scope?.ready || !scope.ownersReady || this.pageLocked(targetId)) return true;
     if (this.extensionFrames && scope.remoteBackendOwners?.size && !scope.privatePlaced)
       return true;
+    if (!scope.privatePlaced) {
+      for (const frame of scope.remoteOwners) {
+        if (scope.treeFrames?.has(frame)) continue;
+        const child = this.scopes.get(this.frameTarget(frame));
+        if (child?.parent !== targetId || child.root !== frame || !child.ready) return true;
+      }
+    }
     for (const [child, entry] of this.scopes)
       if (entry.parent === targetId && this.debuggerLocked(child, seen)) return true;
     return false;
@@ -2648,7 +2656,7 @@ class Guard {
   stopCasts() {
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
-        pageScoped(message.method) &&
+        this.scopedRead(message.method, message.sessionId) &&
         (this.locked(message.sessionId) || this.debuggerReplyLocked(message)) &&
         !this.blankAdmission(message)
       ) {
@@ -3693,12 +3701,17 @@ class Guard {
       const observed = await this.replacementTree(session, deadline);
       if (
         !observed ||
-        observed.tree.frame.url !== ERROR_PAGE ||
-        (observed.tree.frame.unreachableUrl ??
-          this.savedDocument(targetId, observed.tree.frame)?.failed) !== info.url
+        this.revisions.get(targetId) !== revision ||
+        !this.attachLive(owner) ||
+        !this.confirmReplacement(targetId, observed)
       )
         return false;
-      return this.confirmReplacement(targetId, observed) && !this.privateTarget(info);
+      const frame = observed.tree.frame;
+      return (
+        frame.url === ERROR_PAGE &&
+        (frame.unreachableUrl ?? this.savedDocument(targetId, frame)?.failed) === info.url &&
+        !this.privateTarget(info)
+      );
     };
     const revision = this.revisions.get(targetId);
     const session = this.navs.get(targetId)?.session;
@@ -4054,6 +4067,7 @@ class Guard {
       typeof context.uniqueId === 'string'
         ? { uniqueContextId: context.uniqueId }
         : { contextId: context.id };
+    const started = Date.now();
     const answer = await this.contextAnswer(record, where).catch(() => null);
     if (
       this.contextChecks.get(sessionId)?.get(context.id) !== record ||
@@ -4061,6 +4075,12 @@ class Guard {
     )
       return false;
     this.noteOriginRead(record, answer);
+    if (answer === undefined && this.rootSealed(sessionId)) {
+      console.warn(
+        `the CDP guard could not confirm a context: target ${record.targetId}, context ${context.id}, timeout, ${Date.now() - started} ms of ${ANSWER_MS} ms`
+      );
+      return false;
+    }
     if (KEPT_CAUSES.has(answer?.error?.message) && (await this.retryContext(record)))
       return this.checkContext(record);
     if (this.contextChecks.get(sessionId)?.get(context.id) !== record) return false;
@@ -6022,7 +6042,10 @@ class Guard {
   }
 
   sealedErrorContent(sessionId, method) {
-    if (!sealable(method)) return false;
+    return sealable(method) && this.rootSealed(sessionId);
+  }
+
+  rootSealed(sessionId) {
     const targetId = this.scopeTarget(sessionId);
     if (
       !this.contentErrors.size &&
@@ -6036,6 +6059,10 @@ class Guard {
       this.failedOriginReads.has(root) ||
       this.hostSealed(targetId, root)
     );
+  }
+
+  scopedRead(method, sessionId) {
+    return pageScoped(method) && !(subscriptionAck(method) && this.rootSealed(sessionId));
   }
 
   mixedRoot(sessionId) {
@@ -6664,8 +6691,67 @@ class Guard {
     return this.view(info, frames, { result: { entries: [] } });
   }
 
+  async confirmHistoryFailure(sessionId, targetId, root, revision) {
+    const until = Date.now() + ANSWER_MS;
+    const history = await this.call('Page.getNavigationHistory', {}, sessionId, until);
+    const index = history.result?.currentIndex;
+    const failed =
+      Number.isInteger(index) && Array.isArray(history.result.entries)
+        ? history.result.entries[index]?.url
+        : undefined;
+    if (
+      history.error ||
+      this.revisions.get(targetId) !== revision ||
+      this.scopeTarget(sessionId) !== targetId
+    )
+      return false;
+    if (failed === ERROR_PAGE || !this.is.url(failed)) return false;
+    const observation = await this.replacementTree(sessionId, until);
+    const frame = observation?.tree.frame;
+    if (
+      !frame ||
+      frame.id !== root.id ||
+      frame.loaderId !== root.loaderId ||
+      frame.url !== ERROR_PAGE ||
+      frame.parentId ||
+      this.revisions.get(targetId) !== revision ||
+      this.scopeTarget(sessionId) !== targetId
+    )
+      return false;
+    if (frame.unreachableUrl || frame.unreachableURL) return true;
+    return this.ownDocument(
+      targetId,
+      { ...frame, unreachableUrl: failed },
+      true,
+      false,
+      observation.version,
+      targetId
+    );
+  }
+
+  async checkedView(sessionId, targetId, info, frames, history, revision) {
+    const root = frames[0];
+    const failed = history.result.entries[history.result.currentIndex]?.url;
+    if (
+      root.url === ERROR_PAGE &&
+      !root.parentId &&
+      !root.unreachableUrl &&
+      !root.unreachableURL &&
+      failed !== ERROR_PAGE &&
+      this.is.url(failed) &&
+      !this.errorRecord(targetId) &&
+      info.result?.targetInfo?.type === 'page' &&
+      (!root.loaderId || !(await this.confirmHistoryFailure(sessionId, targetId, root, revision)))
+    ) {
+      this.uncertainProof(targetId, false);
+      return undefined;
+    }
+    return this.view(info, frames, history);
+  }
+
   async once(sessionId, budget) {
     const targetId = this.sessions.get(sessionId)?.targetId;
+    const revision = this.revisions.get(targetId);
     const { tree, raced } = this.racedTree(sessionId);
     const limit = Math.max(0, budget);
     const [info, treeNow, history] = await Promise.all([
@@ -6691,9 +6777,9 @@ class Guard {
     if (!info || info.error) return undefined;
     if (!historyKnown) return this.unattached(info, frames, treeNow);
     if (this.pendingHistory.has(sessionId) && !frames.length) return null;
-    if (treeNow === undefined) return this.slowTree(sessionId, info, history, tree);
+    if (treeNow === undefined) return this.slowTree(sessionId, info, history, tree, revision);
     if (treeNow.error || !frames.length) return undefined;
-    return this.view(info, frames, history);
+    return this.checkedView(sessionId, targetId, info, frames, history, revision);
   }
 
   async surface(sessionId) {
@@ -6727,7 +6813,7 @@ class Guard {
     return null;
   }
 
-  async slowTree(sessionId, info, history, tree) {
+  async slowTree(sessionId, info, history, tree, revision) {
     const preview = this.view(info, [], history);
     if (preview.protected) return preview;
     if (this.uncommitted.has(sessionId)) return { ...preview, pendingTree: true };
@@ -6744,9 +6830,14 @@ class Guard {
     ]);
     const frames = arrived && !arrived.error ? framed(arrived.result?.frameTree) : [];
     if (!frames.length) return { ...preview, pendingTree: true };
-    const now = this.view(info, frames, history);
-    if (now.protected) return now;
-    return now;
+    return this.checkedView(
+      sessionId,
+      this.scopeTarget(sessionId),
+      info,
+      frames,
+      history,
+      revision
+    );
   }
 
   note(sessionId, now) {
@@ -7212,7 +7303,14 @@ class Guard {
     if (fields) return { ...info, ...fields };
     if (info.url !== ERROR_PAGE) return null;
     const observed = this.ownOrigins.get(info.targetId);
-    return !observed?.errorPage && info.title ? { ...info, title: ERROR_PAGE } : info;
+    if (!info.title) return info;
+    const unverifiedHost =
+      info.type === 'page' &&
+      !observed?.failedUrl &&
+      typeof info.title === 'string' &&
+      /^[a-z0-9.-]+$/i.test(info.title) &&
+      this.is.url('https://' + info.title);
+    return !observed?.errorPage || unverifiedHost ? { ...info, title: ERROR_PAGE } : info;
   }
 
   masking(info, stranded = false, fresh = false) {
@@ -7352,6 +7450,15 @@ class Guard {
     );
   }
 
+  discardDocumentEvent(message) {
+    if (
+      message.method.startsWith('Runtime.') &&
+      Number.isInteger(message.params?.executionContextId)
+    )
+      this.droppedContext(message, 'protected document');
+    return this.discardEvent(message);
+  }
+
   async event(message) {
     const method = message.method ?? '';
     const { sessionId } = message;
@@ -7364,7 +7471,7 @@ class Guard {
     if (await this.settledRecoveryLoad(message))
       return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
-    if (this.protectedDocumentEvent(message)) return this.discardEvent(message);
+    if (this.protectedDocumentEvent(message)) return this.discardDocumentEvent(message);
     if (this.deferredStyle(message) || this.lockedEvent(message)) return;
     if (this.blocked.has(sessionId) && PAUSES.has(method)) return this.release(message);
     if (await this.withheld(sessionId, foreign)) return;
@@ -7491,7 +7598,7 @@ class Guard {
 
   pageAnswer(was) {
     if (
-      !pageScoped(was?.method) ||
+      !this.scopedRead(was?.method, was?.sessionId) ||
       (!was.locked && (!this.locked(was.sessionId) || this.blankAdmission(was)))
     )
       return false;
@@ -7530,7 +7637,9 @@ class Guard {
     return (
       this.unsafe.has(message) ||
       sticky ||
-      (contentRead(message.method) && this.errorDocument(message.sessionId, message.method))
+      (contentRead(message.method) &&
+        this.errorDocument(message.sessionId, message.method) &&
+        !(subscriptionAck(message.method) && this.rootSealed(message.sessionId)))
     );
   }
 
@@ -8266,7 +8375,7 @@ class Guard {
   }
 
   async pageCheck(method, sessionId) {
-    if (!pageScoped(method)) return null;
+    if (!this.scopedRead(method, sessionId)) return null;
     const unguarded = await this.guarding(method, sessionId);
     if (unguarded) return unguarded;
     if (!(await this.placed(sessionId))) return UNGUARDED;
@@ -9024,7 +9133,7 @@ class Guard {
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
         this.scopeTarget(message.sessionId) === targetId &&
-        pageScoped(message.method) &&
+        this.scopedRead(message.method, message.sessionId) &&
         !this.blankAdmission(message)
       ) {
         message.locked = true;
@@ -9907,7 +10016,11 @@ export async function passGate(guard, message, method, sessionId) {
     !(method === 'Page.captureScreenshot' && guard.shots.has(requestKey(message)))
   )
     return 'blocked';
-  if (pageScoped(method) && guard.locked(sessionId) && !guard.blankAdmission(message))
+  if (
+    guard.scopedRead(method, sessionId) &&
+    guard.locked(sessionId) &&
+    !guard.blankAdmission(message)
+  )
     return 'locked';
   return null;
 }

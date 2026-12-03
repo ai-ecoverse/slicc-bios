@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hold } from '../../src/seed/held.js';
+import { eventually } from './bios.mjs';
 import { flush, plainFrame, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
 
 const { FAILED, guardProtected, PROTECTED, SIGNIN_HELD } = await import(
@@ -519,16 +520,11 @@ test('host policy: an iframe on a lookalike of seven is ordinary', async (t) => 
   await ordinary(p, 'other', await attachUnder(p, 'other', session), url, 'Other title');
 });
 
-test('host policy: an iframe on an alias of the vault outside its domain is ordinary, its path cut by the outbound URL rule', async (t) => {
+test('host policy: a lookalike outside the vault domain keeps its ordinary URL and title', async (t) => {
   const { p, session } = await underPage(t);
-  frame(p, 'other', 'https://vault-sliccy.ai/unlock', 'root', {}, 'Other title');
-  await ordinary(
-    p,
-    'other',
-    await attachUnder(p, 'other', session),
-    'https://vault-sliccy.ai',
-    'Other title'
-  );
+  const url = 'https://vault-sliccy.ai/unlock';
+  frame(p, 'other', url, 'root', {}, 'Other title');
+  await ordinary(p, 'other', await attachUnder(p, 'other', session), url, 'Other title');
 });
 
 test('host policy: any other host in the protected sliccy.ai domain stays protected', async (t) => {
@@ -1042,8 +1038,10 @@ for (const replaced of [true, false])
 for (const outcome of ['protected', 'error', 'timeout'])
   test(`a refused first attach releases its private check before answering (${outcome})`, async (t) => {
     const p = setup(t);
+    p.distinctSessions();
     const entry = page(p, 'subject', SEVEN);
     assert.equal(await listed(p, 'subject'), undefined);
+    const mark = p.sent.length;
     const g = p.inner();
     assert.equal(g.navs.has('subject'), false);
     entry.info.url = CROSS;
@@ -1076,7 +1074,10 @@ for (const outcome of ['protected', 'error', 'timeout'])
       );
     await settle();
     assert.deepEqual(
-      p.sent.filter((m) => m.sessionId === read.sessionId).map((m) => m.method),
+      p.sent
+        .slice(mark)
+        .filter((m) => m.sessionId === read.sessionId)
+        .map((m) => m.method),
       ['Page.getFrameTree']
     );
     const detach = p.held.find(
@@ -1101,6 +1102,7 @@ for (const outcome of ['protected', 'error', 'timeout'])
       p.clients().some((m) => m.method === 'Target.attachToTarget'),
       false
     );
+    p.hold(() => false);
     if (outcome === 'timeout') {
       p.release(read, { result: { frameTree: { frame: frameAt('subject', undefined, CROSS) } } });
       await settle();
@@ -1190,7 +1192,7 @@ for (const failure of ['attach timeout', 'detach error', 'missing guardian sessi
     const entry = page(p, 'subject', SEVEN);
     assert.equal(await listed(p, 'subject'), undefined);
     entry.info.url = CROSS;
-    entry.tree.frame = frameAt('subject', undefined, CROSS);
+    entry.tree.frame = frameAt('subject', undefined, CROSS, { loaderId: 'verified-replacement' });
     const g = p.inner();
     const peerSession = await p.attach(page(p, 'peer', CROSS).info.targetId);
     const didClose = Promise.withResolvers();
@@ -1249,7 +1251,7 @@ for (const failure of ['attach send', 'detach send', 'guardian attach send', 'Fe
     const entry = page(p, 'subject', SEVEN);
     assert.equal(await listed(p, 'subject'), undefined);
     entry.info.url = CROSS;
-    entry.tree.frame = frameAt('subject', undefined, CROSS);
+    entry.tree.frame = frameAt('subject', undefined, CROSS, { loaderId: 'verified-replacement' });
     const g = p.inner();
     const close = t.mock.method(g.connection, 'close');
     const send = g.connection.send.bind(g.connection);
@@ -1268,11 +1270,20 @@ for (const failure of ['attach send', 'detach send', 'guardian attach send', 'Fe
         throw new Error('send failed');
       send(text);
     });
-    const closed = Promise.withResolvers();
-    g.guarded.onclose = closed.resolve;
-    const reply = p.send('Target.attachToTarget', { targetId: 'subject', flatten: true });
-    if (failure === 'Fetch.enable send') assert.ok((await reply).error);
-    else await closed.promise;
+    const closed = t.mock.fn();
+    g.guarded.onclose = closed;
+    const { id } = p.request('Target.attachToTarget', { targetId: 'subject', flatten: true });
+    await eventually(() => {
+      const reply = p.delivered.find((message) => message.id === id);
+      if (failure === 'Fetch.enable send')
+        assert.ok(reply?.error, JSON.stringify(reply ?? 'no attach reply'));
+      else
+        assert.equal(
+          closed.mock.callCount(),
+          1,
+          failure + ': expected close; attach reply: ' + JSON.stringify(reply ?? null)
+        );
+    });
     await settle();
     assert.equal(close.mock.callCount(), failure === 'Fetch.enable send' ? 0 : 1);
     assert.equal(g.pendingAttachments.size, 0);
@@ -1376,6 +1387,7 @@ for (const scenario of ['verified', 'destroyed', 'provisional', 'held opener'])
     if (scenario !== 'provisional')
       entry.tree.frame = frameAt(subject, undefined, CROSS, { loaderId: 'new-https' });
     if (scenario === 'held opener') hold(openerId);
+    const mark = p.sent.length;
     const reply = await p.send('Target.attachToTarget', { targetId: subject, flatten: true });
     if (scenario === 'verified' || scenario === 'destroyed') {
       assert.equal(reply.result?.sessionId, `client-${subject}`);
@@ -1388,7 +1400,7 @@ for (const scenario of ['verified', 'destroyed', 'provisional', 'held opener'])
       assert.equal(p.inner().navs.has(subject), false);
       if (scenario === 'held opener')
         assert.equal(
-          p.sent.some((m) => m.method === 'Target.attachToTarget'),
+          p.sent.slice(mark).some((m) => m.method === 'Target.attachToTarget'),
           false
         );
     }
@@ -1408,7 +1420,8 @@ for (const phase of ['passive read', 'guardian setup', 'target destroyed'])
     }
     const g = p.inner();
     const step = passive ? 'Page.getFrameTree' : 'Network.enable';
-    p.hold((m) => m.method === step && m.sessionId === 'guard-cancelled');
+    const mark = p.sent.length;
+    p.hold((m) => m.method === step && m.sessionId?.startsWith('guard-cancelled'));
     const pending = p.request('Target.attachToTarget', { targetId, flatten: true }, session);
     await settle();
     const work = p.held[0];
@@ -1432,7 +1445,9 @@ for (const phase of ['passive read', 'guardian setup', 'target destroyed'])
     assert.equal(g.attachments.size, 0);
     assert.equal(p.sessions.has(work.sessionId), false);
     assert.equal(
-      p.sent.filter((m) => m.method === 'Target.attachToTarget' && m.params.targetId === targetId)
+      p.sent
+        .slice(mark)
+        .filter((m) => m.method === 'Target.attachToTarget' && m.params.targetId === targetId)
         .length,
       1
     );
@@ -1941,7 +1956,15 @@ test('an ordinary parent exposes metadata but not content from a child with a pr
     { frame: frameAt('failed', 'kid', 'chrome-error://chromewebdata/', { unreachableUrl: SEVEN }) },
   ];
   const session = await p.attach('kid');
-  assert.equal((await evaluate(p, session)).error?.message, PROTECTED);
+  assert.equal(
+    (await evaluate(p, session)).result?.result.value,
+    'synthetic-content',
+    'the parent reads its own document'
+  );
+  assert.equal(
+    (await p.send('Page.createIsolatedWorld', { frameId: 'failed' }, session)).error?.message,
+    PROTECTED
+  );
   assert.equal((await p.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
   assert.equal((await p.send('Page.getNavigationHistory', {}, session)).error, undefined);
 });
