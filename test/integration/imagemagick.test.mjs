@@ -4,7 +4,7 @@ import { actPackage, boot, run, screen, shows } from './bios.mjs';
 import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 
-const MAGICK = await offered('@ai-ecoverse/wasm-imagemagick-heif');
+const MAGICK = '@ai-ecoverse/wasm-imagemagick-heif';
 
 const chrome = await launch({ timeout: 120000 });
 after(() => chrome.close());
@@ -26,7 +26,7 @@ async function installed(page) {
       .model.updates.packages()
       .find((item) => item.id === 'imagemagick')
   );
-  assert.equal(row.version, MAGICK);
+  assert.equal(row.version, await offered(MAGICK));
 }
 
 test('ImageMagick installs from the catalog, makes a PNG, converts it to JPEG and identifies it', async (t) => {

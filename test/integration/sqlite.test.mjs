@@ -4,7 +4,7 @@ import { actPackage, boot, run, shows } from './bios.mjs';
 import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 
-const PINNED = await offered('@ai-ecoverse/wasm-sqlite3');
+const SQLITE = '@ai-ecoverse/wasm-sqlite3';
 
 const chrome = await launch({ timeout: 120000 });
 after(() => chrome.close());
@@ -39,7 +39,7 @@ test('a cone makes a SQLite database, writes and reads it, and journal_mode=WAL 
     'sqlite3'
   );
   assert.equal(await actPackage(page, 'sqlite3', 'install'), 'ok');
-  assert.equal((await row(page, 'sqlite3')).version, PINNED);
+  assert.equal((await row(page, 'sqlite3')).version, await offered(SQLITE));
   await run(
     page,
     `clear; cd /; sudo -u cone bash -c 'cd && echo first=$(sqlite3 tides.db "create table tide(height); insert into tide values (42); select height from tide;") && echo journal=$(sqlite3 tides.db "pragma journal_mode=wal;") && echo rows=$(sqlite3 tides.db "insert into tide values (43); select count(*) from tide;") && echo check=$(sqlite3 tides.db "pragma integrity_check;")'; echo done-$((40 + 2))`

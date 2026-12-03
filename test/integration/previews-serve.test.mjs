@@ -9,7 +9,6 @@ const chrome = await launch({ tools: false, timeout: 120000 });
 after(() => chrome.close());
 
 const SERVE = '@ai-ecoverse/slicc-serve';
-const VERSION = await offered(SERVE);
 
 const home = (page, name) =>
   page.evaluate(async (name) => {
@@ -45,10 +44,11 @@ test('serve from the catalog: its kernel server answers the serve hub over full 
       .some((item) => item.id === 'serve')
   );
   assert.equal(await actPackage(page, 'serve', 'install'), 'ok');
+  const version = await offered(SERVE);
   await run(page, 'serve --version > /home/serve.version');
   assert.match(
     await until(() => home(page, 'serve.version'), 'serve --version'),
-    new RegExp(VERSION.replaceAll('.', '\\.'))
+    new RegExp(version.replaceAll('.', '\\.'))
   );
 
   await run(

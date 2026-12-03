@@ -1639,7 +1639,6 @@ const ECHO = 'wss://echo.sliccy.ai/';
 
 async function installWebsocat(page) {
   const { offered } = await import('./catalog.mjs');
-  const version = await offered('@ai-ecoverse/wasix-websocat');
   await page.within(300000, () =>
     document
       .querySelector('slicc-app')
@@ -1662,7 +1661,7 @@ async function installWebsocat(page) {
       .model.updates.packages()
       .find((item) => item.id === 'websocat')
   );
-  assert.equal(row.version, version);
+  assert.equal(row.version, await offered('@ai-ecoverse/wasix-websocat'));
 }
 
 async function websocat(page, url, name) {

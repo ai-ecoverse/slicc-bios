@@ -4,7 +4,7 @@ import { actPackage, boot, run, shows } from './bios.mjs';
 import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 
-const JSH = await offered('@ai-ecoverse/slicc-jsh');
+const JSH = '@ai-ecoverse/slicc-jsh';
 
 const chrome = await launch({ timeout: 120000 });
 after(() => chrome.close());
@@ -36,7 +36,7 @@ test('Node.js (jsh) installs from the catalog, runs node with CommonJS and ESM, 
   assert.equal(result, 'ok', (await row(page, 'node')).log);
   const installed = await row(page, 'node');
   assert.equal(installed.state, 'installed');
-  assert.equal(installed.version, JSH);
+  assert.equal(installed.version, await offered(JSH));
 
   await run(
     page,
