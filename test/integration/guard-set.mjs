@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { run, summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
@@ -19,6 +19,7 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
+import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const exposure = { listed: false, sample: null };
@@ -889,7 +890,7 @@ export async function guardHost(
       };
       return {
         client,
-        unguarded,
+        unguarded: signInHoldObserver(unguarded, vector?.id),
         transportVariant: true,
         close,
       };
@@ -912,7 +913,7 @@ const SHA = process.env.GUARD_SHA ?? process.env.GITHUB_SHA;
 export const ROW_MS = 3 * 60 * 1000;
 export const SCALE = { lagging: 3 };
 
-export function shared(path, { variants, except = [], group } = {}) {
+export function shared(path, { variants, except = [], group }, test) {
   if (group === 'idp') secured = true;
   const grouped = group ? groupTargets(group) : ALL_TARGETS;
   const chosen = {

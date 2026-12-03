@@ -17,9 +17,9 @@ const row = (page, id) =>
     id
   );
 
-const VERSIONS = {
-  zip: await offered('@ai-ecoverse/wasm-zip'),
-  xxd: await offered('@ai-ecoverse/wasm-xxd'),
+const PACKAGES = {
+  zip: '@ai-ecoverse/wasm-zip',
+  xxd: '@ai-ecoverse/wasm-xxd',
 };
 
 async function install(page, id) {
@@ -32,7 +32,7 @@ async function install(page, id) {
     id
   );
   assert.equal(await actPackage(page, id, 'install'), 'ok');
-  assert.equal((await row(page, id)).version, VERSIONS[id]);
+  assert.equal((await row(page, id)).version, await offered(PACKAGES[id]));
 }
 
 test('zip packs a tree and unzip gives it back unchanged, and zipinfo lists it', async (t) => {

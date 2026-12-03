@@ -9,10 +9,10 @@ import {
   assertChildEvents,
   assertDocumentEvents,
   assertPopupEvents,
+  checksNotifiedBlank,
   downstream,
   finishRow,
   instrumentChildren,
-  laggingBlankPopup,
   popupReport,
 } from './guard-popup.mjs';
 import { linkNode } from './linked-node.mjs';
@@ -673,7 +673,7 @@ for (const [detach, lag] of DETACH) {
             }
             if (children) {
               if (trigger === 'popup') observer = guard.observe(plan.map(([method]) => method));
-              await instrumentOn(guard, plan, laggingBlankPopup(id, detach) ? BLANKED : null);
+              await instrumentOn(guard, plan, checksNotifiedBlank(id, detach) ? BLANKED : null);
               assert.equal(
                 (await guard.send('Target.setDiscoverTargets', { discover: true })).error,
                 undefined
