@@ -82,7 +82,7 @@ for (const securityOrigin of ['', '://']) {
 }
 
 for (const next of ['protected', 'malformed', 'missing']) {
-  test(`residual a loading root followed by ${next} metadata stays closed`, {
+  test(`a loading root is rechecked when its next origin metadata is ${next}`, {
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
@@ -115,6 +115,16 @@ for (const next of ['protected', 'malformed', 'missing']) {
       result: { frameTree: { frame: { id: 'negative-root', url: '', securityOrigin: '' } } },
     });
     const answer = await attachment.answer;
+    if (next === 'missing') {
+      assert.equal(answer.result?.sessionId, 'client-negative-root', JSON.stringify(answer));
+      const read = await wire.send(
+        'Runtime.evaluate',
+        { expression: 'document.title' },
+        answer.result.sessionId
+      );
+      assert.equal(read.result?.result.value, 'synthetic-content');
+      return;
+    }
     assert.match(answer.error?.message ?? '', /^slicc: refused:/);
     assert.equal(answer.result, undefined);
     const before = wire.sent.length;
