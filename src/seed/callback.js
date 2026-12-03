@@ -1,4 +1,4 @@
-import { CHANNEL } from './adobe.js';
+import { CHANNEL, KEY_ANSWER, KEY_CALLBACK, KEY_CHANNEL } from './adobe.js';
 import { notSeven, refusesBoot } from './seven-host.js';
 
 const GRANT = ['access_token', 'expires_in', 'error', 'error_description'];
@@ -13,13 +13,31 @@ export function needed(href) {
   return { nonce, redirectUrl: `${url.origin}${url.pathname}${query}#${kept}` };
 }
 
+export function keyed(href) {
+  const url = new URL(href);
+  const nonce = url.searchParams.get('nonce');
+  const message = { type: KEY_ANSWER, at: `${url.origin}${url.pathname}` };
+  for (const name of ['code', 'error'])
+    if (url.searchParams.has(name)) message[name] = url.searchParams.get(name);
+  return { nonce, message };
+}
+
+function send(listen, name, message) {
+  const channel = listen(name);
+  channel.postMessage(message);
+  channel.close();
+}
+
 export function relay({ location, history, document, close, listen, taken = null }) {
   if (refusesBoot(location)) return notSeven(document, location.origin);
   const url = new URL(taken ?? location.href);
-  const { nonce, redirectUrl } = needed(url.href);
-  const channel = listen(CHANNEL);
-  channel.postMessage({ type: 'oauth-callback', nonce, redirectUrl });
-  channel.close();
+  if (url.pathname.endsWith(KEY_CALLBACK)) {
+    const { nonce, message } = keyed(url.href);
+    if (nonce) send(listen, `${KEY_CHANNEL}${nonce}`, message);
+  } else {
+    const { nonce, redirectUrl } = needed(url.href);
+    send(listen, CHANNEL, { type: 'oauth-callback', nonce, redirectUrl });
+  }
   history.replaceState(null, '', url.pathname);
   document.getElementById('msg').textContent = 'Signed in. You can close this window.';
   setTimeout(close, 300);

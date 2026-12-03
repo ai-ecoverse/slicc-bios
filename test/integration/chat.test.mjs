@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:https';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { env } from 'node:process';
 import { after, test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
@@ -184,56 +180,46 @@ function scripted(raw) {
   return command ? bashCall(`run-${toolResults.length + 1}`, command) : null;
 }
 
-const certs = mkdtempSync(join(tmpdir(), 'ims-'));
-execFileSync(
-  'openssl',
-  [
-    'req',
-    '-x509',
-    '-newkey',
-    'rsa:2048',
-    '-nodes',
-    '-days',
-    '1',
-    '-subj',
-    '/CN=ims-na1.adobelogin.com',
-    '-keyout',
-    join(certs, 'key.pem'),
-    '-out',
-    join(certs, 'cert.pem'),
-  ],
-  { stdio: 'ignore' }
-);
+const ADOBE_EXPIRES = '2027-01-01T00:00:00.000Z';
 const authorized = [];
+const exchanged = [];
+const challenges = new Map();
 let hold = true;
-const ims = createServer(
-  { key: readFileSync(join(certs, 'key.pem')), cert: readFileSync(join(certs, 'cert.pem')) },
-  (req, res) => {
-    const url = new URL(req.url, 'https://ims-na1.adobelogin.com');
-    if (url.pathname === '/ims/authorize/v2') authorized.push(Object.fromEntries(url.searchParams));
-    const state = JSON.parse(
-      Buffer.from(url.searchParams.get('state') ?? 'e30=', 'base64').toString()
-    );
-    const back =
-      state.source === 'origin'
-        ? `${state.origin}/auth/callback`
-        : `http://localhost:${state.port}${state.path}`;
-    const target = `${back}?nonce=${state.nonce}#access_token=${ADOBE_TOKEN}&token_type=bearer&expires_in=86399`;
-    res.writeHead(200, { 'Content-Type': 'text/html' });
-    res.end(
-      hold ? 'Sign in to Adobe' : `<script>location.replace(${JSON.stringify(target)});</script>`
-    );
+function presto(request, raw) {
+  const url = new URL(request.url);
+  if (url.pathname === '/auth') {
+    const asked = Object.fromEntries(url.searchParams);
+    authorized.push(asked);
+    if (hold)
+      return {
+        status: 200,
+        headers: [['content-type', 'text/html']],
+        body: Buffer.from('Sign in to Adobe'),
+      };
+    const code = `presto${String(authorized.length).padStart(37, '0')}`;
+    challenges.set(code, asked.code_challenge);
+    const back = new URL(asked.callback_url);
+    back.searchParams.set('code', code);
+    if (asked.state) back.searchParams.set('state', asked.state);
+    return { status: 302, headers: [['location', back.href]] };
   }
-);
-await new Promise((resolve) => ims.listen(0, '127.0.0.1', resolve));
+  const { code, code_verifier: verifier, code_challenge_method: method } = JSON.parse(raw);
+  exchanged.push({ code, method });
+  const challenge = createHash('sha256').update(String(verifier)).digest('base64url');
+  if (request.method !== 'POST' || challenges.get(code) !== challenge)
+    return json(403, { error: { type: 'forbidden', message: 'Invalid code or code_verifier' } });
+  challenges.delete(code);
+  return json(200, {
+    key: ADOBE_TOKEN,
+    key_id: 'key-1',
+    user_id: 'user-1',
+    expires_at: ADOBE_EXPIRES,
+  });
+}
 const chrome = await launch({
   intercept: [],
   agent: true,
   timeout: 60000,
-  args: [
-    `--host-resolver-rules=MAP ims-na1.adobelogin.com:443 127.0.0.1:${ims.address().port}`,
-    '--ignore-certificate-errors',
-  ],
 });
 const llm = await fakeLlm(chrome.cdp, {
   hosts: [
@@ -250,6 +236,8 @@ const llm = await fakeLlm(chrome.cdp, {
     if (request.url.startsWith(LEDGER)) return ledger(request, raw);
     if (request.url.startsWith(HARBOR)) return harbor(request, raw);
     if (request.url.startsWith(HARBOR_AUTH)) return harborAuth(request, raw);
+    if (request.url.startsWith(`${ADOBE}auth?`) || request.url === `${ADOBE}v1/auth/keys`)
+      return presto(request, raw);
     if (request.url.startsWith(ADOBE)) {
       const bearer = request.headers.find(([name]) => name.toLowerCase() === 'authorization')?.[1];
       const body = request.url.endsWith('/v1/config')
@@ -306,7 +294,6 @@ const llm = await fakeLlm(chrome.cdp, {
   },
 });
 after(async () => {
-  ims.close();
   await llm.close();
   await chrome.close();
 });
@@ -910,15 +897,21 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
         .find((item) => item.id === 'adobe')?.status === 'connected'
   );
   const [authorize] = authorized;
-  assert.equal(authorize.client_id, 'test-client');
-  assert.equal(authorize.redirect_uri, 'https://www.sliccy.ai/auth/callback');
-  assert.equal(authorize.response_type, 'token');
-  assert.deepEqual(JSON.parse(Buffer.from(authorize.state, 'base64').toString()), {
-    source: 'origin',
-    origin: new URL(chrome.url).origin,
-    nonce: JSON.parse(Buffer.from(authorize.state, 'base64').toString()).nonce,
-  });
-  assert.equal(authorize.scope, 'openid,AdobeID');
+  const returned = new URL(authorize.callback_url);
+  assert.equal(
+    `${returned.origin}${returned.pathname}`,
+    `${new URL(chrome.url).origin}/oauth/adobe-callback`
+  );
+  assert.deepEqual([...returned.searchParams.keys()], ['nonce']);
+  assert.match(authorize.code_challenge, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(authorize.code_challenge_method, 'S256');
+  assert.equal(authorize.key_label, 'SLICC');
+  assert.equal(authorize.state, undefined);
+  assert.deepEqual(
+    exchanged.map(({ method }) => method),
+    ['S256']
+  );
+  assert.equal(challenges.size, 0);
   await page.until(
     () => document.querySelector('slicc-app').model.tray.status().budget.percent === 42
   );
@@ -943,10 +936,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     { kind: ims.kind, provider: ims.provider, source: ims.source },
     { kind: 'model', provider: 'adobe', source: 'oauth:adobe' }
   );
-  assert.ok(
-    Math.abs(ims.expiresAt - Date.now() - 86399000) < 10 * 60 * 1000,
-    String(ims.expiresAt)
-  );
+  assert.equal(ims.expiresAt, Date.parse(ADOBE_EXPIRES));
 
   await page.evaluate(() => {
     const app = document.querySelector('slicc-app');

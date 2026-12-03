@@ -433,6 +433,7 @@ async function kernel(request, controller, port, clientId) {
 const aliases = new Map([
   ...(SHARED ? [] : [['/auth/callback', '/os/callback.html']]),
   [MCP_CALLBACK, '/opt/agent/node_modules/@ai-ecoverse/slicc-agent/dist/oauth/mcp-callback.html'],
+  ['/oauth/adobe-callback', '/os/callback.html'],
 ]);
 
 const CATALOG = `/${BROWSERS}/catalog.json`;

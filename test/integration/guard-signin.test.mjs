@@ -263,7 +263,7 @@ test('after a reload, seven’s last sign-in client id still makes its authorize
   assert.match(answer.error?.message ?? '', /^slicc: refused:/, JSON.stringify(answer));
 });
 
-test('a fresh profile that has never signed in still treats seven’s built-in sign-in client as protected', {
+test('a fresh profile that has never signed in still treats seven’s built-in sign-in clients as protected', {
   timeout: 5 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
@@ -274,28 +274,30 @@ test('a fresh profile that has never signed in still treats seven’s built-in s
   await page.evaluate(() => localStorage.removeItem('slicc-os.sign-in-clients'));
   await page.goto('/');
   await ready(page);
-  const url = authorize({ client_id: 'experience-catalyst-prod', response_type: 'token' });
-  const answer = await page.evaluate(async (url) => {
-    const { guardProtected } = await import(new URL('guard.js', location.href).href);
-    const { extensionConnection } = await import(new URL('cdp.js', location.href).href);
-    const connection = guardProtected(
-      extensionConnection(globalThis.sliccExtension.cdp),
-      self.origin,
-      new Map(),
-      { kind: 'extension', version: globalThis.sliccExtension.version },
-      typeof globalThis.sliccExtension.frames === 'function'
-        ? (targetId) => globalThis.sliccExtension.frames(Number(targetId))
-        : undefined
-    );
-    return new Promise((resolve) => {
-      connection.onmessage = (text) => {
-        const message = JSON.parse(text);
-        if (message.id === 1) resolve(message);
-      };
-      connection.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url } }));
-    });
-  }, url);
-  assert.match(answer.error?.message ?? '', /^slicc: refused:/, JSON.stringify(answer));
+  for (const client of ['experience-catalyst-prod', 'experience-catalyst-presto']) {
+    const url = authorize({ client_id: client, response_type: 'token' });
+    const answer = await page.evaluate(async (url) => {
+      const { guardProtected } = await import(new URL('guard.js', location.href).href);
+      const { extensionConnection } = await import(new URL('cdp.js', location.href).href);
+      const connection = guardProtected(
+        extensionConnection(globalThis.sliccExtension.cdp),
+        self.origin,
+        new Map(),
+        { kind: 'extension', version: globalThis.sliccExtension.version },
+        typeof globalThis.sliccExtension.frames === 'function'
+          ? (targetId) => globalThis.sliccExtension.frames(Number(targetId))
+          : undefined
+      );
+      return new Promise((resolve) => {
+        connection.onmessage = (text) => {
+          const message = JSON.parse(text);
+          if (message.id === 1) resolve(message);
+        };
+        connection.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url } }));
+      });
+    }, url);
+    assert.match(answer.error?.message ?? '', /^slicc: refused:/, JSON.stringify(answer));
+  }
 });
 
 test('a sign-in tab already open before the client connects is neither listed nor reachable through the guard', {
