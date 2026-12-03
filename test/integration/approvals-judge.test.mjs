@@ -275,7 +275,7 @@ test('with the agent up, bios hands each sudo to the agent with the kernel’s f
   await closed(page);
   assert.match(
     await sudoers(page),
-    /Cwd \/ Stdin none Cmnd \S*jq \.rules \/etc\/slicc\/secrets-policy\.toml/
+    /Cwd \/ Stdin none Sha256 none Cmnd \S*jq \.rules \/etc\/slicc\/secrets-policy\.toml/
   );
   await page.evaluate(() => {
     window.offers = [];
@@ -309,7 +309,7 @@ test('with the agent up, bios hands each sudo to the agent with the kernel’s f
   assert.deepEqual(await buttons(page, Gn.id), ['always', 'deny', 'once']);
   await click(page, Gn.id, 'always');
   await shows(page, 'Gn=0');
-  assert.match(await sudoers(page), /Stdin none Cmnd \S*id -Gn/);
+  assert.match(await sudoers(page), /Stdin none Sha256 none Cmnd \S*id -Gn/);
 
   await run(
     page,
