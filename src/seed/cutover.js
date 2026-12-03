@@ -1,0 +1,610 @@
+import { WRITERS } from './writers.js';
+
+export const PROTOCOL = 'slicc7-cutover-v0';
+export const MOCK = 'sliccCutoverKernel';
+export const CLIENTS = '/__slicc/clients';
+export const GRANT = 5000;
+export const TAB = 'slicc-tab:';
+export const OWNER = 'slicc-agent';
+
+export const CLOSE_OTHERS =
+  'Close all other SLICC tabs and workers using this storage, then retry.';
+
+export const FACTS = [
+  'Older versions of SLICC can’t open this storage after the update.',
+  'Until the update commits, Cancel leaves everything as it was. Once it has committed, it can’t be undone.',
+  'Going back to an older SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
+];
+
+export const RUNS = [
+  'slicc-packages',
+  'slicc-pnpm-store',
+  'slicc-agent-install',
+  'slicc-optional',
+  'slicc-tailscale',
+  'slicc-six-upgrade',
+  'slicc-os.six-import',
+  'slicc-six-kernel',
+  'slicc-tray-leader-active',
+];
+
+const VIEWS = {
+  'cutover-required': {
+    tone: 'confirmation',
+    title: 'Update seven’s storage?',
+    lead: 'This seven keeps its files in a faster format, so it has to update this storage before it can open it. Nothing changes unless you choose Update storage.',
+    steps: ['Before you update, close all other SLICC tabs and workers using this storage.'],
+    facts: true,
+    actions: [
+      ['cancel', 'Cancel'],
+      ['confirm', 'Update storage'],
+    ],
+  },
+  'close-other-tabs': {
+    tone: 'confirmation',
+    title: 'Close other SLICC tabs',
+    lead: CLOSE_OTHERS,
+    steps: ['Seven checks again only when you choose Retry.'],
+    facts: true,
+    actions: [
+      ['cancel', 'Cancel'],
+      ['retry', 'Retry'],
+    ],
+  },
+  'cutover-unavailable': {
+    tone: 'warning',
+    title: 'Seven can’t update this storage',
+    lead: 'Seven can’t make sure that nothing else is writing to this storage, so it won’t update it. Retrying won’t change that.',
+    steps: [
+      'Cancel leaves this storage as it is, and an older SLICC can still open it.',
+      'If you need this version, keep a separate backup of seven’s files first. Then quit the browser completely and open seven again in a single tab, with nothing else from SLICC running.',
+    ],
+    actions: [['cancel', 'Cancel']],
+  },
+  'ambiguous-legacy-rename': {
+    tone: 'warning',
+    title: 'This storage needs an export first',
+    lead: 'An older SLICC left two copies of a folder here when a rename was interrupted. Seven won’t merge, delete, overwrite or hide either copy.',
+    steps: [
+      'Before seven can update this storage, both copies and their metadata need an export to separate storage, each verified on its own.',
+      'Cancel leaves both copies as they are.',
+    ],
+    actions: [['cancel', 'Cancel']],
+  },
+};
+
+const UNSCOPED = {
+  tone: 'warning',
+  title: 'Seven can’t open this storage',
+  lead: 'The kernel didn’t say which storage it means, so seven won’t open or change any.',
+  steps: ['Cancel leaves seven’s storage as it is.'],
+  actions: [['cancel', 'Cancel']],
+};
+
+const BLOCKED = {
+  tone: 'warning',
+  title: 'Seven can’t open this storage',
+  lead: 'The kernel reported a state seven doesn’t know, so seven won’t open or change this storage.',
+  steps: ['Cancel leaves this storage as it is.'],
+  actions: [['cancel', 'Cancel']],
+};
+
+const WORKING = {
+  reason: 'working',
+  tone: 'confirmation',
+  title: 'Updating seven’s storage',
+  lead: 'Seven checks that nothing else uses this storage, then updates it. Keep this tab open.',
+  steps: [],
+  facts: [],
+  actions: [],
+};
+
+export function storageLabel(scope, host = globalThis.location?.host ?? '') {
+  const label = typeof scope?.label === 'string' ? scope.label.trim() : '';
+  return label || `seven’s files in this browser (${host})`;
+}
+
+export function scoped(scope) {
+  return typeof scope?.key === 'string' && scope.key.length > 0;
+}
+
+export function describe(notice, host) {
+  const reason = notice?.reason;
+  const known = Object.hasOwn(VIEWS, reason) ? VIEWS[reason] : null;
+  const view = reason === 'close-other-tabs' && notice.retryable !== true ? null : known;
+  const where = scoped(notice?.scope);
+  const shown = where ? (view ?? (known ? VIEWS['cutover-unavailable'] : BLOCKED)) : UNSCOPED;
+  return {
+    reason: !where ? 'unscoped' : view ? reason : known ? 'cutover-unavailable' : 'blocked',
+    tone: shown.tone,
+    title: shown.title,
+    scope: where ? `Storage: ${storageLabel(notice.scope, host)}` : '',
+    lead: shown.lead,
+    steps: shown.steps,
+    facts: shown.facts ? FACTS : [],
+    actions: shown.actions.map(([choice, label]) => ({ choice, label })),
+  };
+}
+
+export function chosen(view, choice) {
+  return view.actions.some((action) => action.choice === choice) ? choice : 'cancel';
+}
+
+const STYLE = `
+dialog {
+  box-sizing: border-box;
+  max-inline-size: calc(100vw - 2 * var(--swc-spacing-300));
+  max-block-size: calc(100dvh - 2 * var(--swc-spacing-300));
+  padding: 0;
+  border: none;
+  border-radius: var(--swc-corner-radius-extra-large-default);
+  background: var(--swc-background-layer-2-color);
+  color: inherit;
+  box-shadow: var(--swc-drop-shadow-elevated);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  background: light-dark(
+    color-mix(in srgb, var(--swc-overlay-color) calc(var(--swc-overlay-opacity-light) * 100%), transparent),
+    color-mix(in srgb, var(--swc-overlay-color) calc(var(--swc-overlay-opacity-dark) * 100%), transparent)
+  );
+}
+sp-alert-dialog {
+  --mod-alert-dialog-min-width: min(var(--swc-alert-dialog-minimum-width), calc(100vw - 2 * var(--swc-spacing-300)));
+  --mod-alert-dialog-max-width: min(var(--swc-alert-dialog-maximum-width), calc(100vw - 2 * var(--swc-spacing-300)));
+  --mod-alert-dialog-padding: clamp(var(--swc-spacing-400), 6vw, var(--swc-spacing-500));
+  --mod-alert-dialog-title-font-size: var(--swc-alert-dialog-title-font-size);
+  --mod-alert-dialog-body-font-size: var(--swc-alert-dialog-description-font-size);
+  --mod-alert-dialog-description-to-buttons: var(--swc-spacing-500);
+  --system-alert-dialog-divider-background-color: transparent;
+}
+@media (max-width: 512px) {
+  sp-alert-dialog {
+    --mod-alert-dialog-min-width: calc(100vw - 2 * var(--swc-spacing-300));
+  }
+}
+@media (forced-colors: active) {
+  dialog {
+    outline: solid;
+  }
+  sp-alert-dialog {
+    border: none;
+  }
+}
+.content {
+  inline-size: calc(var(--mod-alert-dialog-max-width) - 2 * var(--mod-alert-dialog-padding));
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  display: grid;
+  gap: var(--swc-spacing-300);
+  padding: var(--swc-spacing-75);
+  overflow-wrap: anywhere;
+}
+p {
+  margin: 0;
+}
+.scope {
+  color: var(--swc-neutral-subdued-content-color-default);
+  font-size: var(--swc-font-size-75);
+}
+.lead {
+  font-weight: var(--swc-bold-font-weight);
+}
+ul {
+  display: grid;
+  gap: var(--swc-spacing-100);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--swc-spacing-100);
+}
+li > .icon {
+  flex: none;
+  margin-block-start: var(--swc-spacing-50);
+  --swc-icon-color: var(--swc-informative-visual-color);
+}
+.facts li > .icon {
+  --swc-icon-color: var(--swc-notice-visual-color);
+}
+.working {
+  display: flex;
+  align-items: center;
+  gap: var(--swc-spacing-200);
+}
+`;
+
+function themed(app, doc) {
+  return app?.shadowRoot?.querySelector('sp-theme') ?? doc.body;
+}
+
+function item(doc, text, icon) {
+  const li = doc.createElement('li');
+  const mark = doc.createElement(icon);
+  mark.className = 'icon';
+  mark.setAttribute('size', 's');
+  mark.setAttribute('aria-hidden', 'true');
+  const span = doc.createElement('span');
+  span.textContent = text;
+  li.append(mark, span);
+  return li;
+}
+
+function list(doc, name, texts, icon) {
+  const ul = doc.createElement('ul');
+  ul.className = name;
+  ul.dataset[name] = '';
+  for (const text of texts) ul.append(item(doc, text, icon));
+  return ul;
+}
+
+function paragraph(doc, name, text) {
+  const p = doc.createElement('p');
+  p.className = name;
+  p.dataset[name] = '';
+  p.textContent = text;
+  return p;
+}
+
+export function prompter({ app, doc = app?.ownerDocument ?? globalThis.document } = {}) {
+  let host = null;
+  let dialog = null;
+  let settle = null;
+
+  function mount() {
+    if (host?.isConnected) return;
+    host = doc.createElement('div');
+    host.dataset.cutover = '';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = doc.createElement('style');
+    style.textContent = STYLE;
+    dialog = doc.createElement('dialog');
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-labelledby', 'title');
+    dialog.setAttribute('aria-describedby', 'body');
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      settle?.('cancel');
+    });
+    shadow.append(style, dialog);
+    themed(app, doc).append(host);
+  }
+
+  function show(view) {
+    mount();
+    host.dataset.cutover = view.reason;
+    const alert = doc.createElement('sp-alert-dialog');
+    alert.setAttribute('variant', view.tone);
+    const title = doc.createElement('h2');
+    title.id = 'title';
+    title.slot = 'heading';
+    title.textContent = view.title;
+    const body = doc.createElement('div');
+    body.id = 'body';
+    body.className = 'content';
+    body.append(paragraph(doc, 'scope', view.scope ?? ''), paragraph(doc, 'lead', view.lead));
+    if (view.steps.length) body.append(list(doc, 'steps', view.steps, 'swc-icon-info-circle'));
+    if (view.facts.length) body.append(list(doc, 'facts', view.facts, 'swc-icon-alert-triangle'));
+    if (!view.actions.length) {
+      const working = doc.createElement('div');
+      working.className = 'working';
+      const circle = doc.createElement('swc-progress-circle');
+      circle.setAttribute('size', 's');
+      circle.setAttribute('indeterminate', '');
+      circle.setAttribute('label', view.title);
+      working.append(circle, paragraph(doc, 'status', 'Working…'));
+      body.append(working);
+    }
+    alert.append(title, body);
+    const buttons = view.actions.map(({ choice, label }) => {
+      const button = doc.createElement('swc-button');
+      button.slot = 'button';
+      button.dataset.choice = choice;
+      if (choice === 'cancel') {
+        button.setAttribute('variant', 'secondary');
+        button.setAttribute('fill-style', 'outline');
+      } else button.setAttribute('variant', 'accent');
+      button.textContent = label;
+      button.addEventListener('click', () => settle?.(choice));
+      return button;
+    });
+    alert.append(...buttons);
+    dialog.replaceChildren(alert);
+    if (!dialog.open) dialog.showModal();
+    buttons[0]?.focus();
+  }
+
+  return {
+    ask(view, signal) {
+      settle?.('cancel');
+      return new Promise((resolve) => {
+        const done = (choice) => {
+          settle = null;
+          signal?.removeEventListener('abort', gone);
+          const picked = chosen(view, choice);
+          if (picked === 'cancel') this.close();
+          else show({ ...WORKING, scope: view.scope });
+          resolve(picked);
+        };
+        const gone = () => done('cancel');
+        settle = done;
+        if (signal?.aborted) return done('cancel');
+        signal?.addEventListener('abort', gone);
+        show(view);
+      });
+    },
+    close() {
+      settle?.('cancel');
+      if (dialog?.open) dialog.close();
+      host?.remove();
+      host = null;
+      dialog = null;
+    },
+  };
+}
+
+function once(task) {
+  let done = null;
+  return () => {
+    done ??= Promise.resolve().then(task);
+    return done;
+  };
+}
+
+export function managedWriters({
+  locks = globalThis.navigator?.locks,
+  hold,
+  census,
+  drain = async () => {},
+  wait = GRANT,
+} = {}) {
+  return async function acquireManagedWriters(scope, signal) {
+    if (!scoped(scope)) return { status: 'unknown' };
+    if (typeof locks?.request !== 'function' || typeof locks?.query !== 'function')
+      return { status: 'unknown' };
+    signal?.throwIfAborted();
+    let release = null;
+    const limit = AbortSignal.timeout(wait);
+    const stop = signal ? AbortSignal.any([signal, limit]) : limit;
+    const gate = new Promise((resolve) => {
+      locks
+        .request(
+          WRITERS,
+          { mode: 'exclusive', signal: stop },
+          () =>
+            new Promise((done) => {
+              release = done;
+              resolve(true);
+            })
+        )
+        .catch(() => resolve(false));
+    });
+    hold.drop();
+    if (!(await gate)) {
+      await hold.take();
+      signal?.throwIfAborted();
+      return { status: 'busy' };
+    }
+    const free = once(async () => {
+      release();
+      await hold.take();
+    });
+    let status;
+    try {
+      await drain();
+      status = await census();
+    } catch {
+      status = 'unknown';
+    }
+    if (status !== 'clear' || signal?.aborted) {
+      await free();
+      signal?.throwIfAborted();
+      return { status: status === 'busy' ? 'busy' : 'unknown' };
+    }
+    return { status: 'held', release: free };
+  };
+}
+
+export function busyLock({ name }, tab, held) {
+  if (typeof name !== 'string') return false;
+  if (name.startsWith(TAB)) return name !== `${TAB}${tab}`;
+  if (name === OWNER || name === WRITERS) return !held;
+  return RUNS.includes(name);
+}
+
+export async function serviceClients(fetcher = globalThis.fetch, url = CLIENTS) {
+  try {
+    const response = await fetcher(url, { cache: 'no-store', credentials: 'omit' });
+    if (!response.ok || response.headers.get('x-served-from') !== 'sw') return null;
+    const { windows, shared } = await response.json();
+    return Number.isInteger(windows) && Number.isInteger(shared) ? { windows, shared } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function census({ locks = globalThis.navigator?.locks, tab, clients = serviceClients }) {
+  return async () => {
+    const { held = [], pending = [] } = await locks.query();
+    const busy =
+      held.some((lock) => busyLock(lock, tab, true)) ||
+      pending.some((lock) => busyLock(lock, tab, false));
+    if (busy) return 'busy';
+    const seen = await clients();
+    if (!seen) return 'unknown';
+    return seen.windows > 0 || seen.shared > 0 ? 'busy' : 'clear';
+  };
+}
+
+export function hostCutover({ ask, acquire, signal }) {
+  const leases = new Set();
+  let last = null;
+  let cancelled = false;
+  let confirmed = false;
+  const hooks = {
+    protocol: PROTOCOL,
+    signal,
+    async onBlocked(notice, attempt) {
+      last = notice;
+      const choice = await ask(notice, attempt);
+      if (choice !== 'cancel') confirmed = true;
+      else if (!attempt?.aborted && !signal?.aborted) cancelled = true;
+      return choice;
+    },
+    async acquireManagedWriters(scope, abort) {
+      const lease = await acquire(scope, abort);
+      if (lease.status !== 'held') return { status: lease.status };
+      const release = once(async () => {
+        leases.delete(release);
+        await lease.release();
+      });
+      leases.add(release);
+      return { status: 'held', release };
+    },
+  };
+  return {
+    hooks,
+    cancelled: () => cancelled,
+    confirmed: () => confirmed,
+    notice: () => last,
+    async settle() {
+      for (const release of [...leases]) await release();
+    },
+  };
+}
+
+export const UNTOUCHED =
+  'You cancelled, so seven left this storage as it was and didn’t open it. Reload to be asked again.';
+export const KEPT_BOTH =
+  'Seven left both copies and their metadata as they were and didn’t open this storage. Reload to be asked again.';
+export const STOPPED =
+  'The kernel stopped the update before it changed anything, so seven left this storage as it was and didn’t open it. Reload to be asked again.';
+
+export function settledBefore(error) {
+  return error?.name === 'AbortError' || error?.code === 'ECUTOVERUNAVAILABLE';
+}
+
+export function leftAlone(notice, cancelled) {
+  if (notice?.reason === 'ambiguous-legacy-rename') return KEPT_BOTH;
+  return cancelled ? UNTOUCHED : STOPPED;
+}
+
+export function untouched(doc, said, go) {
+  const box = doc.createElement('main');
+  box.dataset.refused = '';
+  box.dataset.cutover = 'cancelled';
+  const title = doc.createElement('h1');
+  title.textContent = 'Seven didn’t open its storage';
+  const text = doc.createElement('p');
+  text.textContent = said;
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Reload';
+  button.addEventListener('click', () => go());
+  box.append(title, text, button);
+  doc.body.replaceChildren(box);
+  return box;
+}
+
+export const INTERRUPTED =
+  'Seven doesn’t know whether the update finished. Don’t open this storage with an older SLICC. Reload so seven can check it again.';
+
+export function interrupted(doc, error, go) {
+  const box = doc.createElement('main');
+  box.dataset.refused = '';
+  box.dataset.cutover = 'interrupted';
+  const title = doc.createElement('h1');
+  title.textContent = 'Seven stopped while updating its storage';
+  const text = doc.createElement('p');
+  text.textContent = INTERRUPTED;
+  const why = doc.createElement('p');
+  why.textContent = `${error?.name ?? 'Error'}: ${error?.message ?? String(error)}`.slice(0, 400);
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Reload';
+  button.addEventListener('click', () => go());
+  box.append(title, text, why, button);
+  doc.body.replaceChildren(box);
+  return box;
+}
+
+export const OPT_IN = 'sliccCutover';
+
+export function injected(scope = globalThis) {
+  const mock = scope.sliccKernelDebug === true ? scope[MOCK] : null;
+  return typeof mock === 'function' && mock.protocol === PROTOCOL ? mock : null;
+}
+
+export function live(scope = globalThis, library = null) {
+  return (
+    scope.sliccKernelDebug === true &&
+    scope[OPT_IN] === PROTOCOL &&
+    library?.CUTOVER_PROTOCOL === PROTOCOL
+  );
+}
+
+export function adapter(scope, library) {
+  const mock = injected(scope);
+  if (mock) return mock;
+  return live(scope, library) ? (create) => create : null;
+}
+
+export function storageCutover({
+  app,
+  hold,
+  tab,
+  drain,
+  go,
+  scope = globalThis,
+  doc = app?.ownerDocument ?? scope.document,
+  locks = scope.navigator?.locks,
+  clients = () => serviceClients(scope.fetch?.bind(scope)),
+  wait = GRANT,
+  library = null,
+}) {
+  return async function create(createKernel, options) {
+    const wrap = adapter(scope, library);
+    if (!wrap) return createKernel(options);
+    const leaving = new AbortController();
+    const gone = () => leaving.abort(new DOMException('the page went away', 'AbortError'));
+    scope.addEventListener?.('pagehide', gone);
+    const prompt = prompter({ app, doc });
+    const host = hostCutover({
+      ask: (notice, attempt) =>
+        prompt.ask(
+          describe(notice, scope.location?.host),
+          attempt instanceof AbortSignal
+            ? AbortSignal.any([leaving.signal, attempt])
+            : leaving.signal
+        ),
+      acquire: managedWriters({
+        locks,
+        hold,
+        drain,
+        wait,
+        census: census({ locks, tab, clients }),
+      }),
+      signal: leaving.signal,
+    });
+    try {
+      const kernel = await wrap(createKernel)({ ...options, cutover: host.hooks });
+      await host.settle();
+      return kernel;
+    } catch (error) {
+      const known = settledBefore(error);
+      if (known) await host.settle();
+      if (host.cancelled() || (known && host.confirmed()))
+        untouched(doc, leftAlone(host.notice(), host.cancelled()), go);
+      else if (host.confirmed()) interrupted(doc, error, go);
+      else throw error;
+      return null;
+    } finally {
+      scope.removeEventListener?.('pagehide', gone);
+      prompt.close();
+    }
+  };
+}

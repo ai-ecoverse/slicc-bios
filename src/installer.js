@@ -4,6 +4,8 @@ const IMPORT = 60000;
 const PROBE = 10000;
 const LISTED = 30000;
 const LOCK_NOTE = 30000;
+const WRITERS = 'slicc-storage-writers';
+const WRITES = new Set(['install', 'packages', 'retire']);
 const born = Date.now();
 const running = new Map();
 let serial = 0;
@@ -728,7 +730,10 @@ self.onconnect = ({ ports: [port] }) => {
       port.postMessage({ id, progress: value });
     };
     try {
-      const result = await ops[op](args, progress, work);
+      const run = () => ops[op](args, progress, work);
+      const result = await (WRITES.has(op)
+        ? navigator.locks.request(WRITERS, { mode: 'shared' }, run)
+        : run());
       await announce();
       if (running.delete(key)) port.postMessage({ id, result });
     } catch (error) {

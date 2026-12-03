@@ -112,6 +112,7 @@ let ledger;
 const trusted = new Set();
 const HEAL_GAP = 60000;
 const STATUS = '/__slicc/integrity';
+const CLIENTS = '/__slicc/clients';
 const healed = new Map();
 
 function integrity() {
@@ -167,6 +168,22 @@ async function heal(scope, path) {
       client.navigate(`${BIOS_URL}${hash}`).catch(() => {});
     }
   }
+}
+
+async function census(asker) {
+  const all = await self.clients.matchAll({ includeUncontrolled: true, type: 'all' });
+  const quiet = new Set([
+    new URL('installer.js', BIOS_URL).href,
+    new URL('os/switchboard-worker.js', self.registration.scope).href,
+  ]);
+  let windows = 0;
+  let shared = 0;
+  for (const { id, type, url } of all) {
+    if (id === asker) continue;
+    if (type === 'window') windows += 1;
+    else if (type === 'sharedworker' && !quiet.has(url.split(/[?#]/)[0])) shared += 1;
+  }
+  return { windows, shared };
 }
 
 async function stop(path) {
@@ -567,6 +584,7 @@ async function serve(request, controller, client) {
   if (path === STATUS) {
     return respond(JSON.stringify(await (await integrity()).status()), types.json, 'sw');
   }
+  if (path === CLIENTS) return respond(JSON.stringify(await census(client)), types.json, 'sw');
   if (served === 'stub') {
     const name = path.slice(NODE_STUBS.length).replace(/\.js$/, '');
     const wanted = url.searchParams.get('names')?.split(',') ?? [];

@@ -65,6 +65,7 @@ const hashInCallOrder = (t) =>
 const files = new Map();
 const modified = new Map();
 let packageLocks = 0;
+let writerLocks = 0;
 const entries = new Map();
 const cache = {
   match: async (url) => entries.get(url)?.clone(),
@@ -81,6 +82,7 @@ const directory = (path = '') => ({
   getDirectoryHandle: async (name) => directory(`${path}/${name}`),
   getFileHandle: async (name) => ({
     createWritable: async () => ({
+      seek: async () => {},
       write: async (bytes) => files.set(`${path}/${name}`, Buffer.from(bytes)),
       close: async () => {},
     }),
@@ -98,6 +100,11 @@ Object.defineProperty(globalThis, 'navigator', {
     locks: {
       query: async () => ({}),
       async request(name, { mode, signal }, read) {
+        if (name === 'slicc-storage-writers') {
+          assert.equal(mode, 'shared');
+          writerLocks += 1;
+          return read();
+        }
         assert.equal(name, 'slicc-packages');
         assert.equal(mode, 'shared');
         signal.throwIfAborted();
@@ -164,12 +171,13 @@ async function worker(script = SCRIPT) {
     changes,
     install: () => event('install'),
     activate: () => event('activate'),
-    async request(path) {
+    async request(path, extra = {}) {
       const url = new URL(script);
       url.pathname = path;
       url.search = '';
       const [response] = await event('fetch', {
         request: new Request(url),
+        ...extra,
       });
       return { status: response.status, body: await response.text() };
     },
@@ -707,6 +715,7 @@ test('the installer records the SHA-256 of the published classifier in the /os l
     assert.ok(messages.at(-1)?.result, JSON.stringify(messages.at(-1)));
   };
   const filesToCopy = plan.files.filter((name) => name === 'seven-rule.js');
+  const writing = writerLocks;
   await install({
     from: from.href,
     to: 'os/',
@@ -719,6 +728,7 @@ test('the installer records the SHA-256 of the published classifier in the /os l
     [classifier.href],
     'the installer reads the single /sw classifier source'
   );
+  assert.equal(writerLocks - writing, 1, 'the install writes under the shared storage-writer lock');
   assert.deepEqual(files.get(dest), bytes, '/os/seven-rule.js contains the worker module bytes');
   assert.equal(
     (await ledger.lookup(dest))?.sha256,
@@ -1115,4 +1125,65 @@ test('an offline restart is proven by its transitions, offline, with zero networ
         error.message.includes(`service_worker GET ${ASSET}`)
     );
   });
+});
+
+test('the cutover census counts other windows and unknown shared workers, never the asker, the switchboard or the installer', async () => {
+  await reset();
+  const running = await start();
+  const origin = new URL(SCRIPT).origin;
+  const seven = [
+    { id: 'asker', type: 'window', url: `${origin}/os/` },
+    { id: 'board', type: 'sharedworker', url: `${origin}/os/switchboard-worker.js` },
+    { id: 'installer', type: 'sharedworker', url: `${origin}/installer.js?v=1` },
+    { id: 'kernel', type: 'worker', url: `${origin}/node_modules/kernel-worker.js` },
+  ];
+  let listed = seven;
+  self.clients.matchAll = async (options) => {
+    assert.deepEqual(options, { includeUncontrolled: true, type: 'all' });
+    return listed;
+  };
+  try {
+    assert.deepEqual(await running.request('/__slicc/clients', { clientId: 'asker' }), {
+      status: 200,
+      body: JSON.stringify({ windows: 0, shared: 0 }),
+    });
+    listed = [
+      ...seven,
+      { id: 'follower', type: 'window', url: `${origin}/os/` },
+      { id: 'panel', type: 'window', url: `${origin}/os/index.html` },
+      { id: 'odd', type: 'sharedworker', url: `${origin}/elsewhere-worker.js` },
+    ];
+    assert.deepEqual(await running.request('/__slicc/clients', { clientId: 'asker' }), {
+      status: 200,
+      body: JSON.stringify({ windows: 2, shared: 1 }),
+    });
+  } finally {
+    delete self.clients.matchAll;
+  }
+});
+
+test('a changed seed file’s integrity.log line is appended under the shared storage-writer lock', async () => {
+  await reset();
+  const running = await start();
+  const path = '/os/cutover-probe.js';
+  const log = '/var/log/slicc/integrity.log';
+  files.set(path, 'changed');
+  files.set(log, '');
+  await ledger.record('cutover-probe', [
+    { path, size: Buffer.byteLength('original'), sha256: hash('original') },
+  ]);
+  await ledger.bump('os');
+  self.clients.matchAll = async () => [];
+  const writing = writerLocks;
+  try {
+    const answer = await running.request(path);
+    assert.equal(answer.status, 500, answer.body);
+    assert.equal(writerLocks - writing, 1, 'the log line waits for the shared writer lock');
+    assert.match(String(files.get(log)), /"event":"changed","path":"\/os\/cutover-probe\.js"/);
+  } finally {
+    delete self.clients.matchAll;
+    files.delete(path);
+    files.delete(log);
+    await ledger.forget('cutover-probe');
+  }
 });

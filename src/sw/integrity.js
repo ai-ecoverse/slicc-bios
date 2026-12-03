@@ -106,7 +106,9 @@ export function postNotice({ paths = [], trees = [] }) {
   }
 }
 
-export async function appendLog(root, event, now = Date.now()) {
+export const WRITERS = 'slicc-storage-writers';
+
+async function append(root, event, now) {
   const names = LOG.split('/');
   const name = names.pop();
   let dir = await root;
@@ -118,6 +120,10 @@ export async function appendLog(root, event, now = Date.now()) {
   await writable.write(`${JSON.stringify({ time: new Date(now).toISOString(), ...event })}\n`);
   await writable.close();
   postNotice({ paths: written(LOG) });
+}
+
+export function appendLog(root, event, now = Date.now()) {
+  return navigator.locks.request(WRITERS, { mode: 'shared' }, () => append(root, event, now));
 }
 
 export function described(entry, event) {

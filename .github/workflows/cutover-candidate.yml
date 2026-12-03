@@ -1,0 +1,92 @@
+name: Cutover candidate
+
+on:
+  pull_request:
+  merge_group:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cutover-candidate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      selected: ${{ steps.diff.outputs.selected }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          set -eu
+          changes=$(git diff --name-only --no-renames "$BASE...$HEAD" -- \
+            '.github/workflows/cutover-candidate.yml' src/seed/cutover.js src/seed/writers.js src/seed/os.js \
+            'test/integration/cutover-candidate/' test/integration/bios.mjs package.json package-lock.json)
+          if [ -n "$changes" ]; then echo 'selected=true'; else echo 'selected=false'; fi >> "$GITHUB_OUTPUT"
+
+  candidate:
+    needs: paths
+    if: needs.paths.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          set -eu
+          pins=test/integration/cutover-candidate/pins.json
+          repo=$(jq -er '.candidate.repo | select(. == "ai-ecoverse/slicc-kernel")' "$pins")
+          commit=$(jq -er '.candidate.commit | select(test("^[0-9a-f]{40}$"))' "$pins")
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ steps.pin.outputs.repo }}
+          ref: ${{ steps.pin.outputs.commit }}
+          path: kernel-candidate
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '26'
+      - name: Build the pinned kernel candidate
+        env:
+          COMMIT: ${{ steps.pin.outputs.commit }}
+        run: |
+          set -eu
+          test "$(git -C kernel-candidate rev-parse HEAD)" = "$COMMIT"
+          tools=$(mktemp -d "$RUNNER_TEMP/kernel-tools.XXXXXXXX")
+          npm install --prefix "$tools" --no-audit --no-fund --ignore-scripts \
+            esbuild@0.28.2 acorn@8.19.0 typescript@7.0.2 @types/node@26.6.11 \
+            @ai-ecoverse/slicc-shared-web@3.4.0 @ai-ecoverse/slicc-scrub@1.1.1
+          ln -s "$tools/node_modules" kernel-candidate/node_modules
+          (cd kernel-candidate && node build.mjs)
+          grep -q "slicc7-cutover-v0" kernel-candidate/dist/index.js
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install standalone Chrome for Testing
+        run: |
+          browser=$(node_modules/.bin/slicc-cdp install-browser --with-deps)
+          test -x "$browser"
+          echo "CHROME_PATH=$browser" >> "$GITHUB_ENV"
+      - name: Seven's cutover adapter against the pinned candidate and the pre-upgrade release
+        env:
+          SLICC_CUTOVER_CANDIDATE: kernel-candidate/dist
+          SLICC_HEADLESS: '1'
+        run: node --test --test-concurrency=1 --test-timeout=600000 --test-global-setup=test/integration/global.mjs test/integration/cutover-candidate/candidate.test.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: cutover-candidate
+          path: artifacts/
+          if-no-files-found: ignore

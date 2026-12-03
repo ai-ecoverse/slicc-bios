@@ -10,6 +10,7 @@ import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { BIOS, home } from './site.js';
 import { remoteTerminal } from './terminal.js';
 import { createUpdates } from './updates.js';
+import { writers } from './writers.js';
 
 export const layouts = {
   agents: { side: 'left', open: ['tablet', 'desktop'] },
@@ -301,6 +302,7 @@ const refused = refusesBoot(globalThis.location);
 if (refused) notSeven(document, location.origin);
 const kept = refused ? null : takeFollow();
 if (kept) {
+  await writers().take();
   startFollower({
     kept,
     root: await navigator.storage.getDirectory(),
