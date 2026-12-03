@@ -9,7 +9,7 @@ import { eventFrame, fakeLlm } from './fake-llm.mjs';
 const KEY = 'dummy-bedrock-key-0000';
 const ADOBE_TOKEN = 'dummy-adobe-token-0000';
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
-const ADOBE = 'https://adobe-llm-proxy.paolo-moz.workers.dev/';
+const ADOBE = 'https://presto.aem.new/';
 const JQ = /\/jq \.rules \/etc\/slicc\/secrets-policy\.toml$/;
 
 const said = Buffer.concat([

@@ -26,7 +26,7 @@ import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
 
 const KEY = 'dummy-bedrock-key-0000';
-const ADOBE = 'https://adobe-llm-proxy.paolo-moz.workers.dev/';
+const ADOBE = 'https://presto.aem.new/';
 const ADOBE_TOKEN = 'dummy-adobe-token-0000';
 const adobeConfig = {
   clientId: 'test-client',
