@@ -505,7 +505,13 @@ export function hostCutover({ ask, acquire, signal }) {
       return choice;
     },
     async acquireManagedWriters(scope, abort) {
-      const lease = await acquire(scope, abort);
+      const stop = abort && signal ? AbortSignal.any([abort, signal]) : (abort ?? signal);
+      stop?.throwIfAborted();
+      const lease = await acquire(scope, stop);
+      if (stop?.aborted) {
+        if (lease.status === 'held') await lease.release();
+        stop.throwIfAborted();
+      }
       if (lease.status !== 'held') return { status: lease.status };
       const release = once(async () => {
         leases.delete(release);

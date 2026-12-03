@@ -735,6 +735,31 @@ test('the hooks speak the v0 protocol, remember a cancel, and release every leas
   assert.deepEqual(asked, ['cutover-required', 'close-other-tabs', 'cutover-required']);
 });
 
+test('page exit or attempt cancellation during acquisition refuses a late grant and releases it exactly once', async () => {
+  for (const why of ['page', 'kernel']) {
+    const page = new AbortController();
+    const kernel = new AbortController();
+    const late = Promise.withResolvers();
+    let seen;
+    let releases = 0;
+    const host = hostCutover({
+      signal: page.signal,
+      acquire: (_scope, signal) => {
+        seen = signal;
+        return late.promise;
+      },
+    });
+    const asking = host.hooks.acquireManagedWriters({ key: 'k' }, kernel.signal);
+    const reason = new DOMException(why, 'AbortError');
+    (why === 'page' ? page : kernel).abort(reason);
+    assert.equal(seen.reason, reason);
+    late.resolve({ status: 'held', release: () => releases++ });
+    await assert.rejects(asking, (error) => error === reason);
+    await host.settle();
+    assert.equal(releases, 1);
+  }
+});
+
 test('after a cancel the page says the storage was left alone, and Reload goes back through the BIOS', () => {
   const page = fakeDocument();
   const went = [];
