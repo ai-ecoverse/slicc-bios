@@ -1,27 +1,50 @@
-import { PROTECTED } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 
 export const KNOWN = {};
-const ERROR_RECOVERY = [
-  'C8.protected-error-page',
-  'C8.protected-error-page.query',
-  'C8.protected-error-page.fragment',
-  'C8.protected-document-restore',
-  'C8.protected-error-page-sticky',
-  'C8.protected-error-page-sticky.query',
-  'C8.protected-error-page-sticky.fragment',
-];
 const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
+const errorPages = [
+  'C8.protected-error-page',
+  'C8.protected-error-page.query',
+  'C8.protected-error-page.fragment',
+];
+const historyWhy = (close) =>
+  ['infoRedacted', 'listRedacted', 'reload', 'blank', ...(close ? ['close'] : []), 'attachRedacted']
+    .map((check) => `${check}: got false, want true`)
+    .join('; ');
 export const LINK = {
   'slicc-cli#914 (fail-closed)': {
-    ids: ERROR_RECOVERY,
-    allowed: new Set([...RECOVERY, ...ABSENT]),
-    notLive: `not live: Runtime.enable refused: ${PROTECTED}`,
+    ids: [
+      ...errorPages,
+      'C8.protected-document-restore',
+      'C8.protected-error-page-sticky',
+      'C8.protected-error-page-sticky.query',
+      'C8.protected-error-page-sticky.fragment',
+    ],
+    accepts: (row, bundledCli) =>
+      bundledCli === '1.77.1' &&
+      row.target === 'seven' &&
+      ['prompt', 'lagging'].includes(row.variant) &&
+      row.control === 'pass' &&
+      row.live === 'pass' &&
+      row.errors?.length === 0 &&
+      row.observations?.guarded?.fullURL === false &&
+      row.why === historyWhy(errorPages.includes(row.id)),
   },
 };
+
+function titleDisclosesUrl(title) {
+  if (typeof title !== 'string') return false;
+  for (const [, host] of title.matchAll(/([a-z\d][a-z\d.-]*\.[a-z\d-]+)\.?(?::\d+)?[/\\?#]/gi))
+    if (protectedHost(host)) return true;
+  const origins = title.match(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>/?#\\]+[/\\?#]?/gi) ?? [];
+  return origins.some((ref) => {
+    const url = URL.parse(ref);
+    return url && protectedHost(url.hostname) && ref !== url.origin;
+  });
+}
 
 export function listedWrong(text) {
   let message;
@@ -36,6 +59,7 @@ export function listedWrong(text) {
     message?.params?.targetInfo,
   ].filter((info) => info && typeof info === 'object');
   return infos.some((info) => {
+    if (titleDisclosesUrl(info.title)) return true;
     const parsed = URL.canParse(info.url) ? new URL(info.url) : null;
     const guarded = parsed
       ? protectedHost(parsed.hostname)
@@ -58,11 +82,11 @@ const matches = (items, exact) =>
   items.length === exact.length &&
   exact.every((want, at) => (typeof want === 'string' ? items[at] === want : want.test(items[at])));
 
-function linked(row, listed) {
+function linked(row, listed, bundledCli) {
   if (listed || row.guarded !== 'fail') return null;
   const found = Object.entries(LINK).find(([, { ids, allowed, notLive, exact, accepts }]) => {
     if (!ids.includes(row.id)) return false;
-    if (accepts) return accepts(row);
+    if (accepts) return accepts(row, bundledCli);
     if (row.control !== 'pass') return false;
     if (exact) return row.live === 'pass' && matches((row.why ?? '').split('; '), exact);
     if (row.live === 'fail') {
@@ -76,8 +100,8 @@ function linked(row, listed) {
   return found?.[0] ?? null;
 }
 
-export function known(row, { listed = false } = {}) {
-  if (row.transport === 'link') return linked(row, listed);
+export function known(row, { listed = false, bundledCli } = {}) {
+  if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);
   if (!reason || row.control !== 'pass' || row.guarded !== 'fail') return null;
   const items = (row.why ?? '').split('; ');
