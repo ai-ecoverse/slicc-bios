@@ -64,6 +64,36 @@ export function inventoryIdentity({ name = named(), storage, random, subtle } = 
 
 export const MAX_ID_TEXT = 128;
 export const MAX_AGENTS = 256;
+export const MAX_NAME = 128;
+
+const CONTROL = /[\p{Cc}\u2028\u2029]/gu;
+const nameOf = (value) =>
+  typeof value === 'string' ? [...value.replace(CONTROL, '')].slice(0, MAX_NAME).join('') : '';
+
+export function liveCones(listing) {
+  return (Array.isArray(listing?.cones) ? listing.cones : [])
+    .filter((cone) => typeof cone?.id === 'string' && cone.id && STATUSES.includes(cone.status))
+    .slice(0, MAX_AGENTS);
+}
+
+export async function shapedCones(listing, { instance, hash, now }) {
+  const cones = liveCones(listing);
+  const shown = cones.some((cone) => cone.id === listing?.shown) ? listing.shown : null;
+  return {
+    v: 1,
+    instance: { id: instance.id, ...(instance.name ? { name: instance.name } : {}) },
+    shown: shown === null ? null : await hash(shown),
+    reportedAt: now(),
+    cones: await Promise.all(
+      cones.map(async (cone) => ({
+        id: await hash(cone.id),
+        name: nameOf(cone.name),
+        status: cone.status,
+        queued: count(cone.queued),
+      }))
+    ),
+  };
+}
 
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 const text = (value) =>
