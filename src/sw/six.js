@@ -15,6 +15,55 @@ export const SILENT = 'SLICC 6’s upgrade page stopped answering. Try again.';
 export const BAD = 'SLICC 6’s upgrade page gave no export to import. Try again.';
 const PHASES = ['stopping', 'reading', 'writing'];
 const ID = /^[\w-]+$/;
+const ACTIVATE = new Set(['Enter', ' ']);
+const pointed = (event) => event.detail > 0 || Boolean(event.pointerType);
+
+const decode = (text) => {
+  try {
+    return decodeURIComponent(text.replaceAll('+', ' '));
+  } catch {
+    return null;
+  }
+};
+
+const gated = (part) => {
+  const at = part.indexOf('=');
+  return (
+    at !== -1 && decode(part.slice(0, at)) === 'from' && decode(part.slice(at + 1)) === 'six-gate'
+  );
+};
+
+export function withoutGate(href) {
+  const mark = href.indexOf('#');
+  const head = mark === -1 ? href : href.slice(0, mark);
+  const tail = mark === -1 ? '' : href.slice(mark);
+  const start = head.indexOf('?');
+  if (start === -1) return null;
+  const parts = head.slice(start + 1).split('&');
+  const kept = parts.filter((part) => !gated(part));
+  if (kept.length === parts.length) return null;
+  const query = kept.length ? `?${kept.join('&')}` : '';
+  return `${head.slice(0, start)}${query}${tail}`;
+}
+
+const rewritten = (win, href) => {
+  try {
+    win.history.replaceState(win.history.state, '', href);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+let gate;
+
+export function sixGate(win = window) {
+  if (gate === undefined) {
+    const href = withoutGate(win.location.href);
+    gate = href !== null && rewritten(win, href);
+  }
+  return gate;
+}
 
 export async function retired(cookies = globalThis.cookieStore) {
   return Boolean(await cookies?.get(RETIRED));
@@ -141,17 +190,69 @@ export function sixDialog(doc = document) {
   const move = box.querySelector('.six-move');
   const later = box.querySelector('.six-later');
   let answer = null;
+  let armed = false;
+  let round = 0;
+  const presses = new Map();
   const state = (name) => {
     box.dataset.state = name;
     doc.querySelector('.splash').dataset.six = name;
   };
+  const disarm = () => {
+    armed = false;
+    round += 1;
+    presses.clear();
+    delete box.dataset.armed;
+  };
+  const arm = () => {
+    disarm();
+    const mine = round;
+    const frame = (next) => doc.defaultView.requestAnimationFrame(next);
+    frame(() =>
+      frame(() => {
+        if (mine !== round) return;
+        armed = true;
+        box.dataset.armed = '';
+      })
+    );
+  };
   box.addEventListener('keydown', (event) => {
     event.stopPropagation();
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    answer?.(false);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      answer?.(false);
+    } else if (ACTIVATE.has(event.key) && (event.repeat || !armed)) {
+      event.preventDefault();
+    }
   });
-  const choose = () =>
+  move.addEventListener('pointerdown', (event) => {
+    if (event.isTrusted) presses.set(event.pointerId, armed ? round : null);
+  });
+  const released = (event) => {
+    if (
+      event.type === 'pointercancel' ||
+      !move.contains(doc.elementFromPoint(event.clientX, event.clientY))
+    ) {
+      presses.delete(event.pointerId);
+    }
+  };
+  doc.addEventListener('pointerup', released, true);
+  doc.addEventListener('pointercancel', released, true);
+  const pressedBy = (event) => {
+    if (typeof event.pointerId !== 'number' || event.pointerId < 0) return false;
+    const began = presses.get(event.pointerId);
+    presses.delete(event.pointerId);
+    return began === round;
+  };
+  const chosen = (event) => {
+    if (!event.isTrusted) return false;
+    if (pointed(event)) return pressedBy(event) && armed;
+    return armed;
+  };
+  move.addEventListener('click', (event) => {
+    if (chosen(event)) answer?.(true);
+  });
+  later.addEventListener('click', () => answer?.(false));
+  const choose = (first) =>
     new Promise((resolve) => {
       answer = (value) => {
         answer = null;
@@ -159,24 +260,24 @@ export function sixDialog(doc = document) {
       };
       move.hidden = false;
       later.hidden = false;
-      move.onclick = () => answer?.(true);
-      later.onclick = () => answer?.(false);
       if (!box.open) box.showModal();
-      later.focus();
+      first.focus();
+      arm();
     });
   return {
-    async ask() {
+    async ask({ gate = false } = {}) {
       state('asking');
       title.textContent = 'Move SLICC 6 into seven in this browser?';
       body.textContent =
-        'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 and its Chrome extension stop working in this browser.';
+        'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 stops working in this browser, and the SLICC Chrome extension uses seven.';
       line.hidden = true;
       bar.hidden = true;
       move.textContent = 'Move to seven';
-      return choose();
+      return choose(gate ? move : later);
     },
     moving() {
       state('moving');
+      disarm();
       title.textContent = 'Moving SLICC 6 into seven';
       body.textContent = 'Keep this tab open. SLICC 6 tabs in this browser stop now.';
       move.hidden = true;
@@ -200,10 +301,11 @@ export function sixDialog(doc = document) {
       line.hidden = true;
       bar.hidden = true;
       move.textContent = 'Try again';
-      return choose();
+      return choose(later);
     },
     close() {
       state('closed');
+      disarm();
       box.close();
     },
   };
@@ -217,6 +319,7 @@ export async function upgradeSix({
   origin = location.origin,
   dialog = sixDialog(),
   run = exportSix,
+  gate = sixGate(),
 }) {
   const settle = async ({ exportId, dir }) => {
     storage.setItem(MARKER, UPGRADED);
@@ -230,7 +333,7 @@ export async function upgradeSix({
     dialog.close();
     return null;
   };
-  if (!(await dialog.ask())) return later();
+  if (!(await dialog.ask({ gate }))) return later();
   for (;;) {
     dialog.moving();
     try {
