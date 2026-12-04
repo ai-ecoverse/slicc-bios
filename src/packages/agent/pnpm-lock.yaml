@@ -15,10 +15,10 @@ importers:
     dependencies:
       '@ai-ecoverse/slicc-agent':
         specifier: 8.4.0
-        version: 8.4.0(@ai-ecoverse/slicc-kernel@1.198.1)(@smithy/signature-v4@5.7.4)
+        version: 8.4.0(@ai-ecoverse/slicc-kernel@1.203.4)(@smithy/signature-v4@5.7.4)
       '@ai-ecoverse/slicc-kernel':
-        specifier: 1.198.1
-        version: 1.198.1
+        specifier: 1.203.4
+        version: 1.203.4
 
 packages:
 
@@ -32,8 +32,8 @@ packages:
       '@ai-ecoverse/slicc-spectrum':
         optional: true
 
-  '@ai-ecoverse/slicc-kernel@1.198.1':
-    resolution: {integrity: sha512-7eVct6N4o8z6yGf8/tcBq0jOgCl5N6e5qwAOhLxTH63raYnW+Jii4C9spfA65GKRVVgtmf8Qf0nttKXcdP4bIw==}
+  '@ai-ecoverse/slicc-kernel@1.203.4':
+    resolution: {integrity: sha512-LKBsJJDHdtgFzGfhyao/3kt1ps4AWAklTpdeOvx5BYSPNjGPsC9JTe8jseVpPn4O+125sn+7ZbpnNIOVD68nZg==}
     engines: {node: '>=26'}
 
   '@anthropic-ai/sdk@0.129.0':
@@ -346,9 +346,9 @@ packages:
 
 snapshots:
 
-  '@ai-ecoverse/slicc-agent@8.4.0(@ai-ecoverse/slicc-kernel@1.198.1)(@smithy/signature-v4@5.7.4)':
+  '@ai-ecoverse/slicc-agent@8.4.0(@ai-ecoverse/slicc-kernel@1.203.4)(@smithy/signature-v4@5.7.4)':
     dependencies:
-      '@ai-ecoverse/slicc-kernel': 1.198.1
+      '@ai-ecoverse/slicc-kernel': 1.203.4
       '@aws-sdk/middleware-websocket': 3.972.54
       '@earendil-works/chord': 1.6.1
       '@earendil-works/pi-ai': 1.6.1(@smithy/signature-v4@5.7.4)
@@ -372,7 +372,7 @@ snapshots:
       - ws
       - zod
 
-  '@ai-ecoverse/slicc-kernel@1.198.1': {}
+  '@ai-ecoverse/slicc-kernel@1.203.4': {}
 
   '@anthropic-ai/sdk@0.129.0':
     dependencies:
