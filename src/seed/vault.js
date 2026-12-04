@@ -838,6 +838,7 @@ export function createVault({
   let page = null;
   let scrub = stored(storage);
   let sentGid;
+  let live = null;
 
   const pair = () => (scrub ? { ...scrub } : null);
   const placeholders = (list) => listedPlaceholders(view, state, list);
@@ -914,7 +915,7 @@ export function createVault({
     state.emit('status', null);
     state.refresh();
     const load = timings.loads;
-    const gid = await sudoGid().catch(() => undefined);
+    const gid = live ? live.gid : await sudoGid().catch(() => undefined);
     if (load !== timings.loads || generation !== epoch || !frame.contentWindow) return;
     sentGid = Number.isInteger(gid) ? gid : undefined;
     const { port1, port2 } = new MessageChannel();
@@ -974,6 +975,7 @@ export function createVault({
     reconnect: () => (timings.loads ? hello() : Promise.resolve()),
     sudoGid(gid) {
       const wanted = Number.isInteger(gid) ? gid : undefined;
+      live = { gid: wanted };
       return timings.loads && wanted !== sentGid ? hello() : Promise.resolve();
     },
     close() {

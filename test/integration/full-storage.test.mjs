@@ -74,6 +74,7 @@ async function bounded(promise, what, ms = 5000) {
 function vaultFrame() {
   const listeners = [];
   const hello = Promise.withResolvers();
+  const pages = [];
   const frame = {
     dataset: {},
     style: {},
@@ -87,7 +88,9 @@ function vaultFrame() {
     },
     contentWindow: {
       postMessage(message, _origin, [port]) {
-        if (message.role === 'page') hello.resolve(port);
+        if (message.role !== 'page') return;
+        pages.push(message);
+        hello.resolve(port);
       },
     },
   };
@@ -96,11 +99,11 @@ function vaultFrame() {
     body: { append() {} },
     createElement: () => frame,
   };
-  return { document, frame, hello: hello.promise };
+  return { document, frame, hello: hello.promise, pages };
 }
 
-async function connected(t, kept) {
-  const { document, frame, hello } = vaultFrame();
+async function connected(t, kept, options = {}) {
+  const { document, frame, hello, pages } = vaultFrame();
   const seen = [];
   const vault = createVault({
     origin: ORIGIN,
@@ -108,6 +111,7 @@ async function connected(t, kept) {
     storage: kept,
     media: null,
     timers: { setTimeout: () => 0, clearTimeout() {} },
+    ...options,
   });
   t.after(() => vault.close());
   vault.attach({ postMessage: (message) => seen.push(message) });
@@ -115,7 +119,7 @@ async function connected(t, kept) {
   const page = await bounded(hello, "the vault frame's page hello");
   const scrubs = () =>
     seen.filter((message) => !('vault' in message) && 'scrub' in message).map(({ scrub }) => scrub);
-  return { vault, page, scrubs };
+  return { vault, page, scrubs, pages };
 }
 
 const welcome = (scrub) => ({
@@ -382,3 +386,30 @@ for (const [what, error] of rethrown) {
     );
   });
 }
+
+const gids = (pages) =>
+  pages.map((message) => (Object.hasOwn(message, 'sudoGid') ? message.sudoGid : 'none'));
+
+test('a follower, which never names a sudo gid, sends the gid in storage with every page hello, read again each time', async (t) => {
+  let stored = 27;
+  const { vault, pages } = await connected(t, storage(), { sudoGid: async () => stored });
+  stored = undefined;
+  await vault.reconnect();
+  stored = 31;
+  await vault.reconnect();
+  assert.deepEqual(gids(pages), [27, 'none', 31]);
+});
+
+test("once the owner names its kernel's sudo gid, every page hello sends it, though storage has none", async (t) => {
+  const { vault, pages } = await connected(t, storage(), { sudoGid: async () => undefined });
+  await vault.sudoGid(30);
+  await vault.reconnect();
+  assert.deepEqual(gids(pages), ['none', 30, 30]);
+});
+
+test("once the owner's kernel has no sudo group, no page hello sends the gid storage still has", async (t) => {
+  const { vault, pages } = await connected(t, storage(), { sudoGid: async () => 30 });
+  await vault.sudoGid(undefined);
+  await vault.reconnect();
+  assert.deepEqual(gids(pages), [30, 'none', 'none']);
+});
