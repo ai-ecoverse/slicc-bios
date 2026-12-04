@@ -14,6 +14,7 @@ const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
 const SETTINGS = /slicc: refused: settings for a whole session/;
 const OUT_OF_REACH = /slicc: refused: seven’s own pages and the vault are out of reach/;
 const STEP_MS = 30000;
+const PERMISSION_ORIGIN = 'https://ordinary.test';
 const SAME_SITE_IFRAMES_ONLY = new Set(['extension']);
 const HELD_MS = 5000;
 const STOCK_CLI_MIN = '1.64.0';
@@ -578,6 +579,14 @@ async function playwright(route, endpoint) {
     const second = await run('newContext newPage', () => other.newPage());
     await run('newContext goto', () => second.goto(`${ORDINARY}/page`));
     assert.equal(await second.title(), 'page');
+    assert.deepEqual(
+      await run('default viewport', () => second.evaluate(() => [innerWidth, innerHeight])),
+      [1280, 720]
+    );
+    await run('grantPermissions', () =>
+      other.grantPermissions(['geolocation'], { origin: PERMISSION_ORIGIN })
+    );
+    await run('clearPermissions', () => other.clearPermissions());
     await other.close();
     for (const url of [SEVEN, VAULT])
       await assert.rejects(
@@ -636,6 +645,21 @@ async function puppeteerFlow(route, endpoint) {
       !(await connected.pages()).some((page) => protectedUrl(page.url())),
       'no protected page listed'
     );
+    const other = await run('new context for permissions', () => connected.createBrowserContext());
+    try {
+      await run('overridePermissions', () =>
+        other.overridePermissions(PERMISSION_ORIGIN, ['geolocation'])
+      );
+      await run('setPermission', () =>
+        other.setPermission(PERMISSION_ORIGIN, {
+          permission: { name: 'geolocation' },
+          state: 'granted',
+        })
+      );
+      await run('clearPermissionOverrides', () => other.clearPermissionOverrides());
+    } finally {
+      await run('close permission context', () => other.close());
+    }
     const page = await run('newPage', () => connected.newPage());
     await run('goto', () => page.goto(`${ORDINARY}/page`));
     await visibility(route, 'puppeteer', page);

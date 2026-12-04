@@ -15,6 +15,8 @@ const bounds = { left: 12, top: 8, width: 800, height: 600, windowState: 'normal
 const windowResult = { windowId, bounds };
 const lookup = 'Browser.getWindowForTarget';
 const readBounds = 'Browser.getWindowBounds';
+const setBounds = 'Browser.setWindowBounds';
+const size = { width: 1280, height: 720 };
 
 async function sessions(t) {
   const w = protocol(t);
@@ -46,9 +48,6 @@ const inventory = [
   ['crash', {}],
   ['crashGpuProcess', {}],
   ['executeBrowserCommand', { commandId: 'openTabSearch' }],
-  ['setPermission', permission],
-  ['grantPermissions', permissions],
-  ['resetPermissions', {}],
   ['setGlobalPrivacyControl', { gpc: true }],
   ['getGlobalPrivacyControl', {}],
   ['addPrivacySandboxEnrollmentOverride', { url: origin }],
@@ -57,7 +56,6 @@ const inventory = [
   ['getHistograms', { query: 'test' }],
   ['getHistogram', { name: 'test' }],
   ['setDockTile', { badgeLabel: 'test' }],
-  ['setWindowBounds', { windowId, bounds }],
   ['setContentsSize', { windowId, width: 800 }],
 ];
 
@@ -66,39 +64,49 @@ async function createContext(w) {
   assert.deepEqual((await w.send('Target.createBrowserContext')).result, { browserContextId });
 }
 
-for (const [name, base] of inventory) {
+for (const [name, params] of inventory) {
   const method = `Browser.${name}`;
   test(`${method} stays off the wire on each session route`, { timeout: 5000 }, async (t) => {
     const { w, routes } = await sessions(t);
-    const forms = [base];
-    if (['setPermission', 'grantPermissions', 'resetPermissions'].includes(name)) {
-      await createContext(w);
-      forms.push(
-        { ...base, origin },
-        { ...base, origin: protectedOrigin },
-        { ...base, origin, browserContextId: 'foreign' },
-        { ...base, origin, browserContextId },
-        { ...base, browserContextId }
-      );
-    }
-    if (name === 'setWindowBounds' || name === 'setContentsSize') {
+    if (name === 'setContentsSize') {
       answerWith(w, lookup, { result: windowResult });
       assert.deepEqual((await w.send(lookup, {}, routes.page)).result, windowResult);
     }
     for (const [route, session] of Object.entries(routes)) {
       await t.test(route, async () => {
-        for (const params of forms) {
-          const label = `${route}: ${method} ${JSON.stringify(params)}`;
-          const start = w.sent.length;
-          const reply = await w.send(method, params, session);
-          assert.deepEqual(
-            w.sent.slice(start).filter((m) => m.method === method),
-            [],
-            label
-          );
-          refusal(reply, label);
-        }
+        const start = w.sent.length;
+        const reply = await w.send(method, params, session);
+        assert.deepEqual(
+          w.sent.slice(start).filter((m) => m.method === method),
+          []
+        );
+        refusal(reply, route);
       });
+    }
+  });
+}
+
+for (const [method, base] of [
+  ['Browser.setPermission', permission],
+  ['Browser.grantPermissions', permissions],
+  ['Browser.resetPermissions', {}],
+]) {
+  test(`${method} preserves ordinary context calls on each session route`, {
+    timeout: 5000,
+  }, async (t) => {
+    const { w, routes } = await sessions(t);
+    await createContext(w);
+    for (const session of Object.values(routes)) {
+      const params =
+        method === 'Browser.resetPermissions'
+          ? { browserContextId }
+          : { ...base, origin, browserContextId };
+      const { id, result } = await w.send(method, params, session);
+      assert.deepEqual(result, {});
+      assert.deepEqual(
+        w.clients().find((m) => m.id === id),
+        { id, method, params, ...(session ? { sessionId: session } : {}) }
+      );
     }
   });
 }
@@ -124,6 +132,7 @@ test('Browser.getVersion still reaches the wire on each session route', {
 for (const [method, matching] of [
   [lookup, { targetId: 'page' }],
   [readBounds, { windowId }],
+  [setBounds, { windowId, bounds: size }],
 ]) {
   test(`${method} derives its result from the current page session`, {
     timeout: 5000,
@@ -147,23 +156,33 @@ for (const [method, matching] of [
             : [
                 [matching, 'match'],
                 [{}, 'refuse'],
-                [{ windowId: 71 }, 'compare'],
-                [{ windowId: '37' }, 'refuse'],
+                [{ ...matching, windowId: 71 }, 'compare'],
+                [{ ...matching, windowId: '37' }, 'refuse'],
+                ...(method === setBounds
+                  ? [
+                      [{ windowId, bounds }, 'refuse'],
+                      [{ windowId, bounds: { width: 0, height: 720 } }, 'refuse'],
+                    ]
+                  : []),
               ];
         for (const [params, expected] of forms) {
           const start = w.sent.length;
           const reply = await w.send(method, params, session);
-          const reads = w.sent
-            .slice(start)
-            .filter((m) => m.method === lookup || m.method === readBounds);
+          const reads = w.sent.slice(start).filter((m) => m.method.startsWith('Browser.'));
           const allowed = route === 'page' && expected === 'match';
           if (allowed)
-            assert.deepEqual(reply.result, method === lookup ? windowResult : { bounds });
+            assert.deepEqual(
+              reply.result,
+              method === lookup ? windowResult : method === readBounds ? { bounds } : {}
+            );
           else refusal(reply, `${method} ${route} ${JSON.stringify(params)}`);
-          const compareId = route === 'page' && expected === 'compare';
+          const probe = [lookup, { targetId: 'page' }, routes.page];
+          const checked = route === 'page' && expected !== 'refuse' ? [probe] : [];
+          if (allowed && method === setBounds)
+            checked.push(probe, [setBounds, params, routes.page]);
           assert.deepEqual(
             reads.map(({ method, params, sessionId }) => [method, params, sessionId]),
-            allowed || compareId ? [[lookup, { targetId: 'page' }, routes.page]] : [],
+            checked,
             `${route} ${JSON.stringify(params)}`
           );
         }
@@ -205,6 +224,7 @@ for (const [method, matching] of [
     test(`${method} withholds a window reply after ${change}`, { timeout: 5000 }, async (t) => {
       const { w, routes } = await sessions(t);
       w.hold((m) => m.method === lookup);
+      const start = w.sent.length;
       const read = w.request(method, matching, routes.page);
       await flush();
       const held = w.held.find((m) => m.method === lookup && m.sessionId === routes.page);
@@ -219,12 +239,57 @@ for (const [method, matching] of [
       const reply = await read.answer;
       refusal(reply, change);
       await flush();
+      assert.ok(!w.sent.slice(start).some((m) => m.method === setBounds));
       assert.deepEqual(
         w.delivered.filter((m) => m.id === read.id && m.sessionId === routes.page),
         [reply]
       );
     });
   }
+}
+
+test('a page moved to another window before resize cannot change its former window', {
+  timeout: 5000,
+}, async (t) => {
+  const { w, routes } = await sessions(t);
+  let count = 0;
+  w.hold((call) => {
+    if (call.method !== lookup) return false;
+    const result = { bounds, windowId: windowId + count++ };
+    queueMicrotask(() => w.release(call, { result }));
+    return true;
+  });
+  refusal(await w.send(setBounds, { windowId, bounds: size }, routes.page), 'moved');
+  assert.ok(!w.sent.some((m) => m.method === setBounds));
+});
+
+for (const detach of [false, true]) {
+  test('a page resize reports the host outcome, detach=' + detach, { timeout: 5000 }, async (t) => {
+    const { w, routes } = await sessions(t);
+    w.hold((call) => {
+      if (call.method === lookup) queueMicrotask(() => w.release(call, { result: windowResult }));
+      return call.method === lookup || call.method === setBounds;
+    });
+    const request = w.request(setBounds, { windowId, bounds: size }, routes.page);
+    await flush();
+    const held = w.held.find((m) => m.method === setBounds);
+    assert.ok(held, 'waiting for the checked resize; saw ' + JSON.stringify(w.held));
+    if (detach)
+      w.emit({
+        method: 'Target.detachedFromTarget',
+        params: { sessionId: routes.page, targetId: 'page' },
+      });
+    const error = { code: -32000, message: 'no window' };
+    w.release(held, { error });
+    const reply = await request.answer;
+    if (detach) refusal(reply, 'detached');
+    else assert.deepEqual(reply.error, error);
+    await flush();
+    assert.deepEqual(
+      w.delivered.filter((m) => m.id === request.id && m.sessionId === routes.page),
+      [reply]
+    );
+  });
 }
 
 test('an attached client can detach, dispose its context and disconnect without closing the browser', {

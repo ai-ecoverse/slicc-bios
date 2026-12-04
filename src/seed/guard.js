@@ -333,9 +333,6 @@ const UNSAFE = new Set([
   'Browser.crash',
   'Browser.crashGpuProcess',
   'Browser.executeBrowserCommand',
-  'Browser.setPermission',
-  'Browser.grantPermissions',
-  'Browser.resetPermissions',
   'Browser.setGlobalPrivacyControl',
   'Browser.getGlobalPrivacyControl',
   'Browser.addPrivacySandboxEnrollmentOverride',
@@ -344,7 +341,6 @@ const UNSAFE = new Set([
   'Browser.getHistograms',
   'Browser.getHistogram',
   'Browser.setDockTile',
-  'Browser.setWindowBounds',
   'Browser.setContentsSize',
   'Network.clearBrowserCookies',
   'Storage.clearCookies',
@@ -354,7 +350,11 @@ const UNSAFE = new Set([
   'Storage.getPrivateVerificationTokens',
   'Storage.getTrustTokens',
 ]);
-const WINDOW_READS = new Set(['Browser.getWindowForTarget', 'Browser.getWindowBounds']);
+const WINDOW_COMMANDS = new Set([
+  'Browser.getWindowForTarget',
+  'Browser.getWindowBounds',
+  'Browser.setWindowBounds',
+]);
 const FLAT = new Set(['Target.attachToTarget', 'Target.setAutoAttach']);
 const LATER = new Set([
   'Page.addScriptToEvaluateOnNewDocument',
@@ -8342,7 +8342,7 @@ class Guard {
   }
 
   async reaching(method, params, sessionId, message) {
-    if (!WINDOW_READS.has(method) && (await this.reachTarget(message))) return PROTECTED;
+    if (!WINDOW_COMMANDS.has(method) && (await this.reachTarget(message))) return PROTECTED;
     const proof = this.recoveries.get(message);
     if (method === 'Target.attachToTarget') {
       this.touch(params.targetId);
@@ -9243,9 +9243,10 @@ class Guard {
     return true;
   }
 
-  async readWindow(message) {
+  async windowCommand(message) {
     const { id, method, params = {}, sessionId } = message;
-    const boundsOnly = method === 'Browser.getWindowBounds';
+    const byWindow = method !== 'Browser.getWindowForTarget';
+    const resize = method === 'Browser.setWindowBounds';
     const entry = this.sessions.get(sessionId);
     const targetId = entry?.targetId;
     const revision = this.revisions.get(targetId);
@@ -9265,35 +9266,52 @@ class Guard {
       !this.locked(sessionId);
     if (
       (params.targetId !== undefined && params.targetId !== targetId) ||
-      (boundsOnly && !Number.isSafeInteger(params.windowId)) ||
+      (byWindow && !Number.isSafeInteger(params.windowId)) ||
+      (resize &&
+        !(
+          Number.isSafeInteger(params.bounds?.width) &&
+          params.bounds.width > 0 &&
+          Number.isSafeInteger(params.bounds.height) &&
+          params.bounds.height > 0 &&
+          Object.keys(params.bounds).length === 2
+        )) ||
       !available() ||
       (await this.current(targetId)) ||
       !available()
     )
       return this.refuse(message);
-    const { result, error } = await this.call(
-      'Browser.getWindowForTarget',
-      { targetId },
-      sessionId
-    );
+    const lookup = () => this.call('Browser.getWindowForTarget', { targetId }, sessionId);
+    const { result, error } = await lookup();
     if (
       error ||
       !Number.isSafeInteger(result?.windowId) ||
       !result.bounds ||
       typeof result.bounds !== 'object' ||
       Array.isArray(result.bounds) ||
-      (boundsOnly && result.windowId !== params.windowId) ||
+      (byWindow && result.windowId !== params.windowId) ||
       !available() ||
       (await this.current(targetId)) ||
       !available()
     )
       return this.refuse(message);
     const { windowId, bounds } = result;
-    this.deliver({ id, sessionId, result: boundsOnly ? { bounds } : { windowId, bounds } });
+    if (resize) {
+      const latest = await lookup();
+      if (latest.error || latest.result?.windowId !== windowId || !available())
+        return this.refuse(message);
+      const reply = await this.call(method, { windowId, bounds: params.bounds }, sessionId);
+      if (!available() || (!reply.error && !reply.result)) return this.refuse(message);
+      return this.deliver({
+        id,
+        sessionId,
+        ...(reply.error ? { error: reply.error } : { result: {} }),
+      });
+    }
+    this.deliver({ id, sessionId, result: byWindow ? { bounds } : { windowId, bounds } });
   }
 
   async sendChecked(message) {
-    if (WINDOW_READS.has(message.method)) return this.readWindow(message);
+    if (WINDOW_COMMANDS.has(message.method)) return this.windowCommand(message);
     if (message.method === 'Runtime.enable' && this.primed.delete(message.sessionId)) {
       await this.call('Runtime.disable', {}, message.sessionId);
     }
