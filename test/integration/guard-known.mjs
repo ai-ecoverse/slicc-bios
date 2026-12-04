@@ -37,6 +37,8 @@ export const LINK = {
 
 function titleDisclosesUrl(title) {
   if (typeof title !== 'string') return false;
+  for (const [, host] of title.matchAll(/([a-z\d][a-z\d.-]*\.[a-z\d-]+)\.?(?::\d+)?[/\\?#]/gi))
+    if (protectedHost(host)) return true;
   const origins = title.match(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>/?#\\]+[/\\?#]?/gi) ?? [];
   return origins.some((ref) => {
     const url = URL.parse(ref);

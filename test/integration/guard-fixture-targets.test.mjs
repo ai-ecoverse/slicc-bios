@@ -51,6 +51,7 @@ test('the historical apex shard runs the active apex or preview target, never an
 
 test('target titles cannot disclose a protected URL even when the target URL is masked', () => {
   const { seven, ordinary } = fixtureTargets((host) => `http://${host}:43210`);
+  const { host, hostname } = new URL(seven);
   const nest = `${ordinary}/nest/path-secret-1?query-secret=1#fragment-secret-1`;
   for (const url of ['chrome-error://chromewebdata/', '', 'about:blank', nest]) {
     for (const [title, leaked] of [
@@ -58,8 +59,16 @@ test('target titles cannot disclose a protected URL even when the target URL is 
       [`${seven}?query-secret=1`, true],
       [`Failed to load <${seven}#fragment-secret-1>`, true],
       [`${ordinary}/?failed=${seven}/failed`, true],
+      [`${host}/failed`, true],
+      [`${host}?query-secret=1`, true],
+      [`${host}#fragment-secret-1`, true],
+      [`//${hostname}/failed`, true],
+      [`http:\\\\${host}\\failed`, true],
+      [host, false],
+      [hostname, false],
       [seven, false],
       [nest, false],
+      [nest.replace('http://', ''), false],
     ]) {
       const info = { url, title };
       for (const message of [
