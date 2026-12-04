@@ -30,7 +30,7 @@ jobs:
         run: |
           set -eu
           changes=$(git diff --name-only --no-renames "$BASE...$HEAD" -- \
-            '.github/workflows/lease-interop.yml' 'src/seed/lease-*.js' src/seed/tray.js src/seed/link.js src/seed/os.js src/seed/requests.js src/bios.js \
+            '.github/workflows/lease-interop.yml' 'src/seed/lease-*.js' src/seed/tray.js src/seed/facade.js src/seed/link.js src/seed/os.js src/seed/requests.js src/bios.js \
             'test/integration/lease-interop/' 'test/integration/lease-*.mjs' 'test/integration/security-lease-*.test.mjs' \
             test/integration/fake-hub.mjs package.json package-lock.json)
           if [ -n "$changes" ]; then echo 'selected=true'; else echo 'selected=false'; fi >> "$GITHUB_OUTPUT"
@@ -57,6 +57,25 @@ jobs:
           echo "CHROME_PATH=$browser" >> "$GITHUB_ENV"
       - name: Exercise the read-only broker on a mutually pinned lease link
         run: node --test --test-timeout=120000 test/integration/lease-interop/broker.test.mjs
+      - name: Check out the WASI requester fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ai-ecoverse/slicc-cli
+          ref: 7f685baccbd11e3633f4f0737f15afc3e80216cb
+          path: requester-source
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: requester-source/go.mod
+          cache: false
+      - name: Build and stage only the WASI requester fixture
+        working-directory: requester-source
+        run: |
+          set -eu
+          work=$(mktemp -d "$RUNNER_TEMP/requester.XXXXXXXX")
+          CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm go build -trimpath -ldflags '-s -w -X main.version=0.0.0-lease-interop' -o "$work/slicc-wasip1-wasm.wasm" ./cmd/slicc
+          node scripts/npm-stage.mjs --wasi-only --version 0.0.0-lease-interop --from "$work" --out "$work/stage"
+          echo "SLICC_LEASE_REQUESTER=$work/stage/wasi-slicc" >> "$GITHUB_ENV"
       - name: Lease a page for an agent in seven through the released review
         env:
           SLICC_HEADLESS: '1'

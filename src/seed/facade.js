@@ -176,7 +176,14 @@ function joined(chunks) {
   return out;
 }
 
-export function linkFacade({ check, leaders, scrub, trays = null, refused = () => {} }) {
+export function linkFacade({
+  check,
+  leaders,
+  scrub,
+  trays = null,
+  leases = null,
+  refused = () => {},
+}) {
   return (stamp) => {
     const conn = { onmessage: null, onclose: null };
     let buffer = new Uint8Array(0);
@@ -238,7 +245,18 @@ export function linkFacade({ check, leaders, scrub, trays = null, refused = () =
         return reset(refusal);
       }
       if (hello?.v !== 1) return reset('EPROTO');
+      if (hello.open?.kind === 'lease') return lease(hello);
       return hello.open?.kind === 'tray' ? request(hello) : agent(hello);
+    }
+
+    async function lease(hello) {
+      if ('join' in hello) return reset('EINVAL: a lease request takes no join URL');
+      if (!leases) return reset('EOPNOTSUPP: no lease requester');
+      const result = await leases(hello.open, stamp, gone.signal);
+      const body = encoder.encode(JSON.stringify({ opened: result }));
+      if (body.length > MAX_CONTROL) return reset('EOVERFLOW: lease result exceeds 64 KiB');
+      out(CONTROL, body);
+      finish();
     }
 
     async function agent(hello) {

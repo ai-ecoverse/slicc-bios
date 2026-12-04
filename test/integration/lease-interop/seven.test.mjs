@@ -97,6 +97,29 @@ async function ownerBrowser(t, app, home) {
   return { owner, page, endpoint: `http://127.0.0.1:${port}` };
 }
 
+async function installRequester(page) {
+  const root = required('SLICC_LEASE_REQUESTER');
+  const files = await Promise.all(
+    ['bin/slicc.wasm', 'host/slicc-host.mjs', 'package.json'].map(async (path) => [
+      path,
+      (await readFile(join(root, path))).toString('base64'),
+    ])
+  );
+  await page.evaluate(async (files) => {
+    const client = await globalThis.sliccKernelClient();
+    try {
+      const dir = '/node_modules/@ai-ecoverse/wasi-slicc';
+      for (const [path, encoded] of files) {
+        const dest = dir + '/' + path;
+        await client.fs.mkdir(dest.slice(0, dest.lastIndexOf('/')), { recursive: true });
+        await client.fs.writeFile(dest, Uint8Array.fromBase64(encoded));
+      }
+    } finally {
+      await client.close();
+    }
+  }, files);
+}
+
 const hub = await startHub();
 const chrome = await launch({ timeout: 120000 });
 after(async () => {
@@ -135,17 +158,18 @@ test('an agent in seven asks for a lease, the owner approves it in the released 
   }`);
   await boot(page);
   await page.until(() => typeof globalThis.sliccRequestsClient === 'function');
+  let wasi = false;
   const agent = (command) =>
     page.evaluate(
-      async ([command, tag]) => {
+      async ([command, tag, wasi]) => {
         globalThis.agentClient ??= await globalThis.sliccRequestsClient();
         const { status, stdout, stderr } = await globalThis.agentClient.run(
           ['bash', '-c', command],
-          { cwd: '/tmp', tag }
+          { cwd: '/tmp', tag, ...(wasi ? { user: 'cone' } : {}) }
         );
         return { status, stdout, stderr };
       },
-      [command, AGENT]
+      [wasi && command.startsWith('lease ') ? 'slicc ' + command : command, AGENT, wasi]
     );
   const refused = async (command, reason) => {
     const r = await agent(command);
@@ -188,8 +212,11 @@ test('an agent in seven asks for a lease, the owner approves it in the released 
     assert.ok(broker, shown);
     const paired = await agent(`lease pair ${broker}`);
     assert.equal(paired.status, 0, paired.stderr);
-    const joinUrl = /^Join URL .*: (\S+)$/m.exec(paired.stdout)?.[1];
-    assert.ok(joinUrl, paired.stdout);
+    const prefix = `slicc-pair-v1:` + seven + ':';
+    const joinUrl = wasi
+      ? paired.stdout.trim().startsWith(prefix) && paired.stdout.trim().slice(prefix.length)
+      : /^Join URL .*: (\S+)$/m.exec(paired.stdout)?.[1];
+    assert.ok(joinUrl, 'missing or mismatched synthetic requester pairing reply');
     pty.keys(`${seven}\n`);
     await pty.wait('join URL here');
     pty.keys(`${joinUrl}\n`);
@@ -272,6 +299,31 @@ test('an agent in seven asks for a lease, the owner approves it in the released 
   });
   assert.deepEqual(JSON.parse(expired), { job: 'ended', reason: 'E_EXPIRED' });
   await refused(`lease exec playwright-cli --lease ${brief} snapshot`, 'E_EXPIRED');
+  await installRequester(page);
+  wasi = true;
+  const version = await agent('slicc --version');
+  assert.equal(version.stdout.trim(), 'slicc 0.0.0-lease-interop', version.stderr);
+  assert.deepEqual(JSON.parse((await agent('lease status')).stdout), { job: 'none' });
+  const request = await approved('seven-wasi', '5m', '5m0s');
+  const newTab = owner.waitForEvent('page', { timeout: STEP });
+  const nav = await agent(`lease exec playwright-cli --lease ${request} goto ${billing}`);
+  assert.equal(nav.status, 0, nav.stderr);
+  const leasedTab = await newTab;
+  await leasedTab.waitForFunction(() => window.invoiceReady);
+  const snapshot = await agent(`lease exec playwright-cli --lease ${request} snapshot`);
+  assert.equal(snapshot.status, 0, snapshot.stderr);
+  assert.match(snapshot.stdout, /Invoice 1042/);
+  await refused(`lease exec playwright-cli --lease ${request} goto ${receipt}/r/1042`, 'E_SCOPE');
+  const registry = execFileSync(go, ['lease', 'status'], { env, encoding: 'utf8' });
+  const issued = registry
+    .trim()
+    .split('\n')
+    .flatMap((line) => JSON.parse(line).active ?? []);
+  assert.equal(issued.length, 1);
+  execFileSync(go, ['lease', 'revoke', issued[0].lease], { env, stdio: 'pipe' });
+  await refused(`lease exec playwright-cli --lease ${request} snapshot`, 'E_REVOKED');
+  assert.equal((await agent('lease stop')).status, 0);
+  assert.deepEqual(JSON.parse((await agent('lease status')).stdout), { job: 'none' });
   t.diagnostic(
     'journey: E_SCOPE for seven, E_PENDING, APPROVE, goto OK, 2 signed-in snapshots, E_SCOPE, E_UNSUPPORTED, E_REVOKED, ended on disconnect, ended on expiry'
   );

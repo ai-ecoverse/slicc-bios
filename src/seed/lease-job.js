@@ -405,6 +405,7 @@ export function leaseRequests({
   hub,
   kernel,
   boot = bootLeaseJob,
+  wizard = false,
   makeCertificate = () =>
     RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' }),
 }) {
@@ -464,7 +465,9 @@ export function leaseRequests({
       asked.stdout.trimEnd(),
       '',
       `Seven's lease job fingerprint (the review asks for the requester's): ${fingerprint(certificate)}`,
-      'When the review prints the broker SHA-256 fingerprint, give it to seven: lease pair <fingerprint>',
+      wizard
+        ? 'Give the review command to the owner, then run slicc lease pair <broker fingerprint>.'
+        : 'When the review prints the broker SHA-256 fingerprint, give it to seven: lease pair <fingerprint>',
       '',
     ].join('\n');
   }
@@ -476,6 +479,7 @@ export function leaseRequests({
     if (running.tray) throw refuse(PAIRED, 'NoModificationAllowedError');
     running.tray = running.pair(broker);
     const url = await joined(running.tray, signal ?? new AbortController().signal);
+    if (wizard) return `slicc-pair-v1:${fingerprint(running.certificate)}:${url}\n`;
     return `Join URL (paste it where the review asks for the requester's join URL): ${url}\n`;
   }
   async function run({ options }) {
