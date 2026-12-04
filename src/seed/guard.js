@@ -1727,6 +1727,7 @@ class Guard {
     if (message.method?.startsWith('Runtime.executionContext')) {
       const owner = this.contextOwners.get(source);
       if (!owner || this.contextOwner(source)?.entry !== owner.entry) return;
+      if (owner.location && !this.currentContextLocation(owner.location)) return;
     }
     const notification = message.method === 'Target.attachedToTarget';
     if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId)) {
@@ -4525,7 +4526,15 @@ class Guard {
     const records = this.contextChecks.get(sessionId) ?? new Map();
     this.contextChecks.set(sessionId, records);
     const { targetId, loaderId } = this.worldDocuments.get(context);
-    const record = { message, done: false, targetId, loader: loaderId };
+    const record = {
+      message,
+      done: false,
+      targetId,
+      loader: loaderId,
+      revision: this.revisions.get(targetId),
+      reported: this.frames.get(context.auxData?.frameId),
+      nav: this.navs.get(targetId),
+    };
     records.set(context.id, record);
     this.readContext(record);
   }
@@ -4674,6 +4683,69 @@ class Guard {
     }
   }
 
+  currentContextLocation({ record, owner, url }) {
+    const { message, targetId, revision, nav } = record;
+    const {
+      sessionId,
+      params: { context },
+    } = message;
+    const world = this.worlds.get(sessionId);
+    const entry = this.worldDocuments.get(context);
+    return Boolean(
+      owner &&
+        nav?.admitted &&
+        nav.session &&
+        !nav.retired &&
+        !nav.failed &&
+        (url === undefined || url === this.frames.get(context.auxData.frameId)?.split('#')[0]) &&
+        this.contextOwner(message)?.entry === owner.entry &&
+        this.navs.get(targetId) === nav &&
+        this.navSessions.get(nav.session) === nav &&
+        this.revisions.get(targetId) === revision &&
+        this.contextChecks.get(sessionId)?.get(context.id) === record &&
+        entry &&
+        world?.ids.get(context.id) === entry &&
+        world.uniques.get(context.uniqueId) === entry &&
+        this.sameWorldDocument(sessionId, entry)
+    );
+  }
+
+  async checkedContextLocation(record, doc, value, deadline) {
+    const { targetId, message, reported, nav } = record;
+    const { context } = message.params;
+    const owner = this.contextOwners.get(message);
+    const proof = { record, owner };
+    if (
+      !this.sameDocumentOrdinary(value) ||
+      !/^https?:/i.test(value) ||
+      !this.sameDocumentOrdinary(reported) ||
+      !/^https?:/i.test(reported) ||
+      typeof context.uniqueId !== 'string' ||
+      !context.uniqueId ||
+      context.origin !== URL.parse(value)?.origin ||
+      !this.currentContextLocation(proof)
+    )
+      return false;
+    if (bare(reported) !== bare(value)) {
+      const seen = await this.replacementTree(nav.session, deadline).catch(() => null);
+      if (!this.currentContextLocation(proof)) return false;
+      const frame = seen && this.documentFrames(seen.tree)?.find((item) => item.id === doc.frameId);
+      if (
+        !frame ||
+        Date.now() >= deadline ||
+        frame.loaderId !== doc.loaderId ||
+        this.protectedFrame(frame)
+      )
+        return this.uncertainProof(targetId);
+      proof.url = bare(frame.url ?? '');
+      if (proof.url !== bare(value) && proof.url !== maskedRedirectLocation(bare(value), this.is))
+        return false;
+    } else proof.url = bare(reported);
+    if (!this.currentContextLocation(proof)) return false;
+    owner.location = proof;
+    return true;
+  }
+
   async checkContext(record) {
     const {
       sessionId,
@@ -4710,6 +4782,11 @@ class Guard {
       !KEPT_CAUSES.has(answer?.error?.message) &&
       !this.is.frame({ url: value, contextOrigin: context.origin })
     ) {
+      if (
+        (hasRedirectLocation(record.reported) || hasRedirectLocation(value)) &&
+        !(await this.checkedContextLocation(record, doc, value, started + ANSWER_MS))
+      )
+        return false;
       record.confirmed = !answer?.error && typeof value === 'string';
       return true;
     }
@@ -10450,10 +10527,10 @@ class Guard {
       !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
     )
       this.unsafe.add(message);
-    this.receiveContext(message);
     this.receiveAttachment(message);
     this.receiveFrame(message);
     this.receiveNavigation(message);
+    this.receiveContext(message);
     this.signalProof(message);
     if (message.method === 'Target.targetCreated' || message.method === 'Target.targetInfoChanged')
       this.receiveHint(message);
@@ -11122,6 +11199,31 @@ function bareMixedTree({ frame, childFrames, resources }, hiddenFrames) {
       : {}),
     ...(resources ? { resources: hidden ? [] : resources } : {}),
   };
+}
+
+function hasRedirectLocation(value) {
+  return (
+    typeof value === 'string' &&
+    /^https?:/i.test(value) &&
+    value.includes('?') &&
+    URL.parse(value)?.searchParams.has('redirect_uri')
+  );
+}
+
+function maskedRedirectLocation(value, is) {
+  const query = value.indexOf('?');
+  if (query < 0) return;
+  const entries = value.slice(query + 1).split('&');
+  const redirects = new URLSearchParams(value.slice(query + 1)).getAll('redirect_uri');
+  const index = entries.findIndex((entry) => entry.startsWith('redirect_uri='));
+  if (redirects.length !== 1 || index < 0) return;
+  const encoded = entries[index].slice('redirect_uri='.length);
+  if (/%(?![0-9a-f]{2})/i.test(encoded)) return;
+  const redirect = URL.parse(redirects[0]);
+  if (!redirect || !['https:', 'http:'].includes(redirect.protocol) || !is.url(redirect.href))
+    return;
+  entries[index] = 'redirect_uri=' + redirect.origin;
+  return value.slice(0, query + 1) + entries.join('&');
 }
 
 const ordinaryFrame = (frame) =>
