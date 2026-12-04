@@ -329,6 +329,10 @@ const UNSAFE = new Set([
   'Target.attachToBrowserTarget',
   'Target.exposeDevToolsProtocol',
   'Tracing.start',
+  'Browser.cancelDownload',
+  'Browser.setDownloadBehavior',
+  'Page.setDownloadBehavior',
+  'Network.clearBrowserCache',
   'Network.clearBrowserCookies',
   'Storage.clearCookies',
   'ServiceWorker.stopAllWorkers',
@@ -7228,7 +7232,7 @@ class Guard {
     if (method.startsWith('Network.') && params.requestId !== undefined) {
       return this.network(message);
     }
-    return false;
+    return method === 'Browser.downloadWillBegin' || method === 'Browser.downloadProgress';
   }
 
   async styleLater(message) {
