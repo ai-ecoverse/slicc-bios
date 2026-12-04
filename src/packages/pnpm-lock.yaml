@@ -45,8 +45,8 @@ importers:
         specifier: 4.11.0-5
         version: 4.11.0-5
       '@ai-ecoverse/wasm-tls-engine':
-        specifier: 4.3.0-1
-        version: 4.3.0-1
+        specifier: 4.3.0-2
+        version: 4.3.0-2
 
 packages:
 
@@ -142,8 +142,8 @@ packages:
   '@ai-ecoverse/wasm-findutils@4.11.0-5':
     resolution: {integrity: sha512-UNQgX1BFtHUa8HE5M7D1gSZmfl9HztvamvhrZbQENVlKcqZdCiQo/Bzi8WPhklU7+SpglSVe5PFVggLrfKQ1Tw==}
 
-  '@ai-ecoverse/wasm-tls-engine@4.3.0-1':
-    resolution: {integrity: sha512-G4DVJRquxkZ/PaoTO0wEVYT+RUOUI7fxlouIOmqXAg5ugypKFTT01dgRXhOM7gdVa49XtWWUKXtPC0EENIoa6Q==}
+  '@ai-ecoverse/wasm-tls-engine@4.3.0-2':
+    resolution: {integrity: sha512-tV6AjvAefC8qE+nYDUI+QRwEiMJ1oND+RBnC+hIrvKAf49kof08e/OdF1j0PbGUoUEpyHhUP8WHGLB2gzI362Q==}
 
   '@huggingface/jinja@0.5.10':
     resolution: {integrity: sha512-SgS1D1bglQ94ceD4ZCL6eayUDy9uV1xuyk61OjgSxU5GJh7upqZCKII0JoTYMc6wWsg3JUgaPRX0ElQzXPk3Cw==}
@@ -311,7 +311,7 @@ snapshots:
 
   '@ai-ecoverse/wasm-findutils@4.11.0-5': {}
 
-  '@ai-ecoverse/wasm-tls-engine@4.3.0-1': {}
+  '@ai-ecoverse/wasm-tls-engine@4.3.0-2': {}
 
   '@huggingface/jinja@0.5.10':
     optional: true
