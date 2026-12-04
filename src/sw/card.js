@@ -224,7 +224,7 @@ function story(repeat) {
     try {
       localStorage.setItem('slicc-bios.tip', String(seen % tips.length));
     } catch (error) {
-      if (!REFUSED.has(error?.name)) throw error;
+      if (!(error instanceof DOMException && REFUSED.has(error.name))) throw error;
     }
     index = seen % tips.length;
   }

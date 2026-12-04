@@ -47,6 +47,11 @@ function storage(entries = {}) {
 const refusing = (refuse, entries) => Object.assign(storage(entries), { refuse });
 const refusal = (name) => () => new DOMException(`localStorage refused the write (${name})`, name);
 const broken = () => new TypeError('storage broke');
+const imposter = (name) => Object.assign(new Error(`a plain Error named ${name}`), { name });
+const rethrown = [
+  ['a TypeError', broken()],
+  ...REFUSALS.map((name) => [`a plain Error named ${name}`, imposter(name)]),
+];
 
 async function bounded(promise, what, ms = 5000) {
   let timer;
@@ -135,16 +140,21 @@ for (const name of REFUSALS) {
   });
 }
 
-test('a scrub pair localStorage refuses with any other error still reaches the agent workers, and then the error is thrown', async (t) => {
-  const { vault, page, scrubs } = await connected(t, refusing(broken));
-  const pair = { needed: true, version: 3, ready: true };
-  assert.throws(() => page.postMessage(welcome(pair)), {
-    name: 'TypeError',
-    message: 'storage broke',
+for (const [what, error] of rethrown) {
+  test(`a scrub pair whose write throws ${what} still reaches the agent workers, and then that same error is thrown`, async (t) => {
+    const { vault, page, scrubs } = await connected(
+      t,
+      refusing(() => error)
+    );
+    const pair = { needed: true, version: 3, ready: true };
+    assert.throws(
+      () => page.postMessage(welcome(pair)),
+      (thrown) => thrown === error
+    );
+    assert.deepEqual(scrubs(), [pair]);
+    assert.deepEqual(vault.scrub(), pair);
   });
-  assert.deepEqual(scrubs(), [pair]);
-  assert.deepEqual(vault.scrub(), pair);
-});
+}
 
 class Element {
   #text = '';
@@ -294,5 +304,18 @@ for (const name of REFUSALS) {
       name: 'TypeError',
       message: 'storage broke',
     });
+  });
+}
+
+for (const name of REFUSALS) {
+  test(`a plain Error named ${name} from the tip write is rethrown unchanged, while a DOMException named ${name} only stops the tip rotating`, () => {
+    const error = imposter(name);
+    assert.throws(
+      () => visit(refusing(() => error, { [TIP]: '4' })),
+      (thrown) => thrown === error
+    );
+    const stuck = refusing(refusal(name), { [TIP]: '4' });
+    assert.ok(visit(stuck).headline);
+    assert.equal(stuck.getItem(TIP), '4');
   });
 }

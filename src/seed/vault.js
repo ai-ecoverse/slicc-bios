@@ -80,7 +80,7 @@ function keepScrub(storage, pair, forward) {
   try {
     storage?.setItem(SCRUB_KEY, JSON.stringify(pair));
   } catch (error) {
-    if (!REFUSED.has(error?.name)) throw error;
+    if (!(error instanceof DOMException && REFUSED.has(error.name))) throw error;
   } finally {
     forward();
   }
