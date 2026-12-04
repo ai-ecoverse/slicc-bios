@@ -16,8 +16,7 @@ export const BAD = 'SLICC 6’s upgrade page gave no export to import. Try again
 const PHASES = ['stopping', 'reading', 'writing'];
 const ID = /^[\w-]+$/;
 const ACTIVATE = new Set(['Enter', ' ']);
-const pointed = (event) =>
-  event.pointerType === undefined ? event.detail > 0 : event.pointerType !== '';
+const pointed = (event) => event.detail > 0 || Boolean(event.pointerType);
 
 const decode = (text) => {
   try {
@@ -229,18 +228,17 @@ export function sixDialog(doc = document) {
     if (event.isTrusted) presses.set(event.pointerId, armed ? round : null);
   });
   const released = (event) => {
-    if (event.type === 'pointercancel' || !move.contains(event.target)) {
+    if (
+      event.type === 'pointercancel' ||
+      !move.contains(doc.elementFromPoint(event.clientX, event.clientY))
+    ) {
       presses.delete(event.pointerId);
     }
   };
   doc.addEventListener('pointerup', released, true);
   doc.addEventListener('pointercancel', released, true);
   const pressedBy = (event) => {
-    if (event.pointerId === undefined) {
-      const [only, ...more] = presses.values();
-      presses.clear();
-      return more.length === 0 && only === round;
-    }
+    if (typeof event.pointerId !== 'number' || event.pointerId < 0) return false;
     const began = presses.get(event.pointerId);
     presses.delete(event.pointerId);
     return began === round;
