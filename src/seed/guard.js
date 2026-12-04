@@ -322,6 +322,9 @@ const UNSAFE = new Set([
   'Target.attachToBrowserTarget',
   'Target.exposeDevToolsProtocol',
   'Tracing.start',
+  'Browser.cancelDownload',
+  'Page.setDownloadBehavior',
+  'Network.clearBrowserCache',
   'Network.clearBrowserCookies',
   'Storage.clearCookies',
   'ServiceWorker.stopAllWorkers',
@@ -9151,7 +9154,8 @@ class Guard {
     return true;
   }
 
-  clearing(method, params, sessionId) {
+  unsafeException(method, params, sessionId) {
+    if (method === 'Browser.cancelDownload') return sessionId === undefined;
     if (!CLEARS.has(method)) return false;
     if (sessionId === undefined) {
       return method === 'Storage.clearCookies' && this.contexts.has(params.browserContextId);
@@ -9172,8 +9176,8 @@ class Guard {
       if (method === 'Page.captureScreenshot' && this.blocked.has(sessionId)) return false;
       return !(this.blocked.has(sessionId) && OBSERVED.has(method));
     }
+    if (UNSAFE.has(method) && !this.unsafeException(method, params, sessionId)) return true;
     return (
-      (UNSAFE.has(method) && !this.clearing(method, params, sessionId)) ||
       this.valued(params) ||
       this.planted(method, params) ||
       (REQUESTS.has(method) &&

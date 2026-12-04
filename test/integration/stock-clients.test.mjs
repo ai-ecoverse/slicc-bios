@@ -577,11 +577,18 @@ async function playwright(route, endpoint) {
       }
     });
     assert.equal(await run('iframe read', () => frame.textContent('#inner')), 'inner');
-    const other = await run('newContext', () => connected.newContext());
-    const second = await run('newContext newPage', () => other.newPage());
-    await run('newContext goto', () => second.goto(`${ORDINARY}/page`));
-    assert.equal(await second.title(), 'page');
-    await other.close();
+    for (const acceptDownloads of [true, false]) {
+      const other = await run(`newContext acceptDownloads:${acceptDownloads}`, () =>
+        connected.newContext({ acceptDownloads })
+      );
+      try {
+        const second = await run('newContext newPage', () => other.newPage());
+        await run('newContext goto', () => second.goto(`${ORDINARY}/page`));
+        assert.equal(await second.title(), 'page');
+      } finally {
+        await run('newContext close', () => other.close());
+      }
+    }
     for (const url of [SEVEN, VAULT])
       await assert.rejects(
         run(`goto ${url}`, () => page.goto(url)),
