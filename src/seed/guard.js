@@ -1253,6 +1253,7 @@ class Guard {
     this.offered = new Set();
     this.contexts = new Set();
     this.worlds = new Map();
+    this.bindingEvents = new WeakMap();
     this.probeContexts = new Map();
     this.frameLoaders = new Map();
     this.runtimes = new Set();
@@ -3095,6 +3096,7 @@ class Guard {
   }
 
   scopeNavigated(frame, targetId) {
+    this.forgetBindings(frame.id, frame.parentId ? undefined : targetId);
     const scope = this.scope(targetId);
     const priorRoot = this.frameRoots.get(targetId);
     if (!frame.parentId && priorRoot && priorRoot !== frame.id) this.forgetFailedUrl(targetId);
@@ -3139,6 +3141,7 @@ class Guard {
       for (const [id, parent] of this.parents) if (gone.has(parent)) gone.add(id);
       for (const [id, scope] of this.scopes) if (gone.has(scope.parent)) gone.add(id);
     }
+    this.forgetBindings(frameId, undefined, gone);
     for (const id of gone) {
       this.frames.delete(id);
       this.parents.delete(id);
@@ -3956,6 +3959,75 @@ class Guard {
     if (arriving && scope?.attachedFrames.has(frame)) {
       const refresh = this.placementsPending.get(targetId)?.promise;
       if (refresh) return { entry, refresh };
+    }
+  }
+
+  forgetBindings(frameId, rootTarget, frames) {
+    for (const { targetId, bindings } of this.sessions.values()) {
+      if (!bindings?.size) continue;
+      if (targetId === rootTarget) bindings.clear();
+      else {
+        frames ??= this.relatedFrames([frameId]);
+        sweep(bindings, (binding) => frames.has(binding.frameId));
+      }
+    }
+  }
+
+  bindingPlaced({ sessionId, params }, binding) {
+    const session = this.sessions.get(sessionId);
+    if (!binding || session?.bindings?.get(params.executionContextId) !== binding) return false;
+    let target = session.targetId;
+    const seen = new Set();
+    for (let frame = binding.frameId; frame && !seen.has(frame); frame = this.parents.get(frame)) {
+      const scope = this.scopes.get(target);
+      if (
+        !scope?.ready ||
+        !scope.treeFrames?.has(frame) ||
+        scope.extensionOwners?.has(frame) ||
+        this.errorFrames.has(frame) ||
+        this.unsafeUrl(this.frames.get(frame)) ||
+        this.pendingTarget(target)
+      )
+        return false;
+      if (frame === scope.root) {
+        if (!scope.parent) return true;
+        target = scope.parent;
+      }
+      seen.add(frame);
+    }
+    return false;
+  }
+
+  rememberBindingRequest(message) {
+    if (message.method !== 'Page.createIsolatedWorld') return;
+    const session = this.sessions.get(message.sessionId);
+    if (session)
+      (session.bindings ??= new Map()).set(message, { frameId: message.params?.frameId });
+  }
+
+  receiveBinding(message, was) {
+    const { sessionId, method, params = {}, result } = message;
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (method === 'Runtime.bindingCalled') {
+      const binding = session.bindings?.get(params.executionContextId);
+      if (this.bindingPlaced(message, binding)) this.bindingEvents.set(message, binding);
+    }
+    if (method === 'Runtime.executionContextsCleared') delete session.bindings;
+    if (method === 'Runtime.executionContextDestroyed')
+      session.bindings?.delete(params.executionContextId);
+    if (method === 'Runtime.executionContextCreated' && params.context) {
+      const { id, auxData } = params.context;
+      if (auxData?.type === 'isolated' && typeof auxData.frameId === 'string' && auxData.frameId)
+        (session.bindings ??= new Map()).set(id, { frameId: auxData.frameId });
+      else session.bindings?.delete(id);
+    }
+    if (was?.method === 'Page.createIsolatedWorld') {
+      const binding = session.bindings?.get(was);
+      session.bindings?.delete(was);
+      const id = result?.executionContextId;
+      if (binding && id !== undefined && !session.bindings.has(id))
+        session.bindings.set(id, binding);
     }
   }
 
@@ -6383,6 +6455,11 @@ class Guard {
   }
 
   eventError(message) {
+    if (
+      message.method === 'Runtime.bindingCalled' &&
+      !this.bindingPlaced(message, this.bindingEvents.get(message))
+    )
+      return true;
     return (
       this.quarantined.has(message.sessionId) ||
       this.frameError(message.params, message.sessionId, this.eventFrames(message.method)) ||
@@ -8545,6 +8622,7 @@ class Guard {
       return this.deliver({ id, sessionId, result: {} });
     }
     this.rememberFetchPattern(message, outgoing);
+    this.rememberBindingRequest(message);
     this.asked.set(requestKey(message), message);
     if (contentRead(method)) this.pendingContent.add(message);
     if (!QUIET.has(method)) this.changed();
@@ -8983,6 +9061,7 @@ class Guard {
     const key = requestKey(message);
     if (message.id !== undefined && !this.asked.has(key)) return;
     const was = message.id === undefined ? undefined : this.asked.get(key);
+    this.receiveBinding(message, was);
     const revision = this.revisions.get(this.scopeTarget(message.sessionId));
     this.queue(
       message.sessionId ?? was?.sessionId ?? '',
