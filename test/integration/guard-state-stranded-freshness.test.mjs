@@ -44,7 +44,10 @@ for (const navigationType of ['restore', 'differentDocument']) {
     );
     assert.equal((await wire.send('Target.getTargets')).result.targetInfos.length, 0);
     assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
-    assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
+    assert.equal(
+      (await wire.navigate(session, { ...plainFrame('freshness'), loaderId: 'recovered' })).error,
+      undefined
+    );
   });
 }
 

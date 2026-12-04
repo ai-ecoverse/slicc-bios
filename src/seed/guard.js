@@ -600,6 +600,18 @@ const ERROR_METADATA = new Set([
   'Page.downloadWillBegin',
 ]);
 const requestKey = ({ id, sessionId }) => JSON.stringify([sessionId ?? null, id]);
+const LOAD_SIGNALS = new Set([
+  'Page.lifecycleEvent',
+  'Page.loadEventFired',
+  'Page.domContentEventFired',
+]);
+const LOAD_NAMES = new Set([
+  'init',
+  'DOMContentLoaded',
+  'load',
+  'networkIdle',
+  'networkAlmostIdle',
+]);
 const RENDERED = new Set([
   'Page.printToPDF',
   'Page.startScreencast',
@@ -1278,6 +1290,9 @@ class Guard {
   worldDocuments = new WeakMap();
   selectedWorlds = new WeakMap();
   treeReads = new WeakMap();
+  readiness = new Map();
+  readinessReplies = new WeakMap();
+  readinessEvents = new WeakMap();
   documentVersion = 0;
 
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
@@ -1602,9 +1617,10 @@ class Guard {
         sessionId: message.sessionId,
         error: { code: -32000, message: PROTECTED },
       };
-    if (message.id === undefined && (this.unsafe.has(source) || this.eventError(source))) {
-      if (!ERROR_METADATA.has(message.method)) return this.discardEvent(message);
-      message = this.metadataEvent(message, proof);
+    if (message.id === undefined) {
+      const event = this.deliveryEvent(message, source, proof);
+      if (!event) return this.discardEvent(message);
+      message = event;
     }
     message = this.workerless(message);
     if (message === null) return;
@@ -1629,7 +1645,31 @@ class Guard {
     return this.publish(message, caller, source);
   }
 
+  deliveryEvent(message, source, proof) {
+    const tag = this.readinessEvents.get(source);
+    if (tag && !this.readyEvent(tag)) return null;
+    if (tag && LOAD_SIGNALS.has(message.method)) {
+      const { method, sessionId, params = {} } = message;
+      if (!this.pages.has(sessionId) || !Number.isFinite(params.timestamp)) return null;
+      const signal = { timestamp: params.timestamp };
+      if (method === 'Page.lifecycleEvent') {
+        if (
+          !LOAD_NAMES.has(params.name) ||
+          params.frameId !== tag.frame ||
+          params.loaderId !== tag.loader
+        )
+          return null;
+        Object.assign(signal, { name: params.name, frameId: tag.frame, loaderId: tag.loader });
+      }
+      return { method, sessionId, params: signal };
+    }
+    if (!this.unsafe.has(source) && !this.eventError(source)) return message;
+    return ERROR_METADATA.has(message.method) ? this.metadataEvent(message, proof) : null;
+  }
+
   replyLocked(caller) {
+    const recovery = this.readinessReplies.get(caller);
+    if (recovery && !this.readyToPublish(recovery)) return true;
     return (
       this.heldCommand(caller) ||
       this.pendingSurface(caller) ||
@@ -5613,6 +5653,8 @@ class Guard {
 
   async checkHint(sessionId, ticket) {
     const entry = this.sessions.get(sessionId);
+    const revision = this.revisions.get(entry?.targetId);
+    const recovery = this.readiness.get(entry?.targetId);
     if (this.quarantined.get(sessionId) !== ticket) return;
     if (
       !entry ||
@@ -5644,8 +5686,17 @@ class Guard {
       const url = ticket.hint.params?.targetInfo?.url;
       if (typeof url !== 'string' || !URL.canParse(url) || this.is.url(url)) return;
     }
+    if (recovery?.entry === entry && !recovery.done && recovery.loader && recovery.owned) {
+      if (!this.matchesReadiness(recovery, frames[0], revision)) {
+        this.endReadiness(recovery, false);
+        return;
+      }
+      recovery.revision = revision;
+      recovery.verified = true;
+    }
     this.quarantined.delete(sessionId);
     this.refresh(entry.targetId);
+    if (recovery?.verified && !recovery.done) this.endReadiness(recovery, true);
   }
 
   startHint(sessionId, ticket) {
@@ -5712,7 +5763,7 @@ class Guard {
         pending = true;
         this.startHint(id, ticket);
       }
-      if (!pending) this.shownTarget(message, info);
+      if (!pending || this.readinessEvents.has(message)) this.shownTarget(message, info);
       return;
     }
     for (const [id, entry] of this.sessions) {
@@ -7564,6 +7615,13 @@ class Guard {
   }
 
   shownTarget(message, info, source = message, proof) {
+    const tag = this.readinessEvents.get(source);
+    if (tag) {
+      if (!tag.loader || info.url !== tag.state.owned?.url) return;
+      if (!tag.state.done)
+        return this.holdReadyEvent(tag, () => this.shownTarget(message, info, source, proof));
+      if (!this.readyEvent(tag)) return;
+    }
     if (this.concealed(message.sessionId) || this.privateInfo(info, proof)) return;
     if (message.method === 'Target.attachedToTarget') this.attachmentShown(message, info);
     if (this.unsafe.has(source) || this.eventError(source)) {
@@ -7784,8 +7842,7 @@ class Guard {
     if (this.placements.has(sessionId)) return;
     this.noteDomEventMarkers(method, sessionId, message.params);
     if (this.reservedEvent(message)) return this.discardEvent(message);
-    if (await this.settledRecoveryLoad(message))
-      return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
+    if (await this.publishRecoveryLoad(message)) return;
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
     if (this.protectedDocumentEvent(message)) return this.discardDocumentEvent(message);
     if (this.deferredStyle(message) || this.lockedEvent(message)) return;
@@ -8091,6 +8148,16 @@ class Guard {
     }
     if (was?.method === 'Page.removeScriptToEvaluateOnNewDocument')
       this.initScripts.get(was.sessionId)?.delete(was.params?.identifier);
+  }
+
+  async publishRecoveryLoad(message) {
+    if (!LOAD_SIGNALS.has(message.method)) return false;
+    if (this.readinessEvents.has(message)) this.deliver(message);
+    else if (await this.settledRecoveryLoad(message)) {
+      const { method, sessionId, params } = message;
+      this.deliver({ method, sessionId, params: { timestamp: params.timestamp } });
+    } else return false;
+    return true;
   }
 
   async settledRecoveryLoad(message) {
@@ -9263,6 +9330,7 @@ class Guard {
     if (sealable(outgoing.method)) this.pendingContent.add(message);
     if (!QUIET.has(outgoing.method)) this.changed();
     this.takeTurn(message);
+    this.beginReadiness(message);
     try {
       this.connection.send(JSON.stringify(outgoing));
     } catch (error) {
@@ -9270,6 +9338,220 @@ class Guard {
       this.fatalClose();
     }
     this.nudgePendingShot(message);
+  }
+
+  unsafeAtReceipt({ method, sessionId }) {
+    if (sealable(method) && this.errorDocument(sessionId, method)) return true;
+    if (RECOVERS.has(method)) return false;
+    const state = this.readiness.size && this.readiness.get(this.scopeTarget(sessionId));
+    return (
+      this.quarantined.has(sessionId) || (state && !state.done && state.sessionId === sessionId)
+    );
+  }
+
+  beginReadiness(command) {
+    const { method, sessionId, params = {} } = command;
+    if (!MOVES.has(method)) return;
+    const entry = this.sessions.get(sessionId);
+    const target = entry?.targetId;
+    const root = this.mainFrame(sessionId);
+    if (!target || (params.frameId !== undefined && params.frameId !== root)) return;
+    const prior = this.readiness.get(target);
+    if (prior) {
+      this.endReadiness(prior, false);
+      this.readiness.delete(target);
+    }
+    if (
+      method !== 'Page.navigate' ||
+      !(
+        this.rootSealed(sessionId) ||
+        this.quarantined.has(sessionId) ||
+        this.recoveries.has(command) ||
+        prior?.failed
+      )
+    )
+      return;
+    const state = {
+      command,
+      entry,
+      target,
+      deadline: Date.now() + HINT_MS,
+      sessionId,
+      nav: this.navs.get(target),
+      before: this.ownOrigins.get(root)?.loader,
+      events: [],
+    };
+    this.readiness.set(target, state);
+    this.readinessReplies.set(command, state);
+    state.timer = setTimeout(() => this.endReadiness(state, false), HINT_MS);
+    state.timer.unref?.();
+  }
+
+  matchesReadiness(state, frame, revision) {
+    const { target, root, loader, nav, entry, sessionId, owned } = state;
+    return Boolean(
+      owned?.accepted &&
+        loader &&
+        frame?.id === root &&
+        !frame.parentId &&
+        frame.loaderId === loader &&
+        frame.unreachableUrl === undefined &&
+        !this.protectedFrame(frame) &&
+        this.mainFrame(sessionId) === root &&
+        this.ownOrigins.get(root)?.loader === loader &&
+        owned.id === root &&
+        owned.loader === loader &&
+        this.framed(frame) === owned.url &&
+        this.proofCommits.get(target) === owned &&
+        owned.epoch === this.proofEpoch.get(target) &&
+        this.readiness.get(target) === state &&
+        Date.now() < state.deadline &&
+        this.revisions.get(target) === revision &&
+        this.publishing(sessionId, target, entry) &&
+        nav &&
+        this.navs.get(target) === nav &&
+        this.navSessions.get(nav.session) === nav &&
+        !nav.failed &&
+        !nav.retired &&
+        !this.relatedHeld(target) &&
+        !this.pendingTarget(target) &&
+        !this.rootSealed(sessionId) &&
+        !this.locked(sessionId)
+    );
+  }
+
+  readyToPublish(state) {
+    return Boolean(
+      state.verified &&
+        !state.failed &&
+        !this.quarantined.has(state.sessionId) &&
+        this.matchesReadiness(state, state.nav?.document, state.revision)
+    );
+  }
+
+  endReadiness(state, ok) {
+    if (state.done) return;
+    state.done = true;
+    state.failed = !ok || !this.readyToPublish(state);
+    clearTimeout(state.timer);
+    const events = state.events.splice(0);
+    if (state.failed) this.refuse(state.command);
+    else for (const publish of events) publish();
+    state.answer?.();
+    delete state.answer;
+  }
+
+  observeReadiness(state, message, was) {
+    const { method, params = {}, sessionId, result } = message;
+    const { nav, target, root } = state;
+    if (was === state.command) {
+      if (
+        message.error ||
+        !result ||
+        result.errorText ||
+        result.isDownload ||
+        typeof result.frameId !== 'string' ||
+        !result.frameId ||
+        (root && result.frameId !== root) ||
+        typeof result.loaderId !== 'string' ||
+        !result.loaderId ||
+        result.loaderId === state.before
+      )
+        return this.endReadiness(state, false);
+      state.root = result.frameId;
+      state.loader = result.loaderId;
+    }
+    if (method === 'Page.frameNavigated' && !params.frame?.parentId && nav?.session === sessionId) {
+      const owned = this.proofCommits.get(target);
+      if (
+        !owned?.accepted ||
+        !owned.id ||
+        (root && owned.id !== root) ||
+        owned.loader === state.before ||
+        (state.owned && owned !== state.owned)
+      )
+        return this.endReadiness(state, false);
+      state.root = owned.id;
+      state.owned = owned;
+    }
+    if (state.owned && this.mainStart(method, params, sessionId))
+      return this.endReadiness(state, false);
+    if (!state.loader || !state.owned) return;
+    if (state.owned.loader !== state.loader) return this.endReadiness(state, false);
+    if (
+      was !== state.command &&
+      method !== 'Target.targetInfoChanged' &&
+      method !== 'Page.frameNavigated'
+    )
+      return;
+    const ticket =
+      this.quarantined.get(state.sessionId) ??
+      this.quarantine(state.sessionId, {
+        params: { targetInfo: { targetId: target, url: state.owned.url } },
+      });
+    this.startHint(state.sessionId, ticket);
+  }
+
+  queueReadiness(message, was, task, failed) {
+    const key = message.sessionId ?? was?.sessionId ?? '';
+    if (!this.readiness.size) return this.queue(key, task, failed);
+    const queue = () => this.queue(key, task, failed);
+    const { method, params = {}, sessionId } = message;
+    const target =
+      method === 'Target.targetInfoChanged'
+        ? params.targetInfo?.targetId
+        : this.scopeTarget(sessionId);
+    const state = this.readiness.get(target);
+    if (!state) return queue();
+    if (
+      state.done &&
+      method === 'Page.frameNavigated' &&
+      sessionId === state.nav?.session &&
+      !params.frame?.parentId &&
+      params.frame?.loaderId &&
+      params.frame.loaderId !== state.loader &&
+      params.frame.loaderId !== state.owned?.loader &&
+      params.frame.loaderId !== state.before
+    ) {
+      this.readiness.delete(target);
+      return queue();
+    }
+    if (!state.done && was === state.command) {
+      state.answer = queue;
+      return this.observeReadiness(state, message, was);
+    }
+    if (!state.done) this.observeReadiness(state, message, was);
+    const info = method === 'Target.targetInfoChanged' && params.targetInfo?.type === 'page';
+    const page =
+      sessionId === state.sessionId &&
+      ((method === 'Page.frameNavigated' && !params.frame?.parentId) ||
+        method === 'Page.lifecycleEvent' ||
+        method === 'Page.frameStoppedLoading' ||
+        method === 'Page.loadEventFired' ||
+        method === 'Page.domContentEventFired');
+    if ((!info && !page) || (state.done && !state.failed && this.finished.has(state.command)))
+      return queue();
+    const loader = params.frame?.loaderId ?? params.loaderId ?? state.owned?.loader;
+    const frame = params.frame?.id ?? params.frameId ?? state.owned?.id;
+    const tag = { state, frame, loader };
+    this.readinessEvents.set(message, tag);
+    if (info) return queue();
+    if (!frame || !loader) return;
+    return this.holdReadyEvent(tag, queue);
+  }
+
+  readyEvent({ state, frame, loader }) {
+    return frame === state.root && loader === state.loader && this.readyToPublish(state);
+  }
+
+  holdReadyEvent(tag, publish) {
+    const { state } = tag;
+    const checked = () => {
+      if (this.readyEvent(tag)) publish();
+    };
+    if (state.done) return checked();
+    if (state.events.length >= 32) return this.endReadiness(state, false);
+    state.events.push(checked);
   }
 
   timeAttach(command) {
@@ -9642,6 +9924,11 @@ class Guard {
   }
 
   detachReceived(sessionId) {
+    const state = this.readiness.get(this.scopeTarget(sessionId));
+    if (state && (state.sessionId === sessionId || state.nav?.session === sessionId)) {
+      this.endReadiness(state, false);
+      this.readiness.delete(state.target);
+    }
     this.quarantined.delete(sessionId);
     this.blocked.add(sessionId);
     void this.finishWatch(sessionId);
@@ -9700,6 +9987,9 @@ class Guard {
   }
 
   destroyed(targetId) {
+    const recovery = this.readiness.get(targetId);
+    if (recovery) this.endReadiness(recovery, false);
+    this.readiness.delete(targetId);
     this.refusedSetups.delete(targetId);
     this.reloadCandidates.delete(targetId);
     this.documentVersion++;
@@ -9789,8 +10079,9 @@ class Guard {
     if (wire && this.consumeWireReply(key, wire, message)) return;
     this.receivedEvidence(message, was);
     const revision = this.revisions.get(this.scopeTarget(message.sessionId));
-    this.queue(
-      message.sessionId ?? was?.sessionId ?? '',
+    this.queueReadiness(
+      message,
+      was,
       async () => {
         if (this.asked.get(key) === was) this.asked.delete(key);
         if (message.id === undefined) {
@@ -10220,6 +10511,8 @@ class Guard {
     guarded.onmessage = null;
     for (const nav of this.navs.values()) nav.wiped?.();
     this.autoAttachments.clear();
+    for (const state of this.readiness.values()) clearTimeout(state.timer);
+    this.readiness.clear();
     this.landTurns();
     for (const wire of this.wireAttaches.values()) clearTimeout(wire.timer);
     this.wireAttaches.clear();
@@ -10288,11 +10581,7 @@ class Guard {
       const held = this.heldCommand(message);
       const flight = this.commandFlight(message);
       if (held && !flight) return this.refuseHeld(message);
-      if (
-        (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
-        (sealable(message.method) && this.errorDocument(message.sessionId, message.method))
-      )
-        this.unsafe.add(message);
+      if (this.unsafeAtReceipt(message)) this.unsafe.add(message);
       if (sealable(message.method)) this.pendingContent.add(message);
       if (
         (this.blocked.has(message.sessionId) || this.gone.has(message.sessionId)) &&

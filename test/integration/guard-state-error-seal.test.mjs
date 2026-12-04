@@ -53,7 +53,10 @@ test('sealed error root recovers through guardian evidence without opening docum
     flatten: true,
   });
   assert.equal(answer.error, undefined);
-  assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
+  assert.equal(
+    (await wire.navigate(session, { ...plainFrame('sealed-root'), loaderId: 'replacement' })).error,
+    undefined
+  );
 });
 
 for (const boundary of ['frame', 'target', 'remote owner', 'Page.enable']) {

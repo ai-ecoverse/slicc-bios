@@ -62,7 +62,7 @@ function catalogProtocol(t) {
         return { root: { nodeId: 1, nodeName: '#document', children: [] } };
       if (method === 'Page.navigate') {
         commit(params.url);
-        return { frameId: frame.id };
+        return { frameId: frame.id, loaderId: frame.loaderId };
       }
       if (method === 'Runtime.evaluate')
         return { result: { type: 'string', value: `${info.url} ${info.title}` } };

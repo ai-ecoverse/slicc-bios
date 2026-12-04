@@ -59,26 +59,22 @@ async function blockedPopup(t) {
   ]) {
     assert.equal((await wire.send(method, params, session)).error?.message, PROTECTED);
   }
-  const recovery = await wire.send('Page.navigate', { url: BLANKED }, session);
+  const recovery = await wire.navigate(
+    session,
+    {
+      ...plainFrame('popup-outcome'),
+      url: BLANKED,
+      securityOrigin: '://',
+      loaderId: 'blank-loader',
+    },
+    'blocked'
+  );
   assert.equal(
     recovery.error,
     undefined,
     'the client can explicitly navigate away from the sealed document'
   );
-  entry.tree.frame = {
-    ...plainFrame('popup-outcome'),
-    url: BLANKED,
-    securityOrigin: '://',
-    loaderId: 'blank-loader',
-  };
-  entry.info.url = BLANKED;
-  entry.info.title = 'blocked';
-  wire.emit({
-    method: 'Page.frameNavigated',
-    sessionId: 'guard-popup-outcome',
-    params: { frame: entry.tree.frame },
-  });
-  wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
+  assert.equal(recovery.result.loaderId, entry.tree.frame.loaderId);
   await flush();
   wire.hold((message) => {
     if (message.method !== 'Runtime.evaluate') return false;

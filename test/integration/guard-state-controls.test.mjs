@@ -4,6 +4,7 @@ import {
   errorFrame,
   failed,
   flush,
+  guardProtected,
   ordinary,
   plainFrame,
   protocol,
@@ -106,8 +107,16 @@ test('state events and metadata', async (t) => {
     assert.equal(JSON.stringify(listing).includes(marker), false);
 });
 
-test('state ordinary recovery', async (t) => {
-  const wire = protocol(t);
+test('ordinary recovery refuses the pre-proof receipt and admits a fresh read of the same loader', {
+  timeout: 5000,
+}, async (t) => {
+  let guard;
+  const wire = protocol(t, (raw, own) => {
+    raw.captureGuard = (instance) => {
+      guard = instance;
+    };
+    return guardProtected(raw, own);
+  });
   const entry = wire.target('recovery');
   const session = await wire.attach('recovery');
   entry.tree = { frame: { ...errorFrame('recovery'), loaderId: 'error-loader' } };
@@ -121,15 +130,33 @@ test('state ordinary recovery', async (t) => {
     /^slicc: refused:/
   );
   entry.tree = { frame: { ...plainFrame('recovery'), loaderId: 'ordinary-loader' } };
+  const probe = Promise.withResolvers();
+  wire.hold((message) => {
+    if (message.method !== 'Page.getFrameTree' || message.sessionId !== session) return false;
+    probe.resolve(message);
+    return true;
+  });
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-recovery',
     params: { frame: entry.tree.frame },
   });
+  const held = await probe.promise;
+  const ticket = guard.quarantined.get(session);
+  assert.equal(ticket.commit.loaderId, 'ordinary-loader');
+  const early = wire.request('Runtime.evaluate', { expression: '1' }, session);
+  wire.hold(() => false);
+  wire.release(held);
+  await ticket.checking;
+  assert.equal(guard.quarantined.has(session), false);
+  assert.match((await early.answer).error?.message ?? '', /^slicc: refused:/);
   assert.equal(
-    (await wire.send('Runtime.evaluate', { expression: '1' }, session)).error,
-    undefined
+    wire.sent.some((m) => m.sessionId === session && m.id === early.id),
+    false
   );
+  const fresh = await wire.send('Runtime.evaluate', { expression: '1' }, session);
+  assert.equal(fresh.error, undefined);
+  assert.equal(fresh.result.result.value, 'synthetic-content');
 });
 
 test('a fresh session can attach to an existing sealed top but cannot read it', async (t) => {

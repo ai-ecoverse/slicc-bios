@@ -326,7 +326,8 @@ function browser(t, protect, ids, options) {
       });
     if (method === 'Page.navigate') {
       reply({ result: { frameId: targetId, loaderId: `loader-${loaders + 1}` } });
-      if (id >= GUARD_IDS) queueMicrotask(() => navigate(targetId, params.url));
+      if (id >= GUARD_IDS || params.url === HEALTHY)
+        queueMicrotask(() => navigate(targetId, params.url));
       return;
     }
     if (method === 'Runtime.evaluate')
@@ -644,7 +645,8 @@ function assertRow(label, row, outcome) {
   assert.equal(eventDoc.url, replacement ? HEALTHY : ERROR_PAGE, label + ': current document');
   assert.deepEqual(forwardedOn(wire, results), allowed, label + ': forwards');
   for (const { method, reply } of results) {
-    if (allowed.includes(method)) assert.equal(reply?.error, undefined, method);
+    if (allowed.includes(method) && (method !== 'Page.navigate' || replacement))
+      assert.equal(reply?.error, undefined, method);
     else assert.match(reply?.error?.message ?? '', /^slicc: refused/, method);
   }
   const changes = [
@@ -819,7 +821,8 @@ async function recoverPopup(wire, timers, ids) {
     wire.request('Page.navigate', { url: HEALTHY }, ids.auto).answer
   );
   assert.equal(ack?.error, undefined, 'a checked ordinary recovery navigation was forwarded');
-  await healthyCommit(wire, timers, ids);
+  assert.equal(ack.result.loaderId, wire.pages[ids.popup].doc.loaderId);
+  assert.equal(wire.pages[ids.popup].doc.url, HEALTHY);
 }
 
 async function lateAfterHealthy(t, protect) {

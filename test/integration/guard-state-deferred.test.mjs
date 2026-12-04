@@ -87,15 +87,9 @@ test('a sealed top stays in place after five seconds and only a fresh command ca
   );
   assert.ok(!wire.clients(markRead).some((m) => m.method === 'Runtime.evaluate'));
   const destination = ordinary + '?explicit-recovery';
-  assert.equal((await wire.send('Page.navigate', { url: destination }, session)).error, undefined);
-  entry.tree.frame = { ...plainFrame('deferred'), url: destination, loaderId: 'ordinary-loader' };
-  entry.info.url = destination;
-  entry.info.title = 'recovered';
-  wire.emit({
-    method: 'Page.frameNavigated',
-    sessionId: 'guard-deferred',
-    params: { frame: entry.tree.frame },
-  });
+  const frame = { ...plainFrame('deferred'), url: destination, loaderId: 'ordinary-loader' };
+  assert.equal((await wire.navigate(session, frame, 'recovered')).error, undefined);
+  assert.equal(entry.tree.frame.loaderId, frame.loaderId);
   await flush();
   assert.equal(
     (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error,
@@ -132,11 +126,16 @@ for (const cancel of [
       entry.info.url = frame.url;
       wire.emit({ method: 'Page.frameNavigated', sessionId: 'guard-deferred', params: { frame } });
     } else {
-      const answer = await wire.send(
-        cancel,
-        cancel.startsWith('Target.') ? { targetId: 'deferred', flatten: true } : { url: ordinary },
-        cancel.startsWith('Target.') ? undefined : session
-      );
+      const answer =
+        cancel === 'Page.navigate'
+          ? await wire.navigate(session, { ...plainFrame('deferred'), loaderId: 'ordinary' })
+          : await wire.send(
+              cancel,
+              cancel.startsWith('Target.')
+                ? { targetId: 'deferred', flatten: true }
+                : { url: ordinary },
+              cancel.startsWith('Target.') ? undefined : session
+            );
       assert.equal(answer.error, undefined);
       entry.tree.frame = plainFrame('deferred');
       entry.info.url = ordinary;
@@ -255,14 +254,10 @@ test('a delayed private metadata recheck cannot wipe or re-seal a newer ordinary
   const expiry = wire.held[0];
   assert.ok(expiry);
   wire.hold(() => false);
-  assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
-  entry.tree.frame = { ...plainFrame('deferred'), loaderId: 'ordinary-again' };
-  entry.info.url = ordinary;
-  wire.emit({
-    method: 'Page.frameNavigated',
-    sessionId: 'guard-deferred',
-    params: { frame: entry.tree.frame },
-  });
+  assert.equal(
+    (await wire.navigate(session, { ...plainFrame('deferred'), loaderId: 'ordinary-again' })).error,
+    undefined
+  );
   wire.release(expiry, {
     result: {
       frameTree: { frame: { ...errorFrame('deferred'), loaderId: 'deferred-error-loader' } },

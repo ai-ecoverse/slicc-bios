@@ -37,6 +37,7 @@ export function protocol(t, protect = guardProtected) {
   const sessions = new Map();
   const sent = [];
   const held = [];
+  const navigations = new Map();
   const pending = new Map();
   const key = (id, sessionId) => JSON.stringify([sessionId ?? null, id]);
   const delivered = [];
@@ -89,6 +90,22 @@ export function protocol(t, protect = guardProtected) {
       const attached = `${id >= 2 ** 30 ? 'guard' : 'client'}-${targetId}`;
       sessions.set(attached, targetId);
       result = { sessionId: attached };
+    }
+    if (method === 'Page.navigate' && navigations.has(sessionId)) {
+      const { frame, title } = navigations.get(sessionId);
+      assert.equal(params.url, frame.url);
+      assert.ok(frame.id && frame.loaderId);
+      target.tree = { frame };
+      target.info = { ...target.info, url: frame.url, title };
+      for (const [owner, id] of sessions) {
+        if (
+          id === targetId &&
+          sent.some((m) => m.sessionId === owner && m.method === 'Page.enable')
+        )
+          emit({ method: 'Page.frameNavigated', sessionId: owner, params: { frame } });
+      }
+      emit({ method: 'Target.targetInfoChanged', params: { targetInfo: target.info } });
+      result = { frameId: frame.id, loaderId: frame.loaderId };
     }
     if (method === 'Page.getFrameTree') result = { frameTree: target?.tree };
     if (method === 'Page.getNavigationHistory')
@@ -174,6 +191,15 @@ export function protocol(t, protect = guardProtected) {
     request,
     target,
     attach,
+    async navigate(sessionId, frame, title = 'ordinary') {
+      assert.ok(!navigations.has(sessionId));
+      navigations.set(sessionId, { frame, title });
+      try {
+        return await send('Page.navigate', { url: frame.url }, sessionId);
+      } finally {
+        navigations.delete(sessionId);
+      }
+    },
     release,
     clients: (since = 0) => sent.slice(since).filter((message) => message.id < 2 ** 30),
     attached(id, parentSession, sessionId = `client-${id}`) {

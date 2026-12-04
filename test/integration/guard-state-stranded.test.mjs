@@ -69,11 +69,16 @@ for (const method of [...browserExits, ...sessionExits]) {
     };
     assert.equal((await wire.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
     const mark = wire.sent.length;
-    const answer = await wire.send(
-      method,
-      browserExits.includes(method) ? { targetId: 'stranded', flatten: true } : { url: ordinary },
-      browserExits.includes(method) ? undefined : session
-    );
+    const answer =
+      method === 'Page.navigate'
+        ? await wire.navigate(session, { ...plainFrame('stranded'), loaderId: 'recovered' })
+        : await wire.send(
+            method,
+            browserExits.includes(method)
+              ? { targetId: 'stranded', flatten: true }
+              : { url: ordinary },
+            browserExits.includes(method) ? undefined : session
+          );
     assert.equal(answer.error, undefined);
     if (browserExits.includes(method))
       assert.ok(
@@ -138,13 +143,15 @@ for (const root of ['stranded', 'separate-root']) {
 }
 
 test('stranded recovery clears the reported-URL latch but never admits inherited navigation', async (t) => {
-  const { wire, entry, session } = await stranded(t);
+  const { wire, session } = await stranded(t);
   assert.equal(
     (await wire.send('Page.navigate', { url: 'about:blank' }, session)).error?.message,
     INHERITED
   );
-  assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
-  commit(wire, entry, plainFrame('stranded'));
+  assert.equal(
+    (await wire.navigate(session, { ...plainFrame('stranded'), loaderId: 'new-loader' })).error,
+    undefined
+  );
   await flush();
   assert.equal(
     (await wire.send('Runtime.evaluate', {}, session)).result.result.value,

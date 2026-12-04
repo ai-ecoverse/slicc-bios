@@ -133,25 +133,14 @@ for (const metadata of ['failed URL', 'chrome-error']) {
     assert.equal(refused.error?.message, PROTECTED);
     assert.ok(!wire.clients(before).some((m) => m.id === refused.id));
     const destination = ordinary + '?recovered';
-    assert.equal(
-      (await wire.send('Page.navigate', { url: destination }, sessionId)).error,
-      undefined
-    );
-    entry.tree.frame = {
+    const frame = {
       ...plainFrame('created-scrub'),
       url: destination,
       loaderId: 'created-replacement',
     };
-    entry.info.url = destination;
-    entry.info.title = 'recovered';
+    assert.equal((await wire.navigate(sessionId, frame, 'recovered')).error, undefined);
     entry.history.currentIndex = 2;
     entry.history.entries.push({ id: 3, url: destination, title: 'recovered' });
-    wire.emit({
-      method: 'Page.frameNavigated',
-      sessionId: 'guard-created-scrub',
-      params: { frame: entry.tree.frame },
-    });
-    wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
     await flush();
     assert.equal((await wire.send('Runtime.evaluate', {}, sessionId)).error, undefined);
     assert.equal((await wire.send('DOM.getDocument', {}, sessionId)).error, undefined);
