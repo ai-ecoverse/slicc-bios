@@ -108,7 +108,7 @@ async function installRequester(page) {
   await page.evaluate(async (files) => {
     const client = await globalThis.sliccKernelClient();
     try {
-      const dir = '/node_modules/@ai-ecoverse/wasi-slicc';
+      const dir = '/opt/user/node_modules/@ai-ecoverse/wasi-slicc';
       for (const [path, encoded] of files) {
         const dest = dir + '/' + path;
         await client.fs.mkdir(dest.slice(0, dest.lastIndexOf('/')), { recursive: true });
