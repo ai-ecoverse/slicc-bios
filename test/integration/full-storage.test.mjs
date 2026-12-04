@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
+import {
+  createVault,
+  keepSudoGid,
+  SCRUB_KEY,
+  SUDO_KEY,
+  storedSudoGid,
+} from '../../src/seed/vault.js';
 import { attach } from '../../src/sw/card.js';
 
 const ORIGIN = 'https://vault.example.test';
@@ -317,5 +323,62 @@ for (const name of REFUSALS) {
     const stuck = refusing(refusal(name), { [TIP]: '4' });
     assert.ok(visit(stuck).headline);
     assert.equal(stuck.getItem(TIP), '4');
+  });
+}
+
+function gidStorage(stored, { write = null, remove = null } = {}) {
+  const kept = new Map(stored === undefined ? [] : [[SUDO_KEY, stored]]);
+  return {
+    getItem: (key) => kept.get(key) ?? null,
+    setItem(key, value) {
+      if (write) throw write();
+      kept.set(key, String(value));
+    },
+    removeItem(key) {
+      if (remove) throw remove();
+      kept.delete(key);
+    },
+  };
+}
+
+test('a sudo gid localStorage takes is kept for the other tabs, no sudo gid removes it, and the same answer again writes nothing', () => {
+  const kept = gidStorage('27');
+  assert.equal(keepSudoGid(kept, 30), true);
+  assert.equal(storedSudoGid(kept), 30);
+  assert.equal(keepSudoGid(kept, 30), false);
+  assert.equal(keepSudoGid(kept, undefined), true);
+  assert.equal(kept.getItem(SUDO_KEY), null);
+  assert.equal(keepSudoGid(kept, undefined), false);
+});
+
+for (const name of REFUSALS) {
+  test(`a sudo gid localStorage refuses with ${name} leaves no gid from an earlier owner for the other tabs, and keepSudoGid returns without throwing`, () => {
+    const stale = gidStorage('27', { write: refusal(name) });
+    assert.doesNotThrow(() => keepSudoGid(stale, 30));
+    assert.equal(stale.getItem(SUDO_KEY), null);
+    assert.equal(storedSudoGid(stale), undefined);
+    const none = gidStorage(undefined, { write: refusal(name) });
+    assert.doesNotThrow(() => keepSudoGid(none, 30));
+    assert.equal(none.getItem(SUDO_KEY), null);
+    const stuck = gidStorage('27', { write: refusal(name), remove: refusal(name) });
+    assert.doesNotThrow(() => keepSudoGid(stuck, 30));
+  });
+}
+
+for (const [what, error] of rethrown) {
+  test(`a sudo gid write that throws ${what} is rethrown unchanged`, () => {
+    const kept = gidStorage('27', { write: () => error });
+    assert.throws(
+      () => keepSudoGid(kept, 30),
+      (thrown) => thrown === error
+    );
+  });
+
+  test(`a refused sudo gid write whose removal throws ${what} rethrows that error unchanged`, () => {
+    const kept = gidStorage('27', { write: refusal('QuotaExceededError'), remove: () => error });
+    assert.throws(
+      () => keepSudoGid(kept, 30),
+      (thrown) => thrown === error
+    );
   });
 }
