@@ -3,9 +3,15 @@ import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { boot, booted, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { fakeCatalog } from './fake-catalog.mjs';
 
-const chrome = await launch();
+const chrome = await launch({ tools: false, intercept: [] });
+const registry = await fakeCatalog(chrome.cdp);
 after(() => chrome.close());
+
+const ATTESTATION = /^https:\/\/registry\.npmjs\.org\/-\/npm\/v1\/attestations\//;
+const CATALOG = '/packages/optional/catalog.json';
+registry.missing = ATTESTATION;
 
 const source = (path) => readFile(new URL(`../../src/${path}`, import.meta.url), 'utf8');
 const stubs = await source('sw/stubs.js');
@@ -22,6 +28,12 @@ const served = (page) =>
     const { pathname, search } = new URL(navigator.serviceWorker.controller.scriptURL);
     return { worker: `${pathname}${search}`, probe: stub.match(/probe \d+/)?.[0] ?? null };
   });
+
+async function opened(t) {
+  const page = await chrome.page(t);
+  chrome.overrides.set(CATALOG, '{}\n');
+  return page;
+}
 
 const watchers = new WeakMap();
 
@@ -51,12 +63,14 @@ async function release(page, changes) {
     )
     .map((response) => `${response.status} ${new URL(response.url).pathname}`);
   assert.deepEqual(refused, []);
+  const attestations = registry.asked.filter((url) => ATTESTATION.test(url));
+  assert.deepEqual(attestations, []);
   assert.deepEqual(bios.states().slice(from), booted);
   return served(page);
 }
 
 test('a release that changes only a module sw.js imports updates an installed seven, and so does the next one (#1022)', async (t) => {
-  const page = await chrome.page(t);
+  const page = await opened(t);
   await boot(page);
   assert.deepEqual(await served(page), { worker: '/sw.js', probe: null });
   const workers = [];
@@ -72,7 +86,7 @@ test('a release that changes only a module sw.js imports updates an installed se
 });
 
 test('a release that changes only the first module sw.js imports updates an installed seven (#1022)', async (t) => {
-  const page = await chrome.page(t);
+  const page = await opened(t);
   await boot(page);
   const changed = await release(page, {
     '/sw/integrity.js': `${integrity}export const PROBE = 1;\n`,
@@ -83,7 +97,7 @@ test('a release that changes only the first module sw.js imports updates an inst
 });
 
 test('a module-only release whose worker throws fails the BIOS with the update’s error and keeps the installed worker (#1022)', async (t) => {
-  const page = await chrome.page(t);
+  const page = await opened(t);
   await boot(page);
   chrome.overrides.set('/sw/stubs.js', `${stubs}\nthrow new Error('probe: a broken worker');\n`);
   await page.goto('/');
@@ -113,7 +127,7 @@ test('a module-only release whose worker throws fails the BIOS with the update�
 });
 
 test('a BIOS without the fresh install takes over a worker the fresh install registered, and this BIOS takes it back (#1022)', async (t) => {
-  const page = await chrome.page(t);
+  const page = await opened(t);
   await boot(page);
   await settled(page);
   await page.evaluate(() =>
@@ -162,7 +176,7 @@ test('a BIOS without the fresh install takes over a worker the fresh install reg
 });
 
 test('when the update and the fresh install both fail, as offline, the BIOS shows the update’s error and keeps the installed worker (#1022)', async (t) => {
-  const page = await chrome.page(t);
+  const page = await opened(t);
   await page.init(() => {
     if (location.pathname !== '/' || localStorage.getItem('probe.offline') !== '1') return;
     const register = ServiceWorkerContainer.prototype.register;
