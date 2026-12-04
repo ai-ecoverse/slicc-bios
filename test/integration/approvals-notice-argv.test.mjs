@@ -4,16 +4,16 @@ import {
   biosApprovalId,
   createApprovals,
   hostApprovals,
-  NOTICE_NO_ARGV,
   SUDO_RUN_PROTOCOL,
 } from '../../src/seed/approvals.js';
-import {
-  endNotice,
-  NOTICE_ARGV_MAX,
-  NOTICE_WORD_MAX,
-  startNotice,
-} from '../../src/seed/approvals-run.js';
+import { endNotice, startNotice } from '../../src/seed/approvals-run.js';
 import { eventually } from './bios.mjs';
+
+const NO_ARGV = 'A run notice has no argv field.';
+const GONE = 'The agent that asked is gone, so nobody was told.';
+
+const legacyAgent = (notice) =>
+  'argv' in notice ? { delivered: false, reason: NO_ARGV } : { delivered: true };
 
 const lone = () => ({ postMessage() {}, onmessage: null });
 
@@ -138,30 +138,37 @@ test('argv starts with the request’s resolved path, and with argv[0] only when
   assert.deepEqual(argv, ['ls', '-l', '/root']);
 });
 
-test(`argv over ${NOTICE_ARGV_MAX} words or with a word over ${NOTICE_WORD_MAX} characters is left out, never cut, and the command still goes`, () => {
+test('argv of 256 words goes, and argv of 257 words is left out, never cut, and the command still goes', () => {
   const words = (count) => ['x', ...Array.from({ length: count - 1 }, (_, i) => `w${i}`)];
-  for (const notice of both({ path: '/usr/bin/x', argv: words(NOTICE_ARGV_MAX) })) {
-    assert.equal(notice.argv.length, NOTICE_ARGV_MAX);
-    assert.equal(notice.argv[0], '/usr/bin/x');
-    assert.equal(notice.argv.at(-1), `w${NOTICE_ARGV_MAX - 2}`);
+  for (const notice of both({ path: '/usr/bin/x', argv: words(256) })) {
+    assert.deepEqual(notice.argv, ['/usr/bin/x', ...words(256).slice(1)]);
   }
-  for (const notice of both({ path: '/usr/bin/x', argv: words(NOTICE_ARGV_MAX + 1) })) {
-    assert.equal('argv' in notice, false);
+  for (const notice of both({ path: '/usr/bin/x', argv: words(257) })) {
+    assert.equal('argv' in notice, false, `argv: ${notice.argv?.length} words`);
     assert.equal(notice.command, '/usr/bin/true');
   }
-  const full = 'a'.repeat(NOTICE_WORD_MAX);
-  for (const notice of both({ path: '/usr/bin/x', argv: ['x', full] })) {
-    assert.deepEqual(notice.argv, ['/usr/bin/x', full]);
+});
+
+test('a word of 1024 UTF-16 units goes, and a word of 1025 units, as path, argv[0] or an argument, leaves argv out, never cut', () => {
+  const ascii = 'a'.repeat(1024);
+  const wide = '\u{1F600}'.repeat(512);
+  for (const full of [ascii, wide]) {
+    for (const notice of both({ path: '/usr/bin/x', argv: ['x', full] })) {
+      assert.deepEqual(notice.argv, ['/usr/bin/x', full]);
+    }
   }
-  const over = 'a'.repeat(NOTICE_WORD_MAX + 1);
-  for (const replay of [
-    { path: '/usr/bin/x', argv: ['x', over] },
-    { path: `/${over}`, argv: ['x'] },
-    { argv: [over, 'y'] },
-  ]) {
-    for (const notice of both(replay)) {
-      assert.equal('argv' in notice, false);
-      assert.equal(notice.command, '/usr/bin/true');
+  for (const full of [ascii, wide]) {
+    const over = `${full}a`;
+    const path = `/${full}`;
+    for (const replay of [
+      { path: '/usr/bin/x', argv: ['x', over] },
+      { path, argv: ['x'] },
+      { argv: [over, 'y'] },
+    ]) {
+      for (const notice of both(replay)) {
+        assert.equal('argv' in notice, false, `argv: ${notice.argv?.map((word) => word.length)}`);
+        assert.equal(notice.command, '/usr/bin/true');
+      }
     }
   }
 });
@@ -183,9 +190,7 @@ test('without a request’s words, argv is left out: no replay, a sudo -v, a wor
 
 test('an agent before 8.4.2 that refuses argv gets each notice once more without it, the same otherwise, and nothing is warned', async () => {
   const req = agentReq({ id: 'sudo-argv-older' });
-  const { sent, warnings, answers } = await hosted(req, (notice) =>
-    'argv' in notice ? { delivered: false, reason: NOTICE_NO_ARGV } : { delivered: true }
-  );
+  const { sent, warnings, answers } = await hosted(req, legacyAgent);
   assert.deepEqual(
     sent.map((notice) => [notice.phase, 'argv' in notice]),
     [
@@ -211,10 +216,10 @@ test('an agent before 8.4.2 that refuses argv gets each notice once more without
   assert.deepEqual(warnings, []);
 });
 
-test('the resend without argv happens once: when it is refused too, that answer is the one reported', async () => {
+test('the resend without argv happens once: when it is refused for the same reason, nothing is sent a third time', async () => {
   const { sent, warnings, answers } = await hosted(agentReq({ id: 'sudo-argv-twice' }), () => ({
     delivered: false,
-    reason: NOTICE_NO_ARGV,
+    reason: NO_ARGV,
   }));
   assert.deepEqual(
     sent.map((notice) => [notice.phase, 'argv' in notice]),
@@ -228,12 +233,56 @@ test('the resend without argv happens once: when it is refused too, that answer 
   assert.deepEqual(
     answers.map((told) => [told.delivered, told.reason]),
     [
-      [false, NOTICE_NO_ARGV],
-      [false, NOTICE_NO_ARGV],
+      [false, NO_ARGV],
+      [false, NO_ARGV],
     ]
   );
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /no argv field/);
+  assert.deepEqual(warnings, [`approval run notice: ${NO_ARGV}`]);
+});
+
+test('when the resend without argv is refused for another reason, that second reason is the one recorded and warned', async () => {
+  const { sent, warnings, answers } = await hosted(agentReq({ id: 'sudo-argv-gone' }), (notice) =>
+    'argv' in notice ? { delivered: false, reason: NO_ARGV } : { delivered: false, reason: GONE }
+  );
+  assert.deepEqual(
+    sent.map((notice) => [notice.phase, 'argv' in notice]),
+    [
+      ['start', true],
+      ['start', false],
+      ['end', true],
+      ['end', false],
+    ]
+  );
+  assert.deepEqual(
+    answers.map((told) => [told.delivered, told.reason]),
+    [
+      [false, GONE],
+      [false, GONE],
+    ]
+  );
+  assert.deepEqual(warnings, [`approval run notice: ${GONE}`]);
+});
+
+test('an answer that says delivered: true is never resent, even with the unknown argv field as its reason', async () => {
+  const { sent, warnings, answers } = await hosted(agentReq({ id: 'sudo-argv-told' }), () => ({
+    delivered: true,
+    reason: NO_ARGV,
+  }));
+  assert.deepEqual(
+    sent.map((notice) => [notice.phase, 'argv' in notice]),
+    [
+      ['start', true],
+      ['end', true],
+    ]
+  );
+  assert.deepEqual(
+    answers.map((told) => [told.delivered, told.reason]),
+    [
+      [true, NO_ARGV],
+      [true, NO_ARGV],
+    ]
+  );
+  assert.deepEqual(warnings, []);
 });
 
 for (const reason of [
@@ -267,10 +316,10 @@ for (const reason of [
 }
 
 test('a notice that already has no argv is not sent again, even when the agent says it has no argv field', async () => {
-  const long = 'a'.repeat(NOTICE_WORD_MAX + 1);
+  const long = 'a'.repeat(1025);
   const { sent, answers } = await hosted(
     agentReq({ id: 'sudo-argv-none', argv: ['printf', long] }),
-    () => ({ delivered: false, reason: NOTICE_NO_ARGV })
+    () => ({ delivered: false, reason: NO_ARGV })
   );
   assert.deepEqual(
     sent.map((notice) => [notice.phase, 'argv' in notice]),
