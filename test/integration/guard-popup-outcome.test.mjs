@@ -689,6 +689,18 @@ function checkRow(guard, observer, events, options) {
   });
 }
 
+const promptSeven = {
+  site: 'seven',
+  detach: 'prompt',
+  targetId: 'D3716FC14400B8593FD97D4168B7CCBF',
+  openerId: 'D41F815663F94A6F9CF42B53489B8968',
+  manual: 'AE9DCC32F5C2D764CE9AB831002B08D2',
+  child: '534BCBFAD71D0E873FBC3348020A8D78',
+  browserContextId: '0576C7B79226D93FCC24C43A480997EC',
+  loaderId: '0443BC165ADBEE4F27D1A2E309C527E8',
+  harness: '264DEDB4CD92A9AA17BC190DE62A9477',
+};
+
 const capturedPopups = [
   {
     site: 'vault',
@@ -723,6 +735,7 @@ const capturedPopups = [
     loaderId: '83299CB5444B7F9AA6A49FE19ED76422',
     harness: 'E834418F0261535ED92D3B702CDDC0BE',
   },
+  promptSeven,
 ];
 
 function popupNotification(sample) {
@@ -793,10 +806,13 @@ function testNotifiedPopup(name, check) {
     test(`${sample.detach} ${sample.site} ${name}`, (t) => check(popupNotification(sample), t));
 }
 
-test('prompt seven still rejects the proved notification on a second session', async () => {
-  const seven = capturedPopups.find(({ site }) => site === 'seven');
-  await assert.rejects(popupNotification({ ...seven, detach: 'prompt' }).run(), strictFailure);
-});
+for (const snapshot of ['target', 'guardedTarget']) {
+  test(`prompt seven rejects an opener frame mismatch in the ${snapshot} snapshot`, async () => {
+    const row = popupNotification(promptSeven);
+    row.options.report[snapshot].result.targetInfo.openerFrameId = 'other';
+    await assert.rejects(row.run(), strictFailure);
+  });
+}
 
 testNotifiedPopup(
   'accepts the refused notification of the proved blank on its second session',
