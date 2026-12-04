@@ -32,6 +32,7 @@ import { browserControl, browserHosts, linkedBrowsers } from './cdp.js';
 import { createCdpIn, SWITCH_KEY, SWITCH_LABEL } from './cdp-in.js';
 import { createClicks, withClicks } from './clicks.js';
 import { clipboardHook, clipboardWrite } from './clipboard.js';
+import { storageCutover } from './cutover.js';
 import { denialLog, installCommand, watchProtected } from './denials.js';
 import { profileSchema } from './durable.js';
 import { createExitRouter } from './exits.js';
@@ -178,11 +179,15 @@ import {
   takesVault,
   vaultOrigin,
 } from './vault.js';
+import { writers } from './writers.js';
 
 if (refusesBoot(location)) {
   notSeven(document, location.origin);
   throw new Error(notSevenText(location.origin));
 }
+
+const writing = writers();
+await writing.take();
 
 const { attachKernel, createKernel, serveHostfsPort } = kernelModule;
 const { confirm, surfaces } = spectrumUi;
@@ -1023,6 +1028,15 @@ async function rows() {
   await listOwn();
 }
 
+const opening = storageCutover({
+  app,
+  library: kernelModule,
+  hold: writing,
+  tab: board.id,
+  drain: () => kernel?.terminate(),
+  go: () => location.replace(BIOS),
+});
+
 async function own() {
   folders = createFolders({
     storage: localStorage,
@@ -1046,7 +1060,7 @@ async function own() {
   });
   const relay = createRelay({ client: () => kernelConnect(kernel, attachKernel)() });
   const declared = runtimeFacades(await installedRuntimes(root).catch(() => []), [LINK_PORT]);
-  kernel = await createKernel({
+  kernel = await opening(createKernel, {
     root,
     users: 'off',
     env: { PYTHONPATH: `/${PYTHON}`, FNOX_CONFIG_DIR: FNOX_DIR, ...kernelPort.env() },
@@ -1076,6 +1090,7 @@ async function own() {
     ...folders.options,
     ...kernelUsers(mode, { approve: sudo, onDenial: denials }),
   });
+  if (!kernel) return;
   useKernelFiles(await kernelFiles(kernel, attachKernel));
   catalogs = loadCatalog();
   void startTools();

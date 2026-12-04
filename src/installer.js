@@ -4,9 +4,13 @@ const IMPORT = 60000;
 const PROBE = 10000;
 const LISTED = 30000;
 const LOCK_NOTE = 30000;
+const WRITERS = 'slicc-storage-writers';
+const WRITES = new Set(['install', 'packages', 'retire']);
+const SETTLE = 2000;
 const born = Date.now();
 const running = new Map();
 let serial = 0;
+let stopping = null;
 let ledger;
 let decoder;
 
@@ -20,15 +24,13 @@ function bounded(promise, ms, what) {
 }
 
 function integrity() {
-  ledger ??= bounded(
-    import(INTEGRITY).then(({ openIntegrity }) => openIntegrity()),
-    IMPORT,
-    'the integrity ledger'
-  );
-  ledger.catch(() => {
-    ledger = null;
-  });
-  return ledger;
+  if (!ledger) {
+    ledger = import(INTEGRITY).then(({ openIntegrity }) => openIntegrity());
+    ledger.catch(() => {
+      ledger = null;
+    });
+  }
+  return bounded(ledger, IMPORT, 'the integrity ledger');
 }
 
 function tar() {
@@ -542,7 +544,7 @@ async function retireRoot(deployed) {
 }
 
 async function outcome(ledger, prefix, task) {
-  const { appendLog, described } = await import(INTEGRITY);
+  const { append: appendLog, described } = await import(INTEGRITY);
   let result;
   try {
     result = await task();
@@ -683,24 +685,40 @@ function busy(except) {
     }));
 }
 
-function reset({ reason = 'the BIOS restarted it' } = {}, _progress, work) {
-  for (const [key, { port, id }] of running) {
+async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {}, _progress, work) {
+  stopping = `the installer stopped: ${reason}`;
+  let left = 0;
+  const others = [];
+  for (const [key, { port, id, done, answered }] of running) {
     if (key === work.key) continue;
     running.delete(key);
-    port.postMessage({ id, error: `the installer stopped: ${reason}` });
+    if (!answered) port.postMessage({ id, error: stopping });
+    left += 1;
+    others.push(done.then(() => (left -= 1)));
   }
+  let timer;
+  const wait = Math.min(Math.max(Number(settle) || 0, 0), SETTLE);
+  await Promise.race([
+    Promise.all(others),
+    new Promise((resolve) => (timer = setTimeout(resolve, wait))),
+  ]);
+  clearTimeout(timer);
   setTimeout(() => self.close(), 0);
-  return { closed: true };
+  return { closed: true, unsettled: left };
 }
 
 const ops = {
-  hello: async (_args, _progress, work) => ({
-    connections,
-    born,
-    received: fetched ? Date.now() - fetched : null,
-    busy: busy(work.key),
-    reach: connections > 1 ? await reach() : null,
-  }),
+  hello: async (_args, _progress, work) => {
+    const count = connections;
+    const route = count > 1 ? await reach() : null;
+    return {
+      connections: count,
+      born,
+      received: fetched ? Date.now() - fetched : null,
+      busy: busy(work.key),
+      reach: route,
+    };
+  },
   install,
   list: async () => (await list(await root, '')).sort((a, b) => (a.path < b.path ? -1 : 1)),
   packages,
@@ -717,6 +735,7 @@ function noted(value) {
 self.onconnect = ({ ports: [port] }) => {
   connections += 1;
   port.onmessage = async ({ data: { id, op, args } }) => {
+    if (stopping) return port.postMessage({ id, error: stopping });
     root = navigator.storage.getDirectory();
     handles = new Map();
     const key = ++serial;
@@ -727,13 +746,35 @@ self.onconnect = ({ ports: [port] }) => {
       work.note = noted(value);
       port.postMessage({ id, progress: value });
     };
+    const writing = WRITES.has(op);
+    const answer = Promise.withResolvers();
+    const run = async () => {
+      try {
+        if (writing && stopping) throw new Error(stopping);
+        answer.resolve(await ops[op](args, progress, work));
+      } catch (error) {
+        answer.reject(error);
+      } finally {
+        if (writing && ledger) await ledger.catch(() => {});
+      }
+    };
+    const task = writing
+      ? Promise.resolve().then(() => navigator.locks.request(WRITERS, { mode: 'shared' }, run))
+      : run();
+    work.done = task.catch(answer.reject);
     try {
-      const result = await ops[op](args, progress, work);
+      const reply = await answer.promise.then(
+        (result) => ({ result }),
+        (error) => ({ error: error.message })
+      );
       await announce();
-      if (running.delete(key)) port.postMessage({ id, result });
-    } catch (error) {
-      await announce();
-      if (running.delete(key)) port.postMessage({ id, error: error.message });
+      if (running.has(key)) {
+        work.answered = true;
+        port.postMessage({ id, ...reply });
+      }
+    } finally {
+      await work.done;
+      running.delete(key);
     }
   };
 };

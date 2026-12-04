@@ -2,6 +2,7 @@ import { activated } from './seed/activate.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
 import { neverCached } from './seed/site.js';
 import { usersMode } from './seed/users.js';
+import { resetInstaller, writers } from './seed/writers.js';
 import { disarmLine, disarmSix } from './sw/disarm.js';
 import { intercept } from './sw/register.js';
 import { sixStep } from './sw/six.js';
@@ -164,8 +165,10 @@ function baseProject() {
 
 const repaired = [];
 const stopped = [];
+const writing = writers();
 
-await step('opfs', async () => {
+await step('opfs', async (report) => {
+  await writing.take(report);
   await navigator.storage.getDirectory();
   const persisted = await navigator.storage.persist();
   const { quota, usage } = await navigator.storage.estimate();
@@ -179,11 +182,11 @@ await step('installer', async (report) => {
   const why = wedged(hello);
   if (!why) return `connection #${hello.connections}${disarmLine(six)}`;
   report(`connection #${hello.connections}: ${why}, starting a new installer`);
-  await within(
-    installer('reset', { reason: `seven's BIOS replaced it: ${why}` }),
-    3000,
-    'reset'
-  ).catch(() => {});
+  await resetInstaller(localStorage, why, () =>
+    within(installer('reset', { reason: `seven's BIOS replaced it: ${why}` }), 3000, 'reset').catch(
+      () => null
+    )
+  );
   installer.close();
   const { next, hello: started } = await fresh(why, hello.born);
   installer = next;
@@ -230,6 +233,7 @@ await step('seed', async () => {
     'cdp.js',
     'clicks.js',
     'clipboard.js',
+    'cutover.js',
     'debugger.js',
     'denials.js',
     'durable.js',
@@ -323,6 +327,7 @@ await step('seed', async () => {
     'user.js',
     'users.js',
     'vault.js',
+    'writers.js',
   ];
   const from = new URL('seed/', import.meta.url).href;
   const {
@@ -367,6 +372,7 @@ await step('navigate', async () => {
   remember('slicc-bios.stopped', stopped);
   const ui = new URL(uiPage(location.hash), scope);
   ui.hash = location.hash;
+  await writing.drop();
   location.replace(ui);
   return ui.pathname;
 });

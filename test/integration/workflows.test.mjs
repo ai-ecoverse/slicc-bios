@@ -19,9 +19,10 @@ const secrets = ['AWS_BEARER_TOKEN_BEDROCK', 'PIPELINE_RELEASE_SECRET_1']
   .map((name) => `      ${name}: \${{ secrets.${name} }}\n`)
   .join('');
 
-test('CI uses the pinned shared pipeline; lease interop and vault drift have independent workflows', async () => {
+test('CI uses the pinned shared pipeline; the cutover candidate, lease interop and vault drift have independent workflows', async () => {
   assert.deepEqual(await readdir(new URL('../../.github/workflows/', import.meta.url)), [
     'ci.yml',
+    'cutover-candidate.yml',
     'lease-interop.yml',
     'vault-drift.yml',
   ]);
@@ -68,6 +69,57 @@ test('the broker row is required whenever its inputs change, on PRs and main mer
   );
   for (const line of row.split('\n'))
     if (line.includes('uses:')) assert.match(line, /uses: actions\/[\w-]+@[0-9a-f]{40}$/);
+});
+
+test('the cutover candidate row runs whenever its inputs change, builds only the pinned kernel commit, and never gets a secret', async () => {
+  const row = await read('.github/workflows/cutover-candidate.yml');
+  const pins = JSON.parse(await read('test/integration/cutover-candidate/pins.json'));
+  assert.match(pins.candidate.commit, /^[0-9a-f]{40}$/);
+  assert.equal(pins.candidate.repo, 'ai-ecoverse/slicc-kernel');
+  assert.match(pins.release.integrity, /^sha512-[A-Za-z0-9+/]+=*$/);
+  assert.match(row, /on:\n {2}pull_request:\n {2}merge_group:\n {4}branches: \[main\]/);
+  assert.match(row, /permissions:\n {2}contents: read/);
+  assert.match(row, /git diff --name-only --no-renames "\$BASE\.\.\.\$HEAD"/);
+  for (const path of [
+    '.github/workflows/cutover-candidate.yml',
+    'src/seed/cutover.js',
+    'src/seed/writers.js',
+    'src/seed/os.js',
+    'test/integration/cutover-candidate/',
+  ])
+    assert.ok(row.includes(path), path);
+  assert.match(row, /if: needs\.paths\.outputs\.selected == 'true'/);
+  assert.match(row, /test "\$\(git -C kernel-candidate rev-parse HEAD\)" = "\$COMMIT"/);
+  assert.match(row, /SLICC_CUTOVER_CANDIDATE: kernel-candidate\/dist/);
+  assert.match(
+    row,
+    /--test-global-setup=test\/integration\/global\.mjs test\/integration\/cutover-candidate\/candidate\.test\.mjs/
+  );
+  assert.doesNotMatch(
+    row,
+    /continue-on-error|pull_request_target|secrets:|id-token:|environment:|workflow_dispatch/
+  );
+  for (const line of row.split('\n'))
+    if (line.includes('uses:')) assert.match(line, /uses: actions\/[\w-]+@[0-9a-f]{40}$/);
+});
+
+test('cutover PM evidence runs the real Chrome cases in four independent preselected environments and uploads only their eleven state captures', async () => {
+  const row = await read('.github/workflows/cutover-candidate.yml');
+  const photos = row.split('\n  photos:\n')[1];
+  assert.ok(row.includes('test/integration/cutover.test.mjs test/integration/bios.mjs'));
+  for (const line of [
+    "github.event_name == 'pull_request'",
+    'timeout-minutes: 25',
+    'fail-fast: false',
+    'color: [light, dark]',
+    'width: [1280, 420]',
+    'SLICC_CUTOVER_PHOTO: ${{ matrix.color }}-${{ matrix.width }}',
+    'test/integration/cutover.test.mjs',
+    '-eq 11',
+    'artifacts/cutover/*/cutover-*-${{ matrix.color }}-${{ matrix.width }}.png',
+    'if-no-files-found: error',
+  ])
+    assert.ok(photos.includes(line), line);
 });
 
 test('vault drift compares vault-preview to the root pin on main and on a schedule, never on a pull request or merge group', async () => {

@@ -1,0 +1,12 @@
+{
+  "candidate": {
+    "repo": "ai-ecoverse/slicc-kernel",
+    "pull": 2396,
+    "commit": "e1620529b4ed3bae4b8d68f9ded19dbd695c4109"
+  },
+  "release": {
+    "package": "@ai-ecoverse/slicc-kernel",
+    "version": "1.199.7",
+    "integrity": "sha512-+XqObTLlyopHx4bqxoJh+LavVydCj2E1H+sxs2DCwChX5KYA/pzkEyTl6HMEl4DVa2pfoQsMzCRB7UYRuLVcmw=="
+  }
+}
