@@ -329,6 +329,23 @@ const UNSAFE = new Set([
   'Target.attachToBrowserTarget',
   'Target.exposeDevToolsProtocol',
   'Tracing.start',
+  'Browser.close',
+  'Browser.crash',
+  'Browser.crashGpuProcess',
+  'Browser.executeBrowserCommand',
+  'Browser.setPermission',
+  'Browser.grantPermissions',
+  'Browser.resetPermissions',
+  'Browser.setGlobalPrivacyControl',
+  'Browser.getGlobalPrivacyControl',
+  'Browser.addPrivacySandboxEnrollmentOverride',
+  'Browser.addMockCamera',
+  'Browser.getBrowserCommandLine',
+  'Browser.getHistograms',
+  'Browser.getHistogram',
+  'Browser.setDockTile',
+  'Browser.setWindowBounds',
+  'Browser.setContentsSize',
   'Network.clearBrowserCookies',
   'Storage.clearCookies',
   'ServiceWorker.stopAllWorkers',
@@ -337,6 +354,7 @@ const UNSAFE = new Set([
   'Storage.getPrivateVerificationTokens',
   'Storage.getTrustTokens',
 ]);
+const WINDOW_READS = new Set(['Browser.getWindowForTarget', 'Browser.getWindowBounds']);
 const FLAT = new Set(['Target.attachToTarget', 'Target.setAutoAttach']);
 const LATER = new Set([
   'Page.addScriptToEvaluateOnNewDocument',
@@ -8324,7 +8342,7 @@ class Guard {
   }
 
   async reaching(method, params, sessionId, message) {
-    if (await this.reachTarget(message)) return PROTECTED;
+    if (!WINDOW_READS.has(method) && (await this.reachTarget(message))) return PROTECTED;
     const proof = this.recoveries.get(message);
     if (method === 'Target.attachToTarget') {
       this.touch(params.targetId);
@@ -9225,7 +9243,57 @@ class Guard {
     return true;
   }
 
+  async readWindow(message) {
+    const { id, method, params = {}, sessionId } = message;
+    const boundsOnly = method === 'Browser.getWindowBounds';
+    const entry = this.sessions.get(sessionId);
+    const targetId = entry?.targetId;
+    const revision = this.revisions.get(targetId);
+    const available = () =>
+      entry?.published &&
+      this.owns(message) &&
+      !this.finished.has(message) &&
+      this.publishing(sessionId, targetId, entry) &&
+      this.shown.has(sessionId) &&
+      this.revisions.get(targetId) === revision &&
+      this.targets.get(targetId)?.type === 'page' &&
+      !this.retiredTargets.has(targetId) &&
+      !this.relatedHeld(targetId) &&
+      !this.pendingTarget(targetId) &&
+      !this.unsafeContent(message) &&
+      !this.failedScope(sessionId) &&
+      !this.locked(sessionId);
+    if (
+      (params.targetId !== undefined && params.targetId !== targetId) ||
+      (boundsOnly && !Number.isSafeInteger(params.windowId)) ||
+      !available() ||
+      (await this.current(targetId)) ||
+      !available()
+    )
+      return this.refuse(message);
+    const { result, error } = await this.call(
+      'Browser.getWindowForTarget',
+      { targetId },
+      sessionId
+    );
+    if (
+      error ||
+      !Number.isSafeInteger(result?.windowId) ||
+      !result.bounds ||
+      typeof result.bounds !== 'object' ||
+      Array.isArray(result.bounds) ||
+      (boundsOnly && result.windowId !== params.windowId) ||
+      !available() ||
+      (await this.current(targetId)) ||
+      !available()
+    )
+      return this.refuse(message);
+    const { windowId, bounds } = result;
+    this.deliver({ id, sessionId, result: boundsOnly ? { bounds } : { windowId, bounds } });
+  }
+
   async sendChecked(message) {
+    if (WINDOW_READS.has(message.method)) return this.readWindow(message);
     if (message.method === 'Runtime.enable' && this.primed.delete(message.sessionId)) {
       await this.call('Runtime.disable', {}, message.sessionId);
     }
