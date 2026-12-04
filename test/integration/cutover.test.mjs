@@ -6,6 +6,12 @@ import { launch } from './chrome.mjs';
 const chrome = await launch({ tools: false });
 after(() => chrome.close());
 
+const photo = process.env.SLICC_CUTOVER_PHOTO ?? 'light-1280';
+assert.match(photo, /^(light|dark)-(1280|420)$/);
+const [color, pixels] = photo.split('-');
+const width = Number(pixels);
+const system = width === 1280 ? color : color === 'dark' ? 'light' : 'dark';
+
 const SCENARIO = 'slicc-test.cutover';
 const CLOSE_OTHERS = 'Close all other SLICC tabs and workers using this storage, then retry.';
 const WAITING = 'waiting for another SLICC tab to finish updating seven’s storage';
@@ -220,8 +226,7 @@ const locks = (page) =>
     return { held: names(held), pending: names(pending) };
   });
 
-async function renderedCutover({ color, system, width, reason }) {
-  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+function renderedCutover({ color, system, width, reason }) {
   const app = document.querySelector('slicc-app');
   const theme = app?.shadowRoot.querySelector('sp-theme');
   const host =
@@ -233,6 +238,8 @@ async function renderedCutover({ color, system, width, reason }) {
   const background = style(app ? theme : host?.querySelector('button'))?.backgroundColor;
   const seen = {
     state: host?.dataset.cutover,
+    visibility: document.visibilityState,
+    ready: document.readyState,
     width: innerWidth,
     system: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
     model: app?.color,
@@ -251,6 +258,7 @@ async function renderedCutover({ color, system, width, reason }) {
     throw new Error(`waiting for two opaque ${color} backgrounds: ${JSON.stringify(seen)}`);
   if (
     seen.state !== reason ||
+    seen.visibility !== 'visible' ||
     seen.system !== system ||
     innerWidth !== width ||
     !(box?.width > 0 && box.left >= 0 && box.right <= width) ||
@@ -260,49 +268,23 @@ async function renderedCutover({ color, system, width, reason }) {
   return seen;
 }
 
+const media = (page, value) =>
+  page.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value }],
+  });
+
 async function photos(page, name, reason) {
   await page.send('Page.bringToFront');
-  const original = await page.evaluate(
-    () => document.querySelector('slicc-app')?.model.settings.get().color ?? null
-  );
-  for (const [color, width] of [
-    ['light', 1280],
-    ['dark', 1280],
-    ['light', 420],
-    ['dark', 420],
-  ]) {
-    const useSetting = original !== null && width === 420;
-    const system = useSetting ? (color === 'dark' ? 'light' : 'dark') : color;
-    await page.send('Emulation.setDeviceMetricsOverride', {
-      width,
-      height: 800,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await page.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-color-scheme', value: system }],
-    });
-    const initial = await page.evaluate(
-      (setting) => {
-        const app = document.querySelector('slicc-app');
-        const settings = app?.model.settings;
-        if (settings && settings.get().color !== setting) settings.update({ color: setting });
-        return [app?.color, app?.shadowRoot.querySelector('sp-theme')?.getAttribute('color')];
-      },
-      useSetting ? color : 'system'
-    );
-    const seen = await page.within(10000, renderedCutover, { color, system, width, reason });
-    console.log(
-      `cutover photo ${name} ${color} ${width}: initial model/provider ${initial}, rendered ${JSON.stringify(seen)}`
-    );
-    await page.screenshot(new URL(`cutover-${name}-${color}-${width}.png`, page.dir));
-  }
-  await page.send('Emulation.clearDeviceMetricsOverride');
-  await page.send('Emulation.setEmulatedMedia', { features: [] });
-  await page.evaluate((setting) => {
-    const settings = document.querySelector('slicc-app')?.model.settings;
-    if (settings && settings.get().color !== setting) settings.update({ color: setting });
-  }, original);
+  const resultPage = reason === 'cancelled' || reason === 'interrupted';
+  if (resultPage) await media(page, color);
+  const seen = await page.within(10000, renderedCutover, {
+    color,
+    system: resultPage ? color : system,
+    width,
+    reason,
+  });
+  console.log(`cutover photo ${name} ${photo}: ${JSON.stringify(seen)}`);
+  await page.screenshot(new URL(`cutover-${name}-${photo}.png`, page.dir));
 }
 
 async function seeded(t) {
@@ -315,6 +297,20 @@ async function seeded(t) {
 }
 
 async function blockedBy(page, scenario) {
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await media(page, system);
+  await page.evaluate(
+    (setting) => {
+      const settings = document.querySelector('slicc-app')?.model?.settings;
+      if (settings && settings.get().color !== setting) settings.update({ color: setting });
+    },
+    width === 1280 ? 'system' : color
+  );
   await page.evaluate(
     ([key, value]) => localStorage.setItem(key, JSON.stringify(value)),
     [SCENARIO, scenario]

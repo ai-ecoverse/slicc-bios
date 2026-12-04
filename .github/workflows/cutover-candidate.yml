@@ -31,7 +31,7 @@ jobs:
           set -eu
           changes=$(git diff --name-only --no-renames "$BASE...$HEAD" -- \
             '.github/workflows/cutover-candidate.yml' src/seed/cutover.js src/seed/writers.js src/seed/os.js \
-            'test/integration/cutover-candidate/' test/integration/bios.mjs package.json package-lock.json)
+            'test/integration/cutover-candidate/' test/integration/cutover.test.mjs test/integration/bios.mjs package.json package-lock.json)
           if [ -n "$changes" ]; then echo 'selected=true'; else echo 'selected=false'; fi >> "$GITHUB_OUTPUT"
 
   candidate:
@@ -90,3 +90,39 @@ jobs:
           name: cutover-candidate
           path: artifacts/
           if-no-files-found: ignore
+
+  photos:
+    needs: paths
+    if: needs.paths.outputs.selected == 'true' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        color: [light, dark]
+        width: [1280, 420]
+    env:
+      SLICC_HEADLESS: '1'
+      SLICC_CUTOVER_PHOTO: ${{ matrix.color }}-${{ matrix.width }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '26'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install standalone Chrome for Testing
+        run: |
+          browser=$(node_modules/.bin/slicc-cdp install-browser --with-deps)
+          test -x "$browser"
+          echo "CHROME_PATH=$browser" >> "$GITHUB_ENV"
+      - name: Cutover states in the selected theme and viewport
+        run: |
+          node --test --test-concurrency=1 --test-timeout=600000 --test-global-setup=test/integration/global.mjs test/integration/cutover.test.mjs
+          test "$(find artifacts/cutover -name "cutover-*-$SLICC_CUTOVER_PHOTO.png" -size +0c | wc -l)" -eq 11
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: cutover-${{ matrix.color }}-${{ matrix.width }}
+          path: artifacts/cutover/*/cutover-*-${{ matrix.color }}-${{ matrix.width }}.png
+          if-no-files-found: error

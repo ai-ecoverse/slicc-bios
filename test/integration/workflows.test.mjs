@@ -103,6 +103,25 @@ test('the cutover candidate row runs whenever its inputs change, builds only the
     if (line.includes('uses:')) assert.match(line, /uses: actions\/[\w-]+@[0-9a-f]{40}$/);
 });
 
+test('cutover PM evidence runs the real Chrome cases in four independent preselected environments and uploads only their eleven state captures', async () => {
+  const row = await read('.github/workflows/cutover-candidate.yml');
+  const photos = row.split('\n  photos:\n')[1];
+  assert.ok(row.includes('test/integration/cutover.test.mjs test/integration/bios.mjs'));
+  for (const line of [
+    "github.event_name == 'pull_request'",
+    'timeout-minutes: 25',
+    'fail-fast: false',
+    'color: [light, dark]',
+    'width: [1280, 420]',
+    'SLICC_CUTOVER_PHOTO: ${{ matrix.color }}-${{ matrix.width }}',
+    'test/integration/cutover.test.mjs',
+    '-eq 11',
+    'artifacts/cutover/*/cutover-*-${{ matrix.color }}-${{ matrix.width }}.png',
+    'if-no-files-found: error',
+  ])
+    assert.ok(photos.includes(line), line);
+});
+
 test('vault drift compares vault-preview to the root pin on main and on a schedule, never on a pull request or merge group', async () => {
   const drift = await read('.github/workflows/vault-drift.yml');
   assert.match(
