@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { STARTS_FROM, startable } from '../../src/seed/agent.js';
-import { compare } from '../../src/seed/packages.js';
+import {
+  atFloor,
+  BELOW_FLOOR,
+  installAgent,
+  precedence,
+  project,
+  STARTS_FROM,
+  startable,
+  startChat,
+  whileStarting,
+} from '../../src/seed/agent.js';
 import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
 
 const ORIGIN = 'https://vault.example.test';
@@ -141,18 +150,31 @@ for (const { name, cached } of CASES) {
 }
 
 function directory(files) {
-  const at = (path) => {
-    const entries = Object.keys(files).filter((name) => name.startsWith(`${path}/`));
-    if (!entries.length) throw new DOMException(`${path} isn't there`, 'NotFoundError');
-    return handle(path);
-  };
+  const missing = (path) => new DOMException(`${path} isn't there`, 'NotFoundError');
   const handle = (path) => ({
-    getDirectoryHandle: async (name) => at(path ? `${path}/${name}` : name),
-    getFileHandle: async (name) => {
+    getDirectoryHandle: async (name, { create = false } = {}) => {
+      const dir = path ? `${path}/${name}` : name;
+      if (!create && !Object.keys(files).some((file) => file.startsWith(`${dir}/`)))
+        throw missing(dir);
+      return handle(dir);
+    },
+    getFileHandle: async (name, { create = false } = {}) => {
       const file = path ? `${path}/${name}` : name;
-      if (!Object.hasOwn(files, file))
-        throw new DOMException(`${file} isn't there`, 'NotFoundError');
-      return { getFile: async () => ({ text: async () => files[file] }) };
+      if (!create && !Object.hasOwn(files, file)) throw missing(file);
+      return {
+        getFile: async () => ({ text: async () => files[file] }),
+        createWritable: async () => {
+          let written = '';
+          return {
+            write: async (data) => {
+              written += data;
+            },
+            close: async () => {
+              files[file] = written;
+            },
+          };
+        },
+      };
     },
   });
   return handle('');
@@ -160,37 +182,170 @@ function directory(files) {
 
 const AGENT = 'opt/agent/node_modules/@ai-ecoverse/slicc-agent/package.json';
 const RECEIPT = 'var/lib/slicc/agent/pnpm-lock.yaml';
+const LOCK = "lockfileVersion: '9.0'\n";
+const MANIFEST = JSON.stringify({ name: 'slicc-bios-agent', private: true });
 
-async function startsAt(files) {
+function opfs(files) {
+  const held = [];
+  let busy = Promise.resolve();
   Object.defineProperty(globalThis, 'navigator', {
-    value: { storage: { getDirectory: async () => directory(files) } },
+    value: {
+      storage: { getDirectory: async () => directory(files) },
+      locks: {
+        request(name, run) {
+          held.push(name);
+          const turn = busy.then(run);
+          busy = turn.catch(() => undefined);
+          return turn;
+        },
+      },
+    },
     configurable: true,
     writable: true,
   });
+  return held;
+}
+
+async function startsAt(files) {
+  opfs(files);
   return startable();
 }
 
 const installed = (version) => ({
-  [RECEIPT]: "lockfileVersion: '9.0'\n",
+  [RECEIPT]: LOCK,
   [AGENT]: JSON.stringify({ name: '@ai-ecoverse/slicc-agent', version }),
 });
 
-test(`boot starts an installed agent only from slicc-agent ${STARTS_FROM} on, so a returning user's agent from before the scrub hold isn't started before the update check installs the pinned one`, async () => {
-  const below = ['3.26.0', '5.0.3', '7.34.0', '8.3.6', '8.4.0', '8.4.1', '8.4.2'].filter(
-    (version) => compare(version, STARTS_FROM) < 0
-  );
-  assert.ok(below.includes('8.4.2'), `${STARTS_FROM} must be above 8.4.2`);
-  for (const version of below)
+const BELOW = ['3.26.0', '5.0.3', '7.34.0', '8.3.6', '8.4.0', '8.4.1', '8.4.2', '8.4.2+build.1'];
+const UNPARSED = [
+  '',
+  'latest',
+  '8.4',
+  '8.4.3.1',
+  'v8.4.3',
+  ' 8.4.3',
+  '08.4.3',
+  '8.04.3',
+  '8.4.3-',
+  '8.4.3-01',
+  '8.4.3+',
+  '8.4.3+build..1',
+];
+
+test(`boot starts an installed agent only from slicc-agent ${STARTS_FROM} on, by SemVer precedence, so a returning user's agent from before the scrub hold isn't started before the update check installs the pinned one`, async () => {
+  for (const version of [...BELOW, `${STARTS_FROM}-rc.1`, `${STARTS_FROM}-0`])
     assert.equal(await startsAt(installed(version)), false, `${version} started at boot`);
-  for (const version of [STARTS_FROM, '8.99.0', '9.0.0'])
+  for (const version of UNPARSED)
+    assert.equal(
+      await startsAt(installed(version)),
+      false,
+      `${JSON.stringify(version)} started at boot`
+    );
+  assert.equal(await startsAt({ [RECEIPT]: LOCK, [AGENT]: '{}' }), false);
+  for (const version of [STARTS_FROM, `${STARTS_FROM}+build.1`, '8.99.0', '9.0.0-beta.1', '9.0.0'])
     assert.equal(await startsAt(installed(version)), true, `${version} didn't start at boot`);
   assert.equal(await startsAt({ [AGENT]: installed(STARTS_FROM)[AGENT] }), false);
-  assert.equal(await startsAt({ [RECEIPT]: installed(STARTS_FROM)[RECEIPT] }), false);
+  assert.equal(await startsAt({ [RECEIPT]: LOCK }), false);
+});
+
+test('the floor compares SemVer precedence: pre-releases sort below their release, by identifier, and build metadata never raises a version', () => {
+  const ordered = [
+    '1.0.0-alpha',
+    '1.0.0-alpha.1',
+    '1.0.0-alpha.beta',
+    '1.0.0-beta',
+    '1.0.0-beta.2',
+    '1.0.0-beta.11',
+    '1.0.0-rc.1',
+    '1.0.0',
+    '1.0.1',
+    '1.1.0',
+    '2.0.0',
+    '10.0.0',
+  ];
+  for (const [at, lower] of ordered.entries())
+    for (const higher of ordered.slice(at + 1)) {
+      assert.equal(precedence(lower, higher), -1, `${lower} < ${higher}`);
+      assert.equal(precedence(higher, lower), 1, `${higher} > ${lower}`);
+    }
+  assert.equal(precedence('8.4.2+build.1', '8.4.3'), -1);
+  assert.equal(precedence('8.4.3+build.9', '8.4.3'), 0);
+  assert.equal(precedence('8.4.3+a', '8.4.3+b'), 0);
+  assert.equal(precedence('9007199254740993.0.0', '9007199254740992.0.0'), 1);
+  for (const version of [...UNPARSED, null, undefined, 843])
+    assert.equal(precedence(version, '8.4.3'), null, JSON.stringify(version));
+  assert.equal(atFloor(`${STARTS_FROM}+build.1`), true);
+  assert.equal(atFloor('8.4.2+build.1'), false);
+});
+
+test(`under the install lock, before this page's own agent install has run, startChat refuses an installed agent below ${STARTS_FROM} that changed after boot looked, without loading it; once that install has run, the agent it leaves (a rollback or deployment pin) starts`, async () => {
+  const files = {
+    ...installed(STARTS_FROM),
+    'var/lib/slicc/agent/readable': '1\n',
+    'var/lib/slicc/agent/package.json': MANIFEST,
+    'opt/agent/package.json': MANIFEST,
+  };
+  const held = opfs(files);
+  const stored = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (key) => stored.get(key) ?? null,
+      setItem: (key, value) => stored.set(key, String(value)),
+      removeItem: (key) => stored.delete(key),
+    },
+    configurable: true,
+    writable: true,
+  });
+  const loaded = [];
+  const starts = [];
+  const load = async (file) => {
+    loaded.push(file);
+    return {
+      startAgent: async (options) => {
+        starts.push(options.held);
+        return {};
+      },
+      createAgentModel: () => ({}),
+    };
+  };
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  assert.equal(await startable(), true);
+  files[AGENT] = installed('8.4.2')[AGENT];
+  await assert.rejects(chatWith(), (error) => {
+    assert.equal(error.older, true);
+    assert.equal(error.plain, BELOW_FLOOR('8.4.2'));
+    return true;
+  });
+  delete files[AGENT];
+  await assert.rejects(chatWith(), (error) => {
+    assert.equal(error.plain, BELOW_FLOOR(null));
+    assert.match(error.plain, /^The installed agent of unknown version is older than /);
+    return true;
+  });
+  assert.deepEqual([loaded, starts], [[], []]);
+  assert.deepEqual(held, [project.lock, project.lock]);
+  files[AGENT] = installed(STARTS_FROM)[AGENT];
+  await chatWith();
+  assert.equal(starts.length, 1);
+  files[AGENT] = installed('8.4.2')[AGENT];
+  assert.equal(
+    await installAgent(async () => assert.fail('the install started a kernel'), {
+      read: async (name) => ({ 'pnpm-lock.yaml': LOCK, 'package.json': MANIFEST })[name],
+    }),
+    false
+  );
+  await chatWith();
+  assert.equal(starts.length, 2);
+  assert.deepEqual(held, Array(5).fill(project.lock));
 });
 
 test("the agent seven ships is at or above the oldest agent its boot starts, so the scrub hold's floor never holds back the pinned agent", async () => {
   const pinned = JSON.parse(
     await readFile(new URL('../../src/packages/agent/package.json', import.meta.url), 'utf8')
   ).dependencies['@ai-ecoverse/slicc-agent'];
-  assert.ok(compare(pinned, STARTS_FROM) >= 0, `seven pins ${pinned}, below ${STARTS_FROM}`);
+  assert.equal(atFloor(pinned), true, `seven pins ${pinned}, below ${STARTS_FROM}`);
 });

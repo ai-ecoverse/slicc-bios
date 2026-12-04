@@ -489,10 +489,17 @@ test('slicc-agent holds output until its own vault port welcomes, and a worker w
       );
       await page.evaluate((value) => window.bench.probe(window.bench.two, 'plain', value), value);
       scrubbed(await answered('plain'), value);
-      assert.ok(
-        agentOps(bench.log.slice(since)).includes('redact'),
-        `the agent sent its vault port no redact after the needed: false: ${agentOps(bench.log.slice(since)).join(', ')}`
-      );
+      await eventually(() => {
+        const at = bench.log.findIndex(
+          (entry, index) => index >= since && entry.op === 'pushed' && entry.id === 'needed-false-2'
+        );
+        assert.ok(at >= 0, 'the fake vault never logged pushing the needed: false');
+        const after = agentOps(bench.log.slice(at + 1));
+        assert.ok(
+          after.includes('redact'),
+          `the agent sent its vault port no redact after the needed: false: ${after.join(', ')}`
+        );
+      });
 
       const receipted = await page.evaluate(
         (scrub) => window.bench.receipt(window.bench.two, scrub),
