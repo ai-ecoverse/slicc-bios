@@ -51,6 +51,83 @@ function fixture(t, reader) {
   return { p, root };
 }
 
+for (const method of ['Page.captureScreenshot', 'Page.startScreencast', 'Input.dispatchKeyEvent']) {
+  for (const next of ['ordinary', 'unknown', 'protected']) {
+    test(`${method} requires a fresh ordinary owner after a revision changes to ${next}`, {
+      timeout: 5000,
+    }, async (t) => {
+      let current = snapshot(['remote'], 'ordinary');
+      let reads = 0;
+      const { p, root } = fixture(t, () => {
+        reads++;
+        return structuredClone(current);
+      });
+      root.dom = dom(['remote']);
+      const session = await p.attach('root');
+      const guard = p.inner();
+      const scope = guard.scopes.get('root');
+      assert.equal(scope.privatePlaced, true);
+      assert.equal(scope.privatePlacement.tabRevision, guard.revisions.get('root'));
+      current = snapshot(['remote'], next, 1);
+      bump(p);
+      assert.notEqual(scope.privatePlacement.tabRevision, guard.revisions.get('root'));
+      const before = reads;
+      const start = p.sent.length;
+      const answer = await p.send(
+        method,
+        method.startsWith('Input.') ? { type: 'keyUp' } : {},
+        session
+      );
+      assert.ok(reads > before, 'placement was read again, not promoted to a new revision');
+      assert.equal(scope.privatePlacement.tabRevision, guard.revisions.get('root'));
+      assert.equal(
+        p.clients(start).some(({ id }) => id === answer.id),
+        next === 'ordinary'
+      );
+      if (next === 'ordinary') assert.equal(answer.error, undefined);
+      else assert.equal(answer.error?.message, PROTECTED);
+    });
+  }
+}
+
+for (const method of ['Input.dispatchMouseEvent', 'Page.captureScreenshot']) {
+  test(`${method} works on the ordinary root but cannot reach its protected remote child`, {
+    timeout: 5000,
+  }, async (t) => {
+    let kind = 'ordinary';
+    const { p, root } = fixture(t, () => snapshot(['remote'], kind));
+    const session = await p.attach('root');
+    const params = method === 'Input.dispatchMouseEvent' ? { type: 'mouseMoved', x: 1, y: 1 } : {};
+    const check = async (id, allowed) => {
+      const start = p.sent.length;
+      const answer = await p.send(method, params, id);
+      assert.equal(
+        p.clients(start).some((m) => m.id === answer.id && m.sessionId === id),
+        allowed
+      );
+      if (!allowed) {
+        assert.equal(answer.error?.message, PROTECTED);
+        assert.equal(answer.result, undefined);
+      } else {
+        assert.equal(answer.error, undefined);
+        if (method === 'Page.captureScreenshot') assert.ok(answer.result.data);
+      }
+    };
+    await check(session, true);
+    kind = 'protected';
+    root.dom = dom(['remote']);
+    p.emit({
+      sessionId: session,
+      method: 'Page.frameAttached',
+      params: { frameId: 'remote', parentFrameId: 'root' },
+    });
+    await check(session, false);
+    assert.equal(p.inner().scopes.get('root').privateProtected, true);
+    p.target('other', 'page', { ...plainFrame('other'), loaderId: 'independent' });
+    await check(await p.attach('other'), true);
+  });
+}
+
 async function openLate(t, entry) {
   let resolve;
   let hold = false;

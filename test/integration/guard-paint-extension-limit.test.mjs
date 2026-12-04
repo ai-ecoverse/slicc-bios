@@ -163,11 +163,13 @@ async function measure(t, { frames, childOrigin }) {
       const screenshot = await client.send('Page.captureScreenshot', { format: 'png' }, session);
       const captureFinished = { at: Date.now(), ...client.placement(session) };
       const cast = await client.send('Page.startScreencast', { format: 'png' }, session);
+      const inputStarted = { at: Date.now(), ...client.placement(session) };
       const input = await client.send(
         'Input.dispatchMouseEvent',
         { type: 'mousePressed', x: 100, y: 100, button: 'left', clickCount: 1 },
         session
       );
+      const inputFinished = { at: Date.now(), ...client.placement(session) };
       await new Promise((resolve) => setTimeout(resolve, 500));
       const images = client.events
         .filter((event) => event.method === 'Page.screencastFrame')
@@ -180,6 +182,8 @@ async function measure(t, { frames, childOrigin }) {
       return {
         captureStarted,
         captureFinished,
+        inputStarted,
+        inputFinished,
         capability,
         hook: typeof globalThis.sliccExtension.frames,
         screenshot,
@@ -208,13 +212,14 @@ async function measure(t, { frames, childOrigin }) {
       fixtureHits,
       frontHits,
     };
+    const clicks = await plain.evaluate(() => globalThis.clicks);
     process.stdout.write(
-      `GUARD-PAINT extension-${CURRENT_EXTENSION.version} ${layout} ${JSON.stringify({ control, ...shown })}\n`
+      `GUARD-PAINT extension-${CURRENT_EXTENSION.version} ${layout} ${JSON.stringify({ control, clicks, ...shown })}\n`
     );
     return {
       control,
       row,
-      clicks: await plain.evaluate(() => globalThis.clicks),
+      clicks,
       childRequested,
     };
   } finally {

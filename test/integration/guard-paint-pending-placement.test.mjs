@@ -67,6 +67,13 @@ for (const state of ['protected', 'unsettled', 'ordinary']) {
     assert.equal(markerPixels(image), 1024, 'raw child image is visibly marked');
     const start = w.sent.length;
     const shot = await w.send('Page.captureScreenshot', { format: 'png' }, session);
+    const input = await w.send('Input.dispatchKeyEvent', { type: 'keyUp' }, session);
+    assert.equal(
+      w.clients(start).some(({ id }) => id === input.id),
+      state === 'ordinary'
+    );
+    if (state === 'ordinary') assert.equal(input.error, undefined);
+    else assert.match(input.error?.message ?? '', /^slicc: refused:/);
     const visible = shot.result ? markerPixels(shot.result.data) : 'refused';
     if (state === 'ordinary') {
       assert.equal(shot.error, undefined);

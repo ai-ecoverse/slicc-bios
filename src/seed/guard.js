@@ -1632,7 +1632,7 @@ class Guard {
   replyLocked(caller) {
     return (
       this.heldCommand(caller) ||
-      this.pendingPaint(caller) ||
+      this.pendingSurface(caller) ||
       this.issuedProtected(caller) ||
       (this.worldDocuments.has(caller) &&
         !this.sameWorldDocument(caller.sessionId, this.worldDocuments.get(caller))) ||
@@ -2778,12 +2778,20 @@ class Guard {
     return !scopes || [...scopes.keys()].some((id) => this.placementsPending.has(id));
   }
 
-  pendingPaint({ method, sessionId }) {
-    if (method !== 'Page.captureScreenshot' && method !== 'Page.startScreencast') return false;
-    return this.paintPlacementPending(sessionId) || this.unplacedRemotePixels(sessionId);
+  needsSurfacePlacement(method) {
+    return (
+      method === 'Page.captureScreenshot' ||
+      method === 'Page.startScreencast' ||
+      (typeof this.privateFrames === 'function' && method?.startsWith('Input.'))
+    );
   }
 
-  unplacedRemotePixels(sessionId) {
+  pendingSurface({ method, sessionId }) {
+    if (!this.needsSurfacePlacement(method)) return false;
+    return this.paintPlacementPending(sessionId) || this.unplacedRemoteOwner(sessionId);
+  }
+
+  unplacedRemoteOwner(sessionId) {
     if (!this.extensionFrames || typeof this.privateFrames !== 'function') return false;
     const target = this.scopeTarget(sessionId);
     const scope = this.scopes.get(target);
@@ -2798,7 +2806,7 @@ class Guard {
     const targetId = this.scopeTarget(sessionId);
     return (
       this.paintPlacementPending(sessionId) ||
-      this.unplacedRemotePixels(sessionId) ||
+      this.unplacedRemoteOwner(sessionId) ||
       this.locked(sessionId) ||
       Boolean(targetId && this.extensionPresent(targetId))
     );
@@ -2827,7 +2835,7 @@ class Guard {
   stopCasts() {
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
-        this.pendingPaint(message) ||
+        this.pendingSurface(message) ||
         (this.scopedRead(message.method, message.sessionId) &&
           (this.locked(message.sessionId) || this.debuggerReplyLocked(message)) &&
           !this.blankAdmission(message))
@@ -8551,13 +8559,13 @@ class Guard {
     }
   }
 
-  async placed(sessionId) {
+  async placed(sessionId, limit = NAV_MS) {
     const pending = this.placementPromises(sessionId);
     if (!pending) return false;
     if (!pending.size) return true;
     let timer;
     const expired = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(false), NAV_MS);
+      timer = setTimeout(() => resolve(false), limit);
       timer.unref?.();
     });
     try {
@@ -8692,7 +8700,19 @@ class Guard {
     if (!this.scopedRead(method, sessionId)) return null;
     const unguarded = await this.guarding(method, sessionId);
     if (unguarded) return unguarded;
-    if (!(await this.placed(sessionId))) return UNGUARDED;
+    if (this.needsSurfacePlacement(method)) {
+      const target = this.scopeTarget(sessionId);
+      const scope = this.scopes.get(target);
+      if (
+        scope?.remoteBackendOwners?.size &&
+        scope.privatePlacement &&
+        scope.privatePlacement.tabRevision !== this.revisions.get(target) &&
+        !this.placementsPending.has(target)
+      )
+        this.refresh(target);
+    }
+    const limit = typeof this.privateFrames === 'function' ? PROBE_WAIT : NAV_MS;
+    if (!(await this.placed(sessionId, limit))) return UNGUARDED;
     if (!(await this.reread(sessionId))) return UNGUARDED;
     if (debuggerAdmitted(method) && this.debuggerLocked(this.scopeTarget(sessionId))) {
       this.logPageLockRefusal(sessionId, method);
@@ -9214,7 +9234,7 @@ class Guard {
     if (this.finished.has(message) || !this.owns(message)) return;
     if (this.heldCommand(message)) return this.refuseHeld(message);
     if (
-      this.pendingPaint(message) ||
+      this.pendingSurface(message) ||
       this.hostLive(this.scopeTarget(message.sessionId)) ||
       this.sealedErrorContent(message.sessionId, message.method) ||
       this.mixedRead(outgoing) ||
