@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
 import { chromium } from 'playwright-core';
-import { boot } from '../bios.mjs';
+import { boot, eventually } from '../bios.mjs';
 import { launch } from '../chrome.mjs';
 import { startHub } from '../fake-hub.mjs';
 
@@ -276,12 +276,28 @@ test('an agent in seven asks for a lease, the owner approves it in the released 
     active: false,
   });
 
-  const followers = execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
-    .split('\n')
-    .filter((line) => line.includes(`${go} - follow --lease-browser ${endpoint}`))
-    .map((line) => Number(line.trim().split(' ')[0]));
-  assert.equal(followers.length, 1, 'one lease-only follower');
-  process.kill(followers[0], 'SIGTERM');
+  async function stopFixtureFollower() {
+    const followers = () =>
+      execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
+        .split('\n')
+        .map((line) => line.trim().split(/\s+/))
+        .filter(
+          ([, binary, stdin, command, flag, browser]) =>
+            binary === go &&
+            stdin === '-' &&
+            command === 'follow' &&
+            flag === '--lease-browser' &&
+            browser === endpoint
+        )
+        .map(([pid]) => Number(pid));
+    const ours = followers();
+    assert.equal(ours.length, 1, 'one fixture broker follower for the disposable browser');
+    process.kill(ours[0], 'SIGTERM');
+    await eventually(() =>
+      assert.deepEqual(followers(), [], 'fixture broker follower should have exited')
+    );
+  }
+  await stopFixtureFollower();
   const ended = await page.within(STEP, async () => {
     const client = globalThis.agentClient;
     const r = await client.run(['bash', '-c', 'lease status'], { cwd: '/tmp' });
@@ -299,6 +315,7 @@ test('an agent in seven asks for a lease, the owner approves it in the released 
   });
   assert.deepEqual(JSON.parse(expired), { job: 'ended', reason: 'E_EXPIRED' });
   await refused(`lease exec playwright-cli --lease ${brief} snapshot`, 'E_EXPIRED');
+  await stopFixtureFollower();
   await installRequester(page);
   wasi = true;
   const version = await agent('slicc --version');
@@ -322,6 +339,7 @@ test('an agent in seven asks for a lease, the owner approves it in the released 
   assert.equal(issued.length, 1);
   execFileSync(go, ['lease', 'revoke', issued[0].lease], { env, stdio: 'pipe' });
   await refused(`lease exec playwright-cli --lease ${request} snapshot`, 'E_REVOKED');
+  await stopFixtureFollower();
   assert.equal((await agent('lease stop')).status, 0);
   assert.deepEqual(JSON.parse((await agent('lease status')).stdout), { job: 'none' });
   t.diagnostic(
