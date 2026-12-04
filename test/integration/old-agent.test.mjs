@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { STARTS_FROM } from '../../src/seed/agent.js';
 import { AGENT_BUDGET, agentUp, connectAccount, ready } from './bios.mjs';
 import {
   agentRow,
@@ -11,56 +12,66 @@ import {
   say,
 } from './old-agent-fixture.mjs';
 
-test("slicc-agent 5.0.3, which honours held, answers while seven's agent installs in place, without the updating notice, and Restart agent puts the chat on the new agent without a reload", {
+const INSTALLING = ['checking', 'downloading', 'linking'];
+
+test(`slicc-agent 5.0.3, which honours held but is older than ${STARTS_FROM}, isn't started at boot: seven installs its agent first with the updating notice, then starts the new one, with no Restart agent to wait for`, {
   timeout: 60 * 60 * 1000,
 }, async (t) => {
   const { page, owner } = await installedOld(t, '5.0.3');
   assert.match(owner, /options\.held/);
+  await page.evaluate(() => document.querySelector('slicc-app').show('chat'));
   const reloaded = Date.now();
   await page.reload();
   await ready(page);
-  await agentUp(page, { label: 'agent 5.0.3 after the reload' });
-  const up = Date.now();
-  await connectAccount(page, 'amazon-bedrock', KEY);
-  await say(page, 'Say hello');
-  const answered = Date.now();
-  const during = await page.evaluate(agentRow);
-  await page.within(AGENT_BUDGET, () => {
-    const row = document
-      .querySelector('slicc-app')
-      .model.updates.list()
-      .find((item) => item.id === 'agent');
-    return row.state === 'ready' && row.actions.includes('restart-agent');
-  });
-  const offered = Date.now();
-  const offer = await page.evaluate(agentRow);
-  assert.deepEqual([offer.from, offer.to], ['5.0.3', NEW_VERSION]);
-  const { started, done } = await installs(page, '5.0.3');
-  assert.ok(
-    answered < (done ?? offered),
-    `the old agent answered at ${answered}, the install ended at ${done}`
-  );
-  assert.equal(await page.evaluate(() => window.noticeSeen), false);
-  await page.evaluate(() =>
-    document.querySelector('slicc-app').model.updates.act('agent', 'restart-agent')
-  );
-  await page.within(
+  const installing = await page.within(
     AGENT_BUDGET,
-    (version) => {
+    (states) => {
       const row = document
         .querySelector('slicc-app')
         .model.updates.list()
         .find((item) => item.id === 'agent');
-      return row.state === 'current' && row.from === version && row.to === version;
+      return states.includes(row?.state) && row;
     },
-    NEW_VERSION
+    INSTALLING
   );
-  const restarted = Date.now();
+  assert.equal(installing.from, '5.0.3');
+  await page.evaluate(() => document.querySelector('slicc-app').show('chat'));
+  const shown = await page.within(AGENT_BUDGET, () => {
+    const notice = window.installNotice();
+    const composer = window.composer();
+    return notice && composer && { notice, placeholder: composer.placeholder };
+  });
+  assert.equal(shown.notice.title, 'Seven is updating its agent');
+  assert.equal(shown.notice.body, `The chat starts once agent ${NEW_VERSION} is installed.`);
+  assert.equal(shown.placeholder, 'Seven is updating its agent.');
+  assert.equal(
+    await page.evaluate(() => document.querySelector('slicc-app').model.agent.list().length),
+    0,
+    'an agent listed its cones while seven was still installing the new one'
+  );
+
+  await agentUp(page, { label: 'agent after 5.0.3' });
+  const up = Date.now();
+  assert.equal(await page.evaluate(() => window.installedAgent()), NEW_VERSION);
+  const rows = await page.evaluate(() => window.agentRows);
+  const firstInstall = rows.findIndex(({ state }) => INSTALLING.includes(state));
+  const firstStart = rows.findIndex(({ state }) => state === 'starting');
+  assert.ok(firstInstall >= 0, JSON.stringify(rows));
+  assert.ok(
+    firstStart === -1 || firstStart > firstInstall,
+    `the agent row said starting before seven installed the new agent: ${JSON.stringify(rows)}`
+  );
+  const row = await page.evaluate(agentRow);
+  assert.equal(row.actions.includes('restart-agent'), false, JSON.stringify(row));
+  assert.deepEqual([row.from, row.to], [NEW_VERSION, NEW_VERSION]);
+  assert.equal(await page.evaluate(() => window.noticeSeen), true);
+  const { started, done } = await installs(page, '5.0.3');
   await oneHolder(page);
-  await say(page, 'Say hello again');
-  assert.equal(await page.evaluate(() => window.noticeSeen), false);
+  await page.until(() => window.installNotice() === null);
+  await connectAccount(page, 'amazon-bedrock', KEY);
+  await say(page, 'Say hello');
   t.diagnostic(
-    `agent 5.0.3 → ${NEW_VERSION} in place: the old agent was up ${up - reloaded} ms after the reload (row ${during.state} when it answered), the install took ${(done ?? offered) - started} ms, Restart agent was offered ${offered - reloaded} ms after the reload and took ${restarted - offered} ms`
+    `agent 5.0.3 → ${NEW_VERSION}: the chat waited ${up - reloaded} ms after the reload, the install took ${(done ?? up) - started} ms`
   );
   assert.deepEqual(page.errors, []);
 });
