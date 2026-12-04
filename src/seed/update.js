@@ -55,10 +55,55 @@ export async function write(dir, path, data) {
   await writable.close();
 }
 
-export async function fetchText(name, from) {
-  const response = await fetch(new URL(name, from), { cache: 'no-cache' });
-  if (!response.ok) throw new Error(`${response.status} ${response.url}`);
-  return response.text();
+export const AGAIN = 1000;
+const UNREACHABLE = "the network wasn't reachable";
+
+function answered(response, url, served) {
+  const { status, headers } = response;
+  if (served === 'sw') {
+    const worker = `seven's service worker answered ${status}`;
+    return headers.get('x-sw-failed') === 'network' ? `${UNREACHABLE} (${worker})` : worker;
+  }
+  const seen = [
+    ['server', headers.get('server')],
+    ['ray', headers.get('cf-ray')],
+  ]
+    .filter(([, value]) => value)
+    .map((pair) => pair.join(' '));
+  const host = new URL(response.url || url).host;
+  return `${host} answered ${status}${seen.length ? ` (${seen.join(', ')})` : ''}`;
+}
+
+async function fetchOnce(url) {
+  let response;
+  try {
+    response = await fetch(url, { cache: 'no-cache' });
+    if (response.ok) return await response.text();
+  } catch (error) {
+    throw Object.assign(new Error(`${error.message} ${url}`), {
+      hop: UNREACHABLE,
+      transient: true,
+    });
+  }
+  const served = response.headers.get('x-served-from');
+  const said = served === 'sw' ? (await response.text().catch(() => '')).trim() : '';
+  if (served !== 'sw') await response.body?.cancel().catch(() => {});
+  const why = said ? `: ${said}` : '';
+  throw Object.assign(new Error(`${response.status} ${response.url || url}${why}`), {
+    hop: answered(response, url, served),
+    transient: response.status >= 500,
+  });
+}
+
+export async function fetchText(name, from, again = 0) {
+  const url = new URL(name, from);
+  try {
+    return await fetchOnce(url);
+  } catch (error) {
+    if (!again || !error.transient) throw error;
+    await new Promise((resolve) => setTimeout(resolve, again));
+    return fetchOnce(url);
+  }
 }
 
 const UNITS = { B: 1, kB: 1e3, MB: 1e6, GB: 1e9 };
@@ -473,17 +518,17 @@ export async function versions(dir, names, prefix = '') {
 
 async function install(kernel, from, report, record, ready) {
   const root = await navigator.storage.getDirectory();
-  const lock = await fetchText('pnpm-lock.yaml', from);
+  const lock = await fetchText('pnpm-lock.yaml', from, AGAIN);
   if (lock === (await text(root, 'var/lib/slicc/pnpm-lock.yaml'))) return null;
   await ready();
-  const manifest = await fetchText('package.json', from);
+  const manifest = await fetchText('package.json', from, AGAIN);
   const names = Object.keys(JSON.parse(manifest).dependencies ?? {});
   const before = await versions(root, names);
   const { folder, cwd, flags } = project();
   await write(root, `${folder}package.json`, manifest);
   await write(root, `${folder}pnpm-lock.yaml`, lock);
   if (guard.on) {
-    const workspace = await fetchText('pnpm-workspace.yaml', from);
+    const workspace = await fetchText('pnpm-workspace.yaml', from, AGAIN);
     await write(root, `${folder}pnpm-workspace.yaml`, workspace);
     await retire(root, {
       'package.json': manifest,

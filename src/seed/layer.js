@@ -1,7 +1,7 @@
 import { compare, loadCatalog, locked } from './packages.js';
 import { BIOS } from './site.js';
 import { loadTools } from './tools.js';
-import { baseManifest, enforced, fetchText, pnpm, readable, text, write } from './update.js';
+import { AGAIN, baseManifest, enforced, fetchText, pnpm, readable, text, write } from './update.js';
 
 export const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
 const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -11,7 +11,7 @@ const RELAXED = ['pnpm', 'install', '--no-frozen-lockfile'];
 const seen = new Map();
 
 const source = (project, name) =>
-  project.read ? project.read(name) : fetchText(name, project.from);
+  project.read ? project.read(name) : fetchText(name, project.from, AGAIN);
 
 const exact = (spec) => typeof spec === 'string' && EXACT.test(spec);
 

@@ -298,9 +298,12 @@ function unkeptDocument(response, request) {
 }
 
 const PATIENCE = 30000;
+const OFFLINE = { 'x-sw-failed': 'network' };
 
-function failed(status, text) {
-  return respond(`${text}\n`, 'text/plain; charset=utf-8', 'sw', status);
+class Unfetched extends Error {}
+
+function failed(status, text, extra = {}) {
+  return respond(`${text}\n`, 'text/plain; charset=utf-8', 'sw', status, extra);
 }
 
 function sandboxed(body, type, status = 200) {
@@ -411,7 +414,11 @@ function answer(request, work, from = '') {
   const served = work(request, controller).catch((error) =>
     error instanceof Unreachable
       ? failed(502, `sw: ${error.message}`)
-      : failed(502, `sw: ${pathname} failed: ${error.message}`)
+      : failed(
+          502,
+          `sw: ${pathname} failed: ${error.message}`,
+          error instanceof Unfetched ? OFFLINE : {}
+        )
   );
   return Promise.race([served, late]).finally(() => clearTimeout(timer));
 }
@@ -553,8 +560,12 @@ async function serve(request, controller, client) {
   const asked = `/${url.pathname.slice(scope.length)}`;
   const path = aliases.get(asked) ?? asked;
   const base = scope.replace(/\/$/, '');
-  const network = async () =>
-    watched(await fetch(request, { signal: controller.signal }), request, controller, client);
+  const network = async () => {
+    const response = await fetch(request, { signal: controller.signal }).catch((error) => {
+      throw new Unfetched(error.message);
+    });
+    return watched(response, request, controller, client);
+  };
   const refusal = await agentRefused(asked, self.location, readPolicy);
   if (refusal) return failed(refusal.status, refusal.text);
   if (passes(asked)) return network();

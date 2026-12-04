@@ -28,7 +28,8 @@ const UNREACHABLE = /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)\b
 export function explain(item, error) {
   if (error.plain) return error.plain;
   if (error.log === undefined) {
-    return `Couldn't check ${NAMES[item.id]} for updates (${error.message}). Retry, or check the network.`;
+    const why = error.hop ? `: ${error.hop}` : ` (${error.message})`;
+    return `Couldn't check ${NAMES[item.id]} for updates${why}. Retry, or check the network.`;
   }
   const subject = `${NAMES[item.id]}${item.from === null ? '' : ' update'}${error.to ? ` ${error.to}` : ''}`;
   const raw = `${error.message}\n${error.log}`;
