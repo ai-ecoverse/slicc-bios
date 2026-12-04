@@ -259,6 +259,7 @@ await step('seed', async () => {
     'layer.js',
     'leaders.js',
     'lease-build.js',
+    'lease-facade.js',
     'lease-job.js',
     'lease-peer.js',
     'lease-scope.js',

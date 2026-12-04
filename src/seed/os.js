@@ -45,6 +45,7 @@ import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
 import { createJerk } from './jerk.js';
 import { change, userRows } from './layer.js';
 import { certificateKey, createLeaders, proxyOf } from './leaders.js';
+import { facadeLeases } from './lease-facade.js';
 import { installLeaseCommand, leaseRequests } from './lease-job.js';
 import { createLinks, installLocal, labelStore, trustHostKey } from './link.js';
 import { createLive } from './live.js';
@@ -511,7 +512,8 @@ const composer = holdComposer(launching ? LAUNCHING : null);
 let presentation = null;
 let kernel = null;
 let runtimes = null;
-const leases = leaseRequests({ module: kernelModule, hub: () => hub, kernel: () => kernel });
+const leaseConfig = { module: kernelModule, hub: () => hub, kernel: () => kernel };
+const leases = leaseRequests(leaseConfig);
 const requests = pageRequests({
   show: confirm,
   handlers: {
@@ -1037,6 +1039,18 @@ const opening = storageCutover({
   go: () => location.replace(BIOS),
 });
 
+function ownerLink(denials) {
+  return linkFacade({
+    check: async (stamp) => permitted(stamp, await sudoGidOf(kernel).catch(() => undefined)),
+    leaders,
+    scrub: vault.scrubText,
+    trays: trayRequests({ tray, network: reach.port, hub, ask: approvals.askTray }),
+    leases: facadeLeases(() => leaseRequests({ ...leaseConfig, wizard: true })),
+    refused: ({ pid, uid, tag }) =>
+      denials({ pid, uid, tag, op: 'connect', path: LINK_URL, errno: 'EACCES' }),
+  });
+}
+
 async function own() {
   folders = createFolders({
     storage: localStorage,
@@ -1050,14 +1064,7 @@ async function own() {
   watchSignIns({ hosts, asked: () => poke() });
   if (globalThis.sliccKernelDebug === true) globalThis.sliccBrowserHook = control.hook;
   const denials = denialLog({ root, users: () => kernel?.users, mode });
-  const link = linkFacade({
-    check: async (stamp) => permitted(stamp, await sudoGidOf(kernel).catch(() => undefined)),
-    leaders,
-    scrub: vault.scrubText,
-    trays: trayRequests({ tray, network: reach.port, hub, ask: approvals.askTray }),
-    refused: ({ pid, uid, tag }) =>
-      denials({ pid, uid, tag, op: 'connect', path: LINK_URL, errno: 'EACCES' }),
-  });
+  const link = ownerLink(denials);
   const relay = createRelay({ client: () => kernelConnect(kernel, attachKernel)() });
   const declared = runtimeFacades(await installedRuntimes(root).catch(() => []), [LINK_PORT]);
   kernel = await opening(createKernel, {
