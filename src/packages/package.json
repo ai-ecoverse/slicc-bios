@@ -5,7 +5,7 @@
   "dependencies": {
     "@ai-ecoverse/slicc-audio": "1.2.0",
     "@ai-ecoverse/slicc-browsers": "1.46.0",
-    "@ai-ecoverse/slicc-browsers-engine": "npm:@ai-ecoverse/slicc-browsers@1.52.0",
+    "@ai-ecoverse/slicc-browsers-engine": "npm:@ai-ecoverse/slicc-browsers@1.63.0",
     "@ai-ecoverse/slicc-capture": "1.5.0",
     "@ai-ecoverse/slicc-devices": "1.7.2",
     "@ai-ecoverse/slicc-kernel": "1.198.1",
