@@ -10,7 +10,8 @@ import { attach, CLI } from './cli.mjs';
 const chrome = await launch();
 after(() => chrome.close());
 
-const RUNS = 5;
+const WARMUP = 2;
+const ROUNDS = 9;
 const TABS = 10;
 const LIMIT = 10;
 const WAIT = 45000;
@@ -126,8 +127,9 @@ const unguarded = {
     attached(port, target, (c, s) =>
       c.send('Runtime.evaluate', { expression: 'document.title', returnByValue: true }, s)
     ),
-  snapshot: (port, target, expression) =>
-    attached(port, target, async (c, s) => {
+  snapshot: (port, target, expression) => {
+    assert.ok(expression, 'the snapshot script went through the CLI');
+    return attached(port, target, async (c, s) => {
       await c.send('Page.enable', {}, s);
       await c.send('Runtime.enable', {}, s);
       const tree = await c.send('Page.getFrameTree', {}, s);
@@ -157,7 +159,8 @@ const unguarded = {
         if (prop.value?.objectId)
           await c.send('DOM.describeNode', { objectId: prop.value.objectId }, s);
       await c.send('Runtime.releaseObjectGroup', { objectGroup: 'bench' }, s);
-    }),
+    });
+  },
   screenshot: (port, target) =>
     attached(port, target, async (c, s) => {
       const shot = await c.send('Page.captureScreenshot', { format: 'png' }, s);
@@ -224,6 +227,64 @@ test('the benchmark recording proxy returns an explicit failure when the isolate
 });
 
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const tenth = (x) => Number(x.toFixed(1));
+
+async function shell(page) {
+  await page.evaluate(async () => {
+    const { model } = document.querySelector('slicc-app');
+    const terminal = model.terminals.open();
+    const decoder = new TextDecoder();
+    const bench = { terminal, out: '', exited: false, heard: () => {} };
+    bench.session = await model.terminals.backend(terminal.id).open(
+      {
+        output: (bytes) => {
+          bench.out += decoder.decode(bytes, { stream: true });
+          bench.heard();
+        },
+        exit: () => {
+          bench.exited = true;
+          bench.heard();
+        },
+      },
+      { cols: 200, rows: 50 }
+    );
+    globalThis.sliccBench = bench;
+  });
+  return {
+    async run(script) {
+      const { out, answered, exited } = await page.evaluate(
+        async ({ script, wait }) => {
+          const bench = globalThis.sliccBench;
+          bench.out = '';
+          let timer;
+          const answered = await new Promise((resolve) => {
+            timer = setTimeout(() => resolve(false), wait);
+            bench.heard = () => {
+              if (/^BENCH \d+ \d+\r?$/m.test(bench.out)) resolve(true);
+              else if (bench.exited) resolve(false);
+            };
+            bench.session.write(`${script}\n`);
+          });
+          clearTimeout(timer);
+          bench.heard = () => {};
+          return { out: bench.out, answered, exited: bench.exited };
+        },
+        { script, wait: WAIT }
+      );
+      assert.ok(
+        answered,
+        `the benchmark shell ${exited ? 'exited' : `did not answer in ${WAIT} ms`}:\n${script}\n--- output so far:\n${out.slice(-3000)}`
+      );
+      return out;
+    },
+    close: () =>
+      page.evaluate(() => {
+        const { model } = document.querySelector('slicc-app');
+        globalThis.sliccBench.session.close();
+        model.terminals.close(globalThis.sliccBench.terminal.id);
+      }),
+  };
+}
 
 test('guard overhead: snapshot and screenshot through seven, the link and the CLI take at most 10x what they take unguarded in Chrome', {
   skip: !CLI,
@@ -284,43 +345,51 @@ test('guard overhead: snapshot and screenshot through seven, the link and the CL
     snapshot: `${pw} snapshot --tab ${target}`,
     screenshot: `${pw} screenshot --tab ${target} --filename /tmp/bench.png`,
   };
-  const guarded = {};
-  for (const [name, cmd] of Object.entries({ start: 'playwright-cli --version', ...ops })) {
-    const ran = await kernel(
-      page,
-      `for i in $(seq 1 ${RUNS}); do a=\${EPOCHREALTIME/./}; ${cmd} > /tmp/bench.out 2>&1; r=$?; b=\${EPOCHREALTIME/./}; echo "BENCH $r $(((b-a)/1000))"; [ $r = 0 ] || head -c 600 /tmp/bench.out; done`
+  const bench = await shell(page);
+  const throughSeven = async (name, cmd) => {
+    const out = await bench.run(
+      `a=\${EPOCHREALTIME/./}; ${cmd} > /tmp/bench.out 2>&1; r=$?; b=\${EPOCHREALTIME/./}; [ $r = 0 ] || { head -c 600 /tmp/bench.out; echo; }; echo "BENCH $r $((b - a))"`
     );
-    for (const [, code, ms] of ran.matchAll(/^BENCH (\d+) (\d+)\r?$/gm)) {
-      assert.equal(code, '0', `${name} failed:\n${ran.slice(-3000)}`);
-      (guarded[name] ??= []).push(Number(ms));
+    const [, code, us] = /^BENCH (\d+) (\d+)\r?$/m.exec(out);
+    assert.equal(code, '0', `${name} failed:\n${out.slice(-3000)}`);
+    return Number(us) / 1000;
+  };
+  const inChrome = async (name) => {
+    const started = performance.now();
+    await unguarded[name](debugPort, target, proxy.seen.snapshot);
+    return performance.now() - started;
+  };
+  const samples = { start: { guarded: [] } };
+  for (const name of Object.keys(ops)) samples[name] = { guarded: [], unguarded: [] };
+  for (let round = 0; round < WARMUP + ROUNDS; round += 1) {
+    const timed = round >= WARMUP;
+    const start = await throughSeven('start', 'playwright-cli --version');
+    if (timed) samples.start.guarded.push(tenth(start));
+    for (const [name, cmd] of Object.entries(ops)) {
+      const sides = round % 2 ? ['unguarded', 'guarded'] : ['guarded', 'unguarded'];
+      for (const side of sides) {
+        const ms = side === 'guarded' ? await throughSeven(name, cmd) : await inChrome(name);
+        if (timed) samples[name][side].push(tenth(ms));
+      }
     }
-    assert.equal(
-      guarded[name]?.length,
-      RUNS,
-      `${name} ran ${guarded[name]?.length ?? 0} times:\n${ran.slice(-3000)}`
-    );
   }
-  assert.ok(proxy.seen.snapshot, 'the snapshot script went through the CLI');
-  const report = { 'process start': { guardedMs: median(guarded.start) } };
+  await bench.close();
+  const report = { 'process start': { guardedMs: median(samples.start.guarded) } };
   for (const name of Object.keys(ops)) {
-    const times = [];
-    for (let i = 0; i < RUNS; i += 1) {
-      const started = performance.now();
-      await unguarded[name](debugPort, target, proxy.seen.snapshot);
-      times.push(performance.now() - started);
-    }
-    const g = median(guarded[name]);
-    const u = median(times);
+    const { guarded, unguarded } = samples[name];
     report[name] = {
-      guardedMs: g,
-      unguardedMs: Number(u.toFixed(1)),
-      ratio: Number((g / u).toFixed(1)),
+      guardedMs: median(guarded),
+      unguardedMs: median(unguarded),
+      ratio: tenth(median(guarded.map((g, i) => g / unguarded[i]))),
     };
   }
   console.table(report);
-  for (const name of ['snapshot', 'screenshot'])
+  console.log(`guard overhead samples: ${JSON.stringify(samples)}`);
+  for (const name of ['snapshot', 'screenshot']) {
+    const { guarded, unguarded } = samples[name];
     assert.ok(
       report[name].ratio <= LIMIT,
-      `${name} took ${report[name].guardedMs} ms guarded and ${report[name].unguardedMs} ms unguarded`
+      `${name} took ${report[name].ratio}x unguarded, the median of ${ROUNDS} interleaved rounds after ${WARMUP} warm-up rounds (median ${report[name].guardedMs} ms guarded, ${report[name].unguardedMs} ms unguarded); per round, guarded ms ${JSON.stringify(guarded)}, unguarded ms ${JSON.stringify(unguarded)}, ratios ${JSON.stringify(guarded.map((g, i) => tenth(g / unguarded[i])))}`
     );
+  }
 });
