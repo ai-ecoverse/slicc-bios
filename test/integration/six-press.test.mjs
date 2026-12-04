@@ -60,7 +60,7 @@ function page() {
     for (let frame = 0; frame < 2; frame += 1) for (const next of frames.splice(0)) next();
     assert.equal('armed' in box.dataset, true);
   };
-  return { doc, box, move, root, arm };
+  return { doc, box, move, later: parts['.six-later'], root, arm };
 }
 
 async function asking() {
@@ -73,10 +73,15 @@ async function asking() {
       answer = value;
     });
   const open = async () => {
-    await Promise.resolve();
+    await new Promise((done) => setImmediate(done));
     return answer === null;
   };
-  return { ...at, asked, open, answer: () => answer };
+  const decline = async () => {
+    at.later.fire('click', { isTrusted: true, detail: 0 });
+    await asked;
+    return answer;
+  };
+  return { ...at, asked, open, decline, answer: () => answer };
 }
 
 const down = (pointerId, pointerType = 'touch') => ({ isTrusted: true, pointerType, pointerId });
@@ -108,6 +113,7 @@ test("a pointer click with no usable pointerId is refused, and leaves another co
   q.move.fire('click', tap(1));
   assert.equal(await q.open(), true);
   q.move.fire('click', tap(2));
+  assert.equal(await q.open(), false, "the second contact's own click was refused");
   await q.asked;
   assert.equal(q.answer(), true);
 });
@@ -120,22 +126,27 @@ test('a click with detail 0 and no pointer, as from the keyboard or assistive te
     assert.equal(await q.open(), true);
     q.arm();
     q.move.fire('click', plain);
+    assert.equal(await q.open(), false, 'an armed click with no pointer was refused');
     await q.asked;
     assert.equal(q.answer(), true);
   }
 });
 
 test("a release off Move forgets the press even when pointer capture keeps pointerup's target on Move", async () => {
-  const q = await asking();
-  q.arm();
-  q.move.fire('pointerdown', down(3));
-  q.root.fire('pointerup', { ...lift(3, 300, 300), target: q.move });
-  q.move.fire('click', tap(3));
-  assert.equal(await q.open(), true);
+  const off = await asking();
+  off.arm();
+  off.move.fire('pointerdown', down(3));
+  off.root.fire('pointerup', { ...lift(3, 300, 300), target: off.move });
+  off.move.fire('click', tap(3));
+  assert.equal(await off.open(), true);
+  assert.equal(await off.decline(), false);
 
-  q.move.fire('pointerdown', down(4));
-  q.root.fire('pointerup', { ...lift(4, 50, 20), target: q.box });
-  q.move.fire('click', tap(4));
-  await q.asked;
-  assert.equal(q.answer(), true);
+  const on = await asking();
+  on.arm();
+  on.move.fire('pointerdown', down(4));
+  on.root.fire('pointerup', { ...lift(4, 50, 20), target: on.box });
+  on.move.fire('click', tap(4));
+  assert.equal(await on.open(), false, 'a press released on Move was refused');
+  await on.asked;
+  assert.equal(on.answer(), true);
 });
