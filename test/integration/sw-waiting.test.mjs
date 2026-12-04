@@ -44,13 +44,40 @@ function bumpWorker() {
   );
 }
 
+const ACTIVATE = "data?.activate === 'now'";
+
+function stayingWorker() {
+  assert.ok(current.includes(INSTALL) && current.includes(ACTIVATE));
+  bump += 1;
+  chrome.overrides.set(
+    '/sw.js',
+    current
+      .replace(INSTALL, '')
+      .replace(ACTIVATE, "data?.activate === 'never'")
+      .replace('const own = ', `const own =${' '.repeat(bump)} `)
+  );
+}
+
+const ANSWER = 'prune().then(() => source.postMessage';
+
+function lateAnswers() {
+  assert.ok(current.includes(ANSWER));
+  chrome.overrides.set(
+    '/sw.js',
+    current.replace(
+      ANSWER,
+      'new Promise((late) => setTimeout(late, 3000)).then(prune).then(() => source.postMessage'
+    )
+  );
+}
+
 const settled = (page) =>
   page.within(5 * 60 * 1000, () => document.querySelector('slicc-app').model.updates.ready());
 
 const hold = (page) =>
   page.evaluate(async () => {
     const reader = (await fetch('/os/held.bin?token=<b>s3cret</b>#frag')).body.getReader();
-    await reader.read();
+    window.heldBytes = (await reader.read()).value.byteLength;
     window.heldReader = reader;
   });
 
@@ -186,6 +213,99 @@ test('while the tab holds a half-read download from the old worker, it says seve
     new Function(`(${deep})('[data-notice^="sw-waiting:"] [data-action="reload"]').click()`)
   );
   await page.until(() => !window.heldReader && location.pathname === '/os/');
+  assert.deepEqual(page.errors, []);
+});
+
+const NAMED =
+  'This tab is still loading /os/held.bin with the old version. Reload to apply the update; that load stops.';
+
+test('a download its tab still read after the update began to wait is left alone once the tab stops: seven updated names it, and the tab reads it to the end (#2108)', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  await settled(page);
+  chrome.overrides.set('/os/held.bin', Buffer.alloc(SIZE, 7));
+  await hold(page);
+  stayingWorker();
+  assert.ok(await update(page));
+  await page.within(15000, async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    return registration.waiting?.state === 'installed';
+  });
+  await page.evaluate(() => {
+    window.asked = null;
+    navigator.serviceWorker.addEventListener('message', ({ data }) => {
+      if (Array.isArray(data?.streams))
+        window.asked ??= data.streams.map(({ url }) => new URL(url).pathname);
+    });
+    navigator.serviceWorker.controller.postMessage({ streams: 'mine' });
+  });
+  assert.deepEqual(
+    await page.within(5000, () => window.asked),
+    ['/os/held.bin'],
+    'the old worker answers once the update waits'
+  );
+  const more = await page.evaluate(
+    async (least) => {
+      let bytes = 0;
+      while (bytes < least) bytes += (await window.heldReader.read()).value.byteLength;
+      window.heldBytes += bytes;
+      return bytes;
+    },
+    8 * 1024 * 1024
+  );
+  t.diagnostic(`the tab read ${more} more bytes after the update began to wait, then stopped`);
+  const notice = await page.within(30000, () =>
+    document
+      .querySelector('slicc-app')
+      .model.notices.list()
+      .find((notice) => notice.id.startsWith('sw-waiting:'))
+  );
+  assert.equal(notice.body, NAMED);
+  assert.deepEqual(await workers(page), {
+    active: 'activated',
+    waiting: 'installed',
+    installing: null,
+  });
+  const rest = await page.evaluate(async () => {
+    let bytes = window.heldBytes;
+    try {
+      for (;;) {
+        const { done, value } = await window.heldReader.read();
+        if (done) return { bytes, end: 'done' };
+        bytes += value.byteLength;
+      }
+    } catch (error) {
+      return { bytes, end: `${error.name}: ${error.message}` };
+    }
+  });
+  assert.deepEqual(rest, { bytes: SIZE, end: 'done' });
+  assert.deepEqual(page.errors, []);
+});
+
+test('when the old worker is slow to say which streams it serves, seven updated still names the download the tab holds, not only Reload (#2108)', async (t) => {
+  const page = await chrome.page(t);
+  lateAnswers();
+  await boot(page);
+  await settled(page);
+  chrome.overrides.set('/os/held.bin', Buffer.alloc(SIZE, 7));
+  await hold(page);
+  bumpWorker();
+  assert.ok(await update(page));
+  const notice = await page.within(30000, () =>
+    document
+      .querySelector('slicc-app')
+      .model.notices.list()
+      .find((notice) => notice.id.startsWith('sw-waiting:'))
+  );
+  assert.deepEqual(
+    { title: notice.title, body: notice.body, actions: notice.actions },
+    { title: 'Seven updated', body: NAMED, actions: [{ id: 'reload', label: 'Reload' }] }
+  );
+  assert.deepEqual(await workers(page), {
+    active: 'activated',
+    waiting: 'installed',
+    installing: null,
+  });
   assert.deepEqual(page.errors, []);
 });
 

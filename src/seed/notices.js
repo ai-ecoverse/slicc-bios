@@ -204,24 +204,6 @@ export const WAITING = 'sw-waiting';
 export const SETTLE_MS = 10000;
 export const POLL_MS = 2000;
 
-export function ownStreams(container = navigator.serviceWorker, ms = 2000) {
-  const controller = container?.controller;
-  if (!controller) return Promise.resolve([]);
-  return new Promise((resolve) => {
-    const done = (list) => {
-      clearTimeout(timer);
-      container.removeEventListener('message', listen);
-      resolve(list);
-    };
-    const listen = ({ data }) => {
-      if (Array.isArray(data?.streams)) done(data.streams.map(({ url }) => url));
-    };
-    const timer = setTimeout(() => done([]), ms);
-    container.addEventListener('message', listen);
-    controller.postMessage({ streams: 'mine' });
-  });
-}
-
 function shown(href, origin) {
   const url = new URL(href);
   return url.origin === origin ? url.pathname : `${url.host}${url.pathname}`;
@@ -246,7 +228,7 @@ export function watchWaiting({
   board,
   notices,
   reload,
-  streams = ownStreams,
+  container = navigator.serviceWorker,
   origin = location.origin,
   every = setInterval,
   now = Date.now,
@@ -257,17 +239,20 @@ export function watchWaiting({
   let worker = null;
   let woken = null;
   let since = null;
+  let asked = null;
+  let answered = false;
   let mine = [];
   let holders = [];
   let showing = null;
   const owning = () => board.owner()?.tab === board.id;
   const held = () => since !== null && now() - since >= settle;
+  const known = () => answered || (asked !== null && now() - asked >= settle);
   const hide = () => {
     if (showing) notices.remove(showing);
     showing = null;
   };
   const render = () => {
-    if (!held() || !owning()) return hide();
+    if (!held() || !owning() || !known()) return hide();
     const others = holders.filter(({ tab }) => tab !== board.id).flatMap(({ holds }) => holds);
     const id = `${WAITING}:${since}`;
     if (showing && showing !== id) hide();
@@ -285,6 +270,12 @@ export function watchWaiting({
     holders = list;
     render();
   });
+  container?.addEventListener('message', ({ data }) => {
+    if (!held() || !Array.isArray(data?.streams)) return;
+    answered = true;
+    report(data.streams.map(({ url }) => url));
+    render();
+  });
   let busy = false;
   const tick = async () => {
     if (busy) return;
@@ -294,12 +285,21 @@ export function watchWaiting({
       if (waiting !== worker) {
         worker = waiting;
         since = waiting ? now() : null;
+        asked = null;
+        answered = false;
       }
       if (waiting && woken !== waiting && now() - since >= poll) {
         woken = waiting;
         await wake(registration);
       }
-      report(held() ? await streams() : []);
+      if (!held()) report([]);
+      else if (container?.controller) {
+        asked ??= now();
+        container.controller.postMessage({ streams: 'mine' });
+      } else {
+        answered = true;
+        report([]);
+      }
       render();
     } finally {
       busy = false;

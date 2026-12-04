@@ -323,6 +323,7 @@ function deadline(text) {
 
 const streaming = new Set();
 const RETIRE = 5000;
+const LOOK = 1000;
 let retiring = null;
 let held = { worker: null, since: 0 };
 
@@ -330,7 +331,7 @@ function retire(after) {
   const { waiting } = self.registration;
   if (!waiting) return;
   if (held.worker !== waiting) held = { worker: waiting, since: Date.now() };
-  const left = [...streaming].filter((open) => !open.ended);
+  const left = [...streaming].filter((open) => !open.ended && open.kept !== held.worker);
   if (retiring !== null || !left.length) return;
   const oldest = Math.min(...left.map(({ since }) => since));
   const due = after ?? Math.max(held.since, oldest) + RETIRE - Date.now();
@@ -338,11 +339,17 @@ function retire(after) {
     () => {
       retiring = null;
       const now = Date.now();
+      const waited = self.registration.waiting === held.worker && now - held.since >= RETIRE;
+      const old = waited ? [...streaming].filter((open) => now - open.since >= RETIRE) : [];
+      const idle = old.filter((open) => !open.pulling && open.kept !== held.worker);
+      for (const open of idle)
+        if (open.seen?.worker === held.worker && open.seen.pulls === open.pulls)
+          open.kept = held.worker;
+        else open.seen = { worker: held.worker, pulls: open.pulls };
       const unread = [...streaming].some((open) => !open.pulling && now - open.pulled >= RETIRE);
       if (unread) return retire(RETIRE);
-      if (self.registration.waiting === held.worker && now - held.since >= RETIRE)
-        for (const open of streaming) if (now - open.since >= RETIRE) open.end();
-      retire();
+      for (const open of old) if (open.pulling) open.end();
+      retire(idle.some((open) => open.kept !== held.worker) ? LOOK : undefined);
     },
     Math.max(due, 0)
   );
@@ -352,7 +359,14 @@ function watched(response, request, controller, client) {
   if (!response.body) return response;
   const { origin, pathname } = new URL(request.url);
   const since = Date.now();
-  const open = { client, url: `${origin}${pathname}`, since, pulled: since, ended: false };
+  const open = {
+    client,
+    url: `${origin}${pathname}`,
+    since,
+    pulled: since,
+    pulls: 0,
+    ended: false,
+  };
   const events = /^text\/event-stream\b/i.test(response.headers.get('content-type') ?? '');
   const ended = new Promise((_, reject) => {
     open.end = () => {
@@ -364,7 +378,7 @@ function watched(response, request, controller, client) {
   const reader = response.body.getReader();
   streaming.add(open);
   retire();
-  const body = new ReadableStream({
+  const source = {
     async pull(stream) {
       const idle = deadline(`sw: no data for ${pathname} in ${PATIENCE / 1000} s`);
       open.pulling = true;
@@ -383,6 +397,7 @@ function watched(response, request, controller, client) {
       } finally {
         open.pulling = false;
         open.pulled = Date.now();
+        open.pulls += 1;
         idle.clear();
       }
     },
@@ -390,7 +405,8 @@ function watched(response, request, controller, client) {
       streaming.delete(open);
       return reader.cancel(reason);
     },
-  });
+  };
+  const body = new ReadableStream(source, { highWaterMark: 0 });
   return new Response(body, response);
 }
 
