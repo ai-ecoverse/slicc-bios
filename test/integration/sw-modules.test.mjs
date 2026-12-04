@@ -3,9 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { boot, booted, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { fakeCatalog } from './fake-catalog.mjs';
 
-const chrome = await launch();
+const chrome = await launch({ intercept: [] });
+const registry = await fakeCatalog(chrome.cdp);
 after(() => chrome.close());
+
+const ATTESTATION = /^https:\/\/registry\.npmjs\.org\/-\/npm\/v1\/attestations\//;
+registry.missing = ATTESTATION;
 
 const source = (path) => readFile(new URL(`../../src/${path}`, import.meta.url), 'utf8');
 const stubs = await source('sw/stubs.js');
@@ -51,6 +56,8 @@ async function release(page, changes) {
     )
     .map((response) => `${response.status} ${new URL(response.url).pathname}`);
   assert.deepEqual(refused, []);
+  const attestations = registry.asked.filter((url) => ATTESTATION.test(url));
+  assert.deepEqual(attestations, []);
   assert.deepEqual(bios.states().slice(from), booted);
   return served(page);
 }

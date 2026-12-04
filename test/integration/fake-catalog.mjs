@@ -28,6 +28,7 @@ export async function fakeCatalog(cdp) {
     tarballs: 0,
     only: null,
     hold: null,
+    missing: null,
     asked: [],
     names: new Set(),
     reset() {
@@ -39,6 +40,7 @@ export async function fakeCatalog(cdp) {
       state.tarballs = 0;
       state.only = null;
       state.hold = null;
+      state.missing = null;
       state.asked.length = 0;
     },
   };
@@ -57,6 +59,10 @@ export async function fakeCatalog(cdp) {
     const { requestId, request } = params;
     state.asked.push(request.url);
     if (state.hold?.test(request.url)) return;
+    if (state.missing?.test(request.url))
+      return cdp
+        .send('Fetch.fulfillRequest', { requestId, responseCode: 404, responseHeaders: [cors] })
+        .catch(() => {});
     const names = new Set([...state.names, ...state.latest.keys()]);
     const { pathname } = new URL(request.url);
     const tarball =
