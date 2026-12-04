@@ -3957,19 +3957,16 @@ class Guard {
     }
   }
 
-  async verifyFailedTarget(info, owner, limit) {
+  async verifyFailedTarget(info, owner, limit, hint) {
     const { targetId } = info;
     const deadline = Date.now() + limit;
     const read = async (session) => {
       const observed = await this.replacementTree(session, deadline);
-      if (
-        !observed ||
-        this.revisions.get(targetId) !== revision ||
-        !this.attachLive(owner) ||
-        !this.confirmReplacement(targetId, observed)
-      )
+      if (!observed || this.revisions.get(targetId) !== revision || !this.attachLive(owner))
         return false;
       const frame = observed.tree.frame;
+      if (hint && Date.now() < deadline) this.cutHintSessions(info, hint, session, frame);
+      if (!this.confirmReplacement(targetId, observed)) return false;
       return (
         frame.url === ERROR_PAGE &&
         (frame.unreachableUrl ?? this.savedDocument(targetId, frame)?.failed) === info.url &&
@@ -4024,7 +4021,54 @@ class Guard {
     return this.finishAttach(owner, published ? {} : { error: { message: PROTECTED } });
   }
 
-  async current(targetId, limit = ANSWER_MS, early, attaching) {
+  cutHintSessions(info, hint, guardian, frame) {
+    const { targetId, url } = info;
+    if (
+      this.hints.get(targetId) !== hint ||
+      hint.params.targetInfo.url !== url ||
+      !NAV_TYPES.has(info.type) ||
+      this.retiredTargets.has(targetId) ||
+      frame.parentId ||
+      typeof frame.loaderId !== 'string' ||
+      !frame.loaderId ||
+      this.frameRoots.get(targetId) !== frame.id ||
+      frame.url !== url ||
+      !/^https?:/i.test(url) ||
+      !URL.canParse(url) ||
+      !this.is.url(url)
+    )
+      return;
+    const nav = this.navs.get(targetId);
+    if (
+      !nav?.admitted ||
+      nav.targetId !== targetId ||
+      nav.failed ||
+      nav.retired ||
+      nav.session !== guardian ||
+      this.navSessions.get(guardian) !== nav
+    )
+      return;
+    for (const [sessionId, ticket] of this.quarantined) {
+      const receipt = ticket.receipt;
+      if (
+        ticket.hint === hint &&
+        receipt?.nav === nav &&
+        receipt.guardian === guardian &&
+        receipt.revision === this.revisions.get(targetId) &&
+        receipt.doc.frameId === frame.id &&
+        receipt.doc.loaderId === frame.loaderId &&
+        this.sameWorldDocument(guardian, receipt.doc) &&
+        receipt.entry === this.sessions.get(sessionId) &&
+        this.live(sessionId, targetId) &&
+        !this.detachedSessions.has(sessionId) &&
+        this.shown.has(sessionId) &&
+        this.published.has(sessionId)
+      )
+        this.cut(sessionId, receipt.entry.parent, false);
+    }
+  }
+
+  async current(targetId, limit = ANSWER_MS, early, attaching, hint) {
     const info = await this.currentInfo(targetId, limit, early);
     if (info && (await this.confirmHeldAncestry(info))) return true;
     if (info && !attaching && this.refusedSetups.has(targetId)) {
@@ -4048,7 +4092,7 @@ class Guard {
       NAV_TYPES.has(info.type) &&
       (this.is.target(info) || (info.documentURL === ERROR_PAGE && this.is.url(info.url)))
     ) {
-      return !(await this.verifyFailedTarget(info, attaching, limit));
+      return !(await this.verifyFailedTarget(info, attaching, limit, hint));
     }
     if (!info || isHeld(targetId) || !this.ownOrigin(targetId) || this.is.target(info))
       return this.target(targetId);
@@ -6078,8 +6122,18 @@ class Guard {
         entry.targetId === info.targetId &&
         !this.blocked.has(id) &&
         (guarded || this.quarantined.has(id))
-      )
-        this.quarantine(id, message);
+      ) {
+        const ticket = this.quarantine(id, message);
+        const nav = this.navs.get(info.targetId);
+        if (guarded && nav?.admitted && nav.session && entry.published)
+          ticket.receipt = {
+            entry,
+            nav,
+            guardian: nav.session,
+            revision: this.revisions.get(info.targetId),
+            doc: this.worldDocument(nav.session, this.frameRoots.get(info.targetId)),
+          };
+      }
   }
 
   proofFrames(tree) {
@@ -6198,9 +6252,9 @@ class Guard {
     }
   }
 
-  hintCurrent(info) {
+  hintCurrent(info, message) {
     if (this.hinted(info) || this.is.url(info?.url))
-      return this.answered(this.current(info?.targetId));
+      return this.answered(this.current(info?.targetId, ANSWER_MS, undefined, undefined, message));
     return this.within(this.current(info?.targetId, HINT_MS), HINT_MS + ANSWER_MS);
   }
 
@@ -6219,7 +6273,7 @@ class Guard {
     const info = message.params?.targetInfo;
     this.learnTargetHint(info);
     const targetId = info?.targetId;
-    const guarded = await this.hintCurrent(info);
+    const guarded = await this.hintCurrent(info, message);
     if (this.hints.get(targetId) !== message) return;
     if (guarded === false && !this.privateTarget(info)) {
       let pending = false;

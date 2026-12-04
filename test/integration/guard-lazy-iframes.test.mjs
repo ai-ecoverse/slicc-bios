@@ -339,13 +339,9 @@ test('twin: a stale ordinary target check is not applied after the target moves 
 
 test('mutant: without the hints revision check, the stale ordinary twin fails', async (t) => {
   const protect = await loadScratch(t, 'no-hints-revision.js', (text) => {
-    const from =
-      'const guarded = await this.hintCurrent(info);\n    if (this.hints.get(targetId) !== message) return;';
-    assert.ok(text.includes(from), 'hints revision site');
-    return text.replace(
-      from,
-      'const guarded = await this.hintCurrent(info);\n    if (false) return;'
-    );
+    const from = 'if (this.hints.get(targetId) !== message) return;';
+    assert.equal(text.split(from).length, 2, 'one hints revision check');
+    return text.replace(from, '');
   });
   const row = await staleOrdinaryRow(t, 'lazy-stale-ordinary-mutant', protect);
   const holds = staleOrdinaryHolds(row);
