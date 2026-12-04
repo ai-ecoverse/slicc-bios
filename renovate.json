@@ -49,6 +49,12 @@
       "separateMajorMinor": false
     },
     {
+      "description": "Held while ai-ecoverse/slicc-kernel#2541 is open: kernel releases from 1.198.2 on break seven's protected-path writers, since a bios-installer client's rm, rename and symlink under a protected path fail with EROFS. Renovate lists the kernel on the dependency dashboard and never automerges it; #2164 takes the bump by hand, to the fix release, and drops this rule.",
+      "matchPackageNames": ["@ai-ecoverse/slicc-kernel"],
+      "automerge": false,
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "Skipped: wasi-pnpm 12.9.1-11 and 12.9.1-12 are deprecated, since installs can fail with rename timeouts on OPFS (ai-ecoverse/homescoop#1128). Use 12.9.1-13 or later.",
       "matchPackageNames": ["@ai-ecoverse/wasi-pnpm"],
       "allowedVersions": "!/^12\\.9\\.1-1[12]$/"

@@ -9,6 +9,7 @@ const config = JSON.parse(await read('renovate.json'));
 const HOMESCOOP = /^@ai-ecoverse\/(wasi|wasix|wasm|py)-/;
 const PYTHON = '@ai-ecoverse/wasix-python';
 const ENGINE = '@ai-ecoverse/slicc-browsers-engine';
+const KERNEL = '@ai-ecoverse/slicc-kernel';
 const DATA_TOOLS = 'src/packages/optional/projects/pydata/package.json';
 const OWN = [
   '@ai-ecoverse/slicc-kernel',
@@ -58,7 +59,7 @@ test('renovate.json parses, extends the shared preset and names the two pinned p
     assert.ok(rule.description?.length > 20, JSON.stringify(rule));
 });
 
-test('every @ai-ecoverse pin in the base set and /opt/agent bumps by itself and automerges its patches and minors; the browser engine alias and a new slicc-agent major require manual review', async () => {
+test('every @ai-ecoverse pin in the base set and /opt/agent bumps by itself and automerges its patches and minors; the browser engine alias and a new slicc-agent major require manual review, and the kernel waits on the dependency dashboard while slicc-kernel#2541 is open', async () => {
   const found = await pins();
   assert.ok(found.length >= 9, `${found.length} pins`);
   for (const file of PINNED)
@@ -69,13 +70,29 @@ test('every @ai-ecoverse pin in the base set and /opt/agent bumps by itself and 
   for (const [name, file] of found.filter(([name]) => name !== PYTHON)) {
     for (const update of ['patch', 'minor', 'major']) {
       const rule = effective(name, file, update);
-      const held = name === ENGINE || (name === '@ai-ecoverse/slicc-agent' && update === 'major');
+      const dashboard = name === KERNEL;
+      const held =
+        dashboard || name === ENGINE || (name === '@ai-ecoverse/slicc-agent' && update === 'major');
       assert.equal(rule.automerge, !held, `${name} ${update} in ${file}`);
-      assert.equal(rule.dependencyDashboardApproval, false, `${name} ${update} in ${file}`);
+      assert.equal(rule.dependencyDashboardApproval, dashboard, `${name} ${update} in ${file}`);
       assert.notEqual(rule.enabled, false, `${name} ${update} in ${file}`);
     }
   }
   assert.ok(found.some(([name]) => name === '@ai-ecoverse/slicc-agent'));
+  assert.ok(found.some(([name]) => name === KERNEL));
+  for (const file of ['package.json', ...PINNED]) {
+    const rule = effective(KERNEL, file, 'minor');
+    assert.equal(rule.groupName, 'slicc-kernel', file);
+    assert.equal(rule.automerge, false, file);
+    assert.equal(rule.dependencyDashboardApproval, true, file);
+  }
+  const hold = config.packageRules.filter(
+    (rule) => rule.dependencyDashboardApproval === true && rule.matchPackageNames?.includes(KERNEL)
+  );
+  assert.equal(hold.length, 1);
+  assert.match(hold[0].description, /ai-ecoverse\/slicc-kernel#2541/);
+  assert.match(hold[0].description, /1\.198\.2/);
+  assert.match(hold[0].description, /#2164/);
 });
 
 test('the engine alias, not the live vector package, requires a separate non-automerge PR', () => {
