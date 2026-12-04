@@ -73,6 +73,23 @@ function read(storage, key, fallback) {
   }
 }
 
+const refused = (error) =>
+  error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name);
+
+function persist(storage, key, value, { drop = false } = {}) {
+  try {
+    storage.setItem(key, JSON.stringify(value));
+  } catch (error) {
+    if (!refused(error)) throw error;
+    if (!drop) return;
+    try {
+      storage.removeItem(key);
+    } catch (removal) {
+      if (!refused(removal)) throw removal;
+    }
+  }
+}
+
 export function trayHub(origin, fetcher) {
   const here = (url, protocol) => {
     const at = new URL(url);
@@ -255,13 +272,15 @@ function followers({ links, send, devices, unlinked, pinned }) {
 }
 
 export function seatDenials(storage, now = Date.now) {
+  const held = {};
   const load = () => {
     const kept = read(storage, DENIED_KEY, {});
+    const all = { ...(kept && typeof kept === 'object' ? kept : {}) };
+    for (const [id, until] of Object.entries(held))
+      all[id] = Math.max(Number.isFinite(all[id]) ? all[id] : 0, until);
     const at = now();
     return Object.fromEntries(
-      Object.entries(kept && typeof kept === 'object' ? kept : {}).filter(
-        ([, until]) => Number.isFinite(until) && until > at
-      )
+      Object.entries(all).filter(([, until]) => Number.isFinite(until) && until > at)
     );
   };
   return {
@@ -270,7 +289,8 @@ export function seatDenials(storage, now = Date.now) {
       const all = load();
       const end = Number.isFinite(until) && until > now() ? until : now() + DENY_MS;
       all[id] = Math.max(all[id] ?? 0, end);
-      storage.setItem(DENIED_KEY, JSON.stringify(all));
+      held[id] = all[id];
+      persist(storage, DENIED_KEY, all);
     },
   };
 }
@@ -350,8 +370,11 @@ function guests({ send, makePeer, serve, timers, denials, expiries }) {
       void mine(message)?.offer.receive({ t: 'candidate', candidate: message.candidate });
     },
     revoked(id) {
-      denials.add(id, expiries.get(id));
-      for (const item of [...live.values()]) if (item.seat.id === id) close(item, 'revoked');
+      try {
+        denials.add(id, expiries.get(id));
+      } finally {
+        for (const item of [...live.values()]) if (item.seat.id === id) close(item, 'revoked');
+      }
     },
   };
 }
@@ -474,11 +497,11 @@ const unrevoked = (reason) =>
     `Seven refuses this guest from now on, but the tray hub didn’t revoke the link: ${reason}`
   );
 
-function seatHub({ hub, storage, page, now, seats, denials, expiries }) {
+function seatHub({ hub, session, page, now, seats, denials, expiries }) {
   return {
     async mint({ label, expiresAt, agentId }) {
       const ttl = expiresAt == null ? {} : { ttlMs: Math.max(1, Math.round(expiresAt - now())) };
-      const minted = await hub.seat(read(storage, SESSION_KEY, null), 'biscotto', {
+      const minted = await hub.seat(session(), 'biscotto', {
         label,
         unitJid: agentId,
         ...ttl,
@@ -489,11 +512,18 @@ function seatHub({ hub, storage, page, now, seats, denials, expiries }) {
       return { id: minted.value.id, url: seatUrl(page, url) };
     },
     async revoke(id) {
-      denials.add(id, expiries.get(id));
-      seats?.revoked(id);
+      const thrown = [];
+      for (const step of [() => denials.add(id, expiries.get(id)), () => seats?.revoked(id)]) {
+        try {
+          step();
+        } catch (error) {
+          thrown.push(error);
+        }
+      }
       const stopped = await hub
-        .seat(read(storage, SESSION_KEY, null), 'biscotto/stop', { id })
+        .seat(session(), 'biscotto/stop', { id })
         .catch((error) => Promise.reject(unrevoked(error.message)));
+      if (thrown.length) throw thrown[0];
       if (!stopped.ok && stopped.status !== 404) throw unrevoked(failed(stopped).message);
     },
   };
@@ -511,13 +541,13 @@ const notifier =
     return Boolean(stream);
   };
 
-function guestSide({ storage, now, send, makePeer, onGuest, timers, hub, page }) {
+function guestSide({ storage, session, now, send, makePeer, onGuest, timers, hub, page }) {
   const denials = seatDenials(storage, now);
   const expiries = new Map();
   const seats = onGuest
     ? guests({ send, makePeer, serve: onGuest, timers, denials, expiries })
     : null;
-  return { seats, guestHub: seatHub({ hub, storage, page, now, seats, denials, expiries }) };
+  return { seats, guestHub: seatHub({ hub, session, page, now, seats, denials, expiries }) };
 }
 
 export function seatNotices(guests, notices) {
@@ -630,8 +660,8 @@ function leadTray(
     for (const listener of [...listeners]) listener();
   };
   const save = () => {
-    storage.setItem(DEVICES_KEY, JSON.stringify(devices));
-    storage.setItem(UNLINKED_KEY, JSON.stringify([...unlinked]));
+    persist(storage, DEVICES_KEY, devices, { drop: true });
+    persist(storage, UNLINKED_KEY, [...unlinked]);
   };
   const send = (message) => {
     if (socket?.readyState !== 1) return false;
@@ -642,7 +672,7 @@ function leadTray(
   const { restricted, follower, seats, guestHub } = trayPeers(
     lease,
     { links, devices, unlinked, save },
-    { storage, now, send, makePeer, onGuest, timers, hub, page }
+    { storage, session: () => session, now, send, makePeer, onGuest, timers, hub, page }
   );
   const handlers = {
     'leader.connected': () => {
@@ -680,7 +710,7 @@ function leadTray(
   function adopt(claimed) {
     const old = socket;
     session = claimed.session;
-    storage.setItem(SESSION_KEY, JSON.stringify(session));
+    persist(storage, SESSION_KEY, session, { drop: true });
     socket = open(claimed);
     old?.close();
     timers.clearInterval(ping);

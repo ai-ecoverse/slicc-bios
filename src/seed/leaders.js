@@ -60,6 +60,17 @@ function writeLeaders(storage, kept) {
   else storage.removeItem(LEADERS_KEY);
 }
 
+const refused = (error) =>
+  error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name);
+
+function keepLeaders(storage, kept) {
+  try {
+    writeLeaders(storage, kept);
+  } catch (error) {
+    if (!refused(error)) throw error;
+  }
+}
+
 function refusal(error) {
   if (error.unlinked) return failure(`EACCES: ${REFUSED.UNLINKED}`);
   if (error.gone)
@@ -124,13 +135,13 @@ function remember(self, entry) {
     ...(entry.off ? { off: true } : {}),
     at: self.now(),
   };
-  writeLeaders(self.storage, kept);
+  keepLeaders(self.storage, kept);
 }
 
 function mark(self, entry, extra = { unlinked: true }) {
   const kept = readLeaders(self.storage);
   kept[entry.key] = { hub: entry.hub, ...extra, at: self.now() };
-  writeLeaders(self.storage, kept);
+  keepLeaders(self.storage, kept);
 }
 
 function make(self, key, url, kept) {

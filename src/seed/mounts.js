@@ -1,5 +1,7 @@
 import { attachKernel } from '@ai-ecoverse/slicc-kernel';
 import { plainName } from './link.js';
+import { enforced, PROTECTED } from './update.js';
+import { keepMounts, underProtected } from './users.js';
 
 export const KEY = 'slicc-os.mounts';
 const FOLDERS = new Set(['fsa', 'hostfs']);
@@ -102,7 +104,7 @@ export function remember(storage, secret, previous, next) {
     const { type, source, target, options } = entry;
     list = [...list.filter((old) => old.target !== target), { type, source, target, options }];
   }
-  storage.setItem(KEY, JSON.stringify(list));
+  keepMounts(storage, KEY, list);
 }
 
 async function walk(fs, path, out) {
@@ -219,8 +221,12 @@ export async function pickFolder(scope = globalThis) {
   return scope.showDirectoryPicker({ mode: 'readwrite' });
 }
 
-async function restoreMounts({ kernel, fs, storage, secret, owner, update }) {
+async function restoreMounts({ kernel, fs, storage, secret, owner, update, protects }) {
   for (const { type, source, target, options } of remembered(storage, secret)) {
+    if (protects(target)) {
+      console.warn(`${target} was not mounted again: it is under a protected path`);
+      continue;
+    }
     try {
       const user = owner();
       if (!(await fs.exists(target))) await mountPoint(kernel, target, user);
@@ -247,6 +253,7 @@ export function createFolders({
   attach = attachKernel,
   linked = null,
   owner = () => ROOT,
+  protects = (target) => enforced() && underProtected(target, PROTECTED),
 }) {
   let secret = initial;
   mark(secret);
@@ -420,6 +427,6 @@ export function createFolders({
       return { ...model, files: port };
     },
     ...linkedActions(() => ({ fs, kernel, table }), update, owner),
-    restore: () => restoreMounts({ kernel, fs, storage, secret, owner, update }),
+    restore: () => restoreMounts({ kernel, fs, storage, secret, owner, update, protects }),
   };
 }
