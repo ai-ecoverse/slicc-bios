@@ -1350,7 +1350,8 @@ test('a failed installer ledger open is reported without caching the failed conn
 test('an installer that times out opening the ledger reports the deadline, but its hold and reset still account for the late upgrade', {
   timeout: 5000,
 }, async (t) => {
-  globalThis.self = { location: new URL('installer.js', SRC), close() {} };
+  const closed = Promise.withResolvers();
+  globalThis.self = { location: new URL('installer.js', SRC), close: closed.resolve };
   const url = new URL('../../src/installer.js', import.meta.url);
   url.searchParams.set('late-ledger', String(++instance));
   await import(url.href);
@@ -1395,6 +1396,7 @@ test('an installer that times out opening the ledger reports the deadline, but i
   request.onsuccess();
   assert.deepEqual(await exclusive, ['files', 'sources', 'trees', 'tampered']);
   await work;
+  await closed.promise;
   assert.equal(
     messages.filter((x) => x.id === 1).length,
     1,
