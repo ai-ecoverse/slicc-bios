@@ -303,7 +303,7 @@ test('moving SLICC 6 into seven from a cross-origin isolated BIOS: asked once, p
   );
   assert.deepEqual(asking, {
     title: 'Move SLICC 6 into seven in this browser?',
-    body: 'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 and its Chrome extension stop working in this browser.',
+    body: 'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 stops working in this browser, and the SLICC Chrome extension uses seven.',
     buttons: ['Move to seven', 'Not now'],
     focused: 'Not now',
     framed: 0,
@@ -451,39 +451,100 @@ test('Enter at the question declines, the next boot asks again, and messages fro
   assert.deepEqual(page.errors, []);
 });
 
-async function shots(page, name) {
-  const dark = (value) =>
-    page.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-color-scheme', value }],
-    });
-  await dark('light');
-  await page.screenshot(new URL(`six-${name}-light.png`, page.dir));
-  await dark('dark');
-  await page.screenshot(new URL(`six-${name}-dark.png`, page.dir));
-  await dark('light');
-  await page.send('Emulation.setDeviceMetricsOverride', {
-    width: 420,
-    height: 800,
-    deviceScaleFactor: 1,
-    mobile: false,
+test("from SLICC 6's gate the question focuses Move to seven, the address drops only from=six-gate, a reload asks with focus on Not now, and Escape still declines", async (t) => {
+  state.mode = 'ok';
+  const page = await open(t);
+  const six = await dialog(page);
+  await runSix(page);
+  const asking = () =>
+    page.evaluate(() => ({
+      focused: document.activeElement?.textContent,
+      search: location.search,
+      hash: location.hash,
+    }));
+  await page.goto(`${origin}/7/?a=1&from=six-gate&from=other&b=x%20y&c&from=six%2Dgate#keep=1`);
+  await showing(page, 'asking');
+  assert.deepEqual(await asking(), {
+    focused: 'Move to seven',
+    search: '?a=1&from=other&b=x%20y&c',
+    hash: '#keep=1',
   });
-  await page.until(() => innerWidth === 420);
-  await page.screenshot(new URL(`six-${name}-420.png`, page.dir));
+
+  await page.reload();
+  await showing(page, 'asking');
+  assert.deepEqual(await asking(), {
+    focused: 'Not now',
+    search: '?a=1&from=other&b=x%20y&c',
+    hash: '#keep=1',
+  });
+
+  await page.goto(`${origin}/7/?from=six-gate#keep=2`);
+  await showing(page, 'asking');
+  assert.deepEqual(await asking(), {
+    focused: 'Move to seven',
+    search: '',
+    hash: '#keep=2',
+  });
+  await page.press('Escape');
+  await ready(page);
+  assert.deepEqual(six.states(), ['asking', 'asking', 'asking', 'closed']);
+  assert.deepEqual(six.framed(), []);
+  assert.deepEqual(await storage(page), { marker: null, pending: null });
+
+  const tab = await page.tab();
+  await runSix(tab);
+  assert.equal(await tab.evaluate(() => location.pathname), '/');
+  assert.deepEqual(page.errors, []);
+});
+
+async function shots(page, name) {
+  for (const [color, width] of [
+    ['light', 1280],
+    ['dark', 1280],
+    ['light', 420],
+    ['dark', 420],
+  ]) {
+    await page.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value: color }],
+    });
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await page.until(
+      (color, width) =>
+        innerWidth === width &&
+        document.documentElement.clientWidth === width &&
+        matchMedia(`(prefers-color-scheme: ${color})`).matches,
+      color,
+      width
+    );
+    await page.screenshot(new URL(`six-${name}-${color}-${width}.png`, page.dir));
+  }
   await page.send('Emulation.clearDeviceMetricsOverride');
-  await page.until(() => innerWidth !== 420);
+  await page.send('Emulation.setEmulatedMedia', { features: [] });
 }
 
-test('the question, the progress and the failure, in light and dark and on a phone', async (t) => {
+test('the question, from SLICC 6 and from its gate, the progress and the failure, in light and dark at 1280 and 420', async (t) => {
   state.mode = 'slow';
   const page = await open(t);
+  const six = await dialog(page);
   await runSix(page);
   await page.goto(`${origin}/7/`);
   await showing(page, 'asking');
   await shots(page, 'asking');
-  await page.evaluate(() => document.querySelector('.six-move').click());
+  await page.goto(`${origin}/7/?from=six-gate`);
+  await showing(page, 'asking');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to seven');
+  await shots(page, 'asking-gate');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to seven');
+  await page.enter();
   await page.until(
     () => document.querySelector('.six-progress')?.textContent === 'Writing the export: 0 of 1'
   );
+  assert.deepEqual(six.states(), ['asking', 'asking', 'moving']);
   assert.equal(await page.evaluate(() => document.querySelector('.six-bar').value), 0);
   await page.press('Escape');
   assert.equal(

@@ -16,6 +16,30 @@ export const BAD = 'SLICC 6’s upgrade page gave no export to import. Try again
 const PHASES = ['stopping', 'reading', 'writing'];
 const ID = /^[\w-]+$/;
 
+const gated = (part) => {
+  const entries = [...new URLSearchParams(part)];
+  return entries.length === 1 && entries[0][0] === 'from' && entries[0][1] === 'six-gate';
+};
+
+export function withoutGate({ pathname, search, hash }) {
+  const parts = search.slice(1).split('&');
+  const kept = parts.filter((part) => !gated(part));
+  if (kept.length === parts.length) return null;
+  const rest = kept.join('&');
+  return `${pathname}${rest ? `?${rest}` : ''}${hash}`;
+}
+
+let gate;
+
+export function sixGate(win = window) {
+  if (gate === undefined) {
+    const href = withoutGate(win.location);
+    gate = href !== null;
+    if (gate) win.history.replaceState(win.history.state, '', href);
+  }
+  return gate;
+}
+
 export async function retired(cookies = globalThis.cookieStore) {
   return Boolean(await cookies?.get(RETIRED));
 }
@@ -151,7 +175,7 @@ export function sixDialog(doc = document) {
     event.preventDefault();
     answer?.(false);
   });
-  const choose = () =>
+  const choose = (first) =>
     new Promise((resolve) => {
       answer = (value) => {
         answer = null;
@@ -162,18 +186,18 @@ export function sixDialog(doc = document) {
       move.onclick = () => answer?.(true);
       later.onclick = () => answer?.(false);
       if (!box.open) box.showModal();
-      later.focus();
+      first.focus();
     });
   return {
-    async ask() {
+    async ask({ gate = false } = {}) {
       state('asking');
       title.textContent = 'Move SLICC 6 into seven in this browser?';
       body.textContent =
-        'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 and its Chrome extension stop working in this browser.';
+        'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 stops working in this browser, and the SLICC Chrome extension uses seven.';
       line.hidden = true;
       bar.hidden = true;
       move.textContent = 'Move to seven';
-      return choose();
+      return choose(gate ? move : later);
     },
     moving() {
       state('moving');
@@ -200,7 +224,7 @@ export function sixDialog(doc = document) {
       line.hidden = true;
       bar.hidden = true;
       move.textContent = 'Try again';
-      return choose();
+      return choose(later);
     },
     close() {
       state('closed');
@@ -217,6 +241,7 @@ export async function upgradeSix({
   origin = location.origin,
   dialog = sixDialog(),
   run = exportSix,
+  gate = sixGate(),
 }) {
   const settle = async ({ exportId, dir }) => {
     storage.setItem(MARKER, UPGRADED);
@@ -230,7 +255,7 @@ export async function upgradeSix({
     dialog.close();
     return null;
   };
-  if (!(await dialog.ask())) return later();
+  if (!(await dialog.ask({ gate }))) return later();
   for (;;) {
     dialog.moving();
     try {
