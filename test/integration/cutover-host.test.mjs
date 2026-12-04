@@ -587,6 +587,7 @@ test('a late reset-history read and a missing exclusive release acknowledgement 
   const ack = Promise.withResolvers();
   const observed = Promise.withResolvers();
   let calls = 0;
+  let counted = 0;
   const acquire = managedWriters({
     locks: {
       query: mine.query,
@@ -598,17 +599,28 @@ test('a late reset-history read and a missing exclusive release acknowledgement 
     },
     hold,
     history: async () => ++calls === 2,
-    census: () => assert.fail('marker appeared under the hold'),
+    census: () => {
+      counted += 1;
+      return 'clear';
+    },
     wait: 50,
   });
   const attempt = acquire({ key: 'k' });
-  await observed.promise;
+  assert.equal(
+    await Promise.race([
+      observed.promise.then(() => 'released'),
+      attempt.then((lease) => lease.status),
+    ]),
+    'released',
+    'the marker recheck returns the exclusive hold instead of granting it'
+  );
   assert.deepEqual(
     await attempt,
     { status: 'unknown' },
     'an unresponsive release acknowledgement cannot hang the answer'
   );
   ack.resolve();
+  assert.equal(counted, 0, 'a fallback marker found under the exclusive hold vetoes before census');
   assert.equal(
     await untrackedReset({
       databases: async () => {
@@ -1097,6 +1109,54 @@ test('even with both debug options and a capable library, a production origin ca
       );
     }
   }
+});
+
+test('the storageCutover adapter vetoes a confirmed attempt when only the reset fallback database exists', {
+  timeout: 2000,
+}, async () => {
+  const page = fakeDocument();
+  const locks = fakeLocks();
+  const mine = locks.client('mine');
+  const hold = fakeHold(mine);
+  await hold.take();
+  const seen = [];
+  const where = { key: 'another root' };
+  const scope = scopeWith(
+    () =>
+      async ({ cutover }) => {
+        seen.push(await cutover.onBlocked({ scope: where, reason: 'cutover-required' }));
+        seen.push((await cutover.acquireManagedWriters(where)).status);
+        throw Object.assign(new Error('no admission'), { code: 'ECUTOVERUNAVAILABLE' });
+      },
+    page,
+    mine
+  );
+  await new Promise((resolve, reject) => {
+    const request = scope.indexedDB.open(UNSETTLED);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      request.result.close();
+      resolve();
+    };
+  });
+  assert.equal(scope.localStorage.length, 0);
+  const create = storageCutover({
+    app: page.app,
+    hold,
+    tab: 'mine',
+    scope,
+    drain: () => seen.push('drained'),
+  });
+  const opening = create(() => assert.fail('unexpected writable boot'), {});
+  await flush();
+  page.button('confirm').click();
+  assert.equal(await opening, null);
+  assert.deepEqual(seen, ['confirm', 'unknown']);
+  assert.deepEqual(locks.queue, []);
+  assert.deepEqual(
+    locks.held.map(({ mode }) => mode),
+    ['shared']
+  );
 });
 
 test('with the mock, a confirmed cutover gets a held lease, boots, and leaves no lease or prompt behind', async () => {
