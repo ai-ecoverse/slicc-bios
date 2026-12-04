@@ -1,4 +1,4 @@
-import { own, UNSETTLED, WRITERS } from './writers.js';
+import { own, UNSETTLED, untrackedReset, WRITERS } from './writers.js';
 
 export const PROTOCOL = 'slicc7-cutover-v0';
 export const MOCK = 'sliccCutoverKernel';
@@ -358,6 +358,22 @@ function once(task) {
   };
 }
 
+function exclusiveWriter(locks, signal) {
+  const gate = Promise.withResolvers();
+  const hold = Promise.withResolvers();
+  const released = new Promise((resolve) =>
+    resolve(
+      locks.request(WRITERS, { mode: 'exclusive', signal }, (lock) => {
+        if (signal.aborted || lock?.name !== WRITERS || lock.mode !== 'exclusive')
+          return gate.resolve(false);
+        gate.resolve(true);
+        return hold.promise;
+      })
+    )
+  ).catch(() => gate.resolve(false));
+  return { granted: gate.promise, release: hold.resolve, released };
+}
+
 export function managedWriters({
   locks = globalThis.navigator?.locks,
   hold,
@@ -366,12 +382,13 @@ export function managedWriters({
   writes = own,
   wait = GRANT,
   uncertain = () => false,
+  history,
 } = {}) {
   let draining = null;
   let restoring = null;
   let refused = false;
-  function reopen() {
-    restoring = Promise.resolve()
+  function reopen(after) {
+    restoring = Promise.resolve(after)
       .then(() => hold.take())
       .then((held) => {
         if (!held) throw new Error('seven could not restore its shared storage-writer lock');
@@ -387,43 +404,41 @@ export function managedWriters({
     );
     return restoring;
   }
+  function unavailable(scope) {
+    if (!scoped(scope) || refused || uncertain()) return 'unknown';
+    if (typeof locks?.request !== 'function' || typeof locks?.query !== 'function')
+      return 'unknown';
+    return restoring !== null ? 'busy' : null;
+  }
   return async function acquireManagedWriters(scope, signal) {
     signal?.throwIfAborted();
-    if (!scoped(scope) || refused || uncertain()) return { status: 'unknown' };
-    if (typeof locks?.request !== 'function' || typeof locks?.query !== 'function')
-      return { status: 'unknown' };
-    if (restoring !== null) return { status: 'busy' };
-    let release = null;
+    const unavailableNow = unavailable(scope);
+    if (unavailableNow) return { status: unavailableNow };
     const limit = AbortSignal.timeout(wait);
     const stop = signal ? AbortSignal.any([signal, limit]) : limit;
-    writes.close();
-    const gate = new Promise((resolve) => {
-      locks
-        .request(WRITERS, { mode: 'exclusive', signal: stop }, (lock) => {
-          if (stop.aborted || lock?.name !== WRITERS || lock.mode !== 'exclusive')
-            return resolve(false);
-          return new Promise((done) => {
-            release = done;
-            resolve(true);
-          });
-        })
-        .catch(() => resolve(false));
-    });
-    hold.drop();
     const stopped = Promise.withResolvers();
-    let expired = 'busy';
+    let expired = 'unknown';
     const timeout = () => stopped.resolve(expired);
     stop.addEventListener('abort', timeout, { once: true });
     const bounded = (task) => Promise.race([task, stopped.promise]);
     try {
-      if ((await bounded(gate)) !== true) {
+      if (history) {
+        const unknown = await bounded(history());
+        signal?.throwIfAborted();
+        if (unknown !== false || stop.aborted) return { status: 'unknown' };
+      }
+      expired = 'busy';
+      writes.close();
+      const { granted, release, released } = exclusiveWriter(locks, stop);
+      hold.drop();
+      if ((await bounded(granted)) !== true) {
         void reopen();
         signal?.throwIfAborted();
         return { status: limit.aborted && !uncertain() ? 'busy' : 'unknown' };
       }
       const drop = () => {
         release();
-        return reopen();
+        return reopen(released);
       };
       const check = async () => {
         stop.throwIfAborted();
@@ -437,11 +452,14 @@ export function managedWriters({
         if (!(await writes.settle(stop))) return 'busy';
         stop.throwIfAborted();
         expired = 'unknown';
+        if (history && (await history())) return 'unknown';
+        stop.throwIfAborted();
         return census(stop);
       };
       const status = await bounded(check()).catch(() => 'unknown');
       if (status === 'clear' && !stop.aborted) return { status: 'held', release: once(drop) };
       void drop();
+      await bounded(released);
       signal?.throwIfAborted();
       return { status: status === 'busy' && !uncertain() ? 'busy' : 'unknown' };
     } finally {
@@ -687,6 +705,7 @@ export function storageCutover({
         writes,
         wait,
         uncertain: () => recorded(storage),
+        history: () => untrackedReset(scope.indexedDB),
         census: census({ locks, tab, clients, storage }),
       }),
       signal: leaving.signal,

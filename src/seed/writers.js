@@ -46,12 +46,37 @@ export function tracker() {
 
 export const own = tracker();
 
-export async function resetInstaller(storage, why, send) {
+export async function untrackedReset(factory = globalThis.indexedDB) {
+  try {
+    const list = await factory.databases();
+    return !Array.isArray(list) || list.some((db) => !db?.name || db.name === UNSETTLED);
+  } catch {
+    return true;
+  }
+}
+
+async function markUntracked(factory) {
+  return new Promise((resolve, reject) => {
+    const request = factory.open(UNSETTLED);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('could not record installer reset uncertainty'));
+    request.onsuccess = () => {
+      request.result.close();
+      resolve();
+    };
+  });
+}
+
+export async function resetInstaller(storage, why, send, factory = globalThis.indexedDB) {
   const key = `${UNSETTLED}.${crypto.randomUUID()}`;
   const token = JSON.stringify({ at: Date.now(), why });
-  storage.setItem(key, token);
-  if (storage.getItem(key) !== token)
-    throw new Error('the BIOS could not record the pending installer reset');
+  try {
+    storage.setItem(key, token);
+    if (storage.getItem(key) !== token) throw new Error('reset token was not persisted');
+  } catch {
+    await markUntracked(factory);
+    return send();
+  }
   const ended = await send();
   if (ended?.closed === true && ended.unsettled === 0) storage.removeItem(key);
 }

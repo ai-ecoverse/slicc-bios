@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
 import {
   adapter,
   busyLock,
@@ -39,6 +40,7 @@ import {
   sharing,
   tracker,
   UNSETTLED,
+  untrackedReset,
   WAITING,
   WRITERS,
   writers,
@@ -561,6 +563,73 @@ test('a silent or refused shared restoration cannot delay the busy response or a
   await other.drop();
 });
 
+test('a late reset-history read and a missing exclusive release acknowledgement stay inside the deadline', {
+  timeout: 2000,
+}, async () => {
+  const manager = fakeLocks();
+  const mine = manager.client('mine');
+  const hold = writers(mine);
+  await hold.take();
+  const late = Promise.withResolvers();
+  const preflight = managedWriters({
+    locks: mine,
+    hold,
+    history: () => late.promise,
+    wait: 30,
+    census: () => assert.fail('expired history must not count'),
+  });
+  assert.deepEqual(await preflight({ key: 'k' }), { status: 'unknown' });
+  late.resolve(false);
+  assert.deepEqual(
+    manager.held.map((lock) => lock.mode),
+    ['shared']
+  );
+  const ack = Promise.withResolvers();
+  const observed = Promise.withResolvers();
+  let calls = 0;
+  const acquire = managedWriters({
+    locks: {
+      query: mine.query,
+      request: (...args) =>
+        mine.request(...args).then(() => {
+          observed.resolve();
+          return ack.promise;
+        }),
+    },
+    hold,
+    history: async () => ++calls === 2,
+    census: () => assert.fail('marker appeared under the hold'),
+    wait: 50,
+  });
+  const attempt = acquire({ key: 'k' });
+  await observed.promise;
+  assert.deepEqual(
+    await attempt,
+    { status: 'unknown' },
+    'an unresponsive release acknowledgement cannot hang the answer'
+  );
+  ack.resolve();
+  assert.equal(
+    await untrackedReset({
+      databases: async () => {
+        throw new Error('unavailable');
+      },
+    }),
+    true
+  );
+  const blocked = {
+    open() {
+      const request = {};
+      queueMicrotask(() => request.onblocked());
+      return request;
+    },
+  };
+  await assert.rejects(
+    resetInstaller(null, 'lost', () => assert.fail('no durable intent'), blocked),
+    /could not record/
+  );
+});
+
 test('a competing exclusive keeps page writes gated, not the busy answer or a new prompt', {
   timeout: 2000,
 }, async () => {
@@ -790,16 +859,33 @@ test('a lost reset request stays marked across restart; each verified reply reti
       throw new DOMException('full', 'QuotaExceededError');
     },
   };
-  await assert.rejects(
-    resetInstaller(denied, 'lost', () => assert.fail('sent after a failed write')),
-    { name: 'QuotaExceededError' }
+  const db = new IDBFactory();
+  assert.equal(await untrackedReset(db), false);
+  for (const noToken of [denied, { ...localStore(), setItem() {} }]) {
+    let sent = false;
+    await resetInstaller(
+      noToken,
+      'lost',
+      async () => {
+        assert.equal(await untrackedReset(db), true, 'fallback committed before sending reset');
+        sent = true;
+        return { closed: true, unsettled: 0 };
+      },
+      db
+    );
+    assert.equal(sent, true);
+  }
+  assert.equal(
+    await untrackedReset(db),
+    true,
+    'a later clean reset cannot retire the sticky fallback'
   );
-  await assert.rejects(
-    resetInstaller({ ...localStore(), setItem() {} }, 'lost', () =>
-      assert.fail('sent without durable token')
-    ),
-    /could not record/
-  );
+  const freshPage = managedWriters({
+    locks: fakeLocks().client('elsewhere'),
+    hold: { drop: () => assert.fail('fallback must veto before grant') },
+    history: () => untrackedReset(db),
+  });
+  assert.deepEqual(await freshPage({ key: 'unrelated root' }), { status: 'unknown' });
   const clean = localStore();
   await resetInstaller(clean, 'incomplete reply', async () => ({ unsettled: 0 }));
   assert.equal(recorded(clean), true);
@@ -963,6 +1049,7 @@ function scopeWith(mock, page, locks) {
     document: page.doc,
     ...fixture,
     localStorage: localStore(),
+    indexedDB: new IDBFactory(),
     navigator: { locks },
     fetch: async () => ({
       ok: true,
@@ -1498,8 +1585,14 @@ test('seven’s own page writes go through the tracker, and a recorded unsettled
   };
   assert.equal(recorded(broken), true, 'storage that can’t be read counts as recorded');
   await assert.rejects(
-    resetInstaller(broken, 'not reset', () => assert.fail('reset before recording')),
-    { name: 'SecurityError' }
+    resetInstaller(broken, 'not reset', () => assert.fail('reset without either durable record'), {
+      open() {
+        const request = { error: new Error('no durable reset journal') };
+        queueMicrotask(() => request.onerror());
+        return request;
+      },
+    }),
+    /no durable reset journal/
   );
   assert.equal(await tracker().settle(AbortSignal.abort()), true);
   const failing = tracker();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
-import { booted, ready, watch } from './bios.mjs';
+import { booted, handedOff, ready, watch } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 import { PROXY_ERROR, startWww } from './fake-six.mjs';
 
@@ -123,15 +123,37 @@ test('without SLICC 6 the installer step says nothing about it', async (t) => {
   assert.deepEqual(bios.texts('installer'), ['connection #1']);
 });
 
-for (const { proxy, why } of [
+for (const { proxy, why, full = false } of [
   { proxy: 'old', why: 'a service worker answered its downloads' },
+  { proxy: 'old', why: 'a service worker answered its downloads', full: true },
   { proxy: 'hang', why: 'its downloads got no answer in 10 s' },
 ]) {
-  test(`an installer already running under a SLICC 6 worker that ${proxy === 'old' ? 'answers npm with its 404 is replaced by a new one, and seven boots' : 'never answers is replaced by a new one, which installs the packages'}`, async (t) => {
+  test(`an installer already running under a SLICC 6 worker that ${proxy === 'old' ? 'answers npm with its 404 is replaced by a new one, and seven boots' : 'never answers is replaced by a new one, which installs the packages'}${full ? ' with full localStorage and future cutover vetoed' : ''}`, async (t) => {
     state.proxy = proxy;
     const holder = await open(t);
     await sixTab(holder);
     assert.equal(await keepInstaller(holder), `${origin}/llm-proxy-sw.js`);
+    if (full) {
+      const quota = await holder.evaluate(() => {
+        let used = '';
+        for (let size = 8 * 1024 * 1024; size >= 1; size /= 2) {
+          const next = used + 'q'.repeat(size);
+          try {
+            localStorage.setItem('test.quota', next);
+            used = next;
+          } catch (error) {
+            if (error.name !== 'QuotaExceededError') throw error;
+          }
+        }
+        try {
+          localStorage.setItem('test.no-room', '1');
+          return 'not full';
+        } catch (error) {
+          return error.name;
+        }
+      });
+      assert.equal(quota, 'QuotaExceededError');
+    }
     if (proxy === 'hang') {
       await holder.evaluate(() => {
         window.kept.port.onmessage = ({ data }) => {
@@ -153,8 +175,20 @@ for (const { proxy, why } of [
         () => document.querySelector('[data-step="packages"]')?.dataset.state === 'done'
       );
     } else {
+      await handedOff(page);
       await ready(page, undefined, { tools: false });
       assert.deepEqual(bios.states(), booted);
+      if (full)
+        assert.deepEqual(
+          await page.evaluate(async () => ({
+            debug: globalThis.sliccKernelDebug === true,
+            stillFull: Boolean(localStorage.getItem('test.quota')),
+            unknown: (await indexedDB.databases()).some(
+              ({ name }) => name === 'slicc-bios.unsettled'
+            ),
+          })),
+          { debug: false, stillFull: true, unknown: true }
+        );
     }
     assert.deepEqual(
       bios.texts('installer').filter((text) => !/, nothing new for \d+ s$/.test(text)),

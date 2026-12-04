@@ -243,6 +243,8 @@ function renderedCutover({ color, system, width, reason }) {
     width: innerWidth,
     system: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
     model: app?.color,
+    setting: app?.model?.settings.get().color,
+    events: globalThis.sliccThemeEvents,
     provider: theme?.getAttribute('color'),
     scheme: surface?.colorScheme,
     surface: surface?.backgroundColor,
@@ -296,21 +298,22 @@ async function seeded(t) {
   return page;
 }
 
-async function blockedBy(page, scenario) {
+async function blockedBy(
+  page,
+  scenario,
+  view = { width, system, setting: width === 1280 ? 'system' : color }
+) {
   await page.send('Emulation.setDeviceMetricsOverride', {
-    width,
+    width: view.width,
     height: 800,
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await media(page, system);
-  await page.evaluate(
-    (setting) => {
-      const settings = document.querySelector('slicc-app')?.model?.settings;
-      if (settings && settings.get().color !== setting) settings.update({ color: setting });
-    },
-    width === 1280 ? 'system' : color
-  );
+  await media(page, view.system);
+  await page.evaluate((setting) => {
+    const settings = document.querySelector('slicc-app')?.model?.settings;
+    if (settings && settings.get().color !== setting) settings.update({ color: setting });
+  }, view.setting);
   await page.evaluate(
     ([key, value]) => localStorage.setItem(key, JSON.stringify(value)),
     [SCENARIO, scenario]
@@ -612,6 +615,53 @@ test('a kernel that aborts before its commit while holding the lease gets it rel
   assert.ok(now.held.includes(`${WRITERS} shared`), JSON.stringify(now));
   assert.ok(!now.held.includes(`${WRITERS} exclusive`), JSON.stringify(now));
 });
+
+for (const wide of [1280, 420])
+  test(`the mounted cutover dialog and app at ${wide} follow live OS and app theme changes`, async (t) => {
+    const page = await seeded(t);
+    await blockedBy(
+      page,
+      { first: 'cutover-required' },
+      { width: wide, system: 'light', setting: 'system' }
+    );
+    await asked(page, 'cutover-required');
+    await page.send('Page.bringToFront');
+    await page.evaluate(() => {
+      const app = document.querySelector('slicc-app');
+      const events = [];
+      globalThis.sliccThemeEvents = events;
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) =>
+        events.push(`system ${e.matches ? 'dark' : 'light'}`)
+      );
+      app.model.settings.on('settings', () =>
+        events.push(`setting ${app.model.settings.get().color}`)
+      );
+    });
+    const observe = async (step, wanted, preference) => {
+      const seen = await page.within(10000, renderedCutover, {
+        color: wanted,
+        system: preference,
+        width: wide,
+        reason: 'cutover-required',
+      });
+      t.diagnostic(`live theme ${step} at ${wide}: ${JSON.stringify(seen)}`);
+      return seen;
+    };
+    await observe('initial', 'light', 'light');
+    await media(page, 'dark');
+    const changed = await observe('OS switched', 'dark', 'dark');
+    assert.equal(changed.setting, 'system');
+    await page.evaluate(() => document.querySelector('slicc-app').toggleColor());
+    const selected = await observe('app switched light', 'light', 'dark');
+    assert.equal(selected.setting, 'light');
+    await media(page, 'light');
+    await observe('OS switched with explicit setting', 'light', 'light');
+    await page.evaluate(() => document.querySelector('slicc-app').toggleColor());
+    await observe('app switched dark', 'dark', 'light');
+    assert.deepEqual(await steps(page, 'choice'), [], 'theme changes never answer the prompt');
+    await press(page, 'cancel');
+    await page.until(() => document.querySelector('main[data-cutover="cancelled"]'));
+  });
 
 test('unknown notices and notices without a scope offer only Cancel', async (t) => {
   const page = await seeded(t);
