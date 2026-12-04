@@ -5,16 +5,20 @@ import { HEADERS, PROTECTED } from '../../src/seed/guard.js';
 import { ordinary, plainFrame, protocol } from './guard-state-fixture.mjs';
 
 const browserContextId = 'fixture-context';
-const contexts = [{}, { browserContextId }];
-const settings = ['allow', 'deny', 'default', 'allowAndName'].map((behavior) => ({
-  behavior,
-  ...(behavior.startsWith('allow') ? { downloadPath: '/fixture/downloads' } : {}),
-}));
 const methods = [
   ['Network.clearBrowserCache', [{}]],
-  ['Page.setDownloadBehavior', settings.filter(({ behavior }) => behavior !== 'allowAndName')],
-  ['Browser.setDownloadBehavior', settings.flatMap((p) => contexts.map((c) => ({ ...p, ...c })))],
-  ['Browser.cancelDownload', contexts.map((c) => ({ guid: 'fixture-guid', ...c }))],
+  [
+    'Browser.cancelDownload',
+    [{ guid: 'fixture-download' }, { guid: 'fixture-download', browserContextId }],
+  ],
+  [
+    'Page.setDownloadBehavior',
+    [
+      { behavior: 'allow', downloadPath: '/fixture/downloads' },
+      { behavior: 'deny' },
+      { behavior: 'default' },
+    ],
+  ],
 ];
 
 async function session(wire, route) {
@@ -66,49 +70,51 @@ async function without(method) {
   }
 }
 
-test('Playwright: default connect and new context', { timeout: 5000 }, async (t) => {
+test('root: ordinary download', { timeout: 5000 }, async (t) => {
   const wire = protocol(t);
-  const method = 'Browser.setDownloadBehavior';
-  const options = { downloadPath: '/fixture/artifacts', eventsEnabled: true };
-  await row(wire, undefined, method, { behavior: 'allowAndName', ...options }, PROTECTED);
-  await session(wire, 'root');
-  await row(wire, undefined, method, { behavior: 'deny', browserContextId, ...options }, PROTECTED);
+  await session(wire, 'page');
+  await row(wire, undefined, 'Browser.setDownloadBehavior', {
+    behavior: 'allowAndName',
+    browserContextId,
+    downloadPath: '/fixture/downloads',
+    eventsEnabled: true,
+  });
+  const guid = 'fixture-download';
+  const events = [
+    {
+      method: 'Browser.downloadWillBegin',
+      params: { guid, frameId: 'page', url: ordinary, suggestedFilename: 'fixture' },
+    },
+    {
+      method: 'Browser.downloadProgress',
+      params: { guid, state: 'inProgress', receivedBytes: 1, totalBytes: 2 },
+    },
+  ];
+  const mark = wire.delivered.length;
+  for (const event of events) wire.emit(event);
+  await row(wire, undefined, 'Browser.cancelDownload', { guid, browserContextId });
+  assert.deepEqual(
+    wire.delivered.slice(mark).filter((message) => message.method),
+    events
+  );
 });
 
 for (const route of ['root', 'page', 'iframe', 'worker']) {
   for (const [method, shapes] of methods) {
+    const refusal = route === 'root' && method === 'Browser.cancelDownload' ? undefined : PROTECTED;
     test(`${route}: ${method}`, { timeout: 5000 }, async (t) => {
       const wire = protocol(t);
       const sessionId = await session(wire, route);
-      for (const params of shapes) await row(wire, sessionId, method, params, PROTECTED);
+      for (const params of shapes) await row(wire, sessionId, method, params, refusal);
     });
 
+    if (!refusal) continue;
     test(`${route}: ${method} control`, { timeout: 5000 }, async (t) => {
       const wire = protocol(t, await without(method));
       const sessionId = await session(wire, route);
       for (const params of shapes) await row(wire, sessionId, method, params);
     });
   }
-
-  test(`${route}: download events`, { timeout: 5000 }, async (t) => {
-    const wire = protocol(t);
-    const sessionId = await session(wire, route);
-    const mark = wire.delivered.length;
-    for (const [method, params] of [
-      [
-        'Browser.downloadWillBegin',
-        { guid: 'fixture', frameId: 'page', url: ordinary, suggestedFilename: 'fixture' },
-      ],
-      [
-        'Browser.downloadProgress',
-        { guid: 'fixture', totalBytes: 1, receivedBytes: 1, state: 'completed' },
-      ],
-    ])
-      wire.emit({ method, sessionId, params });
-    const fence = await wire.send('Browser.getVersion', {}, sessionId);
-    assert.equal(fence.error, undefined);
-    assert.deepEqual(wire.delivered.slice(mark), [fence]);
-  });
 
   test(`${route}: scoped controls`, { timeout: 5000 }, async (t) => {
     const wire = protocol(t);

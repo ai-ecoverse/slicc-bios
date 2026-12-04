@@ -28,7 +28,6 @@ import {
   waitListening,
   within,
 } from './remote-cdp.mjs';
-import { downloadRefusal, playwrightConnection, puppeteerContext } from './stock-context.mjs';
 
 export const OUT_OF_REACH =
   'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
@@ -518,7 +517,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
 
   async function tappedFlow(base) {
     const run = (name, work) => step('playwright', name, work);
-    const connected = await playwrightConnection(run, base);
+    const connected = await run('connect', () => chromium.connectOverCDP(base));
     try {
       const [context] = connected.contexts();
       assert.ok(context, 'the default context');
@@ -559,7 +558,11 @@ export function stockChain(route, { chain = 'tray' } = {}) {
         }
       });
       assert.equal(await run('iframe read', () => frame.textContent('#inner')), 'inner');
-      await run('newContext', () => downloadRefusal(() => connected.newContext()));
+      const other = await run('newContext', () => connected.newContext());
+      const second = await run('newContext newPage', () => other.newPage());
+      await run('newContext goto', () => second.goto(`${rig.ordinary}/page`));
+      assert.equal(await second.title(), 'page');
+      await other.close();
       for (const [name, url] of Object.entries(reachless()))
         await assert.rejects(
           run(`goto ${name}`, () => page.goto(url)),
@@ -572,7 +575,8 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       );
       const after = context.pages().map((open) => open.url());
       assert.ok(!after.some(protectedUrl), `no protected page listed: ${JSON.stringify(after)}`);
-      const late = await run('newPage for group 2', () => context.newPage());
+      const grouped = await run('newContext for group 2', () => connected.newContext());
+      const late = await run('newPage for group 2', () => grouped.newPage());
       await assert.rejects(late.addInitScript('window.stockInit = 1'), escaped(SCRIPTS));
       await assert.rejects(
         late.exposeFunction('stockExposed', () => 1),
@@ -587,7 +591,8 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       await run('click after group 2', () => again.click('#go'));
       assert.equal(await again.textContent('#out'), 'clicked');
       assert.equal(await run('evaluate after group 2', () => page.evaluate(() => 6 * 7)), 42);
-      for (const open of [page, popup, late, again]) await open.close().catch(() => {});
+      for (const open of [page, popup, again]) await open.close().catch(() => {});
+      await grouped.close().catch(() => {});
     } finally {
       await connected.close();
     }
@@ -643,7 +648,6 @@ export function stockChain(route, { chain = 'tray' } = {}) {
         await run('iframe read', () => frame.$eval('#inner', (node) => node.textContent)),
         'inner'
       );
-      await puppeteerContext(run, connected, `${rig.ordinary}/page`);
       for (const [name, url] of Object.entries(reachless()))
         await assert.rejects(
           run(`goto ${name}`, () => page.goto(url)),
@@ -853,7 +857,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     const out = {};
     try {
       const playwright = await step('playwright', `connect beside ${mark}`, () =>
-        chromium.connectOverCDP(base, { noDefaults: true })
+        chromium.connectOverCDP(base)
       );
       try {
         const [context] = playwright.contexts();
@@ -1017,7 +1021,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
 
   async function live(base) {
     const playwright = await step('playwright', 'live connect', () =>
-      chromium.connectOverCDP(base, { noDefaults: true })
+      chromium.connectOverCDP(base)
     );
     const playwrightGone = new Promise((resolve) => playwright.once('disconnected', resolve));
     const { body } = await httpJson(`${base}/json/version`);

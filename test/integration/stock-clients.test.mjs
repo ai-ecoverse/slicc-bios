@@ -3,12 +3,12 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
 import puppeteer from 'puppeteer-core';
 import { WebSocket, WebSocketServer } from 'ws';
 import { boot } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
-import { downloadRefusal, playwrightConnection, puppeteerContext } from './stock-context.mjs';
 
 const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
 const SETTINGS = /slicc: refused: settings for a whole session/;
@@ -537,7 +537,7 @@ async function bridge(t, route) {
 async function playwright(route, endpoint) {
   const run = (name, work) => step(route, 'playwright', name, work);
   current = `${route} playwright`;
-  const connected = await playwrightConnection(run, endpoint);
+  const connected = await run('connect', () => chromium.connectOverCDP(endpoint));
   try {
     const [context] = connected.contexts();
     assert.ok(context, 'the default context');
@@ -574,9 +574,18 @@ async function playwright(route, endpoint) {
       }
     });
     assert.equal(await run('iframe read', () => frame.textContent('#inner')), 'inner');
-    await run('newContext', () =>
-      downloadRefusal(() => connected.newContext({ acceptDownloads: false }))
-    );
+    for (const acceptDownloads of [true, false]) {
+      const other = await run(`newContext acceptDownloads:${acceptDownloads}`, () =>
+        connected.newContext({ acceptDownloads })
+      );
+      try {
+        const second = await run('newContext newPage', () => other.newPage());
+        await run('newContext goto', () => second.goto(`${ORDINARY}/page`));
+        assert.equal(await second.title(), 'page');
+      } finally {
+        await run('newContext close', () => other.close());
+      }
+    }
     for (const url of [SEVEN, VAULT])
       await assert.rejects(
         run(`goto ${url}`, () => page.goto(url)),
@@ -669,7 +678,6 @@ async function puppeteerFlow(route, endpoint) {
       await run('iframe read', () => frame.$eval('#inner', (node) => node.textContent)),
       'inner'
     );
-    await puppeteerContext(run, connected, `${ORDINARY}/page`);
     for (const url of [SEVEN, VAULT])
       await assert.rejects(
         run(`goto ${url}`, () => page.goto(url)),
