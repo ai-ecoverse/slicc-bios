@@ -241,8 +241,8 @@ export function assertChildEvents(id, trigger, to, child, later, blank = null) {
 }
 
 export const checksNotifiedBlank = (id, detach) =>
-  (detach === 'lagging' && (id === 'C3.popup.vault' || id === 'C3.popup.seven')) ||
-  (detach === 'prompt' && id === 'C3.popup.vault');
+  (detach === 'lagging' || detach === 'prompt') &&
+  (id === 'C3.popup.vault' || id === 'C3.popup.seven');
 
 export function instrumentChildren({ setup, blankUrl }) {
   const { guarded, transportSequence } = window;
