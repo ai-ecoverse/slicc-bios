@@ -1294,6 +1294,8 @@ class Guard {
   readinessReplies = new WeakMap();
   readinessEvents = new WeakMap();
   documentVersion = 0;
+  bindingEvents = new WeakMap();
+  bindingProofs = new WeakMap();
 
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
@@ -1663,6 +1665,8 @@ class Guard {
       }
       return { method, sessionId, params: signal };
     }
+    const binding = this.bindingProofs.get(source);
+    if (binding && (!binding.confirmed || !this.currentBindingProof(source, binding))) return null;
     if (!this.unsafe.has(source) && !this.eventError(source)) return message;
     return ERROR_METADATA.has(message.method) ? this.metadataEvent(message, proof) : null;
   }
@@ -2236,7 +2240,7 @@ class Guard {
     )
       return;
     if (!same && replace && prior?.frame === frame.id && prior.loader)
-      this.supersede(prior.frame, prior.loader);
+      this.supersedeDocument(id, frame, prior);
     this.ownOrigins.set(id, {
       frame: frame.id,
       loader,
@@ -2246,6 +2250,11 @@ class Guard {
       failedUrl: frame.url === ERROR_PAGE ? frame.unreachableUrl : undefined,
       version: ++this.documentVersion,
     });
+  }
+
+  supersedeDocument(id, frame, prior) {
+    if (id === frame.id) this.forgetBindings(frame.id, frame.parentId ? undefined : id);
+    this.supersede(prior.frame, prior.loader);
   }
 
   replaceOwnDocument(id, frame) {
@@ -2895,6 +2904,7 @@ class Guard {
     scope.root = tree?.frame?.id;
     scope.loader = tree?.frame?.loaderId;
     scope.treeFrames = new Set(all.map((frame) => frame.id));
+    scope.bindingLoaders = new Map();
     scope.frames = new Set([...scope.treeFrames, ...scope.owners]);
     scope.extensionOwners ??= new Set();
     const parentId = tree?.frame?.parentId;
@@ -2908,6 +2918,7 @@ class Guard {
     scope.ready = scope.tree && !scope.failed && !scope.pending;
     for (const frame of all) {
       const url = this.framed(frame);
+      scope.bindingLoaders.set(frame.id, frame.loaderId);
       this.frames.set(frame.id, url);
       if (frame.parentId) this.parents.set(frame.id, frame.parentId);
     }
@@ -3411,6 +3422,7 @@ class Guard {
   }
 
   swappedFrame(targetId, frameId) {
+    this.forgetBindings(frameId);
     for (const id of this.relatedFrames([frameId])) this.dropFrameWorlds(targetId, id);
     this.frames.set(frameId, '');
     for (const [id, scope] of this.scopes) if (scope.root === frameId) this.refresh(id);
@@ -3423,6 +3435,7 @@ class Guard {
       for (const [id, parent] of this.parents) if (gone.has(parent)) gone.add(id);
       for (const [id, scope] of this.scopes) if (gone.has(scope.parent)) gone.add(id);
     }
+    this.forgetBindings(frameId, undefined, gone);
     for (const id of gone) {
       this.dropFrameWorlds(targetId, id);
       this.frames.delete(id);
@@ -3778,11 +3791,10 @@ class Guard {
   }
 
   async withheld(sessionId, foreign, message) {
-    return (
-      this.hidden(sessionId) ||
-      (foreign && (await this.unplacedEvent(message))) ||
-      (await this.creatorTurned(sessionId))
-    );
+    if (this.hidden(sessionId)) return true;
+    const proof = this.bindingProofs.get(message);
+    if (proof ? !(await proof.check) : foreign && (await this.unplacedEvent(message))) return true;
+    return this.creatorTurned(sessionId);
   }
 
   async creatorTurned(sessionId) {
@@ -4117,6 +4129,311 @@ class Guard {
     return [...this.failedProof].some((id) => this.pageProof(owner, id));
   }
 
+  forgetBindings(frameId, rootTarget, frames) {
+    for (const { targetId, bindings } of this.sessions.values()) {
+      if (!bindings?.size) continue;
+      if (targetId === rootTarget) bindings.clear();
+      else {
+        frames ??= this.relatedFrames([frameId]);
+        sweep(bindings, (binding) => frames.has(binding.frameId));
+      }
+    }
+  }
+
+  bindingPlaced({ sessionId, params }, binding, path) {
+    const session = this.sessions.get(sessionId);
+    if (!binding || session?.bindings?.get(params.executionContextId) !== binding) return false;
+    let target = session.targetId;
+    const seen = new Set();
+    for (let frame = binding.frameId; frame && !seen.has(frame); frame = this.parents.get(frame)) {
+      const scope = this.scopes.get(target);
+      if (
+        !scope?.ready ||
+        !scope.treeFrames?.has(frame) ||
+        scope.extensionOwners?.has(frame) ||
+        this.errorFrames.has(frame) ||
+        this.unsafeUrl(this.frames.get(frame)) ||
+        this.pendingTarget(target)
+      )
+        return false;
+      path?.push(frame, scope.treeFrames, this.revisions.get(target));
+      if (frame === scope.root) {
+        if (!scope.parent) return true;
+        target = scope.parent;
+      }
+      seen.add(frame);
+    }
+    return false;
+  }
+
+  bindingOpenerDocument(target) {
+    const id = target?.openerId;
+    const owner = this.targets.get(id);
+    const scope = this.scopes.get(id);
+    if (
+      owner?.type !== 'page' ||
+      id === target?.info.targetId ||
+      !scope?.ready ||
+      !scope.ownersReady ||
+      this.relatedHeld(id) ||
+      this.ownOrigin(id) ||
+      this.pageLocked(id) ||
+      this.pendingTarget(id) ||
+      this.errorRecord(id) ||
+      this.retiredTargets.has(id) ||
+      this.privateTarget(owner.info)
+    )
+      return;
+    const frame = target.info.openerFrameId ?? scope.root;
+    if (!target.info.openerFrameId && (scope.treeFrames?.size !== 1 || scope.owners.size)) return;
+    const doc = this.ownOrigins.get(frame);
+    if (
+      doc?.frame === frame &&
+      doc.loader &&
+      doc.loader === scope.bindingLoaders?.get(frame) &&
+      scope.treeFrames.has(frame) &&
+      !doc.positive &&
+      !doc.errorPage &&
+      !doc.failedUrl &&
+      !this.hiddenFrames().has(frame) &&
+      !this.failedOriginReads.has(frame) &&
+      this.sameDocumentOrdinary(this.frames.get(frame)) &&
+      URL.parse(this.frames.get(frame))?.origin === doc.origin &&
+      doc.origin !== 'null'
+    )
+      return doc;
+  }
+
+  currentRootBinding(message, proof) {
+    const { sessionId } = message;
+    const { root, doc, binding, openerId, opener } = proof;
+    const target = this.targets.get(doc.targetId);
+    const scope = this.scopes.get(doc.targetId);
+    return Boolean(
+      target?.type === 'page' &&
+        target.reported === 'about:blank' &&
+        target.info?.targetId === doc.targetId &&
+        !target.parentId &&
+        !target.parentFrameId &&
+        !this.parents.has(binding.frameId) &&
+        !scope?.parent &&
+        scope?.root === binding.frameId &&
+        this.frames.get(binding.frameId) === 'about:blank' &&
+        target.openerId === openerId &&
+        target.info.openerFrameId === proof.openerFrameId &&
+        (!openerId ||
+          (opener &&
+            this.bindingOpenerDocument(target) === opener &&
+            this.revisions.get(openerId) === proof.openerRevision &&
+            this.navs.get(openerId) === proof.openerNav &&
+            this.scopes.get(openerId)?.loader === proof.openerRootLoader)) &&
+        root?.unplaced === binding.context &&
+        this.unplacedRoot(sessionId, root) &&
+        this.worlds.get(sessionId)?.ids.get(binding.context.id) === root &&
+        this.worlds.get(sessionId)?.isolated.has(binding.context.id)
+    );
+  }
+
+  currentBindingProof(message, proof) {
+    const { sessionId } = message;
+    const { binding, doc, path } = proof;
+    const now = [];
+    return (
+      Date.now() < proof.deadline &&
+      this.bindingPlaced(message, binding, now) &&
+      now.length === path.length &&
+      now.every((item, i) => item === path[i]) &&
+      doc.targetId === binding.targetId &&
+      this.shown.has(sessionId) &&
+      this.sessions.get(sessionId)?.bindings?.get(binding.context.uniqueId) === binding &&
+      (proof.root
+        ? this.currentRootBinding(message, proof)
+        : this.placedBindingDocument(sessionId, doc)) &&
+      !this.hiddenContext(sessionId, binding.context) &&
+      !this.concealed(sessionId) &&
+      this.runtimes.has(sessionId) &&
+      !this.locked(sessionId)
+    );
+  }
+
+  placedBindingDocument(sessionId, doc) {
+    return (
+      typeof doc.loaderId === 'string' &&
+      doc.loaderId.length > 0 &&
+      this.scopes.get(doc.targetId)?.bindingLoaders?.get(doc.frameId) === doc.loaderId &&
+      this.worldStatus(sessionId, doc) === false
+    );
+  }
+
+  ordinaryBindingOrigin(value, proof) {
+    const { doc, binding, root, opener } = proof;
+    if (root && value === 'null') return true;
+    if (!this.sameDocumentOrdinary(value)) return false;
+    const origin = URL.parse(value)?.origin;
+    return root
+      ? !opener || opener.origin === origin
+      : origin === binding.context.origin &&
+          URL.parse(this.frames.get(doc.frameId))?.origin === origin;
+  }
+
+  async verifyRootOpener(proof) {
+    const { doc, openerId, opener } = proof;
+    const observed = await this.call(
+      'Target.getTargetInfo',
+      { targetId: doc.targetId },
+      undefined,
+      proof.deadline
+    );
+    const root = observed?.result?.targetInfo;
+    if (
+      observed?.error ||
+      root?.targetId !== doc.targetId ||
+      root.type !== 'page' ||
+      root.url !== 'about:blank' ||
+      root.parentId ||
+      root.parentFrameId ||
+      root.openerId !== openerId ||
+      root.openerFrameId !== proof.openerFrameId
+    )
+      return false;
+    if (!openerId) return !root.openerFrameId;
+    const session = this.navs.get(openerId)?.session;
+    if (
+      !session ||
+      this.bindingOpenerDocument(this.targets.get(doc.targetId)) !== opener ||
+      this.navs.get(openerId) !== proof.openerNav
+    )
+      return false;
+    const seen = await this.replacementTree(session, proof.deadline);
+    const frames = seen && this.documentFrames(seen.tree);
+    if (!root.openerFrameId && frames?.length !== 1) return false;
+    const frame = frames?.find((f) => f.id === opener.frame);
+    return Boolean(
+      frame?.loaderId === opener.loader &&
+        !this.is.frame(frame) &&
+        this.sameDocumentOrdinary(frame.url) &&
+        URL.parse(frame.url)?.origin === opener.origin
+    );
+  }
+
+  async verifyBinding(message, proof) {
+    const { binding, doc } = proof;
+    const { context } = binding;
+    const answer = await this.contextAnswer(
+      {
+        message: { sessionId: message.sessionId, params: { context } },
+        targetId: doc.targetId,
+        deadline: proof.deadline,
+      },
+      { uniqueContextId: context.uniqueId }
+    );
+    const value = answer?.result?.result?.value;
+    proof.confirmed = Boolean(
+      !answer?.error &&
+        !answer?.result?.exceptionDetails &&
+        this.ordinaryBindingOrigin(value, proof) &&
+        (!proof.root || (await this.verifyRootOpener(proof))) &&
+        !this.is.frame({ url: value, contextOrigin: context.origin }) &&
+        this.currentBindingProof(message, proof)
+    );
+    return proof.confirmed;
+  }
+
+  receiveBindingCall(message, binding) {
+    const path = [];
+    if (!this.bindingPlaced(message, binding, path)) return;
+    if (binding.context) {
+      const { context } = binding;
+      const { sessionId, params } = message;
+      const doc = this.worldDocument(sessionId, binding.frameId);
+      const root = !doc.loaderId && this.worlds.get(sessionId)?.ids.get(context.id);
+      const target = this.targets.get(doc.targetId);
+      const openerId = (root && target?.openerId) || undefined;
+      const proof = {
+        binding,
+        path,
+        doc,
+        root,
+        deadline: Date.now() + ANSWER_MS,
+        openerId,
+        openerFrameId: target?.info?.openerFrameId,
+        openerRevision: this.revisions.get(openerId),
+        openerNav: this.navs.get(openerId),
+        openerRootLoader: this.scopes.get(openerId)?.loader,
+        opener: openerId ? this.bindingOpenerDocument(target) : undefined,
+      };
+      if (
+        typeof context.uniqueId !== 'string' ||
+        !context.uniqueId ||
+        !Number.isSafeInteger(context.id) ||
+        params.executionContextId !== context.id ||
+        typeof params.name !== 'string' ||
+        typeof params.payload !== 'string' ||
+        Object.keys(params).some(
+          (key) => !['name', 'executionContextId', 'payload'].includes(key)
+        ) ||
+        !this.currentBindingProof(message, proof)
+      )
+        return;
+      this.bindingProofs.set(message, proof);
+      proof.check = this.verifyBinding(message, proof).catch(() => false);
+    }
+    this.bindingEvents.set(message, binding);
+  }
+
+  rememberBindingRequest(message) {
+    if (message.method !== 'Page.createIsolatedWorld') return;
+    const session = this.sessions.get(message.sessionId);
+    if (session)
+      (session.bindings ??= new Map()).set(message, { frameId: message.params?.frameId });
+  }
+
+  forgetBindingKey(bindings, key) {
+    const context = bindings?.get(key)?.context;
+    if (context) {
+      bindings.delete(context.id);
+      bindings.delete(context.uniqueId);
+    } else bindings?.delete(key);
+  }
+
+  rememberBindingContext(sessionId, session, context) {
+    const { id, uniqueId, auxData } = context;
+    this.forgetBindingKey(session.bindings, id);
+    if (typeof uniqueId === 'string') this.forgetBindingKey(session.bindings, uniqueId);
+    if (auxData?.type !== 'isolated' || typeof auxData.frameId !== 'string' || !auxData.frameId)
+      return;
+    const frameId = auxData.frameId;
+    const unplaced = !this.worldDocument(sessionId, frameId).loaderId;
+    const binding = {
+      frameId,
+      targetId: session.targetId,
+      context: unplaced ? context : undefined,
+    };
+    const bindings = (session.bindings ??= new Map());
+    bindings.set(id, binding);
+    if (unplaced && typeof uniqueId === 'string' && uniqueId) bindings.set(uniqueId, binding);
+  }
+
+  receiveBinding(message, was) {
+    const { sessionId, method, params = {}, result } = message;
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (method === 'Runtime.bindingCalled')
+      this.receiveBindingCall(message, session.bindings?.get(params.executionContextId));
+    if (method === 'Runtime.executionContextsCleared') delete session.bindings;
+    if (method === 'Runtime.executionContextDestroyed')
+      this.forgetBindingKey(session.bindings, params.executionContextId);
+    if (method === 'Runtime.executionContextCreated' && params.context)
+      this.rememberBindingContext(sessionId, session, params.context);
+    if (was?.method === 'Page.createIsolatedWorld') {
+      const binding = session.bindings?.get(was);
+      session.bindings?.delete(was);
+      const id = result?.executionContextId;
+      if (binding && id !== undefined && !session.bindings.has(id))
+        session.bindings.set(id, binding);
+    }
+  }
+
   receiveContext(message) {
     const { method, sessionId, params = {} } = message;
     if (method === 'Runtime.executionContextsCleared') {
@@ -4380,6 +4697,7 @@ class Guard {
       this.proofCommits.delete(targetId);
     if (method !== 'Page.frameNavigated' || !params.frame) return;
     const frame = params.frame;
+    this.forgetBindings(frame.id, frame.parentId ? undefined : targetId);
     this.dropFrameWorlds(targetId, frame.id, frame.loaderId);
     const commit = this.proofCommits.get(targetId);
     const root = this.frameRoots.get(targetId);
@@ -6801,6 +7119,11 @@ class Guard {
   }
 
   eventError(message) {
+    if (
+      message.method === 'Runtime.bindingCalled' &&
+      !this.bindingPlaced(message, this.bindingEvents.get(message))
+    )
+      return true;
     return (
       this.quarantined.has(message.sessionId) ||
       this.frameError(message.params, message.sessionId, this.eventFrames(message.method)) ||
@@ -8627,7 +8950,7 @@ class Guard {
     for (;;) {
       await Promise.all(pending.values());
       const latest = this.placementPromises(sessionId);
-      if (!latest) return false;
+      if (latest === null) return false;
       if ([...latest].every(([id, promise]) => pending.get(id) === promise)) return true;
       pending = latest;
     }
@@ -9290,6 +9613,8 @@ class Guard {
     if (method === 'Page.stopScreencast') this.casts.delete(sessionId);
     if (sessionId && method === 'Runtime.enable') this.runtimes.add(sessionId);
     if (sessionId && method === 'Runtime.disable') {
+      const session = this.sessions.get(sessionId);
+      if (session) delete session.bindings;
       this.runtimes.delete(sessionId);
       this.worlds.delete(sessionId);
       this.forgetProbeSession(sessionId);
@@ -9333,6 +9658,7 @@ class Guard {
     if (method === 'Page.startScreencast') this.casts.add(sessionId);
     this.recordIssued(message);
     this.timeAttach(message);
+    this.rememberBindingRequest(message);
     this.asked.set(requestKey(message), message);
     if (sealable(outgoing.method)) this.pendingContent.add(message);
     if (!QUIET.has(outgoing.method)) this.changed();
@@ -10085,6 +10411,7 @@ class Guard {
     const wire = was && this.wireAttaches.get(key);
     if (wire && this.consumeWireReply(key, wire, message)) return;
     this.receivedEvidence(message, was);
+    this.receiveBinding(message, was);
     const revision = this.revisions.get(this.scopeTarget(message.sessionId));
     this.queueReadiness(
       message,

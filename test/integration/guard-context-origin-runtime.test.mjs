@@ -49,7 +49,10 @@ function blankWire(t, { href = 'null', locationPlan, hold } = {}) {
     const target = targets.get(targetId);
     let result = {};
     let error;
-    if (method === 'Target.getTargetInfo') result = { targetInfo: target.info };
+    if (method === 'Target.getTargetInfo') {
+      if (target) result = { targetInfo: target.info };
+      else error = { code: -32602, message: 'unknown target' };
+    }
     if (method === 'Target.getTargets')
       result = { targetInfos: [...targets.values()].map((entry) => entry.info) };
     if (method === 'Target.attachToTarget') {
@@ -87,8 +90,8 @@ function blankWire(t, { href = 'null', locationPlan, hold } = {}) {
     guard.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     return answer;
   }
-  async function attach() {
-    const answer = await send('Target.attachToTarget', { targetId: 'blank', flatten: true });
+  async function attach(targetId = 'blank') {
+    const answer = await send('Target.attachToTarget', { targetId, flatten: true });
     assert.equal(answer.error, undefined, JSON.stringify(answer));
     await flush();
     return answer.result.sessionId;
@@ -126,10 +129,11 @@ function blankWire(t, { href = 'null', locationPlan, hold } = {}) {
     });
     return context;
   }
-  function release(message) {
+  function release(message, answer) {
     assert.ok(message, 'held message');
     held.splice(held.indexOf(message), 1);
-    respond(message);
+    if (answer) emit({ id: message.id, sessionId: message.sessionId, ...answer });
+    else respond(message);
   }
   return {
     send,
@@ -139,6 +143,17 @@ function blankWire(t, { href = 'null', locationPlan, hold } = {}) {
     release,
     ready,
     contextCreated,
+    attach,
+    opener(frame) {
+      const blank = targets.get('blank');
+      blank.info.openerId = 'owner';
+      if (frame) {
+        const info = { targetId: 'owner', type: 'page', url: frame.url };
+        targets.set('owner', { info, tree: { frame } });
+        emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
+      }
+      emit({ method: 'Target.targetInfoChanged', params: { targetInfo: blank.info } });
+    },
     guard: guardInst,
     locationSteps: () => locationStep,
     hold(fn) {
@@ -357,7 +372,7 @@ for (const outcome of ['protected', 'failed', 'replaced', 'destroyed', 'cleared'
     wire.emit({
       method: 'Runtime.bindingCalled',
       sessionId: session,
-      params: { name: 'probe', executionContextId: context.id },
+      params: { name: 'probe', executionContextId: context.id, payload: 'withhold' },
     });
     await flush();
     const proof = wire.held.find((m) => m.params?.uniqueContextId === context.uniqueId);
@@ -390,6 +405,78 @@ for (const outcome of ['protected', 'failed', 'replaced', 'destroyed', 'cleared'
     assert.equal(
       wire.delivered.slice(mark).some((m) => m.method === 'Runtime.bindingCalled'),
       false
+    );
+  });
+}
+
+for (const opener of [
+  'unknown',
+  'protected',
+  'sealed',
+  'ordinary',
+  'refused target info',
+  'changes before opener tree',
+  'changes before publication',
+]) {
+  test(`a null-origin root binding requires a verified ordinary opener: ${opener}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const wire = blankWire(t);
+    const session = await wire.ready();
+    const url = opener === 'protected' ? OWN : 'https://ordinary.invalid/';
+    const frame = {
+      id: 'owner',
+      loaderId: 'owner-document',
+      url,
+      securityOrigin: new URL(url).origin,
+    };
+    if (opener === 'sealed')
+      Object.assign(frame, {
+        url: 'chrome-error://chromewebdata/',
+        securityOrigin: '://',
+        unreachableUrl: OWN,
+      });
+    wire.opener(opener === 'unknown' ? undefined : frame);
+    if (!['unknown', 'protected', 'sealed'].includes(opener)) await wire.attach('owner');
+    await flush();
+    const ctx = wire.contextCreated(session, 'about://', {
+      id: 14,
+      uniqueId: 'root-callback',
+      type: 'isolated',
+      isDefault: false,
+    });
+    await flush();
+    const mark = wire.delivered.length;
+    const atInfo = ['refused target info', 'changes before opener tree'].includes(opener);
+    if (atInfo)
+      wire.hold((m) => m.method === 'Target.getTargetInfo' && m.params.targetId === 'blank');
+    else if (opener === 'changes before publication')
+      wire.hold((m) => m.params?.uniqueContextId === ctx.uniqueId);
+    wire.emit({
+      method: 'Runtime.bindingCalled',
+      sessionId: session,
+      params: { executionContextId: ctx.id, name: 'notify', payload: 'root callback' },
+    });
+    await flush();
+    if (atInfo || opener === 'changes before publication') {
+      const proof = wire.held.find((m) =>
+        atInfo ? m.method === 'Target.getTargetInfo' : m.params?.uniqueContextId === ctx.uniqueId
+      );
+      assert.ok(proof, 'the callback reached its private proof for the ordinary opener');
+      if (opener !== 'refused target info')
+        wire.opener({ ...frame, loaderId: 'protected-replacement', url: OWN, securityOrigin: OWN });
+      wire.hold(() => false);
+      wire.release(
+        proof,
+        opener === 'refused target info'
+          ? { error: { code: -32000, message: 'unavailable' } }
+          : undefined
+      );
+    }
+    await wire.guard.queues.get(session);
+    assert.equal(
+      wire.delivered.slice(mark).some((m) => m.method === 'Runtime.bindingCalled'),
+      opener === 'ordinary'
     );
   });
 }
