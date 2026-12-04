@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { agentUp, ready } from './bios.mjs';
+import { agentUp, pressDeep, ready } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 import { startWww } from './fake-six.mjs';
 
@@ -40,7 +40,7 @@ async function moved(t, { dismissed = null } = {}) {
       document.querySelector('.six').open &&
       'armed' in document.querySelector('.six').dataset
   );
-  await page.evaluate(() => document.querySelector('.six-move').click());
+  await pressDeep(page, '.six-move');
   await ready(page);
   const dir = await page.evaluate(() => localStorage.getItem('slicc-os.six-import'));
   assert.match(dir, /^\/slicc-v6-upgrade\/[0-9a-f-]{36}\/$/);

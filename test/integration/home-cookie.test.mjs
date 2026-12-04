@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { after, test } from 'node:test';
-import { ready } from './bios.mjs';
+import { pressDeep, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { startWww } from './fake-six.mjs';
 import { certificate } from './real-extension.mjs';
@@ -197,7 +197,7 @@ test('www sets the cookie when six settles and renews it on later BIOS and OS bo
     const box = document.querySelector('.six');
     return box?.dataset.state === 'asking' && 'armed' in box.dataset;
   });
-  await page.evaluate(() => document.querySelector('.six-move').click());
+  await pressDeep(page, '.six-move');
   await page.until(
     () =>
       localStorage.getItem('slicc-os.six') === 'upgraded' &&

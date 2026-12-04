@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { booted, eventually, ready, watch } from './bios.mjs';
+import { booted, eventually, pressDeep, ready, watch } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 import { STOP_ERROR, startWww } from './fake-six.mjs';
 
@@ -181,7 +181,7 @@ test("a second tab whose check for SLICC 6's upgrade page answers after the firs
     assert.ok(Date.now() < until, 'the second tab never asked for the upgrade page');
     await new Promise((done) => setTimeout(done, 50));
   }
-  await page.evaluate(() => document.querySelector('.six-move').click());
+  await pressDeep(page, '.six-move');
   await ready(page);
   const moved = await storage(page);
   assert.equal(moved.marker, 'upgraded');
@@ -311,7 +311,7 @@ test('moving SLICC 6 into seven from a cross-origin isolated BIOS: asked once, p
     framed: 0,
     outside: 'Not now',
   });
-  await page.evaluate(() => document.querySelector('.six-move').click());
+  await pressDeep(page, '.six-move');
   await page.until(() => location.pathname === '/os/');
   await other.until(() => document.getElementById('six').dataset.moved === 'yes');
   await page.send('Page.bringToFront');
@@ -389,7 +389,7 @@ test("when SLICC 6's exporter fails, seven sets no marker, six keeps working, an
   await runSix(page);
   await page.goto(`${origin}/7/`);
   await showing(page, 'asking');
-  await page.evaluate(() => document.querySelector('.six-move').click());
+  await pressDeep(page, '.six-move');
   await showing(page, 'failed');
   const failed = await page.evaluate(() => ({
     focused: document.activeElement?.textContent,
@@ -434,17 +434,26 @@ test('Enter at the question declines, the next boot asks again, and messages fro
   await page.goto(`${origin}/7/`);
   await showing(page, 'asking');
   await page.evaluate(() => {
-    window.postMessage(
-      {
-        type: 'slicc-six-upgrade',
-        done: true,
-        exportId: 'window',
-        dir: '/slicc-v6-upgrade/window/',
+    let posted = false;
+    addEventListener(
+      'click',
+      (event) => {
+        if (posted || !event.target.closest?.('.six-move')) return;
+        posted = true;
+        window.postMessage(
+          {
+            type: 'slicc-six-upgrade',
+            done: true,
+            exportId: 'window',
+            dir: '/slicc-v6-upgrade/window/',
+          },
+          location.origin
+        );
       },
-      location.origin
+      true
     );
-    document.querySelector('.six-move').click();
   });
+  await pressDeep(page, '.six-move');
   await ready(page);
   const { marker, pending } = await storage(page);
   assert.equal(marker, 'upgraded');
@@ -597,6 +606,136 @@ test("an Enter held from SLICC 6's gate into the question moves nothing: no expo
   assert.deepEqual(page.errors, []);
 });
 
+const settled = (page) =>
+  page.evaluate(async () => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const box = document.querySelector('.six');
+    return {
+      state: box.dataset.state,
+      modal: box.matches(':modal'),
+      frames: document.querySelectorAll('iframe').length,
+    };
+  });
+
+test('a pointer press on Move to seven that began before the question was armed moves nothing: no exporter until a fresh click', async (t) => {
+  state.mode = 'ok';
+  const page = await open(t);
+  const six = await dialog(page);
+  const seen = [];
+  await page.expose('pointed', (event) => seen.push(event));
+  await page.init(() => {
+    if (!location.pathname.startsWith('/7/')) return;
+    const real = window.requestAnimationFrame.bind(window);
+    const held = [];
+    window.sixFrames = {
+      hold: true,
+      held: () => held.length,
+      release() {
+        this.hold = false;
+        for (const next of held.splice(0)) real(next);
+      },
+    };
+    window.requestAnimationFrame = (next) => {
+      if (!window.sixFrames.hold || !document.querySelector('.six')?.open) return real(next);
+      held.push(next);
+      return 0;
+    };
+    for (const type of ['pointerdown', 'click']) {
+      addEventListener(
+        type,
+        (event) => {
+          if (!event.target.closest?.('.six-move')) return;
+          window.pointed(
+            JSON.stringify({
+              type,
+              armed: 'armed' in document.querySelector('.six').dataset,
+              trusted: event.isTrusted,
+              pointer: event.pointerType,
+            })
+          );
+        },
+        true
+      );
+    }
+  });
+  await runSix(page);
+  await page.goto(`${origin}/7/`);
+  await page.until(() => {
+    const box = document.querySelector('.six');
+    return (
+      box?.dataset.state === 'asking' &&
+      box.matches(':modal') &&
+      !('armed' in box.dataset) &&
+      window.sixFrames.held() > 0
+    );
+  });
+  const at = await page.until(() => {
+    const move = document.querySelector('.six-move');
+    const { x, y, width, height } = move.getBoundingClientRect();
+    const point = { x: x + width / 2, y: y + height / 2 };
+    return document.elementFromPoint(point.x, point.y)?.closest('.six-move') === move && point;
+  });
+  const mouse = (type) =>
+    page.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+  await mouse('mousePressed');
+  await eventually(() =>
+    assert.deepEqual(seen, [{ type: 'pointerdown', armed: false, trusted: true, pointer: 'mouse' }])
+  );
+  await page.evaluate(() => window.sixFrames.release());
+  await page.until(() => 'armed' in document.querySelector('.six').dataset);
+  await mouse('mouseReleased');
+  await eventually(() =>
+    assert.deepEqual(seen, [
+      { type: 'pointerdown', armed: false, trusted: true, pointer: 'mouse' },
+      { type: 'click', armed: true, trusted: true, pointer: 'mouse' },
+    ])
+  );
+  assert.deepEqual(await settled(page), { state: 'asking', modal: true, frames: 0 });
+  assert.deepEqual(six.states(), ['asking']);
+  assert.deepEqual(six.framed(), []);
+  assert.deepEqual(await storage(page), { marker: null, pending: null });
+
+  await pressDeep(page, '.six-move');
+  await ready(page);
+  assert.deepEqual(seen.slice(2), [
+    { type: 'pointerdown', armed: true, trusted: true, pointer: 'mouse' },
+    { type: 'click', armed: true, trusted: true, pointer: 'mouse' },
+  ]);
+  assert.deepEqual(six.states(), ['asking', 'moving', 'closed']);
+  assert.deepEqual(six.framed(), [{ type: 'framed', src: `${origin}/upgrade-to-seven.html` }]);
+  assert.equal((await storage(page)).marker, 'upgraded');
+  assert.deepEqual(page.errors, []);
+});
+
+test('a script click on an armed Move to seven moves nothing, and a real Enter then moves', async (t) => {
+  state.mode = 'ok';
+  const page = await open(t);
+  const six = await dialog(page);
+  await runSix(page);
+  await page.goto(`${origin}/7/?from=six-gate`);
+  await showing(page, 'asking');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to seven');
+  await page.evaluate(() => {
+    const move = document.querySelector('.six-move');
+    move.click();
+    move.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: '' }));
+    move.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    move.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
+    move.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'mouse' }));
+  });
+  assert.deepEqual(await settled(page), { state: 'asking', modal: true, frames: 0 });
+  assert.deepEqual(six.states(), ['asking']);
+  assert.deepEqual(six.framed(), []);
+  assert.deepEqual(await storage(page), { marker: null, pending: null });
+
+  await page.press('Enter');
+  await ready(page);
+  assert.deepEqual(six.states(), ['asking', 'moving', 'closed']);
+  assert.deepEqual(six.framed(), [{ type: 'framed', src: `${origin}/upgrade-to-seven.html` }]);
+  assert.equal((await storage(page)).marker, 'upgraded');
+  assert.deepEqual(page.errors, []);
+});
+
 async function shots(page, name) {
   for (const [color, width] of [
     ['light', 1280],
@@ -662,7 +801,7 @@ test('the question, from SLICC 6 and from its gate, the progress and the failure
   await page.close();
   await failing.goto(`${origin}/7/`);
   await showing(failing, 'asking');
-  await failing.evaluate(() => document.querySelector('.six-move').click());
+  await pressDeep(failing, '.six-move');
   await showing(failing, 'failed');
   await shots(failing, 'failed');
   assert.deepEqual(page.errors, []);

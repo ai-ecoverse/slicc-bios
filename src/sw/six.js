@@ -16,6 +16,8 @@ export const BAD = 'SLICC 6’s upgrade page gave no export to import. Try again
 const PHASES = ['stopping', 'reading', 'writing'];
 const ID = /^[\w-]+$/;
 const ACTIVATE = new Set(['Enter', ' ']);
+const pointed = (event) =>
+  event.pointerType === undefined ? event.detail > 0 : event.pointerType !== '';
 
 const decode = (text) => {
   try {
@@ -191,6 +193,7 @@ export function sixDialog(doc = document) {
   let answer = null;
   let armed = false;
   let round = 0;
+  let pressed = null;
   const state = (name) => {
     box.dataset.state = name;
     doc.querySelector('.splash').dataset.six = name;
@@ -198,6 +201,7 @@ export function sixDialog(doc = document) {
   const disarm = () => {
     armed = false;
     round += 1;
+    pressed = null;
     delete box.dataset.armed;
   };
   const arm = () => {
@@ -221,6 +225,15 @@ export function sixDialog(doc = document) {
       event.preventDefault();
     }
   });
+  move.addEventListener('pointerdown', (event) => {
+    pressed = event.isTrusted && armed ? round : null;
+  });
+  const chosen = (event) => {
+    const began = pressed;
+    pressed = null;
+    if (!armed || !event.isTrusted) return false;
+    return !pointed(event) || began === round;
+  };
   const choose = (first) =>
     new Promise((resolve) => {
       answer = (value) => {
@@ -229,8 +242,8 @@ export function sixDialog(doc = document) {
       };
       move.hidden = false;
       later.hidden = false;
-      move.onclick = () => {
-        if (armed) answer?.(true);
+      move.onclick = (event) => {
+        if (chosen(event)) answer?.(true);
       };
       later.onclick = () => answer?.(false);
       if (!box.open) box.showModal();
