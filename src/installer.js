@@ -1,4 +1,4 @@
-const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.6/dist/web/index.js';
+const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.7/dist/web/index.js';
 const INTEGRITY = new URL('sw/integrity.js', self.location.href).href;
 const IMPORT = 60000;
 const PROBE = 10000;
