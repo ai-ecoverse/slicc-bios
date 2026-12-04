@@ -798,6 +798,20 @@ async function vaultListing(call, view, state) {
   } catch {}
 }
 
+function helloGids(stored) {
+  let live = null;
+  return {
+    name(gid) {
+      live = { gid };
+    },
+    async read() {
+      const read = live ? undefined : await stored().catch(() => undefined);
+      const kept = Number.isInteger(read) ? read : undefined;
+      return () => (live ? live.gid : kept);
+    },
+  };
+}
+
 function scrubBarrier(view, pair, take, placeholders, forward, workers) {
   return ({ placeholders: listed, scrub: next }, options) => {
     if (!view.welcomed || next.version < (pair()?.version ?? 0))
@@ -838,7 +852,7 @@ export function createVault({
   let page = null;
   let scrub = stored(storage);
   let sentGid;
-  let live = null;
+  const gids = helloGids(sudoGid);
 
   const pair = () => (scrub ? { ...scrub } : null);
   const placeholders = (list) => listedPlaceholders(view, state, list);
@@ -915,9 +929,9 @@ export function createVault({
     state.emit('status', null);
     state.refresh();
     const load = timings.loads;
-    const gid = live ? live.gid : await sudoGid().catch(() => undefined);
+    const chosen = await gids.read();
     if (load !== timings.loads || generation !== epoch || !frame.contentWindow) return;
-    sentGid = Number.isInteger(gid) ? gid : undefined;
+    sentGid = chosen();
     const { port1, port2 } = new MessageChannel();
     page?.close();
     dropSent(pending, asks);
@@ -928,7 +942,7 @@ export function createVault({
     port1.onmessage = ({ data: message, ports }) =>
       receive(port1, message, ports ?? [], generation);
     port1.start?.();
-    const sudo = Number.isInteger(gid) ? { sudoGid: gid } : {};
+    const sudo = Number.isInteger(sentGid) ? { sudoGid: sentGid } : {};
     frame.contentWindow.postMessage(
       { type: TYPE, v: 1, op: 'hello', role: 'page', ...sudo },
       origin,
@@ -975,7 +989,7 @@ export function createVault({
     reconnect: () => (timings.loads ? hello() : Promise.resolve()),
     sudoGid(gid) {
       const wanted = Number.isInteger(gid) ? gid : undefined;
-      live = { gid: wanted };
+      gids.name(wanted);
       return timings.loads && wanted !== sentGid ? hello() : Promise.resolve();
     },
     close() {
@@ -1002,7 +1016,7 @@ export function storedSudoGid(storage) {
 export function keepSudoGid(storage, gid) {
   if (storedSudoGid(storage) === gid) return false;
   if (!Number.isInteger(gid)) {
-    storage.removeItem(SUDO_KEY);
+    dropSudoGid(storage);
     return true;
   }
   try {

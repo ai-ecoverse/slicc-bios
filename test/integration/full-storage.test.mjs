@@ -102,6 +102,9 @@ function vaultFrame() {
   return { document, frame, hello: hello.promise, pages };
 }
 
+const gids = (pages) =>
+  pages.map((message) => (Object.hasOwn(message, 'sudoGid') ? message.sudoGid : 'none'));
+
 async function connected(t, kept, options = {}) {
   const { document, frame, hello, pages } = vaultFrame();
   const seen = [];
@@ -356,7 +359,7 @@ test('a sudo gid localStorage takes is kept for the other tabs, no sudo gid remo
 });
 
 for (const name of REFUSALS) {
-  test(`a sudo gid localStorage refuses with ${name} leaves no gid from an earlier owner for the other tabs, and keepSudoGid returns without throwing`, () => {
+  test(`a sudo gid localStorage refuses with ${name} leaves no gid from an earlier owner when the removal goes through, and keepSudoGid returns without throwing even when it doesn't`, () => {
     const stale = gidStorage('27', { write: refusal(name) });
     assert.doesNotThrow(() => keepSudoGid(stale, 30));
     assert.equal(stale.getItem(SUDO_KEY), null);
@@ -385,10 +388,25 @@ for (const [what, error] of rethrown) {
       (thrown) => thrown === error
     );
   });
+
+  test(`with no sudo group in the kernel, a removal of the stored gid that throws ${what} rethrows that error unchanged`, () => {
+    const kept = gidStorage('27', { remove: () => error });
+    assert.throws(
+      () => keepSudoGid(kept, undefined),
+      (thrown) => thrown === error
+    );
+  });
 }
 
-const gids = (pages) =>
-  pages.map((message) => (Object.hasOwn(message, 'sudoGid') ? message.sudoGid : 'none'));
+for (const name of REFUSALS) {
+  test(`with no sudo group in the kernel, a removal of the stored gid refused with ${name} returns without throwing, so own() goes on to give the vault no gid`, async (t) => {
+    const kept = gidStorage('27', { remove: refusal(name) });
+    assert.equal(keepSudoGid(kept, undefined), true);
+    const { vault, pages } = await connected(t, kept, { sudoGid: async () => storedSudoGid(kept) });
+    await vault.sudoGid(undefined);
+    assert.deepEqual(gids(pages), [27, 'none']);
+  });
+}
 
 test('a follower, which never names a sudo gid, sends the gid in storage with every page hello, read again each time', async (t) => {
   let stored = 27;
@@ -413,3 +431,29 @@ test("once the owner's kernel has no sudo group, no page hello sends the gid sto
   await vault.reconnect();
   assert.deepEqual(gids(pages), [30, 'none', 'none']);
 });
+
+for (const [given, sent] of [
+  [undefined, 'none'],
+  [30, 30],
+]) {
+  test(`when the owner names ${given === undefined ? 'no sudo gid' : `sudo gid ${given}`} while a page hello still waits for the gid in storage, that hello sends ${sent === 'none' ? 'no gid' : sent}, not storage's 27`, async (t) => {
+    const read = Promise.withResolvers();
+    const { document, frame, hello, pages } = vaultFrame();
+    const vault = createVault({
+      origin: ORIGIN,
+      document,
+      storage: storage(),
+      media: null,
+      timers: { setTimeout: () => 0, clearTimeout() {} },
+      sudoGid: () => read.promise,
+    });
+    t.after(() => vault.close());
+    frame.load();
+    const named = vault.sudoGid(given);
+    read.resolve(27);
+    await bounded(hello, "the vault frame's page hello");
+    await named;
+    await read.promise;
+    assert.deepEqual(gids(pages), [sent]);
+  });
+}
