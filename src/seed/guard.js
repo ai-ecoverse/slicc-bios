@@ -6687,12 +6687,19 @@ class Guard {
   }
 
   taintContent() {
-    for (const command of this.pendingContent)
-      if (
-        sealable(command.method) &&
-        (this.errorDocument(command.sessionId, command.method) || this.mixedRead(command))
-      )
-        this.unsafe.add(command);
+    if (!this.pendingContent.size) return;
+    const errors = new Map();
+    for (const command of this.pendingContent) {
+      const { sessionId, method } = command;
+      if (!sealable(method)) continue;
+      let methods = errors.get(sessionId);
+      if (!methods) {
+        methods = new Map();
+        errors.set(sessionId, methods);
+      }
+      if (!methods.has(method)) methods.set(method, this.errorDocument(sessionId, method));
+      if (methods.get(method) || this.mixedRead(command)) this.unsafe.add(command);
+    }
   }
 
   errorDocument(sessionId, method = '') {
