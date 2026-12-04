@@ -798,17 +798,23 @@ async function vaultListing(call, view, state) {
   } catch {}
 }
 
-function helloGids(stored) {
+function helloGids(changed) {
   let live = null;
+  let board = null;
+  let off = () => undefined;
   return {
     name(gid) {
-      live = { gid };
+      live = { gid: Number.isInteger(gid) ? gid : undefined };
+      return changed();
     },
-    async read() {
-      const read = live ? undefined : await stored().catch(() => undefined);
-      const kept = Number.isInteger(read) ? read : undefined;
-      return () => (live ? live.gid : kept);
+    follow(next) {
+      off();
+      board = next;
+      off = next.on('owner', () => void changed());
+      return changed();
     },
+    close: () => off(),
+    pick: () => (live ? live.gid : confirmedSudoGid(board?.owner(), board?.id)),
   };
 }
 
@@ -830,7 +836,6 @@ export function createVault({
   timers = globalThis,
   now = Date.now,
   media = globalThis.matchMedia?.('(prefers-color-scheme: dark)') ?? null,
-  sudoGid = async () => undefined,
   transport = null,
   users = () => 'off',
   policyReady = () => true,
@@ -852,7 +857,9 @@ export function createVault({
   let page = null;
   let scrub = stored(storage);
   let sentGid;
-  const gids = helloGids(sudoGid);
+  const gids = helloGids(() =>
+    timings.loads && gids.pick() !== sentGid ? hello() : Promise.resolve()
+  );
 
   const pair = () => (scrub ? { ...scrub } : null);
   const placeholders = (list) => listedPlaceholders(view, state, list);
@@ -928,10 +935,8 @@ export function createVault({
     placeholders([]);
     state.emit('status', null);
     state.refresh();
-    const load = timings.loads;
-    const chosen = await gids.read();
-    if (load !== timings.loads || generation !== epoch || !frame.contentWindow) return;
-    sentGid = chosen();
+    if (!frame.contentWindow) return;
+    sentGid = gids.pick();
     const { port1, port2 } = new MessageChannel();
     page?.close();
     dropSent(pending, asks);
@@ -987,12 +992,10 @@ export function createVault({
     ...forwardingPort(call),
     attach: (worker) => workers.attach(worker, agent),
     reconnect: () => (timings.loads ? hello() : Promise.resolve()),
-    sudoGid(gid) {
-      const wanted = Number.isInteger(gid) ? gid : undefined;
-      gids.name(wanted);
-      return timings.loads && wanted !== sentGid ? hello() : Promise.resolve();
-    },
+    sudoGid: (gid) => gids.name(gid),
+    follow: (board) => gids.follow(board),
     close() {
+      gids.close();
       workers.invalidate();
       epoch += 1;
       view.welcomed = false;
@@ -1007,28 +1010,17 @@ export function createVault({
   };
 }
 
-export function storedSudoGid(storage) {
-  const text = storage?.getItem(SUDO_KEY) ?? null;
-  const gid = Number(text);
-  return text !== null && Number.isInteger(gid) ? gid : undefined;
+export function confirmedSudoGid(owner, tab) {
+  const gid = owner?.versions?.sudoGid;
+  return owner?.tab && owner.tab !== tab && Number.isInteger(gid) ? gid : undefined;
 }
 
-export function keepSudoGid(storage, gid) {
-  if (storedSudoGid(storage) === gid) return false;
-  if (!Number.isInteger(gid)) {
-    dropSudoGid(storage);
-    return true;
-  }
-  try {
-    storage.setItem(SUDO_KEY, String(gid));
-  } catch (error) {
-    if (!refused(error)) throw error;
-    dropSudoGid(storage);
-  }
-  return true;
+export function confirmingSudoGid(versions, gid) {
+  const { sudoGid: _, ...rest } = versions;
+  return Number.isInteger(gid) ? { ...rest, sudoGid: gid } : rest;
 }
 
-function dropSudoGid(storage) {
+export function forgetSudoGid(storage) {
   try {
     storage.removeItem(SUDO_KEY);
   } catch (error) {

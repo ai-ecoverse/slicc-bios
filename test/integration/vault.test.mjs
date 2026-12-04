@@ -1009,7 +1009,13 @@ test('under users enforce, a cone’s /dev/sealed request reaches the vault with
   assert.deepEqual(page.errors, []);
 });
 
-test('a tab that takes over from the owner says hello again with the sudo group its own first hello lacked', async (t) => {
+const pageGids = (from) =>
+  fake.log
+    .slice(from)
+    .filter((entry) => entry.op === 'hello' && entry.role === 'page')
+    .map((entry) => entry.sudoGid);
+
+test('a follower names the sudo group its owner confirmed, never a gid left in localStorage, and a tab that takes over names none until its own kernel names one', async (t) => {
   const first = await chrome.page(t);
   await first.init(override(fake.origin));
   await boot(first);
@@ -1018,9 +1024,15 @@ test('a tab that takes over from the owner says hello again with the sudo group 
       fake.log.some((entry) => entry.op === 'hello' && Number.isInteger(entry.sudoGid))
     )
   );
-  const kept = await first.evaluate(() => localStorage.getItem('slicc-os.vault-sudo-gid'));
-  assert.ok(kept);
-  await first.evaluate(() => localStorage.removeItem('slicc-os.vault-sudo-gid'));
+  const { sudoGid } = fake.log.findLast(
+    (entry) => entry.op === 'hello' && Number.isInteger(entry.sudoGid)
+  );
+  assert.equal(await first.evaluate(() => localStorage.getItem('slicc-os.vault-sudo-gid')), null);
+  const stale = sudoGid + 4242;
+  await first.evaluate(
+    (gid) => localStorage.setItem('slicc-os.vault-sudo-gid', gid),
+    String(stale)
+  );
   const before = fake.log.length;
   const second = await first.tab();
   await second.goto('/');
@@ -1028,13 +1040,9 @@ test('a tab that takes over from the owner says hello again with the sudo group 
     () => document.querySelector('slicc-app')?.model?.tabs?.state().role === 'follower'
   );
   assert.ok(
-    await logged(() =>
-      fake.log
-        .slice(before)
-        .some((entry) => entry.op === 'hello' && entry.role === 'page' && entry.sudoGid === null)
-    )
+    await logged(() => pageGids(before).includes(sudoGid)),
+    JSON.stringify(pageGids(before))
   );
-  await second.evaluate((gid) => localStorage.setItem('slicc-os.vault-sudo-gid', gid), kept);
   const promoted = fake.log.length;
   await first.close();
   await second.within(
@@ -1042,15 +1050,14 @@ test('a tab that takes over from the owner says hello again with the sudo group 
     () => document.querySelector('slicc-app')?.model?.tabs?.state().role === 'owner'
   );
   assert.ok(
-    await logged(() =>
-      fake.log
-        .slice(promoted)
-        .some(
-          (entry) => entry.op === 'hello' && entry.role === 'page' && entry.sudoGid === Number(kept)
-        )
-    ),
-    JSON.stringify(fake.log.slice(promoted).filter((entry) => entry.op === 'hello'))
+    await logged(() => {
+      const sent = pageGids(promoted);
+      return sent.includes(null) && sent.lastIndexOf(sudoGid) > sent.indexOf(null);
+    }),
+    JSON.stringify(pageGids(promoted))
   );
+  assert.equal(pageGids(before).includes(stale), false, JSON.stringify(pageGids(before)));
+  assert.equal(await second.evaluate(() => localStorage.getItem('slicc-os.vault-sudo-gid')), null);
   assert.deepEqual(second.errors, []);
 });
 

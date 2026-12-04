@@ -170,12 +170,12 @@ import {
   usersMode,
 } from './users.js';
 import {
+  confirmingSudoGid,
   createVault,
   FNOX_DIR,
-  keepSudoGid,
+  forgetSudoGid,
   sealedOption,
   seedFnox,
-  storedSudoGid,
   sudoGidOf,
   takesVault,
   vaultOrigin,
@@ -388,7 +388,6 @@ let policy = null;
 const vault = createVault({
   origin: vaultOrigin(),
   transport,
-  sudoGid: async () => storedSudoGid(localStorage),
   users: () => kernel?.users?.mode ?? 'off',
   policyReady: () => policy?.ready() === true,
   onRequest: (req, id) => void jerk.handle(req, id),
@@ -435,6 +434,7 @@ const visible = () => document.visibilityState === 'visible';
 const board = shared
   ? await joinSwitchboard({ visible: visible(), versions: mine })
   : localBoard({ versions: mine });
+void vault.follow(board);
 document.addEventListener('visibilitychange', () => board.show(visible()));
 const claimed = await claim();
 document.documentElement.dataset.tools = claimed.owner ? 'installing' : 'elsewhere';
@@ -1052,6 +1052,7 @@ function ownerLink(denials) {
 }
 
 async function own() {
+  void vault.sudoGid(undefined);
   folders = createFolders({
     storage: localStorage,
     secret: await offTheRecord(),
@@ -1181,7 +1182,8 @@ async function own() {
     placeholders(vault.placeholders());
   }
   const gid = await sudoGidOf(kernel).catch(() => undefined);
-  keepSudoGid(localStorage, gid);
+  forgetSudoGid(localStorage);
+  mine = confirmingSudoGid(mine, gid);
   void vault.sudoGid(gid);
   installLocal(links);
   pairing.start();
