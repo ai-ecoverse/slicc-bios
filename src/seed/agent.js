@@ -209,11 +209,25 @@ export async function remoteAgent(owner, { load = loadChat, cone } = {}) {
   const connection = await connectAgent(await owner.port());
   const options = (device) => ({ ...(cone ? { agent: cone } : {}), ...(device ? { device } : {}) });
   const remote = remoteControl(connection, options());
+  const reach = (target) => ({
+    prompt: (args) => target.prompt(args),
+    watch: (args) => target.watch(args),
+    abort: () => target.abort(),
+  });
   return {
-    prompt: (args) => remote.prompt(args),
-    watch: (args) => remote.watch(args),
-    abort: () => remote.abort(),
+    ...reach(remote),
     ...(remote.inventory ? { inventory: (args) => remote.inventory(args) } : {}),
+    ...(remote.cones
+      ? {
+          async cones() {
+            const listing = await remote.cones();
+            const tab = cone?.();
+            const shows = Array.isArray(listing?.cones) && listing.cones.some((c) => c?.id === tab);
+            return { ...listing, shown: shows ? tab : listing?.shown };
+          },
+          on: (id) => reach(remoteControl(connection, { agent: () => id })),
+        }
+      : {}),
     ...(remote.approvals ? { approvals: (args) => remote.approvals(args) } : {}),
     ...(remote.decide
       ? {
