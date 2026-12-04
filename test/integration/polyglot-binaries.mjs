@@ -18,11 +18,11 @@ export const BINARIES = {
     member: 'curl',
   },
   'curl.exe': {
-    who: 'curl.se 8.15.0_5, the official win32 build (the Internet Archive keeps it)',
-    archive: 'curl-8.15.0_5-win32-mingw.zip',
-    url: 'https://web.archive.org/web/20260104161912id_/https://curl.se/windows/dl-8.15.0_5/curl-8.15.0_5-win32-mingw.zip',
-    sha256: '54980467bfc32b8bca5c01a34fd1b383caa90918968c7d292c5f5c905ed02aa5',
-    member: 'curl-8.15.0_5-win32-mingw/bin/curl.exe',
+    who: 'stunnel/static-curl 8.23.0-1, Windows i686',
+    archive: 'curl-windows-i686-8.23.0-1.tar.xz',
+    url: `${STATIC}/curl-windows-i686-8.23.0-1.tar.xz`,
+    sha256: '5b736f8b1195d28d9f2d137d0ecdab6c2897bfccb80296b41255bbd745364934',
+    member: 'curl.exe',
   },
   'curl64.exe': {
     who: 'curl.se 8.23.0_10, the official win64 build',
