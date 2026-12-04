@@ -1,4 +1,5 @@
 import { BIOS } from './site.js';
+import { own } from './writers.js';
 
 const deployed = new URL('packages/', BIOS);
 const LOG = 8192;
@@ -29,7 +30,11 @@ export function kernelSink() {
   return sink.files;
 }
 
-export async function remove(dir, path) {
+export function remove(dir, path) {
+  return own.run(() => removing(dir, path));
+}
+
+async function removing(dir, path) {
   if (await rooted(dir)) return sink.files.rm(path);
   const names = path.split('/');
   const name = names.pop();
@@ -39,13 +44,21 @@ export async function remove(dir, path) {
   } catch {}
 }
 
-export async function makeDir(dir, path) {
+export function makeDir(dir, path) {
+  return own.run(() => making(dir, path));
+}
+
+async function making(dir, path) {
   if (await rooted(dir)) return sink.files.mkdir(path);
   for (const part of path.split('/').filter(Boolean))
     dir = await dir.getDirectoryHandle(part, { create: true });
 }
 
-export async function write(dir, path, data) {
+export function write(dir, path, data) {
+  return own.run(() => putting(dir, path, data));
+}
+
+async function putting(dir, path, data) {
   if (await rooted(dir)) return sink.files.write(path, data);
   const names = path.split('/');
   const name = names.pop();

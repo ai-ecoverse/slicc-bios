@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
-import { boot, ready } from './bios.mjs';
+import { boot, ready, watch } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 
 const chrome = await launch({ tools: false });
@@ -97,10 +97,27 @@ async function comeBack(t, page, landed, label) {
 test("Back to seven's /os/, its guest page and the BIOS page from another page loads each fresh, because Chrome reports seven's unload handler as a reason not to keep them in the back/forward cache", async (t) => {
   const page = await chrome.page(t);
   await page.init(() => {
-    if (location.pathname === '/' && sessionStorage.getItem('test.hold-bios'))
-      globalThis.sliccDropped = ['proxy'];
+    if (location.pathname !== '/') return;
+    if (sessionStorage.getItem('test.hold-bios')) globalThis.sliccDropped = ['proxy'];
+    let hold = 'not requested';
+    const request = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = (name, ...args) => {
+      const done = request(name, ...args);
+      if (name !== 'slicc-storage-writers') return done;
+      hold = 'requested';
+      return done.then((value) => {
+        hold = 'released';
+        return value;
+      });
+    };
+    addEventListener('pagehide', () => sessionStorage.setItem('test.handoff-hold', hold));
   });
   await boot(page);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('test.handoff-hold')),
+    'released',
+    'BIOS released its own writer request before handoff'
+  );
   await comeBack(
     t,
     page,
@@ -119,13 +136,39 @@ test("Back to seven's /os/, its guest page and the BIOS page from another page l
     'guest page'
   );
 
+  const bios = await watch(page);
   await page.evaluate(() => sessionStorage.setItem('test.hold-bios', '1'));
   await page.goto('/');
   const halted = () =>
     location.pathname === '/' &&
     !!navigator.serviceWorker.controller &&
     document.querySelector('[data-step="navigate"]')?.dataset.state === 'failed';
-  await page.until(halted);
+  await page.until(halted).catch(async (cause) => {
+    const seen = await page.evaluate(() => ({
+      page: location.pathname,
+      hold: sessionStorage.getItem('test.hold-bios'),
+      dropped: globalThis.sliccDropped,
+      controlled: Boolean(navigator.serviceWorker.controller),
+    }));
+    throw new Error(
+      `BIOS did not stop before handoff: ${JSON.stringify(seen)}; navigate: ${JSON.stringify(bios.texts('navigate'))}; errors: ${JSON.stringify(page.errors)}`,
+      { cause }
+    );
+  });
+  assert.equal(
+    await page.evaluate(() =>
+      navigator.locks.request('test.halted-bios', async () => {
+        const { held } = await navigator.locks.query();
+        const me = held.find(({ name }) => name === 'test.halted-bios').clientId;
+        return held.some(
+          ({ clientId, name, mode }) =>
+            clientId === me && name === 'slicc-storage-writers' && mode === 'shared'
+        );
+      })
+    ),
+    true,
+    'halted BIOS still owns its shared writer hold'
+  );
   await comeBack(t, page, halted, 'BIOS page');
   const held = /^Error: Seven couldn’t store the settings from the link \(proxy\)/;
   assert.deepEqual(

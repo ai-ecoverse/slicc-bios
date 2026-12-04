@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { boot, ready, watch } from './bios.mjs';
+import { boot, handedOff, ready, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
 
@@ -36,22 +36,29 @@ test('a probe that gets no answer while a packages run still receives data from 
   await holder.goto('/hold.html');
   await holder.evaluate(() => {
     const { port } = new SharedWorker('/installer.js', 'slicc-installer');
-    port.start();
     window.kept = port;
+    port.onmessage = ({ data }) => {
+      window.installerHello = data;
+    };
+    port.postMessage({ id: 1, op: 'hello' });
   });
+  const hello = await holder.within(30000, () => window.installerHello);
+  const born = hello.result?.born;
+  assert.equal(typeof born, 'number', JSON.stringify(hello));
   const installer = await installerWorker(t);
-  const born = await installer('born');
   await installer(`(() => {
     const work = { key: -1, port: { postMessage() {} }, id: 0, op: 'packages', phase: 'running', since: Date.now(), at: Date.now(), note: 'downloading node_modules/pako', inflight: new Set(['node_modules/pako']) };
     running.set(-1, work);
     globalThis.flowing = setInterval(() => { work.at = Date.now(); heard = Date.now(); fetched = heard; }, 1000);
     return true;
   })()`);
+  registry.asked.length = 0;
   registry.hold = /^https:\/\/cdn\.jsdelivr\.net\/npm\/modern-tar@/;
 
   const next = await page.tab();
   const bios = await watch(next);
   await next.goto('/');
+  await handedOff(next);
   await ready(next, undefined, { tools: false });
   assert.ok(
     registry.asked.some((url) => registry.hold.test(url)),

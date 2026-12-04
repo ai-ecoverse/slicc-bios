@@ -3,6 +3,7 @@ import { followGuest, installAgent, loadChat } from './agent.js';
 import { createFollow, hubClient, hubOrigin, hubs, joinUrl } from './follow.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { home, neverCached } from './site.js';
+import { writers } from './writers.js';
 
 export const SEAT_KEY = 'slicc-os.seat';
 export const REFUSED = 'This guest link isn’t valid any more.';
@@ -197,6 +198,7 @@ export async function boot() {
   const kept = takeSeat();
   const page = seatPage();
   if (!kept) return page.say(REFUSED);
+  await writers().take();
   return joinSeat({
     kept,
     ...page,
