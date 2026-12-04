@@ -70,33 +70,73 @@ test('a refused screenshot does not prevent recovery when the protected child is
     assert.equal((await wire.send(method, {}, session)).error, undefined);
 });
 
-for (const previous of ['ordinary', 'protected']) {
-  test(`a placed child swapped from ${previous} to an ordinary document recovers the page`, async (t) => {
-    const wire = protocol(t);
-    wire.target('swap-boundary-owner', 'page', plainFrame('swap-boundary-root'));
-    const session = await wire.attach('swap-boundary-owner');
-    const child = wire.target(
-      'swap-boundary-child',
-      'iframe',
-      plainFrame('swap-boundary-child', 'swap-boundary-root')
-    );
-    await wire.attach('swap-boundary-child');
-    if (previous === 'protected')
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: 'guard-swap-boundary-child',
-        params: { frame: { ...child.tree.frame, url: failed } },
-      });
-    await flush();
-    child.tree.frame = { ...child.tree.frame, url: `${ordinary}?replacement` };
+async function swappedChild(t, previous, replacementLoader, originalLoader = 'protected-document') {
+  const wire = protocol(t);
+  wire.target('swap-boundary-owner', 'page', {
+    ...plainFrame('swap-boundary-root'),
+    loaderId: 'owner-document',
+  });
+  const session = await wire.attach('swap-boundary-owner');
+  const frame = plainFrame('swap-boundary-child', 'swap-boundary-root');
+  const child = wire.target(frame.id, 'iframe', frame);
+  await wire.attach(frame.id);
+  if (previous === 'protected') {
+    child.tree.frame = {
+      ...frame,
+      url: failed,
+      securityOrigin: new URL(failed).origin,
+      ...(originalLoader ? { loaderId: originalLoader } : {}),
+    };
     wire.emit({
-      method: 'Page.frameDetached',
-      sessionId: 'guard-swap-boundary-owner',
-      params: { frameId: 'swap-boundary-child', reason: 'swap' },
+      method: 'Page.frameNavigated',
+      sessionId: 'guard-swap-boundary-child',
+      params: { frame: child.tree.frame },
     });
     await flush();
-    for (const method of ['Page.captureScreenshot', 'DOM.getDocument'])
+    assert.equal(
+      (await wire.send('Page.captureScreenshot', {}, session)).error?.message,
+      PROTECTED
+    );
+  }
+  child.tree.frame = {
+    ...frame,
+    url: `${ordinary}?replacement`,
+    ...(replacementLoader ? { loaderId: replacementLoader } : {}),
+  };
+  wire.emit({
+    method: 'Page.frameDetached',
+    sessionId: 'guard-swap-boundary-owner',
+    params: { frameId: frame.id, reason: 'swap' },
+  });
+  await flush();
+  return { wire, session };
+}
+
+for (const previous of ['ordinary', 'protected']) {
+  test(`a placed child swapped from ${previous} to an ordinary document recovers the page`, async (t) => {
+    const { wire, session } = await swappedChild(t, previous, 'ordinary-replacement');
+    const sent = wire.sent.length;
+    const methods = ['Page.captureScreenshot', 'DOM.getDocument'];
+    for (const method of methods)
       assert.equal((await wire.send(method, {}, session)).error, undefined);
+    assert.deepEqual(
+      wire.clients(sent).map((q) => [q.sessionId, q.method]),
+      methods.map((method) => [session, method])
+    );
+  });
+}
+
+for (const [proof, original, replacement] of [
+  ['no loader on either document', null, null],
+  ['no replacement loader', 'protected-document', null],
+  ['the old loader', 'protected-document', 'protected-document'],
+]) {
+  test(`a child swap with ${proof} does not reopen its parent`, async (t) => {
+    const { wire, session } = await swappedChild(t, 'protected', replacement, original);
+    const sent = wire.sent.length;
+    for (const method of ['Page.captureScreenshot', 'DOM.getDocument'])
+      assert.equal((await wire.send(method, {}, session)).error?.message, PROTECTED);
+    assert.deepEqual(wire.clients(sent), []);
   });
 }
 
