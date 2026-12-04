@@ -32,9 +32,48 @@ export async function recorded() {
 }
 
 export async function startable() {
-  const at = await version();
-  return (await recorded()) !== null && at !== null && compare(at, STARTS_FROM) >= 0;
+  return (await recorded()) !== null && atFloor(await version());
 }
+
+const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/;
+
+function semver(version) {
+  const found = typeof version === 'string' ? SEMVER.exec(version) : null;
+  return found && { core: found.slice(1, 4).map(BigInt), pre: found[4]?.split('.') ?? [] };
+}
+
+const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function identifiers(a, b) {
+  const x = /^\d+$/.test(a);
+  const y = /^\d+$/.test(b);
+  if (x && y) return order(BigInt(a), BigInt(b));
+  if (x !== y) return x ? -1 : 1;
+  return order(a, b);
+}
+
+export function precedence(a, b) {
+  const x = semver(a);
+  const y = semver(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < 3; i++) if (x.core[i] !== y.core[i]) return order(x.core[i], y.core[i]);
+  if (!x.pre.length || !y.pre.length) return order(y.pre.length, x.pre.length);
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i++) {
+    const found = identifiers(x.pre[i], y.pre[i]);
+    if (found) return found;
+  }
+  return order(x.pre.length, y.pre.length);
+}
+
+export function atFloor(version) {
+  return (precedence(version, STARTS_FROM) ?? -1) >= 0;
+}
+
+let checked = false;
+
+export const BELOW_FLOOR = (at) =>
+  `The installed agent ${at ?? 'of unknown version'} is older than ${STARTS_FROM}, so seven starts the agent its update check installs instead.`;
 
 export async function version() {
   const root = await navigator.storage.getDirectory();
@@ -42,9 +81,12 @@ export async function version() {
 }
 
 export function installAgent(start, { from = deployed, read, ...options } = {}) {
-  return navigator.locks.request(project.lock, async () =>
-    apply(await navigator.storage.getDirectory(), { ...project, from, read }, { start, ...options })
-  );
+  return navigator.locks.request(project.lock, async () => {
+    const root = await navigator.storage.getDirectory();
+    const changed = await apply(root, { ...project, from, read }, { start, ...options });
+    checked = true;
+    return changed;
+  });
 }
 
 let chat = null;
@@ -170,6 +212,11 @@ export function attached(owner, announcing) {
 export async function startChat(kernel, { vault = chatVault, requests, ...options } = {}) {
   running = null;
   const at = await version();
+  if (!checked && !atFloor(at))
+    throw Object.assign(new Error(`agent ${at} is older than ${STARTS_FROM}`), {
+      plain: BELOW_FLOOR(at),
+      older: true,
+    });
   await mayStart(at, { root: await navigator.storage.getDirectory() });
   const fresh = options.fresh || (await outdated());
   const { startAgent } = await loadChat({ ...options, fresh });
