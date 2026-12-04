@@ -1296,6 +1296,7 @@ class Guard {
   documentVersion = 0;
   bindingEvents = new WeakMap();
   bindingProofs = new WeakMap();
+  contextOwners = new WeakMap();
 
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
@@ -1719,6 +1720,25 @@ class Guard {
     this.notePublishedTabs(message);
     if (message.error?.message === TRANSPORT_NO_AUTO_ATTACH)
       message = { ...message, error: { ...message.error, message: NO_AUTO_ATTACH } };
+    this.publishToClient(message, caller, source);
+  }
+
+  publishToClient(message, caller, source) {
+    if (message.method?.startsWith('Runtime.executionContext')) {
+      const owner = this.contextOwners.get(source);
+      if (!owner || this.contextOwner(source)?.entry !== owner.entry) return;
+    }
+    const notification = message.method === 'Target.attachedToTarget';
+    if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId)) {
+      const entry = this.sessions.get(
+        notification ? message.params.sessionId : message.result.sessionId
+      );
+      const targetId = notification ? message.params.targetInfo?.targetId : caller.params.targetId;
+      if (entry && entry.targetId === targetId) {
+        if (!notification) entry.blankContextLoader = entry.provedBlankLoader;
+        entry.published = true;
+      }
+    }
     try {
       this.guarded.onmessage(JSON.stringify(message));
     } catch (error) {
@@ -4130,6 +4150,49 @@ class Guard {
     return [...this.failedProof].some((id) => this.pageProof(owner, id));
   }
 
+  contextOwner({ method, sessionId, params = {} }, arriving = false) {
+    const entry = this.sessions.get(sessionId);
+    if (!entry?.published || !this.runtimes.has(sessionId)) return;
+    const { targetId } = entry;
+    if (
+      !this.shown.has(sessionId) ||
+      !this.live(sessionId, targetId) ||
+      this.quarantined.has(sessionId) ||
+      this.retiredTargets.has(targetId) ||
+      this.failedProof.has(targetId) ||
+      this.pendingTarget(targetId) ||
+      this.relatedHeld(targetId)
+    )
+      return;
+    const target = this.targets.get(targetId);
+    if (!target || target.guarded || this.is.url(target.url)) return;
+    const root = this.frameRoots.get(targetId);
+    const commit = this.proofCommits.get(targetId);
+    if (
+      target.openerId &&
+      (target.url === BLANKED || this.frames.get(root) === BLANKED || commit?.url === BLANKED) &&
+      !(
+        entry.blankContextLoader &&
+        commit?.url === BLANKED &&
+        commit.id === root &&
+        commit.loader === entry.blankContextLoader
+      )
+    )
+      return;
+    if (method !== 'Runtime.executionContextCreated') return { entry };
+    const frame = params.context?.auxData?.frameId;
+    if (frame === undefined && WORKER_TYPES.has(target.type)) return { entry };
+    if (!frame || this.is.url(this.frames.get(frame)) || this.errorFrames.has(frame)) return;
+    if (frame === root) return { entry };
+    if (this.targets.has(frame)) return;
+    const scope = this.scopes.get(targetId);
+    if (scope?.treeFrames?.has(frame)) return { entry };
+    if (arriving && scope?.attachedFrames.has(frame)) {
+      const refresh = this.placementsPending.get(targetId)?.promise;
+      if (refresh) return { entry, refresh };
+    }
+  }
+
   forgetBindings(frameId, rootTarget, frames) {
     for (const { targetId, bindings } of this.sessions.values()) {
       if (!bindings?.size) continue;
@@ -4437,6 +4500,10 @@ class Guard {
 
   receiveContext(message) {
     const { method, sessionId, params = {} } = message;
+    if (method?.startsWith('Runtime.executionContext')) {
+      const owner = this.contextOwner(message, true);
+      if (owner) this.contextOwners.set(message, owner);
+    }
     if (method === 'Runtime.executionContextsCleared') {
       this.contextChecks.delete(sessionId);
       this.worlds.delete(sessionId);
@@ -5457,6 +5524,8 @@ class Guard {
   }
 
   completeProof(sessionId, entry, tree) {
+    if (entry)
+      entry.provedBlankLoader = tree?.frame?.url === BLANKED ? tree.frame.loaderId : undefined;
     this.failedProof.delete(entry?.targetId);
     if (this.navSessions.has(sessionId)) {
       const commit = this.proofCommits.get(entry?.targetId);
@@ -8099,7 +8168,15 @@ class Guard {
       return !this.casts.has(message.sessionId);
     }
     if (message.method === 'Runtime.executionContextCreated') {
+      const owner = this.contextOwners.get(message);
+      if (
+        owner?.refresh &&
+        (!(await this.answered(owner.refresh.then(() => true))) ||
+          !this.scopes.get(owner.entry.targetId)?.ready)
+      )
+        return true;
       const record = this.contextChecks.get(message.sessionId)?.get(message.params?.context?.id);
+      if (message.params?.context?.auxData?.isDefault && record?.message !== message) return true;
       if (record?.message === message && (!(await record.promise) || record.loading)) {
         this.droppedContext(
           message,
