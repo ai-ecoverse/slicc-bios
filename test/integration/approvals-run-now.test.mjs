@@ -803,6 +803,7 @@ test('approvalRunNotice facts fire on start and end with the exact shape', async
   assert.ok(Array.isArray(notices[1].tags));
   assert.deepEqual(Object.keys(notices[0]).sort(), [
     'agentId',
+    'argv',
     'at',
     'command',
     'id',
@@ -813,6 +814,8 @@ test('approvalRunNotice facts fire on start and end with the exact shape', async
     'stdout',
     'tags',
   ]);
+  assert.deepEqual(notices[0].argv, ['/usr/bin/true']);
+  assert.deepEqual(notices[1].argv, ['/usr/bin/true']);
   assert.equal(
     startNotice(
       record(),
