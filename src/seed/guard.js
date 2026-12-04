@@ -1537,7 +1537,7 @@ class Guard {
   publish(message, caller, source) {
     if (message.method?.startsWith('Runtime.executionContext')) {
       const owner = this.contextOwners.get(source);
-      if (!owner || this.contextOwner(source) !== owner) return;
+      if (!owner || this.contextOwner(source)?.entry !== owner.entry) return;
     }
     const notification = message.method === 'Target.attachedToTarget';
     if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId)) {
@@ -3916,7 +3916,7 @@ class Guard {
     return [...this.failedProof].some((id) => this.relatedProof(owner, id));
   }
 
-  contextOwner({ method, sessionId, params = {} }) {
+  contextOwner({ method, sessionId, params = {} }, arriving = false) {
     const entry = this.sessions.get(sessionId);
     if (!entry?.published || !this.runtimes.has(sessionId)) return;
     const { targetId } = entry;
@@ -3945,25 +3945,24 @@ class Guard {
       )
     )
       return;
-    if (method === 'Runtime.executionContextCreated') {
-      const frame = params.context?.auxData?.frameId;
-      if (frame === undefined && WORKER_TYPES.has(target.type)) return entry;
-      if (
-        !frame ||
-        (frame !== root &&
-          (!this.scopes.get(targetId)?.treeFrames?.has(frame) || this.targets.has(frame))) ||
-        this.is.url(this.frames.get(frame)) ||
-        this.errorFrames.has(frame)
-      )
-        return;
+    if (method !== 'Runtime.executionContextCreated') return { entry };
+    const frame = params.context?.auxData?.frameId;
+    if (frame === undefined && WORKER_TYPES.has(target.type)) return { entry };
+    if (!frame || this.is.url(this.frames.get(frame)) || this.errorFrames.has(frame)) return;
+    if (frame === root) return { entry };
+    if (this.targets.has(frame)) return;
+    const scope = this.scopes.get(targetId);
+    if (scope?.treeFrames?.has(frame)) return { entry };
+    if (arriving && scope?.attachedFrames.has(frame)) {
+      const refresh = this.placementsPending.get(targetId)?.promise;
+      if (refresh) return { entry, refresh };
     }
-    return entry;
   }
 
   receiveContext(message) {
     const { method, sessionId, params = {} } = message;
     if (method?.startsWith('Runtime.executionContext')) {
-      const owner = this.contextOwner(message);
+      const owner = this.contextOwner(message, true);
       if (owner) this.contextOwners.set(message, owner);
     }
     if (method === 'Runtime.executionContextsCleared') this.contextChecks.delete(sessionId);
@@ -7178,6 +7177,13 @@ class Guard {
       return !this.casts.has(message.sessionId);
     }
     if (message.method === 'Runtime.executionContextCreated') {
+      const owner = this.contextOwners.get(message);
+      if (
+        owner?.refresh &&
+        (!(await this.answered(owner.refresh.then(() => true))) ||
+          !this.scopes.get(owner.entry.targetId)?.ready)
+      )
+        return true;
       const record = this.contextChecks.get(message.sessionId)?.get(message.params?.context?.id);
       if (message.params?.context?.auxData?.isDefault && record?.message !== message) return true;
       if (record?.message === message && (!(await record.promise) || record.loading)) {

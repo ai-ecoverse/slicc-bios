@@ -46,6 +46,55 @@ for (const attach of ['reply', 'notification']) {
   });
 }
 
+for (const [url, refresh] of [
+  ['about:blank', 'includes the child'],
+  ['about:srcdoc', 'includes the child'],
+  ['about:srcdoc', 'omits the child'],
+  ['about:blank', 'finishes too late'],
+]) {
+  test(`a new ${url} iframe context when the frame-tree refresh ${refresh}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const wire = protocol(t);
+    const root = wire.target('page');
+    const session = await wire.attach('page');
+    assert.equal((await wire.send('Runtime.enable', {}, session)).error, undefined);
+    const frame = { ...plainFrame('new-child', 'page'), url };
+    if (refresh !== 'omits the child') root.tree.childFrames = [{ frame }];
+    if (refresh === 'finishes too late') t.mock.timers.enable({ apis: ['setTimeout'] });
+    wire.hold((message) => {
+      if (message.method === 'Runtime.evaluate' && message.params.expression === 'location.href') {
+        queueMicrotask(() =>
+          wire.release(message, { result: { result: { type: 'string', value: url } } })
+        );
+        return true;
+      }
+      return message.method === 'Page.getFrameTree' && message.sessionId === 'guard-page';
+    });
+    wire.emit({
+      method: 'Page.frameAttached',
+      sessionId: session,
+      params: { frameId: frame.id, parentFrameId: frame.parentId },
+    });
+    wire.emit({ method: 'Page.frameNavigated', sessionId: session, params: { frame } });
+    const event = created(session, frame.id);
+    wire.emit(event);
+    await flush();
+    const tree = wire.held.find(({ method }) => method === 'Page.getFrameTree');
+    assert.ok(tree, 'the guard requested the updated frame tree');
+    const contexts = () => wire.delivered.filter(({ method }) => method === event.method);
+    assert.deepEqual(contexts(), [], 'the attach alone is not a proved local frame');
+    if (refresh === 'finishes too late') {
+      t.mock.timers.tick(1001);
+      await flush();
+    }
+    wire.hold(() => false);
+    wire.release(tree);
+    await flush();
+    assert.deepEqual(contexts(), refresh === 'includes the child' ? [event] : []);
+  });
+}
+
 test('a notified popup does not carry a context from the blocked replacement', async (t) => {
   const wire = protocol(t);
   wire.target('opener');
