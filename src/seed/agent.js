@@ -9,7 +9,7 @@ import { takesVault } from './vault.js';
 
 export const deployed = new URL('packages/agent/', BIOS);
 const PACKAGE = '@ai-ecoverse/slicc-agent';
-const HELD = '3.27.0';
+export const STARTS_FROM = '8.4.3';
 export const folder = 'opt/agent';
 const state = 'var/lib/slicc/agent';
 const receipt = `${state}/pnpm-lock.yaml`;
@@ -33,7 +33,7 @@ export async function recorded() {
 
 export async function startable() {
   const at = await version();
-  return (await recorded()) !== null && at !== null && compare(at, HELD) >= 0;
+  return (await recorded()) !== null && at !== null && compare(at, STARTS_FROM) >= 0;
 }
 
 export async function version() {
