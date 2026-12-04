@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { retried, retryable, WAITS } from './polyglot-binaries.mjs';
+import { BINARIES, mirrored, retried, retryable, WAITS } from './polyglot-binaries.mjs';
+
+const hash = (text) => createHash('sha256').update(text).digest('hex');
+
+async function mirrors(routes) {
+  const hits = [];
+  const server = createServer((request, response) => {
+    hits.push(request.url);
+    const [status, body] = routes[request.url] ?? [404, ''];
+    response.writeHead(status, { 'content-length': String(Buffer.byteLength(body)) });
+    response.end(body);
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    hits,
+    url: (path) => `${base}${path}`,
+    close: () => new Promise((done) => server.close(done)),
+  };
+}
 
 const answers = (list) => {
   const asked = [];
@@ -93,7 +114,6 @@ test('a body that breaks off mid-download is retried too', async () => {
 });
 
 test('a real server that cuts the body short is retried', async () => {
-  const { createServer } = await import('node:http');
   let hits = 0;
   const server = createServer((request, response) => {
     hits++;
@@ -112,4 +132,95 @@ test('a real server that cuts the body short is retried', async () => {
   } finally {
     await new Promise((done) => server.close(done));
   }
+});
+
+test('a mirror that answers 503 hands the download to the next mirror at once, which serves the pinned bytes', async () => {
+  const server = await mirrors({ '/busy': [503, 'Service Unavailable'], '/kept': [200, 'pinned'] });
+  const waited = [];
+  try {
+    const body = await mirrored([server.url('/busy'), server.url('/kept')], {
+      sha256: hash('pinned'),
+      sleep: async (ms) => waited.push(ms),
+    });
+    assert.equal(body.toString(), 'pinned');
+    assert.deepEqual(server.hits, ['/busy', '/kept']);
+    assert.deepEqual(waited, []);
+  } finally {
+    await server.close();
+  }
+});
+
+test('a mirror that serves other bytes is rejected and the next mirror is tried', async () => {
+  const server = await mirrors({
+    '/tampered': [200, 'tampered'],
+    '/kept': [200, 'pinned'],
+    '/busy': [503, ''],
+  });
+  try {
+    const body = await mirrored([server.url('/tampered'), server.url('/kept')], {
+      sha256: hash('pinned'),
+      sleep: async () => assert.fail('a mirror with other bytes is not waited on'),
+    });
+    assert.equal(body.toString(), 'pinned');
+    assert.deepEqual(server.hits, ['/tampered', '/kept']);
+
+    server.hits.length = 0;
+    await assert.rejects(
+      mirrored([server.url('/tampered'), server.url('/busy')], {
+        sha256: hash('pinned'),
+        waits: [1],
+        sleep: async () => {},
+      }),
+      {
+        message: `polyglot: couldn't download ${server.url('/tampered')} after 1 try (sha256 ${hash('tampered')} instead of ${hash('pinned')}); ${server.url('/busy')} after 2 tries (503, 503)`,
+      }
+    );
+    assert.deepEqual(server.hits, ['/tampered', '/busy', '/busy']);
+  } finally {
+    await server.close();
+  }
+});
+
+test('while every mirror fails, each round asks the live mirrors in order, and a 404 drops a mirror', async () => {
+  const waited = [];
+  const network = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+  const { asked, fetcher } = answers([
+    { status: 503 },
+    { status: 404 },
+    network,
+    { status: 502 },
+    { status: 200, body: 'pinned' },
+  ]);
+  const body = await mirrored(['https://a.test/z', 'https://b.test/z', 'https://c.test/z'], {
+    sha256: hash('pinned'),
+    fetcher,
+    sleep: async (ms) => waited.push(ms),
+  });
+  assert.equal(body.toString(), 'pinned');
+  assert.deepEqual(asked, [
+    'https://a.test/z',
+    'https://b.test/z',
+    'https://c.test/z',
+    'https://a.test/z',
+    'https://c.test/z',
+  ]);
+  assert.deepEqual(waited, [WAITS[0]]);
+});
+
+test('every curl comes from the fixtures-polyglot release first and its upstream after it', () => {
+  const fixtures = 'https://github.com/ai-ecoverse/slicc-bios/releases/download/fixtures-polyglot/';
+  const static8230 = 'https://github.com/stunnel/static-curl/releases/download/8.23.0-1/';
+  const upstream = {
+    'curl-linux': `${static8230}curl-linux-aarch64-musl-8.23.0-1.tar.xz`,
+    'curl.exe': `${static8230}curl-windows-i686-8.23.0-1.tar.xz`,
+    'curl64.exe': 'https://curl.se/windows/dl-8.23.0_10/curl-8.23.0_10-win64-mingw.zip',
+    'curl-macos': `${static8230}curl-macos-arm64-8.23.0-1.tar.xz`,
+  };
+  assert.deepEqual(Object.keys(BINARIES), Object.keys(upstream));
+  for (const [name, { urls }] of Object.entries(BINARIES))
+    assert.deepEqual(
+      urls,
+      [`${fixtures}${upstream[name].slice(upstream[name].lastIndexOf('/') + 1)}`, upstream[name]],
+      name
+    );
 });
