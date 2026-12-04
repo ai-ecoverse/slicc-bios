@@ -327,7 +327,7 @@ function retire(after) {
   const { waiting } = self.registration;
   if (!waiting) return;
   if (held.worker !== waiting) held = { worker: waiting, since: Date.now() };
-  const left = [...streaming].filter((open) => !open.ended);
+  const left = [...streaming].filter((open) => !open.ended && open.kept !== held.worker);
   if (retiring !== null || !left.length) return;
   const oldest = Math.min(...left.map(({ since }) => since));
   const due = after ?? Math.max(held.since, oldest) + RETIRE - Date.now();
@@ -335,10 +335,12 @@ function retire(after) {
     () => {
       retiring = null;
       const now = Date.now();
+      const waited = self.registration.waiting === held.worker && now - held.since >= RETIRE;
+      const old = waited ? [...streaming].filter((open) => now - open.since >= RETIRE) : [];
+      for (const open of old) if (!open.pulling) open.kept = held.worker;
       const unread = [...streaming].some((open) => !open.pulling && now - open.pulled >= RETIRE);
       if (unread) return retire(RETIRE);
-      if (self.registration.waiting === held.worker && now - held.since >= RETIRE)
-        for (const open of streaming) if (now - open.since >= RETIRE) open.end();
+      for (const open of old) if (open.pulling) open.end();
       retire();
     },
     Math.max(due, 0)
@@ -361,7 +363,7 @@ function watched(response, request, controller, client) {
   const reader = response.body.getReader();
   streaming.add(open);
   retire();
-  const body = new ReadableStream({
+  const source = {
     async pull(stream) {
       const idle = deadline(`sw: no data for ${pathname} in ${PATIENCE / 1000} s`);
       open.pulling = true;
@@ -387,7 +389,8 @@ function watched(response, request, controller, client) {
       streaming.delete(open);
       return reader.cancel(reason);
     },
-  });
+  };
+  const body = new ReadableStream(source, { highWaterMark: 0 });
   return new Response(body, response);
 }
 
