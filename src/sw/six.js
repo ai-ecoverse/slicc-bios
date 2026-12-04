@@ -15,27 +15,51 @@ export const SILENT = 'SLICC 6’s upgrade page stopped answering. Try again.';
 export const BAD = 'SLICC 6’s upgrade page gave no export to import. Try again.';
 const PHASES = ['stopping', 'reading', 'writing'];
 const ID = /^[\w-]+$/;
+const ACTIVATE = new Set(['Enter', ' ']);
 
-const gated = (part) => {
-  const entries = [...new URLSearchParams(part)];
-  return entries.length === 1 && entries[0][0] === 'from' && entries[0][1] === 'six-gate';
+const decode = (text) => {
+  try {
+    return decodeURIComponent(text.replaceAll('+', ' '));
+  } catch {
+    return null;
+  }
 };
 
-export function withoutGate({ pathname, search, hash }) {
-  const parts = search.slice(1).split('&');
+const gated = (part) => {
+  const at = part.indexOf('=');
+  return (
+    at !== -1 && decode(part.slice(0, at)) === 'from' && decode(part.slice(at + 1)) === 'six-gate'
+  );
+};
+
+export function withoutGate(href) {
+  const mark = href.indexOf('#');
+  const head = mark === -1 ? href : href.slice(0, mark);
+  const tail = mark === -1 ? '' : href.slice(mark);
+  const start = head.indexOf('?');
+  if (start === -1) return null;
+  const parts = head.slice(start + 1).split('&');
   const kept = parts.filter((part) => !gated(part));
   if (kept.length === parts.length) return null;
-  const rest = kept.join('&');
-  return `${pathname}${rest ? `?${rest}` : ''}${hash}`;
+  const query = kept.length ? `?${kept.join('&')}` : '';
+  return `${head.slice(0, start)}${query}${tail}`;
 }
+
+const rewritten = (win, href) => {
+  try {
+    win.history.replaceState(win.history.state, '', href);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 let gate;
 
 export function sixGate(win = window) {
   if (gate === undefined) {
-    const href = withoutGate(win.location);
-    gate = href !== null;
-    if (gate) win.history.replaceState(win.history.state, '', href);
+    const href = withoutGate(win.location.href);
+    gate = href !== null && rewritten(win, href);
   }
   return gate;
 }
@@ -165,15 +189,37 @@ export function sixDialog(doc = document) {
   const move = box.querySelector('.six-move');
   const later = box.querySelector('.six-later');
   let answer = null;
+  let armed = false;
+  let round = 0;
   const state = (name) => {
     box.dataset.state = name;
     doc.querySelector('.splash').dataset.six = name;
   };
+  const disarm = () => {
+    armed = false;
+    round += 1;
+    delete box.dataset.armed;
+  };
+  const arm = () => {
+    disarm();
+    const mine = round;
+    const frame = (next) => doc.defaultView.requestAnimationFrame(next);
+    frame(() =>
+      frame(() => {
+        if (mine !== round) return;
+        armed = true;
+        box.dataset.armed = '';
+      })
+    );
+  };
   box.addEventListener('keydown', (event) => {
     event.stopPropagation();
-    if (event.key !== 'Escape') return;
-    event.preventDefault();
-    answer?.(false);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      answer?.(false);
+    } else if (ACTIVATE.has(event.key) && (event.repeat || !armed)) {
+      event.preventDefault();
+    }
   });
   const choose = (first) =>
     new Promise((resolve) => {
@@ -183,10 +229,13 @@ export function sixDialog(doc = document) {
       };
       move.hidden = false;
       later.hidden = false;
-      move.onclick = () => answer?.(true);
+      move.onclick = () => {
+        if (armed) answer?.(true);
+      };
       later.onclick = () => answer?.(false);
       if (!box.open) box.showModal();
       first.focus();
+      arm();
     });
   return {
     async ask({ gate = false } = {}) {
@@ -201,6 +250,7 @@ export function sixDialog(doc = document) {
     },
     moving() {
       state('moving');
+      disarm();
       title.textContent = 'Moving SLICC 6 into seven';
       body.textContent = 'Keep this tab open. SLICC 6 tabs in this browser stop now.';
       move.hidden = true;
@@ -228,6 +278,7 @@ export function sixDialog(doc = document) {
     },
     close() {
       state('closed');
+      disarm();
       box.close();
     },
   };

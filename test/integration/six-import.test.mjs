@@ -37,7 +37,8 @@ async function moved(t, { dismissed = null } = {}) {
     15 * 60 * 1000,
     () =>
       document.querySelector('.six')?.dataset.state === 'asking' &&
-      document.querySelector('.six').open
+      document.querySelector('.six').open &&
+      'armed' in document.querySelector('.six').dataset
   );
   await page.evaluate(() => document.querySelector('.six-move').click());
   await ready(page);

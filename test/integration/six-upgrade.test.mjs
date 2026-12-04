@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { booted, ready, watch } from './bios.mjs';
+import { booted, eventually, ready, watch } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 import { STOP_ERROR, startWww } from './fake-six.mjs';
 
@@ -85,6 +85,7 @@ function showing(page, state) {
     (state) =>
       document.querySelector('.six')?.dataset.state === state &&
       document.querySelector('.six').matches(':modal') &&
+      'armed' in document.querySelector('.six').dataset &&
       [...document.querySelectorAll('.six .chip')].some((chip) => !chip.hidden),
     state
   );
@@ -282,6 +283,7 @@ test('moving SLICC 6 into seven from a cross-origin isolated BIOS: asked once, p
   const other = await page.tab();
   await runSix(other);
 
+  await page.send('Page.bringToFront');
   await page.goto(`${origin}/7/`);
   await showing(page, 'asking');
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
@@ -459,32 +461,22 @@ test("from SLICC 6's gate the question focuses Move to seven, the address drops 
   const asking = () =>
     page.evaluate(() => ({
       focused: document.activeElement?.textContent,
-      search: location.search,
-      hash: location.hash,
+      address: location.href.slice(location.origin.length),
     }));
-  await page.goto(`${origin}/7/?a=1&from=six-gate&from=other&b=x%20y&c&from=six%2Dgate#keep=1`);
+  const kept = '/7/?a=1&?from=six-gate&from=other&b=x%20y&c#keep=1';
+  await page.goto(
+    `${origin}/7/?a=1&from=six-gate&?from=six-gate&from=other&b=x%20y&c&from=six%2Dgate#keep=1`
+  );
   await showing(page, 'asking');
-  assert.deepEqual(await asking(), {
-    focused: 'Move to seven',
-    search: '?a=1&from=other&b=x%20y&c',
-    hash: '#keep=1',
-  });
+  assert.deepEqual(await asking(), { focused: 'Move to seven', address: kept });
 
   await page.reload();
   await showing(page, 'asking');
-  assert.deepEqual(await asking(), {
-    focused: 'Not now',
-    search: '?a=1&from=other&b=x%20y&c',
-    hash: '#keep=1',
-  });
+  assert.deepEqual(await asking(), { focused: 'Not now', address: kept });
 
-  await page.goto(`${origin}/7/?from=six-gate#keep=2`);
+  await page.goto(`${origin}/7/?from=six-gate&#`);
   await showing(page, 'asking');
-  assert.deepEqual(await asking(), {
-    focused: 'Move to seven',
-    search: '',
-    hash: '#keep=2',
-  });
+  assert.deepEqual(await asking(), { focused: 'Move to seven', address: '/7/?#' });
   await page.press('Escape');
   await ready(page);
   assert.deepEqual(six.states(), ['asking', 'asking', 'asking', 'closed']);
@@ -494,6 +486,114 @@ test("from SLICC 6's gate the question focuses Move to seven, the address drops 
   const tab = await page.tab();
   await runSix(tab);
   assert.equal(await tab.evaluate(() => location.pathname), '/');
+  assert.deepEqual(page.errors, []);
+});
+
+test('when the browser refuses to rewrite the address, from=six-gate stays in it and the question keeps focus on Not now', async (t) => {
+  state.mode = 'ok';
+  const page = await open(t);
+  const six = await dialog(page);
+  await page.init(() => {
+    if (!location.pathname.startsWith('/7/')) return;
+    History.prototype.replaceState = () => {
+      throw new DOMException('the test refuses the rewrite', 'SecurityError');
+    };
+  });
+  await runSix(page);
+  await page.goto(`${origin}/7/?from=six-gate&a=1`);
+  await showing(page, 'asking');
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      focused: document.activeElement?.textContent,
+      address: location.href.slice(location.origin.length),
+    })),
+    { focused: 'Not now', address: '/7/?from=six-gate&a=1' }
+  );
+  await page.press('Escape');
+  await ready(page);
+  assert.deepEqual(six.states(), ['asking', 'closed']);
+  assert.deepEqual(await storage(page), { marker: null, pending: null });
+});
+
+const ENTER = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+const REPEAT_MS = 33;
+
+test("an Enter held from SLICC 6's gate into the question moves nothing: no exporter until the key is released and pressed again", async (t) => {
+  state.mode = 'ok';
+  const page = await open(t);
+  const six = await dialog(page);
+  const presses = [];
+  await page.expose('held', (event) => presses.push(event));
+  await page.init(() => {
+    if (!location.pathname.startsWith('/7/')) return;
+    addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key !== 'Enter') return;
+        const box = document.querySelector('.six');
+        window.held(
+          JSON.stringify({
+            repeat: event.repeat,
+            on: document.activeElement?.textContent ?? null,
+            armed: !!box && 'armed' in box.dataset,
+            state: box?.dataset.state ?? null,
+          })
+        );
+      },
+      true
+    );
+  });
+  await runSix(page);
+  const key = (type, autoRepeat = false) =>
+    page.send(
+      'Input.dispatchKeyEvent',
+      { ...ENTER, type, autoRepeat, ...(type === 'keyDown' ? { text: '\r' } : {}) },
+      5000
+    );
+  await key('keyDown');
+  let holding = true;
+  const holder = (async () => {
+    while (holding) {
+      await key('keyDown', true).catch(() => {});
+      await new Promise((done) => setTimeout(done, REPEAT_MS));
+    }
+  })();
+  const onMove = () =>
+    presses.filter(
+      (press) =>
+        press.repeat && press.on === 'Move to seven' && press.armed && press.state === 'asking'
+    );
+  try {
+    await page.goto(`${origin}/7/?from=six-gate`);
+    await showing(page, 'asking');
+    await eventually(() =>
+      assert.ok(
+        onMove().length >= 10,
+        `only ${onMove().length} repeats reached an armed Move, last ${JSON.stringify(presses.at(-1))}`
+      )
+    );
+  } finally {
+    holding = false;
+    await holder;
+  }
+  const still = () =>
+    page.evaluate(() => ({
+      state: document.querySelector('.six').dataset.state,
+      focused: document.activeElement?.textContent,
+      frames: document.querySelectorAll('iframe').length,
+    }));
+  assert.deepEqual(await still(), { state: 'asking', focused: 'Move to seven', frames: 0 });
+  assert.deepEqual(six.states(), ['asking']);
+  assert.deepEqual(six.framed(), []);
+  await key('keyUp');
+  assert.deepEqual(await still(), { state: 'asking', focused: 'Move to seven', frames: 0 });
+  assert.deepEqual(await storage(page), { marker: null, pending: null });
+
+  await page.press('Enter');
+  await ready(page);
+  assert.deepEqual(six.states(), ['asking', 'moving', 'closed']);
+  assert.deepEqual(six.framed(), [{ type: 'framed', src: `${origin}/upgrade-to-seven.html` }]);
+  assert.equal((await storage(page)).marker, 'upgraded');
   assert.deepEqual(page.errors, []);
 });
 
