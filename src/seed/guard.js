@@ -1665,6 +1665,7 @@ class Guard {
       }
       return { method, sessionId, params: signal };
     }
+    if (this.privateFrameNavigation(source)) return null;
     const binding = this.bindingProofs.get(source);
     if (binding && (!binding.confirmed || !this.currentBindingProof(source, binding))) return null;
     if (!this.unsafe.has(source) && !this.eventError(source)) return message;
@@ -7132,6 +7133,15 @@ class Guard {
     );
   }
 
+  privateFrameNavigation({ method, params, sessionId }) {
+    const frame = params?.frame;
+    return (
+      method === 'Page.frameNavigated' &&
+      frame?.parentId &&
+      (this.protectedFrame(frame) || this.hostSealed(this.scopeTarget(sessionId), frame.id))
+    );
+  }
+
   rememberUnsafe(message) {
     if (message.id !== undefined || this.navSessions.has(message.sessionId)) return;
     const named = this.frameError(
@@ -10305,9 +10315,10 @@ class Guard {
       WORKER_TYPES.has(this.targets.get(was.params.targetId)?.type)
     )
       this.workerSubjects.set(message.result.sessionId, was.params.targetId);
+    const tree = this.treeReads.get(was);
     if (
       TREES.has(was?.method) &&
-      !this.treeReads.has(was) &&
+      (!tree || tree.bare?.size) &&
       message.result?.frameTree &&
       !this.observeDocuments(
         this.scopeTarget(was.sessionId),
@@ -10543,6 +10554,12 @@ class Guard {
       !root.loaderId
     )
       return null;
+    const ids = new Set();
+    for (const frame of frames) {
+      if (!frame.id || ids.has(frame.id) || (frame !== root && !ids.has(frame.parentId)))
+        return null;
+      ids.add(frame.id);
+    }
     const evidence = [];
     let generation = this.documentVersion;
     const placed = frames.map((frame) => {
@@ -10615,6 +10632,13 @@ class Guard {
     );
   }
 
+  needsTreeProjection(sessionId, now) {
+    return (
+      this.treeLocked(sessionId) ||
+      (!now.live && (now.painted || this.treeNeedsEvidence(sessionId, now.frames)))
+    );
+  }
+
   prepareTree(message, now) {
     const { sessionId, method, params = {} } = message;
     const facts = this.treeFacts(sessionId, now.frames);
@@ -10625,6 +10649,9 @@ class Guard {
     this.treeReads.set(message, {
       ...facts,
       frames: now.frames,
+      bare: addressed.documentLocked
+        ? undefined
+        : new Map(now.frames.filter((f) => f.parentId && this.frameLive(f)).map((f) => [f.id, f])),
       observed: { revision: page.revision, mixed: this.is.page(page).mixed },
       observedGeneration: page.protectedGeneration,
     });
@@ -10637,17 +10664,20 @@ class Guard {
       if (!message.error && !result?.frameTree) return this.refuse(was);
       return this.projectTreeReply(message, was);
     }
+    const frames = this.documentFrames(result?.frameTree);
     if (
+      !frames ||
+      message.error ||
       this.treeLocked(was.sessionId) ||
       this.newTreeEvidence(was) ||
-      (result?.frameTree &&
-        this.treeNeedsEvidence(was.sessionId, this.documentFrames(result.frameTree)))
+      frames.some((frame) => this.protectedFrame(frame)) ||
+      this.treeNeedsEvidence(was.sessionId, frames)
     )
       return this.refuse(was);
-    if (!result?.frameTree) return this.deliver(message);
     return this.deliver({
-      ...message,
-      result: { ...result, frameTree: this.tree(result.frameTree, was.sessionId) },
+      id: message.id,
+      sessionId: message.sessionId,
+      result: { frameTree: this.tree(result.frameTree, was.sessionId) },
     });
   }
 
@@ -10672,8 +10702,10 @@ class Guard {
       observedGeneration: read.observedGeneration,
       ...(message.error ? { backendError: message.error } : { result: message.result }),
     });
-    if (!projection.result) return this.refuse(was);
-    this.deliver({ id: message.id, sessionId: message.sessionId, result: projection.result });
+    if (!projection.result?.frameTree) return this.refuse(was);
+    let result = projection.result;
+    if (read.bare?.size) result = { frameTree: bareMixedTree(result.frameTree, read.bare) };
+    this.deliver({ id: message.id, sessionId: message.sessionId, result });
   }
 
   async observing(message) {
@@ -10713,10 +10745,7 @@ class Guard {
       this.refuse(message);
       return true;
     }
-    if (
-      TREES.has(message.method) &&
-      (this.treeLocked(sessionId) || (!now.live && this.treeNeedsEvidence(sessionId, now.frames)))
-    ) {
+    if (TREES.has(message.method) && this.needsTreeProjection(sessionId, now)) {
       if (this.prepareTree(message, now)) return false;
       this.refuse(message);
       return true;
@@ -11001,6 +11030,21 @@ function narrowed(message, device) {
     return { ...message, params: { ...params, filter } };
   }
   return message;
+}
+
+function bareMixedTree({ frame, childFrames, resources }, hiddenFrames) {
+  const hidden = hiddenFrames.get(frame.id);
+  const safe = hidden
+    ? { ...placeholder(hidden), id: frame.id, parentId: frame.parentId }
+    : { ...frame };
+  if (hiddenFrames.has(frame.parentId)) delete safe.name;
+  return {
+    frame: safe,
+    ...(childFrames
+      ? { childFrames: childFrames.map((child) => bareMixedTree(child, hiddenFrames)) }
+      : {}),
+    ...(resources ? { resources: hidden ? [] : resources } : {}),
+  };
 }
 
 const ordinaryFrame = (frame) =>

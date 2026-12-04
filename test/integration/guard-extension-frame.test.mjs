@@ -986,7 +986,7 @@ test('a top-level protected navigation cuts the session like main', async (t) =>
   assert.ok(read.error, JSON.stringify(read));
 });
 
-test('getFrameTree redacts a protected child frame url like main', async (t) => {
+test('getFrameTree refuses a newly protected child absent from the private observation', async (t) => {
   const wire = protocol(t);
   wire.answers.set('Runtime.callFunctionOn', () => ({
     result: { result: { type: 'boolean', value: false } },
@@ -1032,9 +1032,9 @@ test('getFrameTree redacts a protected child frame url like main', async (t) => 
   const tree = await wire.request('Page.getFrameTree', {}, session);
   wire.answers.delete('Page.getFrameTree');
   await flush();
-  assert.equal(tree.error, undefined, JSON.stringify(tree));
-  assert.equal(JSON.stringify(tree.result).includes('seven.sliccy.ai'), false);
-  assert.equal(tree.result.frameTree.childFrames[0].frame.url, 'chrome-error://chromewebdata/');
+  assert.equal(tree.error?.message, PROTECTED);
+  assert.equal(tree.result, undefined);
+  assert.equal(JSON.stringify(tree).includes('seven.sliccy.ai'), false);
 });
 
 test('an unarmed session cuts on a protected document request like main', async (t) => {
