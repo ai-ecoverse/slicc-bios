@@ -69,6 +69,7 @@ const tips = [
 ];
 
 const find = (selector, root = document) => root.querySelector(selector);
+const REFUSED = new Set(['QuotaExceededError', 'SecurityError']);
 
 export function redact(text) {
   return String(text)
@@ -220,7 +221,11 @@ function story(repeat) {
   let timer = 0;
   if (repeat) {
     const seen = Number(localStorage.getItem('slicc-bios.tip') ?? -1) + 1;
-    localStorage.setItem('slicc-bios.tip', String(seen % tips.length));
+    try {
+      localStorage.setItem('slicc-bios.tip', String(seen % tips.length));
+    } catch (error) {
+      if (!(error instanceof DOMException && REFUSED.has(error.name))) throw error;
+    }
     index = seen % tips.length;
   }
   const show = (wanted, animate = true) => {
