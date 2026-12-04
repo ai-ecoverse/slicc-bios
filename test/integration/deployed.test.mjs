@@ -11,7 +11,6 @@ const registry = await fakeCatalog(chrome.cdp);
 after(() => chrome.close());
 
 const ATTESTATION = /^https:\/\/registry\.npmjs\.org\/-\/npm\/v1\/attestations\//;
-const CATALOG = '/packages/optional/catalog.json';
 registry.missing = ATTESTATION;
 
 const root = new URL('../../', import.meta.url);
@@ -44,14 +43,12 @@ test('a seven installed from main’s build loads this build’s BIOS page under
   t.diagnostic(`main ${main.commit.slice(0, 8)}, ${changed.size} files differ`);
   const page = await chrome.page(t);
   for (const [path, body] of changed) chrome.overrides.set(path, body);
-  chrome.overrides.set(CATALOG, '{}\n');
   await boot(page, undefined, { tools: false });
   const installed = await page.evaluate(
     () => navigator.serviceWorker.controller?.scriptURL ?? null
   );
   assert.equal(installed, new URL('sw.js', chrome.url).href);
   chrome.overrides.clear();
-  chrome.overrides.set(CATALOG, '{}\n');
 
   const bios = await watch(page);
   const mark = page.responses.length;
