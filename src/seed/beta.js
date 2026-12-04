@@ -2,7 +2,7 @@ import { KNOWN, profileSchema, schemaOf } from './durable.js';
 import { GATED } from './layer.js';
 import { compare, locked } from './packages.js';
 import { BIOS } from './site.js';
-import { fetchText, pnpm, remove, text, versions, write } from './update.js';
+import { AGAIN, fetchText, pnpm, remove, text, versions, write } from './update.js';
 
 export const DEVELOPER = 'slicc-os.developer';
 export const BETAS = 'slicc-os.beta';
@@ -206,7 +206,7 @@ export function readBeta(storage, { name } = AGENT) {
 
 async function deployment(from) {
   const [manifest, lock] = await Promise.all(
-    ['package.json', 'pnpm-lock.yaml'].map((file) => fetchText(file, from))
+    ['package.json', 'pnpm-lock.yaml'].map((file) => fetchText(file, from, AGAIN))
   );
   const parsed = JSON.parse(manifest);
   return {
@@ -367,7 +367,7 @@ async function applied(ctx, record, run) {
   const read = async (file) => {
     if (file === 'package.json') return record.manifest;
     if (file === 'pnpm-lock.yaml') return record.lock;
-    return fetchText(file, ctx.from);
+    return fetchText(file, ctx.from, AGAIN);
   };
   try {
     const result = await run({ read });
