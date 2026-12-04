@@ -12,8 +12,8 @@ importers:
         specifier: 1.2.0
         version: 1.2.0
       '@ai-ecoverse/slicc-browsers':
-        specifier: 1.46.0
-        version: 1.46.0
+        specifier: 1.65.2
+        version: 1.65.2
       '@ai-ecoverse/slicc-browsers-engine':
         specifier: npm:@ai-ecoverse/slicc-browsers@1.52.0
         version: '@ai-ecoverse/slicc-browsers@1.52.0'
@@ -55,12 +55,12 @@ packages:
     engines: {node: '>=24', slicc-kernel: '>=1.153.0'}
     hasBin: true
 
-  '@ai-ecoverse/slicc-browsers@1.46.0':
-    resolution: {integrity: sha512-/j+Am3PXgRp4W1GekazaZpiPtFq5Ru3nD+VlmPVU/pCxGkRvag9cSXpeJyRiJ980EaF4WUgrun8cT2A3Rmx3ZA==}
-    engines: {node: '>=24'}
-
   '@ai-ecoverse/slicc-browsers@1.52.0':
     resolution: {integrity: sha512-v+52y26CNb22tutC6dh58UlFBVAxyFXKhrk2+C5Ll0JoJu7a7hgOKguYB0n5GbQtJ0kiZaebnotAy3TKt1gyUQ==}
+    engines: {node: '>=24'}
+
+  '@ai-ecoverse/slicc-browsers@1.65.2':
+    resolution: {integrity: sha512-m0Z9hf/uNgZXsZtT9uC38GXrmw3OxKWs91s2NLV7EFDUTODOmomm0NqgBO26Xv2GfSZJUzENYKVjpuqpUaBCyg==}
     engines: {node: '>=24'}
 
   '@ai-ecoverse/slicc-capture@1.5.0':
@@ -250,6 +250,18 @@ packages:
       utf-8-validate:
         optional: true
 
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
 snapshots:
 
   '@ai-ecoverse/slicc-audio@1.2.0':
@@ -271,9 +283,14 @@ snapshots:
       - utf-8-validate
       - webgpu
 
-  '@ai-ecoverse/slicc-browsers@1.46.0': {}
-
   '@ai-ecoverse/slicc-browsers@1.52.0': {}
+
+  '@ai-ecoverse/slicc-browsers@1.65.2':
+    dependencies:
+      ws: 8.23.1
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
   '@ai-ecoverse/slicc-capture@1.5.0': {}
 
@@ -433,3 +450,5 @@ snapshots:
 
   ws@8.22.0:
     optional: true
+
+  ws@8.23.1: {}
