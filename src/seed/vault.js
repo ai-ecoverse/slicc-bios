@@ -23,6 +23,7 @@ export const NO_VALUE_REQUESTS = 'ask with op ask instead';
 export const HOLD_MS = 1000;
 const TYPE = 'slicc-vault';
 const SCRUBBING = new Set(['put', 'seal', 'import']);
+const REFUSED = new Set(['QuotaExceededError', 'SecurityError']);
 
 export function vaultOrigin({
   origin = globalThis.location?.origin,
@@ -72,6 +73,16 @@ function stored(storage) {
     return pairOf(JSON.parse(storage?.getItem(SCRUB_KEY) ?? 'null'));
   } catch {
     return null;
+  }
+}
+
+function keepScrub(storage, pair, forward) {
+  try {
+    storage?.setItem(SCRUB_KEY, JSON.stringify(pair));
+  } catch (error) {
+    if (!REFUSED.has(error?.name)) throw error;
+  } finally {
+    forward();
   }
 }
 
@@ -836,8 +847,7 @@ export function createVault({
     const taken = pairOf(next);
     if (!taken || JSON.stringify(taken) === JSON.stringify(scrub)) return;
     scrub = taken;
-    storage?.setItem(SCRUB_KEY, JSON.stringify(taken));
-    forward();
+    keepScrub(storage, taken, forward);
   };
   const post = (item) => {
     item.sent = page;
