@@ -1,10 +1,12 @@
-import { followInventory, inventoryIdentity, shaped } from './inventory.js';
+import { followInventory, inventoryIdentity, liveCones, shaped, shapedCones } from './inventory.js';
 import { fromThisKernel } from './leaders.js';
 
 export const MAX_PROMPT = 16 * 1024 * 1024;
 const MODES = ['steer', 'followUp', 'reject'];
 const ANSWERS = ['once', 'always', 'deny', 'stop'];
 const NO_APPROVALS = 'EOPNOTSUPP: this agent has no approvals';
+const UNTARGETED = "this agent can't list or address its cones";
+const TARGETED = ['prompt', 'watch', 'abort'];
 export const OWN_KERNEL = "EACCES: a link from this seven's own kernel can't decide approvals";
 export const UNCHECKED =
   "EACCES: seven couldn't check this device when it linked; reconnect it to decide approvals";
@@ -20,6 +22,8 @@ function refusal(error) {
   if (message === code || message.startsWith(`${code}:`)) return message;
   return message ? `${code}: ${message}` : code;
 }
+
+const failure = (code, message) => Object.assign(new Error(`${code}: ${message}`), { code });
 
 function lines(events) {
   const iterator = events[Symbol.asyncIterator]();
@@ -114,8 +118,18 @@ export function createRemote({
     active.set(link.key, counts);
     onChange();
   };
+  const aimed = async (api, cone) => {
+    if (typeof api.cones !== 'function' || typeof api.on !== 'function')
+      throw failure('EOPNOTSUPP', UNTARGETED);
+    if (typeof cone !== 'string' || !cone) throw failure('ENOENT', 'no cone has that id');
+    const { hash } = await inventory();
+    for (const listed of liveCones(await api.cones())) {
+      if ((await hash(listed.id)) === cone) return api.on(listed.id);
+    }
+    throw failure('ENOENT', 'no cone has that id');
+  };
   const ops = {
-    async prompt(api, meta, stream) {
+    async prompt(api, meta, stream, _link, echo) {
       const whenBusy = MODES.includes(meta.whenBusy) ? meta.whenBusy : 'followUp';
       const long = meta.text === undefined;
       let text = meta.text;
@@ -123,16 +137,16 @@ export function createRemote({
         if (!Number.isInteger(meta.length) || meta.length < 0 || meta.length > MAX_PROMPT) {
           return stream.reset('EINVAL');
         }
-        stream.accepted({});
+        stream.accepted({ ...echo });
         text = await readText(stream, meta.length);
         if (text === null) return stream.reset('EPROTO');
       } else if (typeof text !== 'string') return stream.reset('EINVAL');
       const run = await api.prompt({ text, whenBusy, thinking: meta.thinking === true });
       if (long) await stream.write(line({ t: 'delivered', delivered: run.delivered }));
-      else stream.accepted({ delivered: run.delivered });
+      else stream.accepted({ delivered: run.delivered, ...echo });
       await pump(stream, run.events);
     },
-    async watch(api, meta, stream) {
+    async watch(api, meta, stream, _link, echo) {
       const watch = await api.watch({
         ...(typeof meta.since === 'string' ? { since: meta.since } : {}),
         thinking: meta.thinking === true,
@@ -142,6 +156,7 @@ export function createRemote({
         head: watch.head,
         ...(watch.gap ? { gap: true } : {}),
         ...(typeof watch.busy === 'boolean' ? { busy: watch.busy } : {}),
+        ...echo,
       });
       await pump(stream, watch.events);
     },
@@ -155,6 +170,12 @@ export function createRemote({
       stream.accepted(await render(opened.snapshot));
       if (!watch || !opened.events) return stream.closeWrite();
       await followInventory(stream, opened.snapshot, opened.events, { render, line, now, timers });
+    },
+    async cones(api, _meta, stream) {
+      if (typeof api.cones !== 'function') return stream.reset(`EOPNOTSUPP: ${UNTARGETED}`);
+      const listing = await api.cones();
+      stream.accepted(await shapedCones(listing, { ...(await inventory()), now }));
+      stream.closeWrite();
     },
     async approvals(api, meta, stream) {
       if (typeof api.approvals !== 'function') return stream.reset(NO_APPROVALS);
@@ -177,9 +198,9 @@ export function createRemote({
       stream.accepted({ ok: true });
       stream.closeWrite();
     },
-    async abort(api, _meta, stream) {
+    async abort(api, _meta, stream, _link, echo) {
       const { aborted } = await api.abort();
-      stream.accepted({ aborted: aborted === true });
+      stream.accepted({ aborted: aborted === true, ...echo });
       stream.closeWrite();
     },
   };
@@ -208,7 +229,10 @@ export function createRemote({
       try {
         api = await control();
         if (!api) return stream.reset('EOPNOTSUPP: the agent is not running');
-        await op(api, meta, stream, link);
+        if (meta.cone === undefined) return await op(api, meta, stream, link, {});
+        if (!TARGETED.includes(meta.op))
+          return stream.reset('EINVAL: only prompt, watch and abort take a cone');
+        await op(await aimed(api, meta.cone), meta, stream, link, { cone: meta.cone });
       } catch (error) {
         stream.reset(refusal(error));
       } finally {
