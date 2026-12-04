@@ -24,7 +24,7 @@ export const LINK = {
       'C8.protected-error-page-sticky.fragment',
     ],
     accepts: (row, bundledCli) =>
-      bundledCli === '1.78.1' &&
+      bundledCli === '1.79.0' &&
       row.target === 'seven' &&
       ['prompt', 'lagging'].includes(row.variant) &&
       row.control === 'pass' &&
