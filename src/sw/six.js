@@ -193,7 +193,7 @@ export function sixDialog(doc = document) {
   let answer = null;
   let armed = false;
   let round = 0;
-  let pressed = null;
+  const presses = new Map();
   const state = (name) => {
     box.dataset.state = name;
     doc.querySelector('.splash').dataset.six = name;
@@ -201,7 +201,7 @@ export function sixDialog(doc = document) {
   const disarm = () => {
     armed = false;
     round += 1;
-    pressed = null;
+    presses.clear();
     delete box.dataset.armed;
   };
   const arm = () => {
@@ -226,14 +226,34 @@ export function sixDialog(doc = document) {
     }
   });
   move.addEventListener('pointerdown', (event) => {
-    pressed = event.isTrusted && armed ? round : null;
+    if (event.isTrusted) presses.set(event.pointerId, armed ? round : null);
   });
-  const chosen = (event) => {
-    const began = pressed;
-    pressed = null;
-    if (!armed || !event.isTrusted) return false;
-    return !pointed(event) || began === round;
+  const released = (event) => {
+    if (event.type === 'pointercancel' || !move.contains(event.target)) {
+      presses.delete(event.pointerId);
+    }
   };
+  doc.addEventListener('pointerup', released, true);
+  doc.addEventListener('pointercancel', released, true);
+  const pressedBy = (event) => {
+    if (event.pointerId === undefined) {
+      const [only, ...more] = presses.values();
+      presses.clear();
+      return more.length === 0 && only === round;
+    }
+    const began = presses.get(event.pointerId);
+    presses.delete(event.pointerId);
+    return began === round;
+  };
+  const chosen = (event) => {
+    if (!event.isTrusted) return false;
+    if (pointed(event)) return pressedBy(event) && armed;
+    return armed;
+  };
+  move.addEventListener('click', (event) => {
+    if (chosen(event)) answer?.(true);
+  });
+  later.addEventListener('click', () => answer?.(false));
   const choose = (first) =>
     new Promise((resolve) => {
       answer = (value) => {
@@ -242,10 +262,6 @@ export function sixDialog(doc = document) {
       };
       move.hidden = false;
       later.hidden = false;
-      move.onclick = (event) => {
-        if (chosen(event)) answer?.(true);
-      };
-      later.onclick = () => answer?.(false);
       if (!box.open) box.showModal();
       first.focus();
       arm();

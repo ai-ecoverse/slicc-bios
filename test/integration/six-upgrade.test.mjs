@@ -617,10 +617,7 @@ const settled = (page) =>
     };
   });
 
-test('a pointer press on Move to seven that began before the question was armed moves nothing: no exporter until a fresh click', async (t) => {
-  state.mode = 'ok';
-  const page = await open(t);
-  const six = await dialog(page);
+async function heldFrames(page) {
   const seen = [];
   await page.expose('pointed', (event) => seen.push(event));
   await page.init(() => {
@@ -640,7 +637,7 @@ test('a pointer press on Move to seven that began before the question was armed 
       held.push(next);
       return 0;
     };
-    for (const type of ['pointerdown', 'click']) {
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
       addEventListener(
         type,
         (event) => {
@@ -651,6 +648,7 @@ test('a pointer press on Move to seven that began before the question was armed 
               armed: 'armed' in document.querySelector('.six').dataset,
               trusted: event.isTrusted,
               pointer: event.pointerType,
+              id: event.pointerId,
             })
           );
         },
@@ -658,8 +656,10 @@ test('a pointer press on Move to seven that began before the question was armed 
       );
     }
   });
-  await runSix(page);
-  await page.goto(`${origin}/7/`);
+  return seen;
+}
+
+async function unarmed(page) {
   await page.until(() => {
     const box = document.querySelector('.six');
     return (
@@ -669,24 +669,43 @@ test('a pointer press on Move to seven that began before the question was armed 
       window.sixFrames.held() > 0
     );
   });
-  const at = await page.until(() => {
+  return page.until(() => {
     const move = document.querySelector('.six-move');
     const { x, y, width, height } = move.getBoundingClientRect();
     const point = { x: x + width / 2, y: y + height / 2 };
     return document.elementFromPoint(point.x, point.y)?.closest('.six-move') === move && point;
   });
+}
+
+async function armNow(page) {
+  await page.evaluate(() => window.sixFrames.release());
+  await page.until(() => 'armed' in document.querySelector('.six').dataset);
+}
+
+const unnamed = (events) => events.map(({ id, ...rest }) => rest);
+
+test('a pointer press on Move to seven that began before the question was armed moves nothing: no exporter until a fresh click', async (t) => {
+  state.mode = 'ok';
+  const page = await open(t);
+  const six = await dialog(page);
+  const seen = await heldFrames(page);
+  await runSix(page);
+  await page.goto(`${origin}/7/`);
+  const at = await unarmed(page);
   const mouse = (type) =>
     page.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
   await mouse('mousePressed');
   await eventually(() =>
-    assert.deepEqual(seen, [{ type: 'pointerdown', armed: false, trusted: true, pointer: 'mouse' }])
+    assert.deepEqual(unnamed(seen), [
+      { type: 'pointerdown', armed: false, trusted: true, pointer: 'mouse' },
+    ])
   );
-  await page.evaluate(() => window.sixFrames.release());
-  await page.until(() => 'armed' in document.querySelector('.six').dataset);
+  await armNow(page);
   await mouse('mouseReleased');
   await eventually(() =>
-    assert.deepEqual(seen, [
+    assert.deepEqual(unnamed(seen), [
       { type: 'pointerdown', armed: false, trusted: true, pointer: 'mouse' },
+      { type: 'pointerup', armed: true, trusted: true, pointer: 'mouse' },
       { type: 'click', armed: true, trusted: true, pointer: 'mouse' },
     ])
   );
@@ -697,10 +716,77 @@ test('a pointer press on Move to seven that began before the question was armed 
 
   await pressDeep(page, '.six-move');
   await ready(page);
-  assert.deepEqual(seen.slice(2), [
+  assert.deepEqual(unnamed(seen.slice(3)), [
     { type: 'pointerdown', armed: true, trusted: true, pointer: 'mouse' },
+    { type: 'pointerup', armed: true, trusted: true, pointer: 'mouse' },
     { type: 'click', armed: true, trusted: true, pointer: 'mouse' },
   ]);
+  assert.deepEqual(six.states(), ['asking', 'moving', 'closed']);
+  assert.deepEqual(six.framed(), [{ type: 'framed', src: `${origin}/upgrade-to-seven.html` }]);
+  assert.equal((await storage(page)).marker, 'upgraded');
+  assert.deepEqual(page.errors, []);
+});
+
+test("a canceled touch that pressed Move after arming doesn't let a pen that pressed it before arming move", async (t) => {
+  state.mode = 'ok';
+  const page = await open(t);
+  const six = await dialog(page);
+  const seen = await heldFrames(page);
+  await runSix(page);
+  await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  t.after(() =>
+    page.send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {})
+  );
+  await page.goto(`${origin}/7/`);
+  const at = await unarmed(page);
+  const pen = (type) =>
+    page.send('Input.dispatchMouseEvent', {
+      type,
+      ...at,
+      button: 'left',
+      clickCount: 1,
+      pointerType: 'pen',
+    });
+  const of = (type, pointer) =>
+    seen.filter((event) => event.type === type && event.pointer === pointer);
+  await pen('mousePressed');
+  await eventually(() =>
+    assert.deepEqual(unnamed(seen), [
+      { type: 'pointerdown', armed: false, trusted: true, pointer: 'pen' },
+    ])
+  );
+  const penId = seen[0].id;
+  await armNow(page);
+  await page.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: at.x + 8, y: at.y, id: 1 }],
+  });
+  await eventually(() => assert.equal(of('pointerdown', 'touch').length, 1, JSON.stringify(seen)));
+  const touch = of('pointerdown', 'touch')[0];
+  assert.deepEqual(
+    { armed: touch.armed, trusted: touch.trusted, other: touch.id !== penId },
+    { armed: true, trusted: true, other: true }
+  );
+  await page.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+  await eventually(() =>
+    assert.deepEqual(unnamed(of('pointercancel', 'touch')), [
+      { type: 'pointercancel', armed: true, trusted: true, pointer: 'touch' },
+    ])
+  );
+  await pen('mouseReleased');
+  await eventually(() =>
+    assert.deepEqual(of('click', 'pen'), [
+      { type: 'click', armed: true, trusted: true, pointer: 'pen', id: penId },
+    ])
+  );
+  assert.deepEqual(of('click', 'touch'), []);
+  assert.deepEqual(await settled(page), { state: 'asking', modal: true, frames: 0 });
+  assert.deepEqual(six.states(), ['asking']);
+  assert.deepEqual(six.framed(), []);
+  assert.deepEqual(await storage(page), { marker: null, pending: null });
+
+  await pressDeep(page, '.six-move');
+  await ready(page);
   assert.deepEqual(six.states(), ['asking', 'moving', 'closed']);
   assert.deepEqual(six.framed(), [{ type: 'framed', src: `${origin}/upgrade-to-seven.html` }]);
   assert.equal((await storage(page)).marker, 'upgraded');
