@@ -320,6 +320,7 @@ function deadline(text) {
 
 const streaming = new Set();
 const RETIRE = 5000;
+const LOOK = 1000;
 let retiring = null;
 let held = { worker: null, since: 0 };
 
@@ -337,11 +338,15 @@ function retire(after) {
       const now = Date.now();
       const waited = self.registration.waiting === held.worker && now - held.since >= RETIRE;
       const old = waited ? [...streaming].filter((open) => now - open.since >= RETIRE) : [];
-      for (const open of old) if (!open.pulling) open.kept = held.worker;
+      const idle = old.filter((open) => !open.pulling && open.kept !== held.worker);
+      for (const open of idle)
+        if (open.seen?.worker === held.worker && open.seen.pulls === open.pulls)
+          open.kept = held.worker;
+        else open.seen = { worker: held.worker, pulls: open.pulls };
       const unread = [...streaming].some((open) => !open.pulling && now - open.pulled >= RETIRE);
       if (unread) return retire(RETIRE);
       for (const open of old) if (open.pulling) open.end();
-      retire();
+      retire(idle.some((open) => open.kept !== held.worker) ? LOOK : undefined);
     },
     Math.max(due, 0)
   );
@@ -351,7 +356,14 @@ function watched(response, request, controller, client) {
   if (!response.body) return response;
   const { origin, pathname } = new URL(request.url);
   const since = Date.now();
-  const open = { client, url: `${origin}${pathname}`, since, pulled: since, ended: false };
+  const open = {
+    client,
+    url: `${origin}${pathname}`,
+    since,
+    pulled: since,
+    pulls: 0,
+    ended: false,
+  };
   const events = /^text\/event-stream\b/i.test(response.headers.get('content-type') ?? '');
   const ended = new Promise((_, reject) => {
     open.end = () => {
@@ -382,6 +394,7 @@ function watched(response, request, controller, client) {
       } finally {
         open.pulling = false;
         open.pulled = Date.now();
+        open.pulls += 1;
         idle.clear();
       }
     },
