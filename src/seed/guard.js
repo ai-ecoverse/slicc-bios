@@ -1297,6 +1297,8 @@ class Guard {
   bindingEvents = new WeakMap();
   bindingProofs = new WeakMap();
   contextOwners = new WeakMap();
+  pendingLocations = new Set();
+  shotLocations = new WeakMap();
 
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
@@ -1679,6 +1681,7 @@ class Guard {
     return (
       this.heldCommand(caller) ||
       this.pendingSurface(caller) ||
+      (caller.method === 'Page.captureScreenshot' && this.lostShotLocation(caller)) ||
       this.issuedProtected(caller) ||
       (this.worldDocuments.has(caller) &&
         !this.sameWorldDocument(caller.sessionId, this.worldDocuments.get(caller))) ||
@@ -1726,8 +1729,11 @@ class Guard {
   publishToClient(message, caller, source) {
     if (message.method?.startsWith('Runtime.executionContext')) {
       const owner = this.contextOwners.get(source);
+      if (owner?.location && !this.currentContextLocation(owner.location)) {
+        delete owner.location;
+        return;
+      }
       if (!owner || this.contextOwner(source)?.entry !== owner.entry) return;
-      if (owner.location && !this.currentContextLocation(owner.location)) return;
     }
     const notification = message.method === 'Target.attachedToTarget';
     if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId)) {
@@ -2927,6 +2933,7 @@ class Guard {
     scope.loader = tree?.frame?.loaderId;
     scope.treeFrames = new Set(all.map((frame) => frame.id));
     scope.bindingLoaders = new Map();
+    scope.fragments = undefined;
     scope.frames = new Set([...scope.treeFrames, ...scope.owners]);
     scope.extensionOwners ??= new Set();
     const parentId = tree?.frame?.parentId;
@@ -2941,6 +2948,12 @@ class Guard {
     for (const frame of all) {
       const url = this.framed(frame);
       scope.bindingLoaders.set(frame.id, frame.loaderId);
+      if (frame.urlFragment !== undefined && frame.urlFragment !== '' && url === frame.url)
+        (scope.fragments ??= new Map()).set(frame.id, {
+          url,
+          location: documentLocation(frame) ?? null,
+          revision: this.revisions.get(targetId),
+        });
       this.frames.set(frame.id, url);
       if (frame.parentId) this.parents.set(frame.id, frame.parentId);
     }
@@ -4570,14 +4583,16 @@ class Guard {
     const records = this.contextChecks.get(sessionId) ?? new Map();
     this.contextChecks.set(sessionId, records);
     const { targetId, loaderId } = this.worldDocuments.get(context);
+    const nav = this.navs.get(targetId);
     const record = {
       message,
       done: false,
       targetId,
       loader: loaderId,
       revision: this.revisions.get(targetId),
-      reported: this.frames.get(context.auxData?.frameId),
-      nav: this.navs.get(targetId),
+      reported: this.frameLocation(targetId, context.auxData?.frameId),
+      nav,
+      guardian: nav?.session,
     };
     records.set(context.id, record);
     this.readContext(record);
@@ -4635,7 +4650,8 @@ class Guard {
   contextAnswer(record, where) {
     const id = record.message.params.context.auxData?.frameId;
     const url = this.frames.get(id) ?? this.targets.get(record.targetId)?.url ?? '';
-    const expression = this.is.inheriting(url) ? 'self.origin' : 'location.href';
+    record.originOnly = this.is.inheriting(url);
+    const expression = record.originOnly ? 'self.origin' : 'location.href';
     return this.within(
       this.call(
         'Runtime.evaluate',
@@ -4727,8 +4743,44 @@ class Guard {
     }
   }
 
-  currentContextLocation({ record, owner, url }) {
-    const { message, targetId, revision, nav } = record;
+  frameLocation(targetId, frameId) {
+    const url = this.frames.get(frameId);
+    const fragment = this.scopes.get(targetId)?.fragments?.get(frameId);
+    if (!fragment || fragment.url !== url) return url;
+    return fragment.revision === this.revisions.get(targetId) ? fragment.location : null;
+  }
+
+  bindLocationShot(command, proof) {
+    if (
+      command.method !== 'Page.captureScreenshot' ||
+      command.locked ||
+      !this.relatedProof(this.scopeTarget(command.sessionId), proof.record.targetId)
+    )
+      return;
+    if (this.lostShotLocation(command, true)) {
+      command.locked = true;
+      this.shotLocations.delete(command);
+      return;
+    }
+    const checks = this.shotLocations.get(command) ?? new Set();
+    checks.add(proof);
+    this.shotLocations.set(command, checks);
+  }
+
+  lostShotLocation(command, allowPending = false) {
+    const checks = this.shotLocations.get(command);
+    if (checks)
+      for (const proof of checks)
+        if (
+          !(proof.owner.location === proof || (allowPending && this.pendingLocations.has(proof))) ||
+          !this.currentContextLocation(proof)
+        )
+          return true;
+    return false;
+  }
+
+  currentContextLocation({ record, owner, url, loader }) {
+    const { message, targetId, revision, nav, guardian } = record;
     const {
       sessionId,
       params: { context },
@@ -4738,10 +4790,14 @@ class Guard {
     return Boolean(
       owner &&
         nav?.admitted &&
-        nav.session &&
+        guardian &&
+        nav.session === guardian &&
+        !this.gone.has(guardian) &&
         !nav.retired &&
         !nav.failed &&
-        (url === undefined || url === this.frames.get(context.auxData.frameId)?.split('#')[0]) &&
+        (url === undefined || url === this.frameLocation(targetId, context.auxData.frameId)) &&
+        (loader === undefined ||
+          this.scopes.get(targetId)?.bindingLoaders?.get(context.auxData.frameId) === loader) &&
         this.contextOwner(message)?.entry === owner.entry &&
         this.navs.get(targetId) === nav &&
         this.navSessions.get(nav.session) === nav &&
@@ -4754,37 +4810,54 @@ class Guard {
     );
   }
 
-  async checkedContextLocation(record, doc, value, deadline) {
-    const { targetId, message, reported, nav } = record;
+  async checkedContextLocation(record, doc, value, deadline, redirect) {
+    const { targetId, message, reported, guardian } = record;
     const { context } = message.params;
     const owner = this.contextOwners.get(message);
     const proof = { record, owner };
+    const prior = reported ?? this.frames.get(doc.frameId);
+    const different = reported !== value;
+    if (different && owner)
+      for (const command of this.commands.values()) this.bindLocationShot(command, proof);
     if (
       !this.sameDocumentOrdinary(value) ||
       !/^https?:/i.test(value) ||
-      !this.sameDocumentOrdinary(reported) ||
-      !/^https?:/i.test(reported) ||
+      !this.sameDocumentOrdinary(prior) ||
+      !httpLocation(prior) ||
       typeof context.uniqueId !== 'string' ||
       !context.uniqueId ||
       context.origin !== URL.parse(value)?.origin ||
       !this.currentContextLocation(proof)
     )
       return false;
-    if (bare(reported) !== bare(value)) {
-      const seen = await this.replacementTree(nav.session, deadline).catch(() => null);
-      if (!this.currentContextLocation(proof)) return false;
-      const frame = seen && this.documentFrames(seen.tree)?.find((item) => item.id === doc.frameId);
-      if (
-        !frame ||
-        Date.now() >= deadline ||
-        frame.loaderId !== doc.loaderId ||
-        this.protectedFrame(frame)
-      )
-        return this.uncertainProof(targetId);
-      proof.url = bare(frame.url ?? '');
-      if (proof.url !== bare(value) && proof.url !== maskedRedirectLocation(bare(value), this.is))
-        return false;
-    } else proof.url = bare(reported);
+    if (different) {
+      this.pendingLocations.add(proof);
+      try {
+        const seen = await this.replacementTree(guardian, deadline).catch(() => null);
+        if (!this.currentContextLocation(proof)) return false;
+        const frame =
+          seen && this.documentFrames(seen.tree)?.find((item) => item.id === doc.frameId);
+        if (
+          !frame ||
+          Date.now() >= deadline ||
+          typeof doc.loaderId !== 'string' ||
+          !doc.loaderId ||
+          frame.loaderId !== doc.loaderId ||
+          this.protectedFrame(frame)
+        )
+          return this.uncertainProof(targetId);
+        proof.url = documentLocation(frame);
+        proof.loader = doc.loaderId;
+        if (
+          !proof.url ||
+          (!matchingLocation(proof.url, value, redirect) &&
+            !(redirect && bare(proof.url) === maskedRedirectLocation(bare(value), this.is)))
+        )
+          return false;
+      } finally {
+        this.pendingLocations.delete(proof);
+      }
+    } else proof.url = reported;
     if (!this.currentContextLocation(proof)) return false;
     owner.location = proof;
     return true;
@@ -4826,9 +4899,14 @@ class Guard {
       !KEPT_CAUSES.has(answer?.error?.message) &&
       !this.is.frame({ url: value, contextOrigin: context.origin })
     ) {
+      const redirect = hasRedirectLocation(record.reported) || hasRedirectLocation(value);
       if (
-        (hasRedirectLocation(record.reported) || hasRedirectLocation(value)) &&
-        !(await this.checkedContextLocation(record, doc, value, started + ANSWER_MS))
+        (redirect ||
+          (!record.originOnly &&
+            record.reported !== value &&
+            httpLocation(value) &&
+            (httpLocation(record.reported) || record.reported === null))) &&
+        !(await this.checkedContextLocation(record, doc, value, started + ANSWER_MS, redirect))
       )
         return false;
       record.confirmed = !answer?.error && typeof value === 'string';
@@ -11134,6 +11212,9 @@ class Guard {
     }
     this.commands.set(key, message);
     this.arrivals.set(message, ++this.clock);
+    if (message.method === 'Page.captureScreenshot')
+      for (const proof of this.pendingLocations)
+        if (this.currentContextLocation(proof)) this.bindLocationShot(message, proof);
     return true;
   }
 
@@ -11255,12 +11336,25 @@ function bareMixedTree({ frame, childFrames, resources }, hiddenFrames) {
   };
 }
 
+function documentLocation({ url, urlFragment }) {
+  if (urlFragment === undefined || urlFragment === '') return url;
+  if (
+    typeof url === 'string' &&
+    !url.includes('#') &&
+    typeof urlFragment === 'string' &&
+    urlFragment.startsWith('#')
+  )
+    return url + urlFragment;
+}
+
+const httpLocation = (value) => typeof value === 'string' && ANSWERABLE.test(value);
+
+const matchingLocation = (a, b, redirect) =>
+  a === b || (redirect && httpLocation(a) && httpLocation(b) && bare(a) === bare(b));
+
 function hasRedirectLocation(value) {
   return (
-    typeof value === 'string' &&
-    /^https?:/i.test(value) &&
-    value.includes('?') &&
-    URL.parse(value)?.searchParams.has('redirect_uri')
+    httpLocation(value) && value.includes('?') && URL.parse(value)?.searchParams.has('redirect_uri')
   );
 }
 

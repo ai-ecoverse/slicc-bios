@@ -50,6 +50,7 @@ for (const kind of [
     const id = `location-${kind}`;
     const entry = wire.target(id, 'page', {
       ...plainFrame(id),
+      loaderId: 'redirect-document',
       url: kind === 'different-state-encoding' ? masked.replace('state=s', 'state=%73') : masked,
     });
     const session = await wire.attach(id);
@@ -120,6 +121,7 @@ for (const change of [
   'revision',
   'fresh exact',
   'reported exact',
+  'different fragment',
   'after proof',
   'wrong-origin',
   'no unique id',
@@ -167,6 +169,7 @@ for (const change of [
     );
     const location = await verification(wire, 'Runtime.evaluate', session);
     let value = change === 'reported exact' ? observed : actual;
+    if (change === 'different fragment') value = `${observed}#updated`;
     if (change === 'ordinary redirect')
       value = actual.replace(
         encodeURIComponent(protectedOrigin),
@@ -209,7 +212,7 @@ for (const change of [
     await wire.inner().queues.get(session);
     assert.equal(
       wire.delivered.slice(mark).some((m) => m.method === 'Runtime.executionContextCreated'),
-      change === 'fresh exact' || change === 'reported exact'
+      ['fresh exact', 'reported exact', 'different fragment'].includes(change)
     );
   });
 }
