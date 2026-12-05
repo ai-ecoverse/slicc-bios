@@ -1307,10 +1307,26 @@ for (const [what, supersede] of [
   ['a stop', (made) => made.tray.stop()],
   ['a newer rotate', (made) => made.tray.rotate()],
 ]) {
-  test(`${what} during a rotation supersedes it: once its claim answers it publishes no session and opens no socket`, async () => {
+  test(`${what} during a rotation supersedes it: once its claim answers it tells no follower, publishes no session and opens no socket`, async () => {
     const kept = storage({});
     const shared = hub();
-    const leader = tray(kept, { shared });
+    const told = [];
+    const follower = {
+      id: 'aabb',
+      key: 'controller-1',
+      mode: 'remote',
+      peer: {},
+      offer: {
+        session: {
+          caps: () => ['join'],
+          open: async (meta) => {
+            told.push(meta.url);
+            return { closeWrite() {} };
+          },
+        },
+      },
+    };
+    const leader = tray(kept, { shared, links: new Map([['controller-1', follower]]) });
     await leader.lead();
     const held = shared.hold('fresh-2');
     const rotating = leader.tray.rotate();
@@ -1326,6 +1342,7 @@ for (const [what, supersede] of [
     assert.equal(leader.sockets.length, sockets);
     assert.equal(kept.getItem(SESSION_KEY), stored);
     assert.notEqual(JSON.parse(stored).trayId, 'fresh-2');
+    assert.ok(!told.includes(`${ORIGIN}/join/fresh-2`), told.join(' '));
   });
 }
 

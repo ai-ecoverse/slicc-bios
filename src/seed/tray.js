@@ -746,6 +746,7 @@ async function rotation({ runs, lead, live, idle, tell, adopt, schedule }) {
     throw failure;
   };
   const fresh = await lead().catch(recover);
+  if (!current()) throw new Error(ROTATE_SUPERSEDED);
   const told = await tell(fresh.session.joinUrl);
   if (!current()) throw new Error(ROTATE_SUPERSEDED);
   let kept;
