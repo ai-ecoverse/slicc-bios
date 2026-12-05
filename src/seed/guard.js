@@ -439,6 +439,7 @@ const omitted = (params) =>
   params?.filter === undefined ||
   JSON.stringify(params.filter) === JSON.stringify(WORKERLESS_DEFAULT);
 export const TAB_PREFIX = 'tab-';
+const TAB_ACQUISITION = Symbol();
 export const TAB_FOREIGN = refusal('session.pageOnly');
 export const TAB_ONLY = refusal('session.pageOnly');
 const NAVIGATED = new Set([
@@ -1784,7 +1785,7 @@ class Guard {
         if (!notification) {
           entry.blankContextLoader = entry.provedBlankLoader;
           this.rememberOrdinaryAdmission(entry);
-        }
+        } else this.bindSyntheticPage(entry, message.params.targetInfo, source);
         if (!entry.published) entry.admittedAt = ++this.clock;
         entry.published = true;
       }
@@ -1794,6 +1795,20 @@ class Guard {
     } catch (error) {
       console.warn(`a CDP client failed on a message: ${error.message}`);
     }
+  }
+
+  bindSyntheticPage(entry, info, source) {
+    if (
+      !entry.published &&
+      this.route === 'extension' &&
+      info?.type === 'page' &&
+      this.tabSessions.has(entry.parent)
+    )
+      entry.syntheticTab = {
+        tab: this.sessions.get(entry.parent),
+        child: this.tabPages.get(entry.parent),
+        receipt: source[TAB_ACQUISITION],
+      };
   }
 
   latestPublicInfo(info, source) {
@@ -1835,7 +1850,7 @@ class Guard {
       this.publishedTabs.delete(message.params.targetId);
   }
 
-  call(method, params, sessionId, deadline) {
+  call(method, params, sessionId, deadline, tabRetirement) {
     if (this.closed || this.gone.has(sessionId))
       return Promise.resolve({ error: { code: -32000, message: UNGUARDED } });
     const placement = this.placements.get(sessionId);
@@ -1876,7 +1891,8 @@ class Guard {
       this.internal.set(id, answer);
       try {
         this.connection.send(
-          JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })
+          JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }),
+          tabRetirement
         );
       } catch (error) {
         this.internal.delete(id);
@@ -3651,7 +3667,19 @@ class Guard {
 
   cut(sessionId, parent, guardTarget = true) {
     this.quarantined.delete(sessionId);
-    this.cutSession(sessionId, parent, guardTarget, true);
+    if (this.blocked.has(sessionId)) return;
+    let tabRetirement;
+    const entry = this.sessions.get(sessionId);
+    const outer = parent ?? entry?.parent;
+    if (entry?.syntheticTab) {
+      if (!this.ownsSyntheticTab(entry, sessionId)) return this.retireRoute(sessionId);
+      tabRetirement = entry.syntheticTab.receipt;
+    } else if (this.route === 'extension' && this.tabSessions.has(outer)) {
+      const edge = this.tabPages.get(outer);
+      if (edge?.session !== sessionId || !edge?.receipt?.()) return this.retireRoute(sessionId);
+      tabRetirement = edge.receipt;
+    }
+    this.cutSession(sessionId, outer, guardTarget, true, tabRetirement);
   }
 
   cutUnplacedWorker(sessionId, parent) {
@@ -3659,13 +3687,19 @@ class Guard {
     this.cutSession(sessionId, parent, false, false);
   }
 
-  cutSession(sessionId, parent, guardTarget, cutPeers) {
-    if (this.blocked.has(sessionId)) return;
+  retireRoute(sessionId) {
     this.blocked.add(sessionId);
     this.revokeWorkerOwner(sessionId);
     void this.finishWatch(sessionId);
     this.refusePending(sessionId);
+  }
+
+  cutSession(sessionId, parent, guardTarget, cutPeers, tabRetirement) {
+    if (this.blocked.has(sessionId)) return;
     const entry = this.sessions.get(sessionId);
+    const outer = parent ?? entry?.parent;
+    const edge = this.tabPages.get(outer);
+    this.retireRoute(sessionId);
     const targetId = entry?.targetId;
     for (const [child, owned] of this.sessions)
       if (
@@ -3679,7 +3713,6 @@ class Guard {
       const known = this.targets.get(targetId) ?? { url: '' };
       this.targets.set(targetId, { ...known, guarded: true });
     }
-    const outer = parent ?? entry?.parent;
     if (entry && this.published.has(sessionId)) {
       entry.cutNotified = true;
       this.deliver({
@@ -3692,10 +3725,18 @@ class Guard {
       this.deliver({ method: 'Target.targetDestroyed', params: { targetId } });
     if (this.pausedSessions.delete(sessionId))
       void this.call('Runtime.runIfWaitingForDebugger', {}, sessionId);
-    void this.call('Target.detachFromTarget', { sessionId }, outer);
-    if (this.tabPages.get(outer)?.session === sessionId)
-      this.cut(outer, this.sessions.get(outer)?.parent, false);
+    void this.call('Target.detachFromTarget', { sessionId }, outer, undefined, tabRetirement);
+    if (this.tabPages.get(outer)?.session === sessionId) {
+      if (tabRetirement) this.cutIssuedTab(outer, edge, tabRetirement);
+      else this.cut(outer, this.sessions.get(outer)?.parent, false);
+    }
     this.cutWorkersOf(sessionId, cutPeers ? targetId : undefined);
+  }
+
+  cutIssuedTab(tab, edge, receipt) {
+    if (this.tabPages.get(tab) !== edge || !receipt()) return;
+    this.quarantined.delete(tab);
+    this.cutSession(tab, undefined, false, true, receipt);
   }
 
   creatorEdge(session) {
@@ -5231,8 +5272,9 @@ class Guard {
     return Boolean(nav && (await nav.attaching) === sessionId);
   }
 
-  receiveAttachment(message) {
+  receiveAttachment(message, tabReceipt) {
     if (message.method !== 'Target.attachedToTarget') return;
+    if (typeof tabReceipt === 'function') message[TAB_ACQUISITION] = tabReceipt;
     const info = message.params?.targetInfo;
     if (!info?.targetId) return;
     this.noteWorkerOwner(info, message.sessionId);
@@ -5271,6 +5313,18 @@ class Guard {
     const own = !frame.parentId || frame.id === root || frame.id === targetId;
     this.documentVersion++;
     const publishedIframe = !nav && this.publishedIframeRoot(sessionId, targetId, frame);
+    const page = !nav && this.route === 'extension' && this.sessions.get(sessionId);
+    const tabRoot =
+      page?.syntheticTab &&
+      frame.parentId === undefined &&
+      frame.url !== ERROR_PAGE &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined &&
+      typeof frame.loaderId === 'string' &&
+      frame.loaderId &&
+      page.frameId === frame.id &&
+      this.frameRoots.get(targetId) === frame.id &&
+      this.targets.get(targetId)?.type === 'page';
     const confirmed = nav || !this.changedErrorLoader(frame) || this.protectedFrame(frame);
     if (nav) this.checkReplacementSessions(targetId, frame);
     this.ownDocument(
@@ -5305,17 +5359,20 @@ class Guard {
         epoch: this.proofEpoch.get(targetId),
       });
     this.noteError(frame, sessionId, confirmed);
-    if (publishedIframe) this.cutCommittedIframe(sessionId, publishedIframe, frame);
+    if (publishedIframe) this.cutCommittedRoot(sessionId, publishedIframe, frame);
+    if (tabRoot && this.shown.has(sessionId) && this.published.has(sessionId))
+      this.cutCommittedRoot(sessionId, page, frame);
   }
 
-  cutCommittedIframe(sessionId, entry, frame) {
+  cutCommittedRoot(sessionId, entry, frame) {
     const { targetId } = entry;
     const doc = { targetId, frameId: frame.id, loaderId: frame.loaderId };
     if (
       this.frameLive(frame) &&
       this.hostLive(targetId, frame.id) &&
       this.sameWorldDocument(sessionId, doc) &&
-      this.publishing(sessionId, targetId, entry)
+      this.publishing(sessionId, targetId, entry) &&
+      !this.retiredTargets.has(targetId)
     )
       this.cut(sessionId, entry.parent, false);
   }
@@ -5338,6 +5395,27 @@ class Guard {
       this.publishing(sessionId, targetId, entry)
     )
       return entry;
+  }
+
+  ownsSyntheticTab(page, sessionId) {
+    const { tab, child, receipt } = page.syntheticTab;
+    const parent = page.parent;
+    return (
+      tab?.published &&
+      tab.parent === undefined &&
+      tab.targetId === TAB_PREFIX + page.targetId &&
+      child?.session === sessionId &&
+      child.targetId === page.targetId &&
+      child.receipt === receipt &&
+      receipt?.() &&
+      this.tabPages.get(parent) === child &&
+      this.tabTargets.get(tab.targetId) === parent &&
+      this.tabSessions.has(parent) &&
+      this.publishedTabs.has(tab.targetId) &&
+      this.published.has(parent) &&
+      this.shown.has(parent) &&
+      this.publishing(parent, tab.targetId, tab)
+    );
   }
 
   checkReplacementSessions(targetId, frame) {
@@ -10196,11 +10274,13 @@ class Guard {
     this.deliver({ id, ...(sessionId ? { sessionId } : {}), result: answer.result });
   }
 
-  notePageUnderTab({ params = {}, sessionId }) {
+  notePageUnderTab(message) {
+    const { params = {}, sessionId } = message;
     if (!this.tabSessions.has(sessionId) || params.targetInfo?.type !== 'page') return;
     this.tabPages.set(sessionId, {
       targetId: params.targetInfo.targetId,
       session: params.sessionId,
+      receipt: message[TAB_ACQUISITION],
     });
     if (this.pausedSessions.has(sessionId))
       void this.resumeArmed(params.targetInfo, sessionId, this.sessions.get(sessionId)?.parent);
@@ -11264,7 +11344,7 @@ class Guard {
       if (entry.targetId === targetId && this.quarantined.has(id)) this.cut(id);
   }
 
-  received(text, eligible) {
+  received(text, eligible, tabReceipt) {
     const message = parse(text);
     if (
       typeof eligible === 'function' &&
@@ -11294,7 +11374,7 @@ class Guard {
       !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
     )
       this.unsafe.add(message);
-    this.receiveAttachment(message);
+    this.receiveAttachment(message, tabReceipt);
     this.receiveFrame(message);
     this.receiveNavigation(message);
     this.receiveContext(message);
@@ -11934,8 +12014,8 @@ class Guard {
   start() {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
-    connection.onmessage = (text, eligible) => {
-      if (!this.closed) return this.received(text, eligible);
+    connection.onmessage = (text, eligible, tabReceipt) => {
+      if (!this.closed) return this.received(text, eligible, tabReceipt);
     };
     connection.onclose = (why) => this.disconnect(why);
     guarded.send = (text) => {

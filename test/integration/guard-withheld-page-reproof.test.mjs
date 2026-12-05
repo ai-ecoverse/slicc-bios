@@ -153,6 +153,10 @@ function browser(pages) {
 function client(t, pages) {
   const cdp = browser(pages);
   const transport = extensionConnection(cdp, 20);
+  let guard;
+  transport.captureGuard = (g) => {
+    guard = g;
+  };
   const guarded = guardProtected(transport, [SEVEN], new Map(), {
     kind: 'extension',
     version: '7.12.2',
@@ -231,7 +235,7 @@ function client(t, pages) {
     assert.equal(answer.error, undefined, JSON.stringify(answer));
   };
   const leaked = (...values) => values.filter((value) => JSON.stringify(got).includes(value));
-  return { cdp, got, send, until, tab, page, cut, open, start, leaked };
+  return { guard, cdp, got, send, until, tab, page, cut, open, start, leaked };
 }
 
 const racing = (...ids) =>
@@ -303,6 +307,271 @@ for (const [name, url, secrets] of [
     assert.deepEqual(wire.leaked(...secrets), []);
   });
 }
+
+test('a lost synthetic parent receipt does not authorize a replacement tab or leave a live protected page admitted', {
+  timeout: 10000,
+}, async (t) => {
+  const pages = racing('original', 'unrelated');
+  const w = client(t, pages);
+  await w.start();
+  const tab = await w.open('original');
+  const parent = await w.open('unrelated');
+  const child = (await w.until(() => w.page(tab), 3000, 'original child')).params.sessionId;
+  const sibling = (await w.until(() => w.page(parent), 3000, 'independent child')).params.sessionId;
+  const edge = w.guard.tabPages.get(tab);
+  assert.equal(edge.session, child);
+  w.guard.tabPages.set(tab, w.guard.tabPages.get(parent));
+  const sent = w.cdp.sent.length;
+  w.cdp.commit('original', SEVEN + '/fixture');
+  const later = await w.send('Page.enable', {}, child);
+  assert.ok(later.error);
+  assert.ok(w.guard.blocked.has(child));
+  assert.equal(
+    w.cdp.sent.slice(sent).filter((m) => m.sessionId === child && m.method === 'Page.enable')
+      .length,
+    0
+  );
+  assert.ok(!w.cut(tab, 'original') && !w.cut(parent, 'unrelated'));
+  assert.equal(w.guard.blocked.has(tab), false);
+  assert.equal(w.guard.blocked.has(parent), false);
+  assert.ok(
+    !w.got.some(
+      (m) => m.method === 'Target.detachedFromTarget' || m.method === 'Target.targetDestroyed'
+    ),
+    'no synthetic notice via an unproved parent'
+  );
+  assert.equal(
+    w.cdp.sent.slice(sent).filter((m) => m.method === 'Target.detachFromTarget').length,
+    0,
+    'no dispatch on an unproved parent route'
+  );
+  assert.equal(w.cdp.owners.get(child), 'original');
+  assert.equal(w.cdp.owners.get(sibling), 'unrelated');
+  assert.equal((await w.send('Page.enable', {}, sibling)).error, undefined);
+});
+
+for (const outcome of ['success', 'failure'])
+  test('a cut tab has one physical child detach: ' + outcome, { timeout: 10000 }, async (t) => {
+    const pages = racing('old', 'other');
+    const wire = client(t, pages);
+    await wire.start();
+    const tab = await wire.open('old'),
+      other = await wire.open('other');
+    const child = (await wire.until(() => wire.page(tab), 3000, 'initial ordinary page notice'))
+      .params.sessionId;
+    const sibling = (await wire.until(() => wire.page(other), 3000, 'other ordinary page notice'))
+      .params.sessionId;
+    const guard = wire.guard;
+    const nav = guard.navs.get('old'),
+      guardian = nav.session;
+    assert.notEqual(guardian, child);
+    assert.equal(guard.navSessions.get(guardian), nav);
+    assert.equal(wire.cdp.owners.get(guardian), 'old');
+    assert.equal(guard.tabPages.get(tab).session, child);
+    const issued = guard.sessions.get(child).syntheticTab.receipt;
+    assert.equal(typeof issued, 'function');
+    const automatic = [];
+    const send = guard.connection.send;
+    guard.connection.send = (text, receipt) => {
+      const m = JSON.parse(text);
+      if (m.method === 'Target.detachFromTarget' && [child, tab].includes(m.params.sessionId))
+        automatic.push([m.params.sessionId, receipt === issued]);
+      return send(text, receipt);
+    };
+    const raw = wire.cdp.send.bind(wire.cdp),
+      detaches = [],
+      releases = Promise.withResolvers();
+    let setup,
+      finished = 0;
+    wire.cdp.send = async (method, params, session) => {
+      if (method === 'Target.detachFromTarget' && params.sessionId === child) {
+        detaches.push(params.sessionId);
+        await releases.promise;
+        try {
+          if (outcome === 'failure') throw new Error('fixture detach failed');
+          return await raw(method, params, session);
+        } finally {
+          finished++;
+        }
+      }
+      if (method === 'Network.enable' && session === child) {
+        setup = Promise.withResolvers();
+        await setup.promise;
+      }
+      return raw(method, params, session);
+    };
+    const pending = wire.send('Network.enable', {}, child);
+    await wire.until(() => setup, 3000, 'ordinary child setup arrived');
+    const before = wire.got.length,
+      sent = wire.cdp.sent.length;
+    const dispatched = [];
+    const emit = wire.cdp.emit;
+    const frames = outcome === 'failure' ? [guardian, child] : [child, guardian];
+    pages.old.url = SEVEN + '/fixture';
+    pages.old.navigating = false;
+    pages.old.loader = 'commit-loader';
+    for (const sessionId of [...frames, ...frames]) {
+      dispatched.push(sessionId);
+      emit({
+        method: 'Page.frameNavigated',
+        sessionId,
+        params: {
+          frame: {
+            id: 'old',
+            loaderId: 'commit-loader',
+            url: pages.old.url,
+            securityOrigin: SEVEN,
+            mimeType: 'text/html',
+          },
+          type: 'Navigation',
+        },
+      });
+    }
+    assert.equal(dispatched.filter((s) => s === child).length, 2);
+    assert.equal(dispatched.filter((s) => s === guardian).length, 2);
+    await wire.until(() => wire.cut(tab, 'old'), 3000, 'original tab was withdrawn');
+    const notices = () =>
+      wire.got
+        .slice(before)
+        .filter(
+          (m) => m.method === 'Target.detachedFromTarget' || m.method === 'Target.targetDestroyed'
+        )
+        .map(({ at, ...m }) => m);
+    const presentBefore = wire.cdp.owners.get(child) === 'old';
+    assert.equal(notices().length, 3);
+    await wire.until(() => detaches.length > 0, 3000, 'first physical detach reached the fixture');
+    assert.equal(finished, 0, 'no backend response has been released');
+    assert.ok(guard.blocked.has(child) && guard.blocked.has(tab));
+    const denied = await pending;
+    setup.resolve();
+    releases.resolve();
+    await wire.until(() => finished > 0, 3000, 'the delayed physical detach settled');
+    await wire.send('Target.getTargetInfo', {}, other);
+    const next = await wire.send('Page.enable', {}, child);
+    assert.equal(next.result, undefined);
+    assert.match(next.error?.message ?? '', /^slicc: refused:/);
+    const childSends = wire.cdp.sent
+      .slice(sent)
+      .filter((m) => m.method === 'Page.enable' && m.sessionId === child).length;
+    const remains = wire.cdp.owners.get(child) === 'old';
+    t.diagnostic(
+      JSON.stringify({
+        outcome,
+        physicalSends: detaches.length,
+        notices: notices().length,
+        presentBefore,
+        remains,
+        pendingDenied: !!denied.error,
+        laterDenied: !!next.error,
+        laterSends: childSends,
+      })
+    );
+    assert.deepEqual(notices(), [
+      { method: 'Target.detachedFromTarget', params: { sessionId: child }, sessionId: tab },
+      { method: 'Target.detachedFromTarget', params: { sessionId: tab } },
+      { method: 'Target.targetDestroyed', params: { targetId: 'tab-old' } },
+    ]);
+    assert.equal(denied.result, undefined);
+    assert.ok(denied.error);
+    assert.ok(next.error);
+    assert.equal(childSends, 0);
+    assert.ok(presentBefore);
+    assert.equal(remains, outcome === 'failure');
+    assert.equal(finished, 1);
+    assert.equal(
+      wire.cdp.owners.get(guardian),
+      'old',
+      'only the original public child is the detach subject'
+    );
+    assert.equal(wire.cdp.owners.get(sibling), 'other');
+    assert.ok(!wire.cut(other, 'other'));
+    assert.equal((await wire.send('Page.enable', {}, sibling)).error, undefined);
+    assert.equal(
+      wire.got.filter((m) => m.id === denied.id && m.sessionId === child).length,
+      1,
+      'pending setup received no later success'
+    );
+    assert.ok(!wire.cdp.sent.some((m) => m.method === 'Target.closeTarget'));
+    assert.deepEqual(automatic, [
+      [child, true],
+      [tab, true],
+    ]);
+    assert.equal(detaches.length, 1);
+  });
+
+test('a matching tab and page name without the adapter receipt cannot dispatch automatic cleanup', {
+  timeout: 10000,
+}, async (t) => {
+  const wire = client(t, racing('host'));
+  const adapter = wire.guard.connection;
+  const deliver = adapter.onmessage;
+  adapter.onmessage = (text, inventory) => deliver(text, inventory);
+  await wire.start();
+  const tab = await wire.open('host');
+  const child = (await wire.until(() => wire.page(tab), 3000, 'the published ordinary page')).params
+    .sessionId;
+  const before = wire.cdp.sent.length;
+  wire.cdp.commit('host', SEVEN + '/fixture');
+  const setup = await wire.send('Page.enable', {}, child);
+  assert.ok(setup.error);
+  assert.ok(wire.guard.blocked.has(child));
+  assert.equal(wire.guard.blocked.has(tab), false);
+  assert.equal(wire.cut(tab, 'host'), false);
+  assert.equal(wire.cdp.owners.get(child), 'host');
+  assert.ok(!wire.cdp.sent.slice(before).some((m) => m.method === 'Target.detachFromTarget'));
+});
+
+test('a sealed error commit on the original tab child stays recoverable without a physical detach', {
+  timeout: 10000,
+}, async (t) => {
+  const pages = racing('old');
+  const wire = client(t, pages);
+  await wire.start();
+  const tab = await wire.open('old');
+  const child = (await wire.until(() => wire.page(tab), 3000, 'ordinary child was shown')).params
+    .sessionId;
+  const failed = SEVEN + '/fixture-failure',
+    frame = {
+      id: 'old',
+      loaderId: 'failed-loader',
+      url: 'chrome-error://chromewebdata/',
+      securityOrigin: '://',
+      unreachableUrl: failed,
+    };
+  const send = wire.cdp.send.bind(wire.cdp);
+  let sealed = true;
+  wire.cdp.send = (method, params, sessionId) =>
+    sealed && method === 'Page.getFrameTree' && wire.cdp.owners.get(sessionId) === 'old'
+      ? Promise.resolve({ frameTree: { frame } })
+      : send(method, params, sessionId);
+  pages.old.url = frame.url;
+  pages.old.loader = frame.loaderId;
+  pages.old.navigating = false;
+  for (const sessionId of wire.cdp.sessionsOf('old'))
+    wire.cdp.emit({
+      method: 'Page.frameNavigated',
+      sessionId,
+      params: { frame, type: 'Navigation' },
+    });
+  const tree = await wire.send('Page.getFrameTree', {}, child);
+  assert.equal(tree.error, undefined);
+  assert.deepEqual(tree.result, {
+    frameTree: {
+      frame: {
+        id: 'old',
+        loaderId: 'failed-loader',
+        url: SEVEN,
+        unreachableUrl: SEVEN,
+        securityOrigin: '',
+      },
+    },
+  });
+  assert.equal(wire.cut(tab, 'old'), false);
+  assert.equal(wire.cdp.owners.get(child), 'old');
+  sealed = false;
+  wire.cdp.commit('old', ORDINARY);
+  assert.equal((await wire.send('Page.enable', {}, child)).error, undefined);
+});
 
 test('a page whose reads say url "" and that never commits is delivered as ordinary and not cut at the bound', {
   timeout: 40000,
