@@ -1293,6 +1293,7 @@ class Guard {
   worldDocuments = new WeakMap();
   selectedWorlds = new WeakMap();
   treeReads = new WeakMap();
+  inventoryNotices = new WeakMap();
   readiness = new Map();
   readinessReplies = new WeakMap();
   readinessEvents = new WeakMap();
@@ -1709,6 +1710,7 @@ class Guard {
       }
     }
     if (!this.guarded.onmessage || this.withheldCast(message)) return;
+    if (message.method === 'Target.attachedToTarget' && !this.inventoryAllowed(source)) return;
     if (message.id === undefined) {
       if (message.method === 'Target.detachedFromTarget') {
         if (!this.published.delete(message.params.sessionId)) return;
@@ -1745,7 +1747,10 @@ class Guard {
       );
       const targetId = notification ? message.params.targetInfo?.targetId : caller.params.targetId;
       if (entry && entry.targetId === targetId) {
-        if (!notification) entry.blankContextLoader = entry.provedBlankLoader;
+        if (!notification) {
+          entry.blankContextLoader = entry.provedBlankLoader;
+          this.rememberOrdinaryAdmission(entry);
+        }
         entry.published = true;
       }
     }
@@ -4967,6 +4972,7 @@ class Guard {
       this.proofCommits.delete(targetId);
     if (method !== 'Page.frameNavigated' || !params.frame) return;
     const frame = params.frame;
+    this.inventoryCommit(sessionId, frame);
     this.forgetBindings(frame.id, frame.parentId ? undefined : targetId);
     this.dropFrameWorlds(targetId, frame.id, frame.loaderId);
     const commit = this.proofCommits.get(targetId);
@@ -6485,8 +6491,103 @@ class Guard {
     }
     if (info.type === 'page' && !this.privateInfo(info, proof))
       info = { ...this.latestPublicInfo(info, message), attached: true };
+    const inventory = this.inventoryNotices.get(message);
+    if (inventory)
+      Object.assign(inventory, {
+        entry,
+        sealed: this.rootSealed(sessionId),
+        revision: this.revisions.get(info.targetId),
+      });
     this.shownTarget(message, info, message, proof);
     if (!this.published.has(sessionId)) await this.finishWatch(sessionId);
+  }
+
+  rememberOrdinaryAdmission(entry) {
+    const { targetId, frameId } = entry;
+    const nav = this.navs.get(targetId);
+    const observed = this.ownOrigins.get(targetId);
+    const url = this.frames.get(frameId);
+    if (
+      nav?.done &&
+      !nav.failed &&
+      this.navSessions.get(nav.session) === nav &&
+      this.targets.get(targetId)?.type === 'page' &&
+      observed?.loader &&
+      observed.frame === frameId &&
+      !observed.positive &&
+      !observed.errorPage &&
+      typeof url === 'string' &&
+      ORDINARY.test(url) &&
+      !this.unsafeUrl(url)
+    )
+      nav.inventoryDocument = { root: frameId, ordinary: observed.loader, guardian: nav.session };
+  }
+
+  inventoryCommit(sessionId, frame) {
+    const nav = this.navSessions.get(sessionId);
+    const prior = nav?.inventoryDocument;
+    if (!prior || frame.parentId) return;
+    const loader = frame.loaderId;
+    if (
+      this.navs.get(nav.targetId) === nav &&
+      prior.guardian === sessionId &&
+      prior.root === frame.id &&
+      typeof loader === 'string' &&
+      loader
+    ) {
+      if (
+        !prior.sealed &&
+        prior.ordinary === loader &&
+        ORDINARY.test(frame.url) &&
+        !this.protectedFrame(frame)
+      )
+        return;
+      if (frame.url === ERROR_PAGE && this.is.frameClass(frame).sealed && !this.frameLive(frame)) {
+        if (prior.sealed === loader) return;
+        if (!prior.sealed && prior.ordinary !== loader) {
+          nav.inventoryDocument = { ...prior, sealed: loader };
+          return;
+        }
+      }
+    }
+    delete nav.inventoryDocument;
+  }
+
+  inventoryAllowed(source) {
+    const ticket = this.inventoryNotices.get(source);
+    if (!ticket) return true;
+    const {
+      sessionId,
+      targetInfo: { targetId },
+    } = source.params;
+    if (!ticket.sealed && !this.rootSealed(sessionId)) return true;
+    const { entry, nav, document } = ticket;
+    if (
+      ticket.sealed &&
+      ticket.eligible() &&
+      document?.sealed &&
+      nav === this.navs.get(targetId) &&
+      document.guardian === nav.session &&
+      !this.detachedSessions.has(document.guardian) &&
+      this.navSessions.get(nav.session) === nav &&
+      this.strandable(targetId, nav) &&
+      nav.inventoryDocument === document &&
+      !this.heldInfo(source.params.targetInfo) &&
+      !this.surfaceHeld(source.params.targetInfo) &&
+      !this.ownOrigin(targetId) &&
+      this.publishing(sessionId, targetId, entry) &&
+      !this.quarantined.has(sessionId) &&
+      !this.pendingTarget(targetId) &&
+      this.revisions.get(targetId) === ticket.revision &&
+      this.documentRoots.get(targetId) === document.root &&
+      this.errorRecord(targetId)?.loaderId === document.sealed
+    )
+      return true;
+    if (entry && this.sessions.get(sessionId) === entry && !entry.published) {
+      this.shown.delete(sessionId);
+      this.cut(sessionId, undefined, false);
+    }
+    return false;
   }
 
   publishing(sessionId, targetId, entry) {
@@ -10683,8 +10784,17 @@ class Guard {
       if (entry.targetId === targetId && this.quarantined.has(id)) this.cut(id);
   }
 
-  received(text) {
+  received(text, eligible) {
     const message = parse(text);
+    if (
+      typeof eligible === 'function' &&
+      message.method === 'Target.attachedToTarget' &&
+      message.sessionId === undefined &&
+      message.params?.targetInfo?.type === 'page'
+    ) {
+      const nav = this.navs.get(message.params.targetInfo.targetId);
+      this.inventoryNotices.set(message, { eligible, nav, document: nav?.inventoryDocument });
+    }
     const frame = message.params?.frame;
     if (message.method === 'Page.frameNavigated' && this.obsoleteFrame(frame)) return;
     this.noteTurn(message);
@@ -11265,8 +11375,8 @@ class Guard {
   start() {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
-    connection.onmessage = (text) => {
-      if (!this.closed) return this.received(text);
+    connection.onmessage = (text, eligible) => {
+      if (!this.closed) return this.received(text, eligible);
     };
     connection.onclose = (why) => this.disconnect(why);
     guarded.send = (text) => {

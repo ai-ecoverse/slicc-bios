@@ -171,10 +171,21 @@ function noteDeath(event, pending) {
     if (!targetId || attempt.targetId === targetId) attempt.dead.add(sessionId);
 }
 
-function pageAttacher({ cdp, deliver, attached, closed, tabs, parents, pages, pending }) {
+function pageAttacher({
+  cdp,
+  deliver,
+  attached,
+  closed,
+  tabs,
+  parents,
+  pages,
+  pending,
+  inventory,
+}) {
   const quiet = (sessionId) => cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
   return async (info, parent) => {
     const tab = parent ? tabs.get(parent) : undefined;
+    const enumerated = parent === undefined ? inventory() : undefined;
     const owned = () => !parent || tabs.get(parent) === tab;
     const attempt = { targetId: info.targetId, dead: new Set() };
     pending.add(attempt);
@@ -199,7 +210,7 @@ function pageAttacher({ cdp, deliver, attached, closed, tabs, parents, pages, pe
     if (!pages.announced(sessionId, read)) return undefined;
     if (!owned()) return undefined;
     if (tab) tab.page = sessionId;
-    deliver({
+    const notice = {
       method: 'Target.attachedToTarget',
       ...(parent ? { sessionId: parent } : {}),
       params: {
@@ -207,7 +218,8 @@ function pageAttacher({ cdp, deliver, attached, closed, tabs, parents, pages, pe
         targetInfo: { ...(read ?? info), attached: true },
         waitingForDebugger: false,
       },
-    });
+    };
+    deliver(notice, enumerated);
     return sessionId;
   };
 }
@@ -240,6 +252,7 @@ export function syntheticAutoAttach(
     parents,
     pages,
     pending,
+    inventory: () => state.pages,
   });
   const adopt = async (info) => {
     seen.add(info.targetId);
@@ -320,6 +333,8 @@ export function syntheticAutoAttach(
   const browserAuto = async (envelope, params) => {
     state.on = params?.autoAttach === true;
     state.tabs = admits(params?.filter, 'tab');
+    const eligible = () => state.pages === eligible && !closed();
+    state.pages = state.on && !state.tabs && admits(params?.filter, 'page') ? eligible : undefined;
     if (state.on && (state.tabs || admits(params?.filter, 'page'))) {
       if (timer === undefined) {
         timer = setInterval(sync, every);
@@ -419,8 +434,8 @@ export function extensionConnection(cdp, every) {
   const sessions = new Map();
   const attaching = new Set();
   let closed = false;
-  const deliver = (message) => {
-    if (!closed) connection.onmessage?.(JSON.stringify(message));
+  const deliver = (message, inventory) => {
+    if (!closed) connection.onmessage?.(JSON.stringify(message), inventory);
   };
   const attached = (sessionId, by) => {
     const count = (sessions.get(sessionId) ?? 0) + by;
