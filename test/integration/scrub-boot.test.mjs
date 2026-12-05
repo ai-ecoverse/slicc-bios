@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
+  ABSENT,
   atFloor,
   BELOW_FLOOR,
   installAgent,
@@ -11,7 +12,9 @@ import {
   STARTS_FROM,
   startable,
   startChat,
+  UNCHECKED,
   UNLOCKED,
+  UNVERSIONED,
   whileStarting,
 } from '../../src/seed/agent.js';
 import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
@@ -385,8 +388,7 @@ test(`under the install lock, before this page's own agent install has run, star
   });
   delete files[AGENT];
   await assert.rejects(chatWith(), (error) => {
-    assert.equal(error.plain, BELOW_FLOOR(null));
-    assert.match(error.plain, /^The installed agent of unknown version is older than /);
+    assert.deepEqual([error.message, error.absent, error.older], [ABSENT, true, undefined]);
     return true;
   });
   assert.deepEqual([loaded, starts], [[], []]);
@@ -413,7 +415,8 @@ test(`an update check vouches only for the agent version, install receipt and re
       locks: navigator.locks,
     });
   const refused = (version) => (error) => {
-    assert.equal(error.plain, BELOW_FLOOR(version));
+    assert.equal(error.plain, UNCHECKED(version));
+    assert.equal(error.older, true);
     return true;
   };
   assert.equal(await check(), false);
@@ -450,20 +453,20 @@ test(`an update check vouches only for the agent version, install receipt and re
   assert.equal(starts.length, 5, "the rollback the next check left didn't start");
 });
 
-test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update check left: a missing or malformed version after the check is refused, even when it is the one the check recorded`, async () => {
+test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update check left: after the check, a missing version is no agent at all, which starts nothing and fails nothing, and a malformed one is refused with its own reason, even when it is the one the check recorded`, async () => {
   const { load, starts } = agents();
   const chatWith = () =>
     whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
       ms: 1000,
       locks: navigator.locks,
     });
-  for (const manifest of [
-    {},
-    { version: null },
-    { version: 842 },
-    { version: 'v8.4.2' },
-    { version: '8.4.2.1' },
-    { version: '' },
+  for (const [manifest, plain] of [
+    [{}, null],
+    [{ version: null }, null],
+    [{ version: 842 }, UNVERSIONED(842)],
+    [{ version: 'v8.4.2' }, UNVERSIONED('v8.4.2')],
+    [{ version: '8.4.2.1' }, UNVERSIONED('8.4.2.1')],
+    [{ version: '' }, UNVERSIONED('')],
   ]) {
     const files = checking({
       [RECEIPT]: LOCK,
@@ -472,12 +475,22 @@ test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update che
     opfs(files);
     assert.equal(await check(), false);
     await assert.rejects(chatWith(), (error) => {
-      assert.equal(error.older, true, JSON.stringify(manifest));
-      assert.match(error.plain, /^The installed agent .* is older than /);
+      const seen = plain
+        ? [error.plain, error.older, error.absent]
+        : [error.message, error.older, error.absent];
+      assert.deepEqual(
+        seen,
+        plain ? [plain, true, undefined] : [ABSENT, undefined, true],
+        JSON.stringify(manifest)
+      );
       return true;
     });
   }
   assert.equal(starts.length, 0);
+  assert.equal(
+    UNVERSIONED(''),
+    `The installed agent's version "" isn't one seven can check against ${STARTS_FROM}, so seven didn't start it.`
+  );
 });
 
 test('Restart agent admits the replacement before it imports anything: a refused replacement loads no module and keeps the running agent, and an admitted one imports, releases the old agent once and starts', async () => {
@@ -501,7 +514,7 @@ test('Restart agent admits the replacement before it imports anything: a refused
       locks: navigator.locks,
     });
   await assert.rejects(restart(), (error) => {
-    assert.equal(error.plain, BELOW_FLOOR('8.4.1'));
+    assert.equal(error.plain, UNCHECKED('8.4.1'));
     return true;
   });
   assert.deepEqual([loaded, running.releases, starts.length, made.length], [[], 0, 0, 0]);
@@ -559,14 +572,14 @@ test("with Node's own Web Locks, a start that runs past its deadline keeps no wo
         files[AGENT] = installed('8.4.1')[AGENT];
       });
       await assert.rejects(running, (error) => {
-        assert.equal(error.plain, BELOW_FLOOR('8.4.1'));
+        assert.equal(error.plain, UNCHECKED('8.4.1'));
         return true;
       });
       await other.holding;
       gate.resolve();
       const [late, retry] = await Promise.allSettled(attempts);
       assert.equal(late.reason?.stale, true, String(late.reason));
-      assert.equal(retry.reason?.plain, BELOW_FLOOR('8.4.1'));
+      assert.equal(retry.reason?.plain, UNCHECKED('8.4.1'));
       assert.deepEqual([other.seen.workers, made.length, loads], [[], 0, 2]);
     }
   );
