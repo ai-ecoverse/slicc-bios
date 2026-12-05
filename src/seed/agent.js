@@ -83,6 +83,10 @@ export const UNVERSIONED = (at) =>
 
 export const ABSENT = 'no agent is installed in /opt/agent';
 
+export const NO_REPLACEMENT = 'Seven found no agent in /opt/agent to restart into.';
+
+export const KEEPS = 'The running agent keeps running.';
+
 export async function version() {
   const root = await navigator.storage.getDirectory();
   return (await versions(root, [PACKAGE], `${folder}/`))[PACKAGE];
@@ -348,7 +352,7 @@ export async function startChat(kernel, options = {}) {
 export async function restartChat(kernel, owner, options = {}) {
   const mine = claim();
   const { at, reload } = await admit(mine, true).catch((error) => {
-    throw Object.assign(error, { kept: true });
+    throw Object.assign(error, { kept: true, plain: `${error.plain ?? NO_REPLACEMENT} ${KEEPS}` });
   });
   try {
     await loadChat({ ...options, fresh: reload });
