@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { run } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
+import { run } from './guard-link-runner.mjs';
 import { fixture, guardHost, ROW_MS, SCALE, targets } from './guard-set.mjs';
 
 const vector = set.vectors.find((vector) => vector.id === 'C4.script-cross-site');
