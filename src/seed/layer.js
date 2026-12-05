@@ -268,16 +268,27 @@ export async function unfinished(root, { state }) {
   );
 }
 
+const record = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const named = (kind) =>
+  kind === undefined ||
+  (record(kind) &&
+    Object.values(kind).every(
+      (entry) => record(entry) && typeof entry.spec === 'string' && FIELDS.includes(entry.field)
+    ));
+
+const isLayer = (value) => record(value) && named(value.add) && named(value.pin);
+
 async function intended(root, { folder, state }) {
   const marker = parse(await strict(root, `${state}/${MARKER}`).catch(() => null));
-  if (marker?.layer) return layerOf(marker.layer);
+  if (isLayer(marker?.layer)) return layerOf(marker.layer);
   const unread = () => Object.assign(new Error(UNREAD(folder)), { plain: UNREAD(folder) });
   const saved = await strict(root, `${state}/user.json`).catch(() => {
     throw unread();
   });
   if (saved === null) return layerOf({});
   const found = parse(saved);
-  if (!found) throw unread();
+  if (!isLayer(found)) throw unread();
   return layerOf(found);
 }
 
@@ -346,13 +357,12 @@ async function install(root, project, found, { start, report, certs }) {
   const { lock, changed, baseText, base, layer } = found;
   const plain = empty(layer);
   const wanted = plain ? baseText : json(merge(base, layer));
+  const workspace =
+    project.workspace && changed ? await source(project, 'pnpm-workspace.yaml') : null;
   await write(root, `${state}/${MARKER}`, json({ layer: found.observed }));
   await write(root, `${folder}/package.json`, wanted);
   if (changed || plain) await write(root, `${folder}/pnpm-lock.yaml`, lock);
-  if (project.workspace && changed) {
-    const workspace = await source(project, 'pnpm-workspace.yaml').catch(() => '{}\n');
-    await write(root, `${folder}/pnpm-workspace.yaml`, workspace);
-  }
+  if (workspace !== null) await write(root, `${folder}/pnpm-workspace.yaml`, workspace);
   const to = base.dependencies?.[project.primary];
   const step = (progress) => report(to ? { ...progress, to } : progress);
   const kernel = await start();

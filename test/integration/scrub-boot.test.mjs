@@ -262,8 +262,11 @@ const checking = (files) => ({
   [RESOLVED]: LOCK,
 });
 
+const WORKSPACE = "minimumReleaseAge: 1440\noverrides:\n  '@google/genai>ws': '-'\n";
+const WORKSPACE_FILE = 'opt/agent/pnpm-workspace.yaml';
+
 const deployedAgent = (lock) => async (name) =>
-  ({ 'pnpm-lock.yaml': lock, 'package.json': MANIFEST })[name];
+  ({ 'pnpm-lock.yaml': lock, 'package.json': MANIFEST, 'pnpm-workspace.yaml': WORKSPACE })[name];
 
 const check = (lock = LOCK) =>
   installAgent(async () => assert.fail('the install started a kernel'), {
@@ -305,7 +308,11 @@ const lockAt = (version) =>
   `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      '@ai-ecoverse/slicc-agent':\n        specifier: ${version}\n        version: ${version}\n`;
 
 const deployment = (version) => async (name) =>
-  ({ 'pnpm-lock.yaml': lockAt(version), 'package.json': manifestAt(version) })[name];
+  ({
+    'pnpm-lock.yaml': lockAt(version),
+    'package.json': manifestAt(version),
+    'pnpm-workspace.yaml': WORKSPACE,
+  })[name];
 
 function completed(version, layer = { add: {}, pin: {} }) {
   return {
@@ -316,6 +323,7 @@ function completed(version, layer = { add: {}, pin: {} }) {
     'var/lib/slicc/agent/package.json': manifestAt(version),
     'var/lib/slicc/agent/applied.json': manifestAt(version),
     'opt/agent/package.json': manifestAt(version),
+    [WORKSPACE_FILE]: WORKSPACE,
     [USER]: `${JSON.stringify(layer, null, 2)}\n`,
   };
 }
@@ -758,6 +766,79 @@ test("a pending install whose saved layer and user.json both can't be read isn't
       undefined,
       { add: padAt('1.1.0'), pin: {} },
     ]
+  );
+});
+
+test("a pending install trusts only a layer with a layer's shape: a marker whose layer isn't one falls back to user.json, and a user.json that is empty or isn't a layer leaves the install pending, where only a missing user.json is an empty layer", async (t) => {
+  t.after(() => faults.clear());
+  const files = completed(STARTS_FROM, { add: padAt('1.1.0'), pin: {} });
+  opfs(files, true);
+  const ran = kernel();
+  const check = () =>
+    installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined });
+  const user = files[USER];
+  for (const layer of [
+    true,
+    [],
+    'layer',
+    { add: [] },
+    { add: { 'left-pad': '1.3.0' } },
+    { pin: { 'left-pad': { spec: 1 } } },
+    { add: { 'left-pad': { spec: '1.3.0', field: 'peerDependencies' } } },
+  ]) {
+    files[INSTALLING] = `${JSON.stringify({ layer })}\n`;
+    for (const shape of ['[]', '', 'null', '"layer"', '{"add":{"left-pad":"1.3.0"}}']) {
+      files[USER] = shape;
+      await assert.rejects(check(), (error) => {
+        assert.equal(error.plain, UNREAD('opt/agent'), `${JSON.stringify(layer)} with ${shape}`);
+        return true;
+      });
+    }
+  }
+  assert.deepEqual(ran.ran, []);
+  files[INSTALLING] = `${JSON.stringify({ layer: true })}\n`;
+  files[USER] = user;
+  assert.equal(await check(), true);
+  assert.deepEqual(
+    [JSON.parse(files['opt/agent/package.json']), files[INSTALLING], JSON.parse(files[USER])],
+    [withPad(STARTS_FROM, '1.1.0'), undefined, { add: padAt('1.1.0'), pin: {} }]
+  );
+  files[INSTALLING] = `${JSON.stringify(NO_LAYER)}\n`;
+  faults.set(INSTALLING, { read: 'NotReadableError' });
+  files[USER] = '[]';
+  await assert.rejects(check(), { message: UNREAD('opt/agent') });
+  assert.equal(files[USER], '[]');
+  assert.deepEqual(JSON.parse(files[INSTALLING]), NO_LAYER);
+});
+
+test("a pending repair doesn't replace the deployed workspace with an empty one when it can't read it: the read error fails the check with Retry before it changes any file, so the marker and /opt/agent's workspace stay, and Retry then writes the deployed workspace", async () => {
+  const files = completed(STARTS_FROM);
+  files[INSTALLING] = `${JSON.stringify(NO_LAYER)}\n`;
+  files[WORKSPACE_FILE] = 'minimumReleaseAge: 60\n';
+  files['opt/agent/package.json'] = manifestAt('8.4.8');
+  opfs(files, true);
+  const before = { ...files };
+  const ran = kernel();
+  const offline = Object.assign(new Error(`${OFFLINE} pnpm-workspace.yaml`), { transient: true });
+  const read = (name) =>
+    name === 'pnpm-workspace.yaml' ? Promise.reject(offline) : deployment(STARTS_FROM)(name);
+  await assert.rejects(
+    installAgent(ran.started, { read, report: () => undefined }),
+    (error) => error === offline
+  );
+  assert.deepEqual(files, before, 'a repair that could not read the workspace changed a file');
+  assert.deepEqual(ran.ran, []);
+  assert.equal(
+    await installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined }),
+    true
+  );
+  assert.deepEqual(
+    [
+      files[WORKSPACE_FILE],
+      files[INSTALLING],
+      ran.ran.map(({ argv }) => argv.split(' ').slice(0, 3).join(' '))[0],
+    ],
+    [WORKSPACE, undefined, 'pnpm install --frozen-lockfile']
   );
 });
 
