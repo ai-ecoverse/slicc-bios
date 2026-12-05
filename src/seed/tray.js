@@ -737,7 +737,7 @@ function deviceApi({ devices, unlinked, links, save, changed, notify }) {
   };
 }
 
-async function rotation({ runs, lead, live, idle, tell, adopt, schedule }) {
+async function rotation({ runs, lead, live, idle, tell, stage, led, schedule }) {
   runs.rotations += 1;
   const { stops, rotations } = runs;
   const current = () => live() && stops === runs.stops && rotations === runs.rotations;
@@ -747,12 +747,27 @@ async function rotation({ runs, lead, live, idle, tell, adopt, schedule }) {
   };
   const fresh = await lead().catch(recover);
   if (!current()) throw new Error(ROTATE_SUPERSEDED);
+  let staged;
+  try {
+    staged = stage(fresh);
+  } catch (failure) {
+    recover(failure);
+  }
   const told = await tell(fresh.session.joinUrl);
-  if (!current()) throw new Error(ROTATE_SUPERSEDED);
+  const back = async () => {
+    staged.abort();
+    const url = led()?.joinUrl;
+    if (url) await tell(url);
+  };
+  if (!current()) {
+    await back();
+    throw new Error(ROTATE_SUPERSEDED);
+  }
   let kept;
   try {
-    kept = adopt(fresh);
+    kept = staged.commit();
   } catch (failure) {
+    await back();
     recover(failure);
   }
   if (!kept) throw new Error(ROTATE_UNSAVED);
@@ -852,18 +867,33 @@ function leadTray(
     });
   }
 
-  function adopt(claimed) {
-    const kept = persist(storage, SESSION_KEY, claimed.session, { drop: true });
-    runs.claims += 1;
-    session = claimed.session;
+  function stage(claimed) {
     const next = open(claimed);
-    const old = socket;
-    socket = next;
-    old?.close();
-    timers.clearInterval(ping);
-    ping = timers.setInterval(() => send({ type: 'ping' }), PING_MS);
-    changed();
-    return kept;
+    return {
+      abort: () => next.close(),
+      commit() {
+        const kept = persist(storage, SESSION_KEY, claimed.session, { drop: true });
+        runs.claims += 1;
+        session = claimed.session;
+        const old = socket;
+        socket = next;
+        old?.close();
+        timers.clearInterval(ping);
+        ping = timers.setInterval(() => send({ type: 'ping' }), PING_MS);
+        changed();
+        return kept;
+      },
+    };
+  }
+
+  function adopt(claimed) {
+    const staged = stage(claimed);
+    try {
+      return staged.commit();
+    } catch (failure) {
+      staged.abort();
+      throw failure;
+    }
   }
 
   function failed(failure) {
@@ -952,7 +982,8 @@ function leadTray(
               .filter((link) => link.mode === 'remote')
               .map((link) => notify(link, { kind: 'join', url }))
           ),
-        adopt,
+        stage,
+        led: () => session,
         schedule,
       }),
   };

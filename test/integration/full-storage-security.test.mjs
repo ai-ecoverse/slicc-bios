@@ -546,7 +546,10 @@ function tray(kept, { links = new Map(), timers = clock(), stop, shared = hub({ 
     send(data) {
       sent.push(JSON.parse(data));
     }
-    close() {}
+    close() {
+      const at = sockets.indexOf(this);
+      if (at >= 0) sockets.splice(at, 1);
+    }
     deliver(message) {
       this.raw(JSON.stringify(message));
     }
@@ -1200,10 +1203,7 @@ for (const [what, fault] of [
     kept.set = [];
     await leader.timers.advance(1_000);
     assert.equal(leader.sockets.length, 1);
-    assert.equal(
-      JSON.parse(kept.getItem(SESSION_KEY)).trayId,
-      fault === 'write' ? 'fresh-2' : 'fresh-1'
-    );
+    assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-2');
   });
 }
 
@@ -1263,6 +1263,146 @@ test('a rotate whose session write throws on a tray with no socket and no reconn
   await bounded(leader.timers.armed(2_000), 'the retry the failed rotate scheduled');
   await leader.timers.advance(2_000);
   assert.equal(leader.sockets.length, 1);
+});
+
+function listening() {
+  const told = [];
+  const gates = new Map();
+  const link = {
+    id: 'aabb',
+    key: 'controller-1',
+    mode: 'remote',
+    peer: {},
+    offer: {
+      session: {
+        caps: () => ['join'],
+        open: async (meta) => {
+          const gate = gates.get(meta.url);
+          if (gate) {
+            gates.delete(meta.url);
+            gate.arrived.resolve();
+            await gate.release.promise;
+          }
+          told.push(meta.url);
+          return { closeWrite() {} };
+        },
+      },
+    },
+  };
+  const hold = (url) => {
+    const gate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+    gates.set(url, gate);
+    return { arrived: gate.arrived.promise, release: () => gate.release.resolve() };
+  };
+  return { links: new Map([['controller-1', link]]), told, hold };
+}
+
+const joinOf = (id) => `${ORIGIN}/join/${id}`;
+
+test('a rotate whose new socket would not open while a reconnect is in flight leaves that reconnect to lead the tray', async () => {
+  const kept = storage({});
+  const shared = hub();
+  const first = tray(kept, { shared });
+  await first.lead();
+  first.tray.stop();
+  const late = shared.hold('fresh-1');
+  const second = tray(kept, { shared });
+  second.tray.start();
+  await bounded(late.arrived, 'the reconnect');
+  second.faults.open = 1;
+  await assert.rejects(second.tray.rotate(), { message: 'the socket would not open' });
+  late.release();
+  await flush();
+  assert.equal(second.sockets.length, 1);
+  assert.equal(second.tray.status().joinUrl, null);
+  second.sockets[0].deliver({ type: 'leader.connected' });
+  assert.equal(second.tray.status().joinUrl, joinOf('fresh-1'));
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-1');
+});
+
+test('a rotate whose new socket would not open on a connected tray keeps the old session, socket and followers, and schedules nothing', async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  const socket = await leader.lead();
+  leader.faults.open = 1;
+  await assert.rejects(leader.tray.rotate(), { message: 'the socket would not open' });
+  assert.deepEqual(leader.sockets, [socket]);
+  assert.equal(leader.tray.status().joinUrl, joinOf('fresh-1'));
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-1');
+  assert.deepEqual(followers.told, []);
+  assert.equal(leader.timers.pending(), 0);
+});
+
+test("a rotation overtaken while it was still telling the followers sends them the newer rotation's URL last", async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  const slow = followers.hold(joinOf('fresh-2'));
+  const older = leader.tray.rotate();
+  await bounded(slow.arrived, "the older rotation's telling");
+  assert.equal(await leader.tray.rotate(), 1);
+  slow.release();
+  await assert.rejects(older, {
+    message:
+      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+  });
+  assert.equal(followers.told.at(-1), joinOf('fresh-3'));
+  assert.equal(leader.tray.status().joinUrl, joinOf('fresh-3'));
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-3');
+});
+
+test('two rotations whose claims answer out of order leave the followers, the tray and storage on the newer one', async () => {
+  const kept = storage({});
+  const shared = hub();
+  const followers = listening();
+  const leader = tray(kept, { shared, links: followers.links });
+  await leader.lead();
+  const held = shared.hold('fresh-2');
+  const older = leader.tray.rotate();
+  await bounded(held.arrived, "the older rotation's claim");
+  await leader.tray.rotate();
+  held.release();
+  await assert.rejects(older, {
+    message:
+      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+  });
+  assert.deepEqual(followers.told, [joinOf('fresh-3')]);
+  assert.equal(leader.tray.status().joinUrl, joinOf('fresh-3'));
+});
+
+test('a rotate whose session write throws after it told the followers tells them the join URL of the tray still led, and closes its new socket', async () => {
+  const failure = new TypeError('storage broke');
+  const kept = storage({}, { error: () => failure });
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  const socket = await leader.lead();
+  kept.set = [SESSION_KEY];
+  await assert.rejects(leader.tray.rotate(), (thrown) => thrown === failure);
+  assert.deepEqual(followers.told, [joinOf('fresh-2'), joinOf('fresh-1')]);
+  assert.deepEqual(leader.sockets, [socket]);
+  assert.equal(leader.tray.status().joinUrl, joinOf('fresh-1'));
+});
+
+test('a rotation a stop overtook while it told the followers tells them the join URL the tray leads again when it starts', async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = leader.tray.rotate();
+  await bounded(slow.arrived, "the rotation's telling");
+  leader.tray.stop();
+  slow.release();
+  await assert.rejects(rotating, {
+    message:
+      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+  });
+  assert.equal(followers.told.at(-1), joinOf('fresh-1'));
+  assert.deepEqual(leader.sockets, []);
+  await leader.lead();
+  assert.equal(leader.tray.status().joinUrl, joinOf('fresh-1'));
 });
 
 test('a linked device hears about a changed switch and a new join URL, and the rotate says how many were told', async () => {
