@@ -1591,6 +1591,82 @@ test("a new join URL whose taking-up throws in a replayed handler still resolves
   assert.equal(warned.mock.calls[0].arguments[0], 'tray: the tray failed without a message');
 });
 
+const throwingOnce = (network, when, failure) => {
+  const seen = { thrown: 0 };
+  network.on('network', (current) => {
+    if (seen.thrown || !when(current.links ?? {})) return;
+    seen.thrown += 1;
+    throw failure;
+  });
+  return seen;
+};
+
+test('a Network listener that throws when the tray goes reconnecting still leaves a reconnect that leads the tray again, and the tray reports its error', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const leader = tray(storage({}));
+  const socket = await leader.lead();
+  const network = networkOf(leader);
+  const seen = throwingOnce(
+    network,
+    (links) => links.sync === 'reconnecting',
+    new TypeError('the panel broke')
+  );
+  socket.drop();
+  assert.equal(seen.thrown, 1);
+  assert.deepEqual(
+    [leader.tray.status().state, leader.tray.status().error],
+    ['reconnecting', 'the panel broke']
+  );
+  assert.deepEqual(
+    warned.mock.calls.map(({ arguments: [line] }) => line),
+    ['tray: the panel broke']
+  );
+  await bounded(leader.timers.armed(1_000), 'the reconnect');
+  const before = leader.sockets.length;
+  await leader.timers.advance(1_000);
+  assert.equal(leader.sockets.length, before + 1);
+  leader.sockets.at(-1).deliver({ type: 'leader.connected' });
+  assert.deepEqual([leader.tray.status().state, leader.tray.status().error], ['ready', null]);
+});
+
+test('a Network listener that throws when a rotation publishes its new join URL leaves the tray leading the new socket, resolves the rotation, and the tray reports its error', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  const network = networkOf(leader);
+  const seen = throwingOnce(
+    network,
+    (links) => links.joinUrl === joinOf('fresh-2'),
+    new TypeError('the panel broke')
+  );
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = leader.tray.rotate();
+  await bounded(slow.arrived, "the rotation's telling");
+  const staged = leader.sockets.at(-1);
+  staged.deliver({ type: 'biscotto.revoked', biscottoId: 'seat-1' });
+  slow.release();
+  assert.equal(await rotating, 1);
+  assert.equal(seen.thrown, 1);
+  assert.deepEqual(leader.sockets, [staged]);
+  assert.deepEqual(followers.told, [joinOf('fresh-2')]);
+  assert.equal(network.status().links.joinUrl, joinOf('fresh-2'));
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-2');
+  assert.equal(leader.tray.status().error, 'the panel broke');
+  assert.deepEqual(
+    warned.mock.calls.map(({ arguments: [line] }) => line),
+    ['tray: the panel broke']
+  );
+  staged.deliver(guestJoin('guest-1', 'seat-1'));
+  assert.deepEqual(refusedJoins(leader.sent), [['guest-1', 'this guest seat was revoked']]);
+  staged.deliver({ type: 'leader.connected' });
+  assert.deepEqual(
+    [leader.tray.status().state, leader.tray.status().joinUrl, leader.tray.status().error],
+    ['ready', joinOf('fresh-2'), null]
+  );
+});
+
 test('a linked device hears about a changed switch and a new join URL, and the rotate says how many were told', async () => {
   const opened = [];
   const link = {

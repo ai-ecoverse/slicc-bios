@@ -803,8 +803,21 @@ const pinging = (timers, ping, send) => {
   return timers.setInterval(() => send({ type: 'ping' }), PING_MS);
 };
 
-const fire = (listeners) => {
-  for (const listener of [...listeners]) listener();
+const saving = (storage, devices, unlinked) => () => ({
+  devices: persist(storage, DEVICES_KEY, devices, { drop: true }),
+  unlinked: persist(storage, UNLINKED_KEY, [...unlinked]),
+});
+
+const warn = (failure) => console.warn(`tray: ${said(failure)}`);
+
+const fire = (listeners, report) => {
+  for (const listener of [...listeners]) {
+    try {
+      listener();
+    } catch (failure) {
+      report(failure);
+    }
+  }
 };
 
 function leaderSocket(Socket, url, { current, handle, closed }) {
@@ -880,11 +893,12 @@ function leadTray(
   let state = 'idle';
   let error = null;
   const hub = trayHub(origin, fetcher);
-  const changed = () => fire(listeners);
-  const save = () => ({
-    devices: persist(storage, DEVICES_KEY, devices, { drop: true }),
-    unlinked: persist(storage, UNLINKED_KEY, [...unlinked]),
-  });
+  const changed = () =>
+    fire(listeners, (failure) => {
+      error = said(failure);
+      warn(failure);
+    });
+  const save = saving(storage, devices, unlinked);
   const send = (message) => {
     if (socket?.readyState !== 1) return false;
     socket.send(JSON.stringify(message));
@@ -915,8 +929,8 @@ function leadTray(
         socket = null;
         timers.clearInterval(ping);
         state = 'reconnecting';
-        changed();
         schedule();
+        changed();
       },
     });
   }
@@ -954,8 +968,8 @@ function leadTray(
   function failed(failure) {
     state = 'failed';
     error = said(failure);
-    changed();
     schedule();
+    changed();
   }
 
   async function connect() {
@@ -1037,7 +1051,7 @@ function leadTray(
         schedule,
         report(errors) {
           error = said(errors[0]);
-          for (const each of errors) console.warn(`tray: ${said(each)}`);
+          for (const each of errors) warn(each);
           changed();
         },
       }),
