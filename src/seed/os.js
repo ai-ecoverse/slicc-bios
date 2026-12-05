@@ -770,8 +770,9 @@ async function relaunch(running) {
     });
     if (up) return owner;
   } catch (error) {
-    if (error.older) refusal = error;
     console.warn(`the agent did not restart: ${error.message}`);
+    if (error.kept) return { kept: error };
+    if (error.older) refusal = error;
   }
   await owner?.release();
   owner = null;
@@ -782,7 +783,15 @@ async function restart() {
   const running = await agent;
   await whenIdle(app.model.agent);
   const lock = recorded();
-  agent = relaunch(running).then(async (restarted) => started(restarted, await lock));
+  const relaunched = relaunch(running);
+  agent = relaunched.then(async (restarted) =>
+    restarted?.kept ? running : started(restarted, await lock)
+  );
+  const kept = (await relaunched)?.kept;
+  if (kept) {
+    updates.fail('agent', kept);
+    return;
+  }
   if (!(await agent)) {
     if (wasRefused()) return;
     updates.fail(

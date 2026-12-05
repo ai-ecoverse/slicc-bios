@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
+import { KEEPS, STARTS_FROM, UNCHECKED } from '../../src/seed/agent.js';
 import { agentUp, eventually, ready } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 import { startFakeVault } from './fake-vault.mjs';
@@ -8,6 +10,20 @@ import { startFakeVault } from './fake-vault.mjs';
 const SCRUB_KEY = 'slicc-os.vault-scrub';
 const AGENT_VAULT = '/opt/agent/node_modules/@ai-ecoverse/slicc-agent/dist/secrets/vault.js';
 const HELD = 60000;
+const UPDATE = 5 * 60 * 1000;
+
+const relabel = (page, version) =>
+  page.evaluate(async (version) => {
+    let dir = await navigator.storage.getDirectory();
+    for (const part of ['opt', 'agent', 'node_modules', '@ai-ecoverse', 'slicc-agent'])
+      dir = await dir.getDirectoryHandle(part);
+    const handle = await dir.getFileHandle('package.json');
+    const manifest = JSON.parse(await (await handle.getFile()).text());
+    const writable = await handle.createWritable();
+    await writable.write(JSON.stringify({ ...manifest, version }, null, 2));
+    await writable.close();
+    return manifest.version;
+  }, version);
 const PLACEHOLDER = /fnox_proxy_\d{24}/;
 
 const chrome = await launch({ tools: false, agent: true, timeout: 120000 });
@@ -74,6 +90,34 @@ after(async () => {
 const helpers = `() => {
   if (location.origin !== ${JSON.stringify(seven)}) return;
   window.posted = [];
+  performance.setResourceTimingBufferSize(20000);
+  const made = [];
+  const Real = Worker;
+  globalThis.Worker = class extends Real {
+    constructor(url, options) {
+      super(url, options);
+      if (String(url).includes('slicc-agent/dist/agent-worker.js')) made.push(this);
+    }
+  };
+  const ended = new Set();
+  const terminate = Real.prototype.terminate;
+  Real.prototype.terminate = function () {
+    ended.add(this);
+    return terminate.call(this);
+  };
+  window.agentWorkers = () => ({
+    made: made.length,
+    ended: made.filter((worker) => ended.has(worker)).length,
+  });
+  window.agentImports = () =>
+    performance
+      .getEntriesByType('resource')
+      .filter((entry) => new URL(entry.name).pathname.endsWith('/slicc-agent/dist/page.js')).length;
+  window.agentRow = () =>
+    document
+      .querySelector('slicc-app')
+      .model.updates.list()
+      .find((item) => item.id === 'agent');
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (message, ...rest) {
     if (message && typeof message === 'object' && ('vault' in message || 'scrub' in message))
@@ -555,5 +599,77 @@ test('slicc-agent holds output until its own vault port welcomes, and a worker w
   await page.evaluate(
     ([key, origin]) => localStorage.setItem(key, origin),
     [VAULT_KEY, fake.origin]
+  );
+
+  await t.test(
+    "seven's Restart agent onto an older agent its update check didn't leave is refused before anything of it loads: the running agent keeps its worker and its chat, Install / Update says why, and Retry offers the restart again, which then replaces it",
+    async () => {
+      fake.set({ greet: true });
+      await reboot(page);
+      await ready(page, undefined, { tools: false });
+      await agentUp(page, { label: 'agent before the refused restart' });
+      const lock = await readFile(
+        new URL('../../src/packages/agent/pnpm-lock.yaml', import.meta.url),
+        'utf8'
+      );
+      chrome.overrides.set('/packages/agent/pnpm-lock.yaml', `${lock}# updated\n`);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await page.within(UPDATE, () => {
+        const row = window.agentRow();
+        return row?.state === 'ready' && row.actions.includes('restart-agent');
+      });
+      const was = await relabel(page, '8.4.2');
+      assert.equal(was, STARTS_FROM);
+      const before = await page.evaluate(() => ({
+        workers: window.agentWorkers(),
+        imports: window.agentImports(),
+        cones: document.querySelector('slicc-app').model.agent.list().length,
+      }));
+      assert.ok(before.workers.made >= 1 && before.cones > 0, JSON.stringify(before));
+      await page.evaluate(() =>
+        document.querySelector('slicc-app').model.updates.act('agent', 'restart-agent')
+      );
+      const row = await page.within(
+        HELD,
+        (text) => {
+          const row = window.agentRow();
+          return row?.state === 'failed' && row.error === text && row;
+        },
+        `${UNCHECKED('8.4.2')} ${KEEPS}`
+      );
+      assert.deepEqual(row.actions, ['retry']);
+      const after = await page.evaluate(() => ({
+        workers: window.agentWorkers(),
+        imports: window.agentImports(),
+        cones: document.querySelector('slicc-app').model.agent.list().length,
+        older: document
+          .querySelector('slicc-app')
+          .model.notices.list()
+          .some((notice) => notice.id === 'agent:older'),
+      }));
+      assert.deepEqual(after, { ...before, older: false });
+      await relabel(page, was);
+      await page.evaluate(() =>
+        document.querySelector('slicc-app').model.updates.act('agent', 'retry')
+      );
+      await page.within(UPDATE, () => {
+        const row = window.agentRow();
+        return row?.state === 'ready' && row.actions.includes('restart-agent');
+      });
+      await page.evaluate(() =>
+        document.querySelector('slicc-app').model.updates.act('agent', 'restart-agent')
+      );
+      await page.within(UPDATE, () => window.agentRow()?.state === 'current');
+      const restarted = await page.evaluate(() => ({
+        workers: window.agentWorkers(),
+        imports: window.agentImports(),
+      }));
+      assert.deepEqual(restarted.workers, {
+        made: before.workers.made + 1,
+        ended: before.workers.ended + 1,
+      });
+      assert.ok(restarted.imports > before.imports, JSON.stringify({ before, restarted }));
+      chrome.overrides.delete('/packages/agent/pnpm-lock.yaml');
+    }
   );
 });
