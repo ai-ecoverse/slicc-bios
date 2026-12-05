@@ -1004,6 +1004,7 @@ export function shared(path, { variants, except = [], group, part }, test) {
       timeout: 60 * 60 * 1000,
     }, async (t) => {
       const clientFactory = await guardHost(t, path);
+      const execute = path === 'link' ? (await import('./guard-link-runner.mjs')).run : run;
       for (const target of chosen.targets) {
         trace('run', path, target, variant);
         let current;
@@ -1011,7 +1012,7 @@ export function shared(path, { variants, except = [], group, part }, test) {
         const durations = [];
         let transportEvents;
         const evidence = new Map();
-        const execution = await run(subset(target), {
+        const execution = await execute(subset(target), {
           clientFactory: async (configuration) => {
             const made = await clientFactory(path)(configuration);
             transportEvents = made.client.transportEvents;

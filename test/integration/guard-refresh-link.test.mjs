@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { run } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
+import { run } from './guard-link-runner.mjs';
 import { fixture, guardHost, targets } from './guard-set.mjs';
 import { rowBudget } from './guard-vector-bounds.mjs';
 
