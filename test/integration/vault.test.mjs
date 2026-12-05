@@ -1009,13 +1009,16 @@ test('under users enforce, a cone’s /dev/sealed request reaches the vault with
   assert.deepEqual(page.errors, []);
 });
 
-const pageGids = (from) =>
+const pageGids = (from, to) =>
   fake.log
-    .slice(from)
+    .slice(from, to)
     .filter((entry) => entry.op === 'hello' && entry.role === 'page')
     .map((entry) => entry.sudoGid);
 
-test('a follower names the sudo group its owner confirmed, never a gid left in localStorage, and a tab that takes over names none until its own kernel names one', async (t) => {
+const reloadsVaultInOwn = (origin) =>
+  `() => { if (location.origin !== ${JSON.stringify(origin)}) return; globalThis.sliccKernelDebug = true; let hook; Object.defineProperty(globalThis, 'sliccBrowserHook', { configurable: true, get: () => hook, set(value) { hook = value; const frame = document.querySelector('iframe[data-vault=core]'); globalThis.sliccOwnStarted = Boolean(frame); frame?.setAttribute('src', frame.getAttribute('src')); } }); }`;
+
+test('a follower never names a sudo gid, not even one left in localStorage, and a tab that takes over names none in a page hello before its kernel answers, then its kernel’s', async (t) => {
   const first = await chrome.page(t);
   await first.init(override(fake.origin));
   await boot(first);
@@ -1028,35 +1031,45 @@ test('a follower names the sudo group its owner confirmed, never a gid left in l
     (entry) => entry.op === 'hello' && Number.isInteger(entry.sudoGid)
   );
   assert.equal(await first.evaluate(() => localStorage.getItem('slicc-os.vault-sudo-gid')), null);
-  const stale = sudoGid + 4242;
   await first.evaluate(
     (gid) => localStorage.setItem('slicc-os.vault-sudo-gid', gid),
-    String(stale)
+    String(sudoGid)
   );
   const before = fake.log.length;
   const second = await first.tab();
+  await second.init(reloadsVaultInOwn(new URL(chrome.url).origin));
   await second.goto('/');
   await second.until(
     () => document.querySelector('slicc-app')?.model?.tabs?.state().role === 'follower'
   );
-  assert.ok(
-    await logged(() => pageGids(before).includes(sudoGid)),
-    JSON.stringify(pageGids(before))
-  );
+  assert.ok(await logged(() => pageGids(before).length > 0));
+  await second.evaluate(() => {
+    const frame = document.querySelector('iframe[data-vault=core]');
+    frame.setAttribute('src', frame.getAttribute('src'));
+  });
+  assert.ok(await logged(() => pageGids(before).length > 1), JSON.stringify(pageGids(before)));
   const promoted = fake.log.length;
+  const followed = pageGids(before, promoted);
+  assert.ok(
+    followed.every((gid) => gid === null),
+    JSON.stringify(followed)
+  );
   await first.close();
   await second.within(
     120000,
     () => document.querySelector('slicc-app')?.model?.tabs?.state().role === 'owner'
   );
+  assert.equal(await second.evaluate(() => globalThis.sliccOwnStarted), true);
   assert.ok(
-    await logged(() => {
-      const sent = pageGids(promoted);
-      return sent.includes(null) && sent.lastIndexOf(sudoGid) > sent.indexOf(null);
-    }),
+    await logged(() => pageGids(promoted).includes(sudoGid)),
     JSON.stringify(pageGids(promoted))
   );
-  assert.equal(pageGids(before).includes(stale), false, JSON.stringify(pageGids(before)));
+  const taken = pageGids(promoted);
+  assert.equal(taken[0], null, JSON.stringify(taken));
+  assert.ok(
+    taken.slice(taken.indexOf(sudoGid)).every((gid) => gid === sudoGid),
+    JSON.stringify(taken)
+  );
   assert.equal(await second.evaluate(() => localStorage.getItem('slicc-os.vault-sudo-gid')), null);
   assert.deepEqual(second.errors, []);
 });

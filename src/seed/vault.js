@@ -798,26 +798,6 @@ async function vaultListing(call, view, state) {
   } catch {}
 }
 
-function helloGids(changed) {
-  let live = null;
-  let board = null;
-  let off = () => undefined;
-  return {
-    name(gid) {
-      live = { gid: Number.isInteger(gid) ? gid : undefined };
-      return changed();
-    },
-    follow(next) {
-      off();
-      board = next;
-      off = next.on('owner', () => void changed());
-      return changed();
-    },
-    close: () => off(),
-    pick: () => (live ? live.gid : confirmedSudoGid(board?.owner(), board?.id)),
-  };
-}
-
 function scrubBarrier(view, pair, take, placeholders, forward, workers) {
   return ({ placeholders: listed, scrub: next }, options) => {
     if (!view.welcomed || next.version < (pair()?.version ?? 0))
@@ -856,10 +836,8 @@ export function createVault({
   let epoch = 0;
   let page = null;
   let scrub = stored(storage);
+  let namedGid;
   let sentGid;
-  const gids = helloGids(() =>
-    timings.loads && gids.pick() !== sentGid ? hello() : Promise.resolve()
-  );
 
   const pair = () => (scrub ? { ...scrub } : null);
   const placeholders = (list) => listedPlaceholders(view, state, list);
@@ -936,7 +914,7 @@ export function createVault({
     state.emit('status', null);
     state.refresh();
     if (!frame.contentWindow) return;
-    sentGid = gids.pick();
+    sentGid = namedGid;
     const { port1, port2 } = new MessageChannel();
     page?.close();
     dropSent(pending, asks);
@@ -992,10 +970,11 @@ export function createVault({
     ...forwardingPort(call),
     attach: (worker) => workers.attach(worker, agent),
     reconnect: () => (timings.loads ? hello() : Promise.resolve()),
-    sudoGid: (gid) => gids.name(gid),
-    follow: (board) => gids.follow(board),
+    sudoGid(gid) {
+      namedGid = Number.isInteger(gid) ? gid : undefined;
+      return timings.loads && namedGid !== sentGid ? hello() : Promise.resolve();
+    },
     close() {
-      gids.close();
       workers.invalidate();
       epoch += 1;
       view.welcomed = false;
@@ -1010,14 +989,10 @@ export function createVault({
   };
 }
 
-export function confirmedSudoGid(owner, tab) {
-  const gid = owner?.versions?.sudoGid;
-  return owner?.tab && owner.tab !== tab && Number.isInteger(gid) ? gid : undefined;
-}
-
-export function confirmingSudoGid(versions, gid) {
-  const { sudoGid: _, ...rest } = versions;
-  return Number.isInteger(gid) ? { ...rest, sudoGid: gid } : rest;
+export async function nameSudoGid(vault, kernel, storage) {
+  const gid = await sudoGidOf(kernel).catch(() => undefined);
+  forgetSudoGid(storage);
+  return vault.sudoGid(gid);
 }
 
 export function forgetSudoGid(storage) {
