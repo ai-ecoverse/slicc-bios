@@ -304,25 +304,114 @@ test('a verified root request keeps its parameters and backend error; loss of cl
   assert.equal(attempts.length, 1);
 });
 
-test('an ended owner remains an unmet cleanup on repeated checks; no observer disposal', async () => {
-  const h = host(),
-    subject = h.socket('subject'),
-    reader = h.socket('reader'),
-    leg = linkContexts(subject, reader);
-  const id = await leg.seed(false);
-  await leg.actor.close();
-  const check = () =>
-    assert.rejects(
-      leg.cleanup(),
-      (e) =>
-        /fixture context cleanup did not complete/.test(e.message) &&
-        /context owner has exited/.test(e.cause?.message)
+for (const [afterExit, name] of [
+  ['present', 'an ended owner remains an unmet cleanup on repeated checks; no observer disposal'],
+  [
+    'auto-removed',
+    'an independently reaped fixture context is not an owner disposal acknowledgement',
+  ],
+  ['replaced', 'an ended owner cannot dispose the fixture generation now using the same ID'],
+])
+  test(name, async () => {
+    const h = host(),
+      subject = h.socket('subject'),
+      reader = h.socket('reader');
+    const close = subject.close.bind(subject);
+    subject.close = () => {
+      close();
+      if (afterExit !== 'present') assert.equal(h.ids.delete(id), true);
+      if (afterExit === 'replaced') h.ids.set(id, 'another owner');
+    };
+    const leg = linkContexts(subject, reader);
+    const id = await leg.seed(false);
+    await leg.actor.close();
+    const check = () =>
+      assert.rejects(
+        leg.cleanup(),
+        (e) =>
+          /fixture context cleanup did not complete/.test(e.message) &&
+          /context owner close was requested/.test(e.cause?.message)
+      );
+    await check();
+    await check();
+    assert.equal(
+      h.ids.get(id),
+      afterExit === 'present'
+        ? 'subject'
+        : afterExit === 'auto-removed'
+          ? undefined
+          : 'another owner'
     );
-  await check();
-  await check();
-  assert.equal(h.ids.get(id), 'subject');
-  assert.equal(h.calls.filter(([, m]) => m === 'Target.disposeBrowserContext').length, 0);
-});
+    assert.equal(h.calls.filter(([, m]) => m === 'Target.disposeBrowserContext').length, 0);
+  });
+
+for (const [message, category] of [
+  [
+    'vector transport closed before Target.disposeBrowserContext',
+    'owner channel reported closed before disposal',
+  ],
+  [
+    'vector transport closed awaiting Target.disposeBrowserContext',
+    'owner channel reported closed awaiting disposal reply',
+  ],
+  ['decoy fixture detail', 'owner disposal unconfirmed'],
+])
+  test(
+    'automatic cleanup preserves an unresolved owner result without retry: ' + category,
+    async () => {
+      const h = host(),
+        owner = h.socket('subject'),
+        reader = h.socket('reader');
+      const raw = owner.send.bind(owner),
+        cause = new Error(message);
+      let attempts = 0;
+      owner.send = (method, params, session) => {
+        if (method !== 'Target.disposeBrowserContext') return raw(method, params, session);
+        attempts++;
+        return Promise.reject(cause);
+      };
+      const leg = linkContexts(owner, reader);
+      const id = await leg.seed(false);
+      const unconfirmed = (e) =>
+        e.message === 'link fixture context cleanup did not complete: ' + category &&
+        e.cause === cause;
+      await assert.rejects(leg.cleanup(), unconfirmed);
+      await assert.rejects(leg.cleanup(), unconfirmed);
+      assert.equal(attempts, 1);
+      assert.equal(h.ids.get(id), 'subject');
+    }
+  );
+
+for (const [shape, result, confirmed] of [
+  ['empty result', {}, true],
+  ['absent result', undefined, false],
+  ['nonempty object', { success: false }, false],
+  ['nested envelope', { result: {} }, false],
+  ['array', [], false],
+])
+  test('only an empty owner result acknowledges disposal: ' + shape, async () => {
+    const h = host(),
+      owner = h.socket('subject'),
+      reader = h.socket('reader');
+    const raw = owner.send.bind(owner),
+      attempts = [];
+    owner.send = (method, params, session) => {
+      if (method !== 'Target.disposeBrowserContext') return raw(method, params, session);
+      attempts.push(params.browserContextId);
+      return Promise.resolve(result);
+    };
+    const leg = linkContexts(owner, reader);
+    const id = await leg.seed(false);
+    const received = await leg.actor.send('Target.disposeBrowserContext', { browserContextId: id });
+    assert.strictEqual(received, result);
+    for (const finish of [1, 2]) {
+      if (confirmed) await leg.cleanup();
+      else await assert.rejects(leg.cleanup(), /expected empty owner disposal result/);
+      assert.deepEqual(attempts, [id], 'no second send at cleanup ' + finish);
+    }
+    assert.equal(h.ids.get(id), 'subject', 'a protocol reply alone does not prove backend removal');
+    assert.ok(!h.calls.some(([, method]) => method === 'Target.disposeBrowserContext'));
+  });
 
 async function exitFixture(execute, capabilities, defaultContext = false) {
   const h = host({ contextless: capabilities.browserContexts !== true || defaultContext }),

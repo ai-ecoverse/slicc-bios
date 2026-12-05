@@ -1,5 +1,40 @@
 const invalid = 'fixture did not receive a new isolated browser context';
 
+class ClosingOwner extends Error {}
+
+function disposalDetail(reason) {
+  if (reason instanceof ClosingOwner) return 'owner close requested; disposal not sent';
+  const message = reason?.cdp?.message ?? reason?.message;
+  if (
+    message === 'vector transport closed before Target.disposeBrowserContext' ||
+    message === 'observer Target.disposeBrowserContext (browser): socket is not open'
+  )
+    return 'owner channel reported closed before disposal';
+  if (
+    message === 'vector transport closed awaiting Target.disposeBrowserContext' ||
+    message === 'observer Target.disposeBrowserContext (browser): socket closed before reply'
+  )
+    return 'owner channel reported closed awaiting disposal reply';
+  if (
+    message === 'Target.disposeBrowserContext got no answer through the guard' ||
+    (typeof message === 'string' &&
+      /^observer Target\.disposeBrowserContext \(browser\): no reply in [0-9]+ ms$/.test(message))
+  )
+    return 'no disposal reply reported';
+  if (Number.isInteger(reason?.cdp?.code)) return 'owner-path protocol error';
+  return 'owner disposal unconfirmed';
+}
+
+function emptyDisposalResult(value) {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return (proto === Object.prototype || proto === null) && Reflect.ownKeys(value).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 function inventory(answer) {
   const ids = answer?.browserContextIds;
   if (
@@ -48,12 +83,17 @@ export function linkContexts(subject, reader) {
     owners.set(id, owner);
     return { ...answer, browserContextId: id };
   };
-  const dispose = (owner, params) => {
+  const dispose = async (owner, params) => {
     const id = params?.browserContextId;
     if (!owners.has(id) || owners.get(id) !== owner || ended.has(owner))
       throw new Error('fixture has no live owner for that context');
     owners.delete(id);
-    return owner.send('Target.disposeBrowserContext', params);
+    const result = await owner.send('Target.disposeBrowserContext', params);
+    if (!emptyDisposalResult(result))
+      uncertainty ??= new Error(
+        'link fixture context cleanup did not complete: expected empty owner disposal result'
+      );
+    return result;
   };
   const contextCommand = async (owner, method, params) => {
     try {
@@ -111,13 +151,19 @@ export function linkContexts(subject, reader) {
       const attempts = await Promise.allSettled(
         [...owners].map(async ([id, owner]) => {
           if (ended.has(owner))
-            throw new Error('link fixture cleanup unmet: context owner has exited');
+            throw new ClosingOwner('link fixture context owner close was requested');
           await dispose(owner, { browserContextId: id });
         })
       );
       const failed = attempts.find((attempt) => attempt.status === 'rejected');
-      if (failed)
-        throw new Error('link fixture context cleanup did not complete', { cause: failed.reason });
+      if (failed) {
+        const failure = new Error(
+          'link fixture context cleanup did not complete: ' + disposalDetail(failed.reason),
+          { cause: failed.reason }
+        );
+        uncertainty ??= failure;
+        throw failure;
+      }
       if (uncertainty) throw uncertainty;
     },
   };

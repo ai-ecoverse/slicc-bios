@@ -54,12 +54,35 @@
 +    if (!this.reader || this.vars.context ||
 +        (!this.vector.defaultContext && supported(['browserContexts'], this.options.capabilities))) return;
      const cookies = [
-@@ -3082,7 +3079,3 @@
+@@ -3082,7 +3079,7 @@
      }
 -    for (const browserContextId of new Set(this.contexts))
 -      await outcome(
 -        (this.reader ?? this.client).send('Target.disposeBrowserContext', { browserContextId })
 -      );
 -    this.contexts = [];
-+    await this.link.cleanup();
++    try {
++      await this.link.cleanup();
++    } catch (error) {
++      this.contextCleanupError = error.message;
++    }
      if (!this.spawnWorkerKind()) await Promise.allSettled(this.pending);
+@@ -3483,5 +3480,10 @@
+   }
+-  if (legs.control.unsupported === 'trustedEmulation')
++  const unsupported = legs.control.unsupported === 'trustedEmulation';
++  if (unsupported && !legs.control.contextCleanupError && !legs.guarded.contextCleanupError)
+     return skipRow(base, 'not-supported:trustedEmulation');
+   const row = finishRow(vector, base, legs, opts);
++  if (unsupported && row.control === 'pass') {
++    row.control = 'incomplete';
++    (row.incomplete ??= []).push('control trusted emulation unavailable');
++  }
+   opts.log?.(row);
+@@ -3568,2 +3570,6 @@
+     }
++    if (execution.contextCleanupError) {
++      legs[side].contextCleanupError = execution.contextCleanupError;
++      legs[side].errors.push(execution.contextCleanupError);
++    }
+   }
