@@ -737,15 +737,22 @@ function deviceApi({ devices, unlinked, links, save, changed, notify }) {
   };
 }
 
-async function rotation({ runs, lead, live, idle, tell, stage, led, schedule }) {
+async function rotation(tray) {
+  const { runs, lead } = tray;
   runs.rotations += 1;
   const { stops, rotations } = runs;
-  const current = () => live() && stops === runs.stops && rotations === runs.rotations;
+  const current = () => tray.live() && stops === runs.stops && rotations === runs.rotations;
   const recover = (failure) => {
-    if (current() && idle()) schedule();
+    if (current() && tray.idle()) tray.schedule();
     throw failure;
   };
   const fresh = await lead().catch(recover);
+  const turn = runs.announcing.then(() => announce(tray, fresh, current, recover));
+  runs.announcing = turn.catch(() => undefined);
+  return turn;
+}
+
+async function announce({ tell, stage, led }, fresh, current, recover) {
   if (!current()) throw new Error(ROTATE_SUPERSEDED);
   let staged;
   try {
@@ -753,24 +760,31 @@ async function rotation({ runs, lead, live, idle, tell, stage, led, schedule }) 
   } catch (failure) {
     recover(failure);
   }
-  const told = await tell(fresh.session.joinUrl);
   const back = async () => {
     staged.abort();
     const url = led()?.joinUrl;
-    if (url) await tell(url);
+    if (url) await tell(url).catch(() => undefined);
   };
+  let told;
+  try {
+    told = await tell(fresh.session.joinUrl);
+  } catch (failure) {
+    await back();
+    throw failure;
+  }
   if (!current()) {
     await back();
     throw new Error(ROTATE_SUPERSEDED);
   }
-  let kept;
+  let committed;
   try {
-    kept = staged.commit();
+    committed = staged.commit();
   } catch (failure) {
     await back();
     recover(failure);
   }
-  if (!kept) throw new Error(ROTATE_UNSAVED);
+  if (committed.errors.length) throw committed.errors[0];
+  if (!committed.kept) throw new Error(ROTATE_UNSAVED);
   return told.filter(Boolean).length;
 }
 
@@ -809,8 +823,17 @@ function leaderSocket(Socket, url, { current, handle, closed }) {
     socket: next,
     live() {
       staged = false;
-      for (const message of early.splice(0)) if (current(next)) handle(message);
-      if (dropped && current(next)) closed();
+      const errors = [];
+      const run = (step) => {
+        try {
+          step();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+      for (const message of early.splice(0)) run(() => current(next) && handle(message));
+      if (dropped) run(() => current(next) && closed());
+      return errors;
     },
     abort() {
       staged = false;
@@ -846,7 +869,7 @@ function leadTray(
   let retry = null;
   let attempts = 0;
   let stopped = true;
-  const runs = { claims: 0, stops: 0, rotations: 0, connecting: 0 };
+  const runs = { claims: 0, stops: 0, rotations: 0, connecting: 0, announcing: Promise.resolve() };
   let state = 'idle';
   let error = null;
   const hub = trayHub(origin, fetcher);
@@ -906,8 +929,7 @@ function leadTray(
         retry = null;
         ping = pinging(timers, ping, send);
         changed();
-        next.live();
-        return kept;
+        return { kept, errors: next.live() };
       },
     };
   }
@@ -915,7 +937,7 @@ function leadTray(
   function adopt(claimed) {
     const staged = stage(claimed);
     try {
-      return staged.commit();
+      return staged.commit().kept;
     } catch (failure) {
       staged.abort();
       throw failure;

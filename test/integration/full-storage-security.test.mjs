@@ -1268,6 +1268,7 @@ test('a rotate whose session write throws on a tray with no socket and no reconn
 function listening() {
   const told = [];
   const gates = new Map();
+  const broken = new Map();
   const link = {
     id: 'aabb',
     key: 'controller-1',
@@ -1277,14 +1278,20 @@ function listening() {
       session: {
         caps: () => ['join'],
         open: async (meta) => {
+          told.push(meta.url);
           const gate = gates.get(meta.url);
           if (gate) {
             gates.delete(meta.url);
             gate.arrived.resolve();
             await gate.release.promise;
           }
-          told.push(meta.url);
-          return { closeWrite() {} };
+          const failure = broken.get(meta.url);
+          broken.delete(meta.url);
+          return {
+            closeWrite() {
+              if (failure) throw failure;
+            },
+          };
         },
       },
     },
@@ -1294,7 +1301,8 @@ function listening() {
     gates.set(url, gate);
     return { arrived: gate.arrived.promise, release: () => gate.release.resolve() };
   };
-  return { links: new Map([['controller-1', link]]), told, hold };
+  const breaking = (url, failure) => broken.set(url, failure);
+  return { links: new Map([['controller-1', link]]), told, hold, breaking };
 }
 
 const joinOf = (id) => `${ORIGIN}/join/${id}`;
@@ -1342,13 +1350,15 @@ test("a rotation overtaken while it was still telling the followers sends them t
   const slow = followers.hold(joinOf('fresh-2'));
   const older = leader.tray.rotate();
   await bounded(slow.arrived, "the older rotation's telling");
-  assert.equal(await leader.tray.rotate(), 1);
+  const newer = leader.tray.rotate();
+  await flush();
   slow.release();
   await assert.rejects(older, {
     message:
       'Seven stopped linking devices, or made another new join URL, before this one was in use.',
   });
-  assert.equal(followers.told.at(-1), joinOf('fresh-3'));
+  assert.equal(await newer, 1);
+  assert.deepEqual(followers.told, [joinOf('fresh-2'), joinOf('fresh-1'), joinOf('fresh-3')]);
   assert.equal(leader.tray.status().joinUrl, joinOf('fresh-3'));
   assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-3');
 });
@@ -1469,6 +1479,83 @@ test("an overtaken rotation's new socket never hands the tray a message it got w
   });
   staged.deliver({ type: 'leader.connected' });
   assert.equal(leader.tray.status().state, 'idle');
+});
+
+test("an older rotation's correction can't be the followers' last word while a newer rotation is still telling them its URL", async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  const b = followers.hold(joinOf('fresh-2'));
+  const c = followers.hold(joinOf('fresh-3'));
+  const older = leader.tray.rotate();
+  await bounded(b.arrived, "the older rotation's telling");
+  const newer = leader.tray.rotate();
+  await flush();
+  await flush();
+  b.release();
+  await assert.rejects(older, {
+    message:
+      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+  });
+  await bounded(c.arrived, "the newer rotation's telling");
+  c.release();
+  assert.equal(await newer, 1);
+  assert.deepEqual(followers.told, [joinOf('fresh-2'), joinOf('fresh-1'), joinOf('fresh-3')]);
+  assert.equal(followers.told.at(-1), leader.tray.status().joinUrl);
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-3');
+});
+
+test('a rotate whose telling throws closes its new socket, tells the followers the join URL still led, and throws that error', async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  const socket = await leader.lead();
+  const failure = new TypeError('the data channel is closed');
+  followers.breaking(joinOf('fresh-2'), failure);
+  await assert.rejects(leader.tray.rotate(), (thrown) => thrown === failure);
+  assert.deepEqual(leader.sockets, [socket]);
+  assert.deepEqual(followers.told, [joinOf('fresh-2'), joinOf('fresh-1')]);
+  assert.equal(leader.tray.status().joinUrl, joinOf('fresh-1'));
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-1');
+});
+
+test('a rotate whose telling and correction both throw still closes its new socket and throws the first error', async () => {
+  const followers = listening();
+  const leader = tray(storage({}), { links: followers.links });
+  const socket = await leader.lead();
+  const failure = new TypeError('the data channel is closed');
+  followers.breaking(joinOf('fresh-2'), failure);
+  followers.breaking(joinOf('fresh-1'), new TypeError('still closed'));
+  await assert.rejects(leader.tray.rotate(), (thrown) => thrown === failure);
+  assert.deepEqual(leader.sockets, [socket]);
+});
+
+test('a committed rotation hands the tray every message its new socket got while staged, and its close, even when one of them throws, and then throws that error', async () => {
+  const failure = new TypeError('storage broke');
+  const kept = storage({}, { error: () => failure });
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  const socket = await leader.lead();
+  socket.drop();
+  kept.set = [DENIED_KEY];
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = leader.tray.rotate();
+  await bounded(slow.arrived, "the rotation's telling");
+  const staged = leader.sockets.at(-1);
+  staged.deliver({ type: 'leader.connected' });
+  staged.deliver({ type: 'biscotto.revoked', biscottoId: 'seat-1' });
+  staged.drop();
+  slow.release();
+  await assert.rejects(rotating, (thrown) => thrown === failure);
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-2');
+  assert.equal(leader.tray.status().state, 'reconnecting');
+  await bounded(leader.timers.armed(1_000), 'the reconnect the close scheduled');
+  const before = leader.sockets.length;
+  await leader.timers.advance(1_000);
+  assert.equal(leader.sockets.length, before + 1);
+  leader.sockets.at(-1).deliver(guestJoin('guest-2', 'seat-1'));
+  assert.deepEqual(refusedJoins(leader.sent), [['guest-2', 'this guest seat was revoked']]);
 });
 
 test('a linked device hears about a changed switch and a new join URL, and the rotate says how many were told', async () => {
