@@ -172,10 +172,9 @@ import {
 import {
   createVault,
   FNOX_DIR,
-  keepSudoGid,
+  nameSudoGid,
   sealedOption,
   seedFnox,
-  storedSudoGid,
   sudoGidOf,
   takesVault,
   vaultOrigin,
@@ -388,7 +387,6 @@ let policy = null;
 const vault = createVault({
   origin: vaultOrigin(),
   transport,
-  sudoGid: async () => storedSudoGid(localStorage),
   users: () => kernel?.users?.mode ?? 'off',
   policyReady: () => policy?.ready() === true,
   onRequest: (req, id) => void jerk.handle(req, id),
@@ -1180,9 +1178,7 @@ async function own() {
     vault.port.on('placeholders', placeholders);
     placeholders(vault.placeholders());
   }
-  const gid = await sudoGidOf(kernel).catch(() => undefined);
-  keepSudoGid(localStorage, gid);
-  void vault.sudoGid(gid);
+  await nameSudoGid(vault, kernel, localStorage);
   installLocal(links);
   pairing.start();
   tray?.start();
