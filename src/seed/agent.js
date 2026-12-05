@@ -70,7 +70,7 @@ export function atFloor(version) {
   return (precedence(version, STARTS_FROM) ?? -1) >= 0;
 }
 
-let checked = false;
+let checked = null;
 
 export const BELOW_FLOOR = (at) =>
   `The installed agent ${at ?? 'of unknown version'} is older than ${STARTS_FROM}, so seven starts the agent its update check installs instead.`;
@@ -84,9 +84,15 @@ export function installAgent(start, { from = deployed, read, ...options } = {}) 
   return navigator.locks.request(project.lock, async () => {
     const root = await navigator.storage.getDirectory();
     const changed = await apply(root, { ...project, from, read }, { start, ...options });
-    checked = true;
+    checked = { version: await version(), receipt: await recorded() };
     return changed;
   });
+}
+
+async function allowed(at) {
+  if (atFloor(at)) return true;
+  if (checked === null || checked.version !== at || checked.receipt === null) return false;
+  return checked.receipt === (await recorded());
 }
 
 let chat = null;
@@ -163,22 +169,82 @@ export function judges() {
 
 export const START_HOLD_MS = 60_000;
 
-export function whileStarting(start, { ms = START_HOLD_MS, locks = navigator.locks } = {}) {
-  return new Promise((resolve, reject) => {
-    locks
-      .request(project.lock, () => {
-        const starting = Promise.resolve().then(start);
-        starting.then(resolve, reject);
-        let timer;
-        const late = new Promise((done) => {
-          timer = setTimeout(done, ms);
-        });
-        return Promise.race([starting, late])
-          .catch(() => undefined)
-          .finally(() => clearTimeout(timer));
-      })
-      .catch(reject);
-  });
+export const START_TRIES = 3;
+
+let attempt = null;
+
+const stale = () =>
+  Object.assign(new Error('the agent start ran past its deadline'), { stale: true });
+
+async function discard(mine) {
+  mine.stale = true;
+  for (const worker of mine.workers) worker.terminate();
+  await Promise.all(
+    mine.owners.map((owner) =>
+      Promise.resolve()
+        .then(() => owner.release())
+        .catch(() => undefined)
+    )
+  );
+}
+
+function begin(start, mine) {
+  attempt = mine;
+  try {
+    return Promise.resolve(start());
+  } finally {
+    attempt = null;
+  }
+}
+
+async function once(start, ms, tried) {
+  const mine = { stale: false, retry: tried > 1, workers: new Set(), owners: [] };
+  let timer;
+  try {
+    const late = new Promise((done) => {
+      timer = setTimeout(() => done({ late: true }), ms);
+    });
+    const starting = begin(start, mine).then(
+      (value) => ({ value }),
+      (error) => ({ error })
+    );
+    const outcome = await Promise.race([starting, late]);
+    if (outcome.late) await discard(mine);
+    return outcome;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function whileStarting(
+  start,
+  { ms = START_HOLD_MS, locks = navigator.locks, tries = START_TRIES } = {}
+) {
+  for (let tried = 1; ; tried += 1) {
+    const outcome = await locks.request(project.lock, () => once(start, ms, tried));
+    if (!outcome.late) {
+      if ('error' in outcome) throw outcome.error;
+      return outcome.value;
+    }
+    if (tried >= tries)
+      throw new Error(`the agent didn't connect within ${ms / 1000} s, ${tries} times`);
+  }
+}
+
+export const UNLOCKED = 'the agent starts only as whileStarting calls it, under its install lock';
+
+function claim() {
+  if (!attempt) throw new Error(UNLOCKED);
+  return attempt;
+}
+
+function live(mine, create) {
+  return () => {
+    if (mine.stale) throw stale();
+    const worker = create();
+    mine.workers.add(worker);
+    return worker;
+  };
 }
 
 export function watchLoad(create) {
@@ -209,31 +275,43 @@ export function attached(owner, announcing) {
   return Promise.race([announcing, owner.failed]);
 }
 
-export async function startChat(kernel, { vault = chatVault, requests, ...options } = {}) {
+export async function startChat(
+  kernel,
+  { vault = chatVault, requests, attempt: claimed, ...options } = {}
+) {
+  const mine = claimed ?? claim();
   running = null;
   const at = await version();
-  if (!checked && !atFloor(at))
+  if (!(await allowed(at)))
     throw Object.assign(new Error(`agent ${at} is older than ${STARTS_FROM}`), {
       plain: BELOW_FLOOR(at),
       older: true,
     });
   await mayStart(at, { root: await navigator.storage.getDirectory() });
-  const fresh = options.fresh || (await outdated());
+  const fresh = options.fresh || mine.retry || (await outdated());
   const { startAgent } = await loadChat({ ...options, fresh });
+  if (mine.stale) throw stale();
   const takes = vault && takesVault(at);
   const loading = watchLoad(() => new Worker(agentWorker, { type: 'module', name: 'slicc-agent' }));
   const started = await startAgent({
-    worker: vaultWorker(loading.create, takes ? vault : null),
+    worker: live(mine, vaultWorker(loading.create, takes ? vault : null)),
     kernel: kernelSource(kernel, requests),
     held: true,
   });
+  if (mine.stale) {
+    await started.release();
+    throw stale();
+  }
+  mine.owners.push(started);
   running = at;
   return Object.assign(started, { failed: loading.failed });
 }
 
 export async function restartChat(kernel, running, options = {}) {
+  const mine = claim();
   await loadChat({ ...options, fresh: true }).finally(() => running.release());
-  return startChat(kernel, options);
+  if (mine.stale) throw stale();
+  return startChat(kernel, { ...options, attempt: mine });
 }
 
 export function whenIdle(agent) {
