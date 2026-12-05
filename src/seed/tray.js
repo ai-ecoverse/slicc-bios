@@ -899,7 +899,10 @@ function leadTray(
     },
     async rotate() {
       claims += 1;
-      const fresh = await hub.lead(session, true);
+      const fresh = await hub.lead(session, true).catch((failure) => {
+        if (!stopped && !socket) schedule();
+        throw failure;
+      });
       const told = await Promise.all(
         [...links.links.values()]
           .filter((link) => link.mode === 'remote')

@@ -418,6 +418,7 @@ function hub({ stop } = {}) {
   const made = new Set();
   const seats = new Map();
   const holds = new Map();
+  const refusing = { create: false };
   const hold = (id) => {
     const gate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
     holds.set(id, gate);
@@ -436,6 +437,7 @@ function hub({ stop } = {}) {
     const path = new URL(url).pathname;
     requests.push({ path, body: init.body ? JSON.parse(init.body) : null });
     if (path === '/tray') {
+      if (refusing.create) return reply(503, {});
       const id = `fresh-${made.size + 1}`;
       made.add(id);
       return reply(201, {
@@ -479,7 +481,7 @@ function hub({ stop } = {}) {
     }
     return reply(500, {});
   };
-  return { fetch, requests, seats, hold };
+  return { fetch, requests, seats, hold, refusing };
 }
 
 const stops = (requests) =>
@@ -1135,6 +1137,38 @@ test('a claim of the old tray that answers only after a rotation is dropped, so 
     shared.requests.slice(before).map(({ path }) => path),
     ['/controller/fresh-2']
   );
+});
+
+test('a rotate that fails while a reconnect was in flight schedules a new reconnect, which leads the tray again', async () => {
+  const kept = storage({});
+  const shared = hub();
+  const first = tray(kept, { shared });
+  await first.lead();
+  first.tray.stop();
+  const late = shared.hold('fresh-1');
+  const second = tray(kept, { shared });
+  second.tray.start();
+  await bounded(late.arrived, 'the reconnect');
+  shared.refusing.create = true;
+  await assert.rejects(second.tray.rotate(), { message: 'the tray hub answered 503' });
+  late.release();
+  await flush();
+  assert.equal(second.sockets.length, 0);
+  await bounded(second.timers.armed(1_000), 'the retry the failed rotate scheduled');
+  shared.refusing.create = false;
+  await second.timers.advance(1_000);
+  assert.equal(second.sockets.length, 1);
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-1');
+});
+
+test('a rotate that fails on a connected tray keeps its socket and schedules nothing', async () => {
+  const shared = hub();
+  const leader = tray(storage({}), { shared });
+  await leader.lead();
+  shared.refusing.create = true;
+  await assert.rejects(leader.tray.rotate(), { message: 'the tray hub answered 503' });
+  assert.equal(leader.sockets.length, 1);
+  assert.equal(leader.tray.status().state, 'ready');
 });
 
 test('a claim that fails only after the tray stopped and started again is dropped, so the tray stays ready', async () => {
