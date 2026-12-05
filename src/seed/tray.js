@@ -777,8 +777,20 @@ async function rotation({ runs, lead, live, idle, tell, stage, led, schedule }) 
 const said = (failure) =>
   typeof failure?.message === 'string' ? failure.message : 'the tray failed without a message';
 
+const pinging = (timers, ping, send) => {
+  timers.clearInterval(ping);
+  return timers.setInterval(() => send({ type: 'ping' }), PING_MS);
+};
+
+const fire = (listeners) => {
+  for (const listener of [...listeners]) listener();
+};
+
 function leaderSocket(Socket, url, { current, handle, closed }) {
   const next = new Socket(url);
+  let staged = true;
+  let dropped = false;
+  const early = [];
   next.addEventListener('message', (event) => {
     let message;
     try {
@@ -786,12 +798,26 @@ function leaderSocket(Socket, url, { current, handle, closed }) {
     } catch {
       return;
     }
-    if (current(next)) handle(message);
+    if (staged) early.push(message);
+    else if (current(next)) handle(message);
   });
   next.addEventListener('close', () => {
-    if (current(next)) closed();
+    if (staged) dropped = true;
+    else if (current(next)) closed();
   });
-  return next;
+  return {
+    socket: next,
+    live() {
+      staged = false;
+      for (const message of early.splice(0)) if (current(next)) handle(message);
+      if (dropped && current(next)) closed();
+    },
+    abort() {
+      staged = false;
+      early.length = 0;
+      next.close();
+    },
+  };
 }
 
 function leadTray(
@@ -824,9 +850,7 @@ function leadTray(
   let state = 'idle';
   let error = null;
   const hub = trayHub(origin, fetcher);
-  const changed = () => {
-    for (const listener of [...listeners]) listener();
-  };
+  const changed = () => fire(listeners);
   const save = () => ({
     devices: persist(storage, DEVICES_KEY, devices, { drop: true }),
     unlinked: persist(storage, UNLINKED_KEY, [...unlinked]),
@@ -870,17 +894,19 @@ function leadTray(
   function stage(claimed) {
     const next = open(claimed);
     return {
-      abort: () => next.close(),
+      abort: next.abort,
       commit() {
         const kept = persist(storage, SESSION_KEY, claimed.session, { drop: true });
         runs.claims += 1;
         session = claimed.session;
         const old = socket;
-        socket = next;
+        socket = next.socket;
         old?.close();
-        timers.clearInterval(ping);
-        ping = timers.setInterval(() => send({ type: 'ping' }), PING_MS);
+        timers.clearTimeout(retry);
+        retry = null;
+        ping = pinging(timers, ping, send);
         changed();
+        next.live();
         return kept;
       },
     };

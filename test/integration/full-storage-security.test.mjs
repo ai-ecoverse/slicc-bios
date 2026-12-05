@@ -1405,6 +1405,72 @@ test('a rotation a stop overtook while it told the followers tells them the join
   assert.equal(leader.tray.status().joinUrl, joinOf('fresh-1'));
 });
 
+test("a rotation on a tray whose socket dropped takes up the hub's connected message its new socket got while the followers were told, and cancels the pending reconnect", async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  const socket = await leader.lead();
+  socket.drop();
+  assert.equal(leader.tray.status().state, 'reconnecting');
+  await bounded(leader.timers.armed(1_000), 'the reconnect the drop scheduled');
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = leader.tray.rotate();
+  await bounded(slow.arrived, "the rotation's telling");
+  const staged = leader.sockets.at(-1);
+  assert.notEqual(staged, socket);
+  staged.deliver({ type: 'leader.connected' });
+  assert.equal(leader.tray.status().state, 'reconnecting');
+  slow.release();
+  assert.equal(await rotating, 1);
+  assert.deepEqual(
+    [leader.tray.status().state, leader.tray.status().joinUrl],
+    ['ready', joinOf('fresh-2')]
+  );
+  const claims = trays(leader.requests);
+  await leader.timers.advance(1_000);
+  assert.equal(trays(leader.requests), claims);
+  assert.deepEqual(leader.sockets, [socket, staged]);
+});
+
+test('a rotation whose new socket closed while the followers were told goes reconnecting once it leads it, and schedules a reconnect', async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = leader.tray.rotate();
+  await bounded(slow.arrived, "the rotation's telling");
+  const staged = leader.sockets.at(-1);
+  staged.deliver({ type: 'leader.connected' });
+  staged.drop();
+  assert.equal(leader.tray.status().state, 'ready');
+  slow.release();
+  await rotating;
+  assert.equal(leader.tray.status().state, 'reconnecting');
+  await bounded(leader.timers.armed(1_000), 'the reconnect');
+});
+
+test("an overtaken rotation's new socket never hands the tray a message it got while staged", async () => {
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  const socket = await leader.lead();
+  socket.drop();
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = leader.tray.rotate();
+  await bounded(slow.arrived, "the rotation's telling");
+  const staged = leader.sockets.at(-1);
+  staged.deliver({ type: 'leader.connected' });
+  leader.tray.stop();
+  slow.release();
+  await assert.rejects(rotating, {
+    message:
+      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+  });
+  staged.deliver({ type: 'leader.connected' });
+  assert.equal(leader.tray.status().state, 'idle');
+});
+
 test('a linked device hears about a changed switch and a new join URL, and the rotate says how many were told', async () => {
   const opened = [];
   const link = {
