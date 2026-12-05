@@ -247,7 +247,8 @@ async function inspect(root, project, force) {
   const currentText = await text(root, `${folder}/package.json`);
   const saved = sealed(readLayer(await text(root, `${state}/user.json`)));
   const changed = lock !== receipt;
-  const asked = changed || force || Boolean(saved.pending);
+  const broken = receipt !== null && (await text(root, `${folder}/pnpm-lock.yaml`)) === null;
+  const asked = changed || force || broken || Boolean(saved.pending);
   if (!asked && seen.get(folder) === currentText) return null;
   const current = parse(currentText);
   const recordedBase = await text(root, `${state}/package.json`);

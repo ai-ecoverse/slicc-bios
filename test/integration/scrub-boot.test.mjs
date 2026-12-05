@@ -236,10 +236,25 @@ const checking = (files) => ({
   [RESOLVED]: LOCK,
 });
 
+const deployedAgent = (lock) => async (name) =>
+  ({ 'pnpm-lock.yaml': lock, 'package.json': MANIFEST })[name];
+
 const check = (lock = LOCK) =>
   installAgent(async () => assert.fail('the install started a kernel'), {
-    read: async (name) => ({ 'pnpm-lock.yaml': lock, 'package.json': MANIFEST })[name],
+    read: deployedAgent(lock),
   });
+
+function kernel() {
+  const ran = [];
+  const started = async () => ({
+    run: async (argv, { cwd } = {}) => {
+      ran.push({ argv: argv.join(' '), cwd });
+      return { status: 0, stdout: '', stderr: '' };
+    },
+    terminate() {},
+  });
+  return { ran, started };
+}
 
 function agents({ before, after, failing = false } = {}) {
   const starts = [];
@@ -451,6 +466,43 @@ test(`an update check vouches only for the agent version, install receipt and re
   assert.equal(await check(), false);
   await chatWith();
   assert.equal(starts.length, 5, "the rollback the next check left didn't start");
+});
+
+test('an install whose resolved /opt/agent/pnpm-lock.yaml is gone needs repair: the update check reinstalls it, so the rollback that check leaves starts, and Retry after the lock goes again repairs it once more', async () => {
+  const files = checking(installed('8.4.2'));
+  delete files[RESOLVED];
+  opfs(files, true);
+  const { load, starts } = agents();
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  const repaired = kernel();
+  const repair = () =>
+    installAgent(repaired.started, { read: deployedAgent(LOCK), report: () => undefined });
+  assert.equal(await repair(), true);
+  assert.equal(files[RESOLVED], LOCK);
+  assert.deepEqual(
+    repaired.ran.map(({ argv, cwd }) => [argv.split(' ').slice(0, 3).join(' '), cwd]),
+    [
+      ['pnpm install --frozen-lockfile', '/opt/agent'],
+      ['find /opt/agent (', '/'],
+    ]
+  );
+  await chatWith();
+  assert.equal(starts.length, 1, "the rollback the repairing check left didn't start");
+  delete files[RESOLVED];
+  await assert.rejects(chatWith(), (error) => {
+    assert.equal(error.plain, UNCHECKED('8.4.2'));
+    assert.match(error.plain, /Retry runs the check again\.$/);
+    return true;
+  });
+  assert.equal(await repair(), true);
+  assert.equal(files[RESOLVED], LOCK);
+  await chatWith();
+  assert.equal(starts.length, 2, "Retry's check didn't repair the missing lock");
+  assert.equal(await check(), false, 'a check with the lock in place reinstalled the agent');
 });
 
 test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update check left: after the check, a missing version is no agent at all, which starts nothing and fails nothing, and a malformed one is refused with its own reason, even when it is the one the check recorded`, async () => {
