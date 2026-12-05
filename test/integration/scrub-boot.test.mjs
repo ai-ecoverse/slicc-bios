@@ -167,6 +167,14 @@ function directory(files) {
         throw missing(dir);
       return handle(dir);
     },
+    removeEntry: async (name) => {
+      const entry = path ? `${path}/${name}` : name;
+      const gone = Object.keys(files).filter(
+        (file) => file === entry || file.startsWith(`${entry}/`)
+      );
+      if (!gone.length) throw missing(entry);
+      for (const file of gone) delete files[file];
+    },
     getFileHandle: async (name, { create = false } = {}) => {
       const file = path ? `${path}/${name}` : name;
       if (!create && !Object.hasOwn(files, file)) throw missing(file);
@@ -247,17 +255,23 @@ const check = (lock = LOCK) =>
     read: deployedAgent(lock),
   });
 
-function kernel() {
+const OFFLINE =
+  'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/@ai-ecoverse%2Fslicc-agent: request to https://registry.npmjs.org/@ai-ecoverse%2Fslicc-agent failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org';
+
+function kernel(network = { up: true }) {
   const ran = [];
   const started = async () => ({
     run: async (argv, { cwd } = {}) => {
       ran.push({ argv: argv.join(' '), cwd });
+      if (argv[0] === 'pnpm' && !network.up) return { status: 1, stdout: '', stderr: OFFLINE };
       return { status: 0, stdout: '', stderr: '' };
     },
     terminate() {},
   });
   return { ran, started };
 }
+
+const INSTALLING = 'var/lib/slicc/agent/installing';
 
 function agents({ before, after, failing = false } = {}) {
   const starts = [];
@@ -506,6 +520,44 @@ test('an install whose resolved /opt/agent/pnpm-lock.yaml is gone needs repair: 
   await chatWith();
   assert.equal(starts.length, 2, "Retry's check didn't repair the missing lock");
   assert.equal(await check(), false, 'a check with the lock in place reinstalled the agent');
+});
+
+test('a repair that fails offline stays pending until pnpm succeeds: the lock it restored vouches for nothing, not even for the rollback an earlier check left, and Retry runs pnpm again instead of recording the unrepaired tree', async () => {
+  const files = checking(installed('8.4.2'));
+  opfs(files, true);
+  const { load, starts } = agents();
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  const network = { up: false };
+  const repaired = kernel(network);
+  const repair = () =>
+    installAgent(repaired.started, { read: deployedAgent(LOCK), report: () => undefined });
+  const installs = () => repaired.ran.filter(({ argv }) => argv.startsWith('pnpm install')).length;
+  const refused = (error) => {
+    assert.deepEqual([error.plain, error.older], [UNCHECKED('8.4.2'), true]);
+    return true;
+  };
+  assert.equal(await check(), false);
+  await chatWith();
+  assert.equal(starts.length, 1, "the rollback the check left didn't start");
+  delete files[RESOLVED];
+  await assert.rejects(repair(), { message: OFFLINE });
+  assert.deepEqual([files[RESOLVED], files[INSTALLING], installs()], [LOCK, '1\n', 1]);
+  await assert.rejects(chatWith(), refused);
+  await assert.rejects(repair(), { message: OFFLINE });
+  assert.equal(installs(), 2, "Retry didn't run pnpm again after the failed repair");
+  assert.equal(files[INSTALLING], '1\n');
+  await assert.rejects(chatWith(), refused);
+  assert.equal(starts.length, 1, 'the unrepaired tree started');
+  network.up = true;
+  assert.equal(await repair(), true);
+  assert.deepEqual([installs(), files[INSTALLING], files[RESOLVED]], [3, undefined, LOCK]);
+  await chatWith();
+  assert.equal(starts.length, 2, "the rollback the repair left didn't start");
+  assert.equal(await check(), false, 'a check after the repair reinstalled the agent');
 });
 
 test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update check left: after the check, a missing version is no agent at all, which starts nothing and fails nothing, and a malformed one is refused with its own reason, even when it is the one the check recorded`, async () => {
@@ -782,6 +834,58 @@ test("with Node's own Web Locks, a start that runs past its deadline keeps no wo
       assert.deepEqual(other.seen.workers, []);
       assert.deepEqual([starts.length, owner.worker, made.length], [1, made[0], 1]);
       await assert.rejects(restartChat({}, old, { vault: null, load }), { message: UNLOCKED });
+    }
+  );
+
+  await t.test(
+    "Restart agent's first attempt is admitted and releases the old agent, then runs past its deadline, and the retry is refused: the old agent is stopped, so the refusal neither keeps it nor says it keeps running",
+    async () => {
+      const refusals = [
+        {
+          change: () => {
+            files[AGENT] = installed('8.4.1')[AGENT];
+          },
+          wanted: [true, undefined, UNCHECKED('8.4.1')],
+        },
+        {
+          change: () => {
+            delete files[AGENT];
+          },
+          wanted: [undefined, true, undefined],
+        },
+      ];
+      for (const { change, wanted } of refusals) {
+        files[AGENT] = installed(STARTS_FROM)[AGENT];
+        made.length = 0;
+        const gate = Promise.withResolvers();
+        const first = agents({ before: gate.promise });
+        const old = { releases: 0, terminated: false };
+        old.release = async () => {
+          old.releases += 1;
+          old.terminated = true;
+        };
+        const attempts = [];
+        const running = whileStarting(
+          tracked(attempts, () => restartChat({}, old, { vault: null, load: first.load })),
+          { ms, locks: LOCKS }
+        );
+        await first.entered;
+        const other = next(change);
+        await assert.rejects(running, (error) => {
+          assert.deepEqual([error.older, error.absent, error.plain], wanted);
+          assert.equal(error.kept, undefined);
+          assert.equal(String(error.plain ?? '').includes(KEEPS), false, error.plain);
+          return true;
+        });
+        await other.holding;
+        gate.resolve();
+        const [late, retry] = await Promise.allSettled(attempts);
+        assert.equal(late.reason?.stale, true, String(late.reason));
+        assert.equal(retry.reason?.kept, undefined);
+        assert.deepEqual([old.releases, old.terminated, first.starts.length], [1, true, 1]);
+        assert.equal(judges(), false, 'a stopped agent still judged');
+        assert.equal(made.length, 0);
+      }
     }
   );
 

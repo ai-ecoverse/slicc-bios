@@ -1,7 +1,17 @@
 import { compare, loadCatalog, locked } from './packages.js';
 import { BIOS } from './site.js';
 import { loadTools } from './tools.js';
-import { AGAIN, baseManifest, enforced, fetchText, pnpm, readable, text, write } from './update.js';
+import {
+  AGAIN,
+  baseManifest,
+  enforced,
+  fetchText,
+  pnpm,
+  readable,
+  remove,
+  text,
+  write,
+} from './update.js';
 
 export const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
 const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -224,6 +234,10 @@ function firstLine(message) {
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
+export async function unfinished(root, { state }) {
+  return (await text(root, `${state}/installing`)) !== null;
+}
+
 async function relaxed(kernel, root, project, report, to, lock, certs) {
   const cwd = `/${project.folder}`;
   try {
@@ -247,7 +261,9 @@ async function inspect(root, project, force) {
   const currentText = await text(root, `${folder}/package.json`);
   const saved = sealed(readLayer(await text(root, `${state}/user.json`)));
   const changed = lock !== receipt;
-  const broken = receipt !== null && (await text(root, `${folder}/pnpm-lock.yaml`)) === null;
+  const broken =
+    receipt !== null &&
+    ((await unfinished(root, project)) || (await text(root, `${folder}/pnpm-lock.yaml`)) === null);
   const asked = changed || force || broken || Boolean(saved.pending);
   if (!asked && seen.get(folder) === currentText) return null;
   const current = parse(currentText);
@@ -265,10 +281,11 @@ async function inspect(root, project, force) {
 }
 
 async function install(root, project, found, { start, report, certs }) {
-  const { folder } = project;
+  const { folder, state } = project;
   const { lock, changed, baseText, base, layer } = found;
   const plain = empty(layer);
   const wanted = plain ? baseText : json(merge(base, layer));
+  await write(root, `${state}/installing`, '1\n');
   await write(root, `${folder}/package.json`, wanted);
   if (changed || plain) await write(root, `${folder}/pnpm-lock.yaml`, lock);
   if (project.workspace && changed) {
@@ -330,6 +347,7 @@ export async function apply(root, project, options = {}) {
   await write(root, `${state}/applied.json`, wanted);
   await write(root, `${state}/pnpm-lock.yaml`, found.lock);
   await write(root, `${state}/readable`, '1\n');
+  await remove(root, `${state}/installing`);
   seen.set(folder, await text(root, `${folder}/package.json`));
   if (refused.length) options.refuse?.(refused, project);
   return true;

@@ -1,5 +1,5 @@
 import { mayStart } from './durable.js';
-import { apply } from './layer.js';
+import { apply, unfinished } from './layer.js';
 import { failure } from './link.js';
 import { compare } from './packages.js';
 import { BIOS } from './site.js';
@@ -100,9 +100,10 @@ async function digest(data) {
 
 async function tree() {
   const root = await navigator.storage.getDirectory();
+  const pending = await unfinished(root, project);
   return {
     receipt: await recorded(),
-    resolved: await digest(await text(root, `${folder}/pnpm-lock.yaml`)),
+    resolved: pending ? null : await digest(await text(root, `${folder}/pnpm-lock.yaml`)),
   };
 }
 
@@ -349,9 +350,12 @@ export async function startChat(kernel, options = {}) {
   return launch(kernel, mine, await admit(mine, options.fresh), options);
 }
 
+const released = new WeakSet();
+
 export async function restartChat(kernel, owner, options = {}) {
   const mine = claim();
   const { at, reload } = await admit(mine, true).catch((error) => {
+    if (released.has(owner)) throw error;
     throw Object.assign(error, { kept: true, plain: `${error.plain ?? NO_REPLACEMENT} ${KEEPS}` });
   });
   try {
@@ -359,6 +363,7 @@ export async function restartChat(kernel, owner, options = {}) {
   } finally {
     if (!mine.stale) {
       running = null;
+      released.add(owner);
       await owner.release();
     }
   }
