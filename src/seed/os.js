@@ -855,7 +855,14 @@ async function actOwn(id, action) {
     await listOwn();
     return;
   }
-  await change(layered[which], action === 'retry' ? null : name);
+  try {
+    await change(layered[which], action === 'retry' ? null : name);
+  } catch (error) {
+    if (!error.pending) throw error;
+    updates.fail(which, error);
+    await listOwn();
+    return;
+  }
   await offerChat();
 }
 
