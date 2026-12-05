@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { boot } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
+import { closeSummary, observeClose, stockCloseStages } from './stock-close-stages.mjs';
 
 const SCRIPTS =
   /slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\./;
@@ -323,6 +324,7 @@ async function vaultOpen(t, ws, route) {
 }
 
 async function bridge(t, route) {
+  const stages = { enabled: false, role: null, steps: [] };
   const seven = await chrome.page(t);
   const extension = new WebSocket(browser, { maxPayload: 256 * 1024 * 1024 });
   await new Promise((resolve, reject) => {
@@ -345,7 +347,7 @@ async function bridge(t, route) {
     if (extension.readyState === 1) extension.send(JSON.stringify(command));
   });
   await seven.send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `Object.defineProperty(globalThis, 'crestDevTools', { configurable: true, value: Object.freeze({ webSocketDebuggerUrl: ${JSON.stringify(browser)} }) });`,
+    source: `Object.defineProperty(globalThis, 'crestDevTools', { configurable: true, value: Object.freeze({ webSocketDebuggerUrl: ${JSON.stringify(browser)} }) });try{window.stockTry=(${observeClose.toString()});window.stockStages=(${stockCloseStages.toString()})();}catch{}`,
   });
   await seven.init(() => {
     globalThis.sliccKernelDebug = true;
@@ -356,9 +358,15 @@ async function bridge(t, route) {
       constructor(...args) {
         super(...args);
         if (!String(args[0]).includes('/devtools/browser/')) return;
+        const sample = window.stockTry?.(() =>
+          String(args[0]) === globalThis.crestDevTools.webSocketDebuggerUrl
+            ? window.stockStages.socket()
+            : undefined
+        );
         const send = this.send.bind(this);
         this.send = (text) => {
           const command = JSON.parse(text);
+          window.stockTry?.(() => sample?.(command, true));
           const entry = { method: command.method, sessionId: command.sessionId, at: Date.now() };
           window.stockWire.set(command.id, entry);
           window.stockRecent = [...(window.stockRecent ?? []).slice(-59), entry];
@@ -372,6 +380,7 @@ async function bridge(t, route) {
         };
         this.addEventListener('message', ({ data }) => {
           const message = JSON.parse(data);
+          window.stockTry?.(() => sample?.(message, false));
           window.stockWire.delete(message.id);
           if (window.stockQuiet.delete(message.id)) return;
           const params = message.params ?? {};
@@ -452,27 +461,39 @@ async function bridge(t, route) {
   });
   await seven.evaluate(() => {
     window.stockConnections = new Map();
-    window.stockOpen = async (id, runtime) => {
+    const samplers = new Map();
+    window.stockOpen = async (id, runtime, enabled) => {
+      const tap = window.stockTry?.(() => window.stockStages.open(runtime === 'devtools', enabled));
       try {
         const connection = await globalThis.sliccBrowserHook({
           runtime,
           caller: { kind: 'device', id: 'stock-clients', name: 'stock-clients' },
         });
-        connection.onmessage = (text) => window.stockOut(JSON.stringify({ id, text }));
-        connection.onclose = (reason) =>
-          window.stockOut(JSON.stringify({ id, closed: String(reason ?? '') }));
+        connection.onmessage = (text) => {
+          if (enabled) window.stockTry?.(() => tap?.publicText(text, false));
+          return window.stockOut(JSON.stringify({ id, text }));
+        };
+        connection.onclose = (reason) => {
+          if (enabled) window.stockTry?.(() => tap?.end());
+          return window.stockOut(JSON.stringify({ id, closed: String(reason ?? '') }));
+        };
+        if (enabled) window.stockTry?.(() => samplers.set(id, tap));
         window.stockConnections.set(id, connection);
         return true;
       } catch (error) {
         return String(error?.message ?? error);
+      } finally {
+        window.stockTry?.(() => window.stockStages.opened(tap));
       }
     };
-    window.stockSend = (id, text) => {
+    window.stockSend = (id, text, role) => {
+      window.stockTry?.(() => samplers.get(id)?.publicText(text, true, role));
       window.stockConnections.get(id)?.send(text);
       return true;
     };
     window.stockClose = (id) => {
       window.stockConnections.get(id)?.close();
+      window.stockTry?.(() => samplers.delete(id));
       window.stockConnections.delete(id);
       return true;
     };
@@ -491,15 +512,23 @@ async function bridge(t, route) {
     const asked = at.searchParams.get('runtime') || decodeURIComponent(at.pathname.slice(1));
     sockets.set(id, socket);
     let chain = seven
-      .evaluate((id, runtime) => window.stockOpen(id, runtime), id, asked)
+      .evaluate(
+        (id, runtime, enabled) => window.stockOpen(id, runtime, enabled),
+        id,
+        asked,
+        stages.enabled
+      )
       .then((opened) => {
         if (opened !== true) socket.close(1011, String(opened).slice(0, 120));
       });
     socket.on('message', (data) => {
       const text = data.toString();
       watched(id, text, true);
+      const role = stages.role;
       chain = chain
-        .then(() => seven.evaluate((id, text) => window.stockSend(id, text), id, text))
+        .then(() =>
+          seven.evaluate((id, text, role) => window.stockSend(id, text, role), id, text, role)
+        )
         .catch(() => {});
     });
     socket.on('close', () => {
@@ -515,12 +544,18 @@ async function bridge(t, route) {
   readChrome = () => seven.evaluate(() => window.stockChrome ?? []).catch(() => []);
   const wire = async () => {
     const now = Date.now();
-    const devtools = await seven.evaluate(() => [...window.stockWire.values()]).catch(() => []);
+    const [devtools, samples] = await seven
+      .evaluate(() => [
+        [...window.stockWire.values()],
+        window.stockTry?.(() => window.stockStages.report()) ?? [],
+      ])
+      .catch(() => [[], []]);
     const devtoolsRecent = await seven.evaluate(() => window.stockRecent ?? []).catch(() => []);
     const line = (entry) => `${entry.method} ${entry.sessionId ?? 'browser'} -${now - entry.at} ms`;
     const chrome = await seven.evaluate(() => window.stockChrome ?? []).catch(() => []);
     return {
       chrome,
+      closes: observeClose(() => closeSummary(stages.steps, samples)),
       unanswered: [...devtools, ...relayed.values()]
         .filter((entry) => now - entry.at > HELD_MS)
         .map(line),
@@ -535,6 +570,7 @@ async function bridge(t, route) {
     driven,
     wire,
     seven,
+    stages,
   };
 }
 
@@ -648,7 +684,7 @@ async function visibility(route, client, page) {
   process.stdout.write(`STOCK-VISIBILITY ${route} ${client} ${JSON.stringify(seen)}\n`);
 }
 
-async function puppeteerFlow(route, endpoint) {
+async function puppeteerFlow(route, endpoint, stages) {
   const run = (name, work) => step(route, 'puppeteer', name, work);
   current = `${route} puppeteer`;
   const connected = await run('connect', () =>
@@ -723,7 +759,29 @@ async function puppeteerFlow(route, endpoint) {
       SCRIPTS
     );
     await assert.rejects(late.setRequestInterception(true), SETTINGS);
-    for (const open of [page, popup, late]) await run(`close ${open.url()}`, () => open.close());
+    for (const [role, open] of [
+      ['page', page],
+      ['popup', popup],
+      ['late', late],
+    ]) {
+      const step = observeClose(() => {
+        if (!stages.enabled) return;
+        const record = { role, complete: false };
+        stages.steps.push(record);
+        stages.role = role;
+        return record;
+      });
+      try {
+        await run(`close ${open.url()}`, () => open.close());
+        observeClose(() => {
+          if (step) step.complete = true;
+        });
+      } finally {
+        observeClose(() => {
+          stages.role = null;
+        });
+      }
+    }
   } finally {
     await connected.disconnect();
   }
@@ -751,8 +809,13 @@ for (const route of ['devtools', 'extension', 'link'])
       );
     });
     await t.test('Playwright', () => playwright(route, endpoint));
-    await t.test('Puppeteer', () => puppeteerFlow(route, endpoint));
+    opened.stages.enabled = route === 'devtools' || route === 'link';
+    await t.test('Puppeteer', () => puppeteerFlow(route, endpoint, opened.stages));
     const wired = await opened.wire();
+    if (opened.stages.enabled)
+      observeClose(() =>
+        console.log('STOCK-CLOSE-SAMPLE ' + route + ' ' + JSON.stringify(wired.closes ?? []))
+      );
     for (const [name, lines] of chromeShots)
       console.log(`STOCK-CHROME ${route} at ${name}\n${lines.join('\n')}`);
     chromeShots.clear();
