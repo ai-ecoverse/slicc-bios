@@ -87,6 +87,7 @@ function stream(streams, id, channel, own, post) {
   const waiting = new Set();
   let error = null;
   let info = null;
+  let opened = null;
   let answer;
   const answered = new Promise((resolve, reject) => {
     answer = { resolve, reject };
@@ -132,6 +133,7 @@ function stream(streams, id, channel, own, post) {
     [OPENED]: (payload) => {
       if (state.opened) return violate();
       state.opened = true;
+      opened = payload.slice();
       info = json(payload) ?? {};
       answer.resolve(api);
     },
@@ -162,6 +164,9 @@ function stream(streams, id, channel, own, post) {
     channel,
     get info() {
       return info;
+    },
+    get opened() {
+      return opened;
     },
     answered,
     settled,
@@ -952,6 +957,12 @@ function acceptOpen(link, meta, { seven, sevens, agent, kernel, cdpIn, changed }
   }
   if (meta.kind === 'mounts') {
     link.mounts = mountList(meta.mounts);
+    const checked = new Set(
+      link.mounts
+        .filter((mount) => grantCapabilities(mount.capabilities).checkedMkdir === true)
+        .map((mount) => mount.name)
+    );
+    for (const folder of link.folders) if (!checked.has(folder.name)) folder.retire();
     changed();
     return null;
   }
@@ -1064,8 +1075,9 @@ export function createLinks({
         readonly: readonly || mount.readonly,
         token,
       });
+      link.folders.push(transport);
       link.served.push(serveFs(port2, transport));
-      return { port: port1, token, capabilities: mount.capabilities };
+      return { port: port1, token, capabilities: transport.capabilities };
     },
     start({ key, send, mode, kind = 'cli', iceServers, address, certificates }) {
       const old = links.get(key);
@@ -1083,6 +1095,7 @@ export function createLinks({
         peer: null,
         serial,
         served: [],
+        folders: [],
       };
       const pc = makePeer(certificates ? { iceServers, certificates } : { iceServers });
       link.pc = pc;
@@ -1203,11 +1216,162 @@ async function drain(stream) {
   return out;
 }
 
+const DIRECTORY_KEYS = 4096;
+const DIRECTORY_KEY_MAX = 1024;
+
+function grantCapabilities(capabilities) {
+  const { checkedMkdir, ...rest } = capabilities;
+  return checkedMkdir === true ? { ...rest, checkedMkdir: true } : rest;
+}
+
+const parentPath = (path) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
+
+const pathComponent = (name) =>
+  typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[/\0]/.test(name);
+
+const childPath = (dir, name) =>
+  typeof dir === 'string' && pathComponent(name) ? (dir ? `${dir}/${name}` : name) : null;
+
+function unkeyed(attr) {
+  if (!attr || typeof attr !== 'object' || !('directoryKey' in attr)) return attr;
+  const { directoryKey: _, ...rest } = attr;
+  return rest;
+}
+
+const keyOf = (attr) =>
+  attr?.kind === 'directory' &&
+  typeof attr.directoryKey === 'string' &&
+  attr.directoryKey.length > 0 &&
+  attr.directoryKey.length <= DIRECTORY_KEY_MAX
+    ? attr.directoryKey
+    : undefined;
+
+const GONE = new Set(['ENOENT', 'ENOTDIR']);
+
+const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function listing(text) {
+  let entries;
+  try {
+    entries = text
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  } catch {
+    throw failure('EPROTO: the folder sent a listing that is not NDJSON');
+  }
+  const shaped = entries.every(
+    (entry) => record(entry) && typeof entry.name === 'string' && record(entry.attr)
+  );
+  if (!shaped) throw failure('EPROTO: the folder sent a malformed listing');
+  if (new Set(entries.map((entry) => entry.name)).size !== entries.length)
+    throw failure('EPROTO: the folder listed a name twice');
+  return entries;
+}
+
+function statOf(bytes) {
+  let attr = null;
+  try {
+    attr = JSON.parse(decoder.decode(bytes));
+  } catch {}
+  if (!record(attr)) throw failure('EPROTO: the folder sent a malformed stat');
+  return attr;
+}
+
+const ancestors = (path) => {
+  const chain = [];
+  for (let at = path; at !== ''; ) {
+    at = parentPath(at);
+    chain.push(at);
+  }
+  return chain;
+};
+
+const within = (path, dir) => (dir === '' ? path !== '' : path.startsWith(`${dir}/`));
+
+const childOf = (dir, path) => {
+  const name = (dir === '' ? path : path.slice(dir.length + 1)).split('/')[0];
+  return dir === '' ? name : `${dir}/${name}`;
+};
+
+function directoryKeys() {
+  const bound = new Map();
+  const paths = new Map();
+  const drop = (key) => {
+    const binding = bound.get(key);
+    if (!binding) return;
+    bound.delete(key);
+    if (paths.get(binding.path) === key) paths.delete(binding.path);
+  };
+  const remember = (path, key) => {
+    drop(paths.get(path));
+    drop(key);
+    const ancestry = new Map(ancestors(path).map((at) => [at, paths.get(at) ?? null]));
+    bound.set(key, { path, ancestry });
+    paths.set(path, key);
+    if (bound.size > DIRECTORY_KEYS) drop(bound.keys().next().value);
+  };
+  const differs = ({ seen, keyed }, at, key) =>
+    (seen.has(at) && (key === null || seen.get(at) !== key)) ||
+    (key !== null && keyed.has(key) && keyed.get(key) !== at);
+  const stale = (key, { path, ancestry }, reply) =>
+    (reply.gone !== undefined && (path === reply.gone || within(path, reply.gone))) ||
+    (reply.dir !== undefined &&
+      within(path, reply.dir) &&
+      !reply.seen.has(childOf(reply.dir, path))) ||
+    differs(reply, path, key) ||
+    [...ancestry].some(([at, above]) => differs(reply, at, above));
+  const observe = (entries, { dir, gone } = {}) => {
+    const seen = new Map(entries);
+    const keyed = new Map(entries.filter(([, key]) => key !== null).map(([at, key]) => [key, at]));
+    const reply = { seen, keyed, dir, gone };
+    for (const [key, binding] of [...bound]) if (stale(key, binding, reply)) drop(key);
+    for (const [at, key] of entries) if (key !== null) remember(at, key);
+  };
+  const answer = (path, attr) =>
+    path !== null && keyOf(attr) !== undefined ? attr : unkeyed(attr);
+  return {
+    stat(path, attr) {
+      if (typeof path !== 'string') return unkeyed(attr);
+      observe([[path, keyOf(attr) ?? null]]);
+      return answer(path, attr);
+    },
+    gone(path) {
+      if (typeof path === 'string') observe([], { gone: path });
+    },
+    list(dir, entries) {
+      const named = entries.map((entry) => [childPath(dir, entry.name), entry]);
+      if (typeof dir === 'string')
+        observe(
+          named
+            .filter(([path]) => path !== null)
+            .map(([path, entry]) => [path, keyOf(entry.attr) ?? null]),
+          { dir }
+        );
+      return named.map(([path, entry]) => ({ ...entry, attr: answer(path, entry.attr) }));
+    },
+    parent: (path, key) =>
+      typeof path === 'string' &&
+      typeof key === 'string' &&
+      bound.get(key)?.path === parentPath(path),
+  };
+}
+
 export function linkFs(session, { mount, readonly, token }) {
-  const open = (op, args, shared = true) =>
+  let capabilities = grantCapabilities(mount.capabilities);
+  let keys = capabilities.checkedMkdir === true ? directoryKeys() : null;
+  let retired = false;
+  const open = (op, { parent, ...args }, shared = true) =>
     session
       .open(
-        { kind: 'fs', mount: mount.name, op, ...args, ...(readonly ? { readonly: true } : {}) },
+        {
+          ...args,
+          ...(op === 'mkdir' && parent !== undefined ? { parent } : {}),
+          kind: 'fs',
+          mount: mount.name,
+          op,
+          ...(readonly ? { readonly: true } : {}),
+        },
         { shared }
       )
       .catch((error) => Promise.reject(notConnected(error)));
@@ -1217,22 +1381,45 @@ export function linkFs(session, { mount, readonly, token }) {
     return bytes;
   };
   return {
-    capabilities: mount.capabilities,
+    name: mount.name,
+    get capabilities() {
+      return capabilities;
+    },
     token,
-    maxIo: mount.capabilities.maxIo ?? 16 * 1024 * 1024,
+    maxIo: capabilities.maxIo ?? 16 * 1024 * 1024,
     get gone() {
       return session.closed() !== null;
     },
+    retire() {
+      if (capabilities.checkedMkdir !== true) return;
+      capabilities = grantCapabilities({ ...capabilities, checkedMkdir: false });
+      keys = null;
+      retired = true;
+    },
     async call(op, body = {}) {
-      const stream = await open(op, body);
-      const extra = await finish(stream);
+      if (op === 'mkdir' && retired)
+        throw failure(`ENOTSUP: ${body.path}: this folder's checked mkdir was withdrawn`);
+      if (op === 'mkdir' && body.parent !== undefined) {
+        if (!keys) throw failure(`ENOTSUP: ${body.path}: this folder has no checked mkdir`);
+        if (!keys.parent(body.path, body.parent))
+          throw failure(`ESTALE: ${body.path}: its parent was not looked up on this grant`);
+      }
+      const answered = async () => {
+        const stream = await open(op, body);
+        return { stream, extra: await finish(stream) };
+      };
+      const { stream, extra } = await answered().catch((error) => {
+        if ((op === 'stat' || op === 'list') && GONE.has(error.code)) keys?.gone(body.path);
+        throw error;
+      });
+      if (op === 'stat') {
+        const attr = statOf(stream.opened);
+        return keys ? keys.stat(body.path, attr) : unkeyed(attr);
+      }
       if (op !== 'list') return stream.info;
-      const entries = decoder
-        .decode(extra)
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      return { entries };
+      const entries = listing(decoder.decode(extra));
+      if (keys) return { entries: keys.list(body.path, entries) };
+      return { entries: entries.map((entry) => ({ ...entry, attr: unkeyed(entry.attr) })) };
     },
     async read(fh, offset, size, ifMatch) {
       const stream = await open(
