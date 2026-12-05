@@ -5270,6 +5270,7 @@ class Guard {
     const root = this.frameRoots.get(targetId);
     const own = !frame.parentId || frame.id === root || frame.id === targetId;
     this.documentVersion++;
+    const publishedIframe = !nav && this.publishedIframeRoot(sessionId, targetId, frame);
     const confirmed = nav || !this.changedErrorLoader(frame) || this.protectedFrame(frame);
     if (nav) this.checkReplacementSessions(targetId, frame);
     this.ownDocument(
@@ -5304,6 +5305,39 @@ class Guard {
         epoch: this.proofEpoch.get(targetId),
       });
     this.noteError(frame, sessionId, confirmed);
+    if (publishedIframe) this.cutCommittedIframe(sessionId, publishedIframe, frame);
+  }
+
+  cutCommittedIframe(sessionId, entry, frame) {
+    const { targetId } = entry;
+    const doc = { targetId, frameId: frame.id, loaderId: frame.loaderId };
+    if (
+      this.frameLive(frame) &&
+      this.hostLive(targetId, frame.id) &&
+      this.sameWorldDocument(sessionId, doc) &&
+      this.publishing(sessionId, targetId, entry)
+    )
+      this.cut(sessionId, entry.parent, false);
+  }
+
+  publishedIframeRoot(sessionId, targetId, frame) {
+    if (
+      this.targets.get(targetId)?.type !== 'iframe' ||
+      this.retiredTargets.has(targetId) ||
+      typeof frame.loaderId !== 'string' ||
+      !frame.loaderId
+    )
+      return;
+    const entry = this.sessions.get(sessionId);
+    if (
+      entry?.published &&
+      this.published.has(sessionId) &&
+      this.shown.has(sessionId) &&
+      entry.frameId === frame.id &&
+      this.frameRoots.get(targetId) === frame.id &&
+      this.publishing(sessionId, targetId, entry)
+    )
+      return entry;
   }
 
   checkReplacementSessions(targetId, frame) {
