@@ -347,12 +347,16 @@ export async function startChat(kernel, options = {}) {
 
 export async function restartChat(kernel, owner, options = {}) {
   const mine = claim();
-  running = null;
-  const { at, reload } = await admit(mine, true);
+  const { at, reload } = await admit(mine, true).catch((error) => {
+    throw Object.assign(error, { kept: true });
+  });
   try {
     await loadChat({ ...options, fresh: reload });
   } finally {
-    if (!mine.stale) await owner.release();
+    if (!mine.stale) {
+      running = null;
+      await owner.release();
+    }
   }
   if (mine.stale) throw stale();
   return launch(kernel, mine, { at, reload: false }, options);
