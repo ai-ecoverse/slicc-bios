@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  createVault,
-  keepSudoGid,
-  SCRUB_KEY,
-  SUDO_KEY,
-  storedSudoGid,
-} from '../../src/seed/vault.js';
+import { createVault, forgetSudoGid, SCRUB_KEY, SUDO_KEY } from '../../src/seed/vault.js';
 import { attach } from '../../src/sw/card.js';
 
 const ORIGIN = 'https://vault.example.test';
@@ -74,7 +68,6 @@ async function bounded(promise, what, ms = 5000) {
 function vaultFrame() {
   const listeners = [];
   const hello = Promise.withResolvers();
-  const pages = [];
   const frame = {
     dataset: {},
     style: {},
@@ -89,7 +82,6 @@ function vaultFrame() {
     contentWindow: {
       postMessage(message, _origin, [port]) {
         if (message.role !== 'page') return;
-        pages.push(message);
         hello.resolve(port);
       },
     },
@@ -99,14 +91,11 @@ function vaultFrame() {
     body: { append() {} },
     createElement: () => frame,
   };
-  return { document, frame, hello: hello.promise, pages };
+  return { document, frame, hello: hello.promise };
 }
 
-const gids = (pages) =>
-  pages.map((message) => (Object.hasOwn(message, 'sudoGid') ? message.sudoGid : 'none'));
-
 async function connected(t, kept, options = {}) {
-  const { document, frame, hello, pages } = vaultFrame();
+  const { document, frame, hello } = vaultFrame();
   const seen = [];
   const vault = createVault({
     origin: ORIGIN,
@@ -122,7 +111,7 @@ async function connected(t, kept, options = {}) {
   const page = await bounded(hello, "the vault frame's page hello");
   const scrubs = () =>
     seen.filter((message) => !('vault' in message) && 'scrub' in message).map(({ scrub }) => scrub);
-  return { vault, page, scrubs, pages };
+  return { vault, page, scrubs };
 }
 
 const welcome = (scrub) => ({
@@ -333,12 +322,11 @@ for (const name of REFUSALS) {
   });
 }
 
-function gidStorage(stored, { write = null, remove = null } = {}) {
+function gidStorage(stored, { remove = null } = {}) {
   const kept = new Map(stored === undefined ? [] : [[SUDO_KEY, stored]]);
   return {
     getItem: (key) => kept.get(key) ?? null,
     setItem(key, value) {
-      if (write) throw write();
       kept.set(key, String(value));
     },
     removeItem(key) {
@@ -348,112 +336,29 @@ function gidStorage(stored, { write = null, remove = null } = {}) {
   };
 }
 
-test('a sudo gid localStorage takes is kept for the other tabs, no sudo gid removes it, and the same answer again writes nothing', () => {
+test('the owner removes the sudo gid an earlier seven kept in localStorage for its followers, and with none kept removes nothing', () => {
   const kept = gidStorage('27');
-  assert.equal(keepSudoGid(kept, 30), true);
-  assert.equal(storedSudoGid(kept), 30);
-  assert.equal(keepSudoGid(kept, 30), false);
-  assert.equal(keepSudoGid(kept, undefined), true);
+  forgetSudoGid(kept);
   assert.equal(kept.getItem(SUDO_KEY), null);
-  assert.equal(keepSudoGid(kept, undefined), false);
+  const none = gidStorage(undefined);
+  forgetSudoGid(none);
+  assert.equal(none.getItem(SUDO_KEY), null);
 });
 
 for (const name of REFUSALS) {
-  test(`a sudo gid localStorage refuses with ${name} leaves no gid from an earlier owner when the removal goes through, and keepSudoGid returns without throwing even when it doesn't`, () => {
-    const stale = gidStorage('27', { write: refusal(name) });
-    assert.doesNotThrow(() => keepSudoGid(stale, 30));
-    assert.equal(stale.getItem(SUDO_KEY), null);
-    assert.equal(storedSudoGid(stale), undefined);
-    const none = gidStorage(undefined, { write: refusal(name) });
-    assert.doesNotThrow(() => keepSudoGid(none, 30));
-    assert.equal(none.getItem(SUDO_KEY), null);
-    const stuck = gidStorage('27', { write: refusal(name), remove: refusal(name) });
-    assert.doesNotThrow(() => keepSudoGid(stuck, 30));
+  test(`a removal of the kept sudo gid that localStorage refuses with ${name} returns without throwing and leaves the key as it was`, () => {
+    const stuck = gidStorage('27', { remove: refusal(name) });
+    assert.doesNotThrow(() => forgetSudoGid(stuck));
+    assert.equal(stuck.getItem(SUDO_KEY), '27');
   });
 }
 
 for (const [what, error] of rethrown) {
-  test(`a sudo gid write that throws ${what} is rethrown unchanged`, () => {
-    const kept = gidStorage('27', { write: () => error });
-    assert.throws(
-      () => keepSudoGid(kept, 30),
-      (thrown) => thrown === error
-    );
-  });
-
-  test(`a refused sudo gid write whose removal throws ${what} rethrows that error unchanged`, () => {
-    const kept = gidStorage('27', { write: refusal('QuotaExceededError'), remove: () => error });
-    assert.throws(
-      () => keepSudoGid(kept, 30),
-      (thrown) => thrown === error
-    );
-  });
-
-  test(`with no sudo group in the kernel, a removal of the stored gid that throws ${what} rethrows that error unchanged`, () => {
+  test(`a removal of the kept sudo gid that throws ${what} rethrows that error unchanged`, () => {
     const kept = gidStorage('27', { remove: () => error });
     assert.throws(
-      () => keepSudoGid(kept, undefined),
+      () => forgetSudoGid(kept),
       (thrown) => thrown === error
     );
-  });
-}
-
-for (const name of REFUSALS) {
-  test(`with no sudo group in the kernel, a removal of the stored gid refused with ${name} returns without throwing, so own() goes on to give the vault no gid`, async (t) => {
-    const kept = gidStorage('27', { remove: refusal(name) });
-    assert.equal(keepSudoGid(kept, undefined), true);
-    const { vault, pages } = await connected(t, kept, { sudoGid: async () => storedSudoGid(kept) });
-    await vault.sudoGid(undefined);
-    assert.deepEqual(gids(pages), [27, 'none']);
-  });
-}
-
-test('a follower, which never names a sudo gid, sends the gid in storage with every page hello, read again each time', async (t) => {
-  let stored = 27;
-  const { vault, pages } = await connected(t, storage(), { sudoGid: async () => stored });
-  stored = undefined;
-  await vault.reconnect();
-  stored = 31;
-  await vault.reconnect();
-  assert.deepEqual(gids(pages), [27, 'none', 31]);
-});
-
-test("once the owner names its kernel's sudo gid, every page hello sends it, though storage has none", async (t) => {
-  const { vault, pages } = await connected(t, storage(), { sudoGid: async () => undefined });
-  await vault.sudoGid(30);
-  await vault.reconnect();
-  assert.deepEqual(gids(pages), ['none', 30, 30]);
-});
-
-test("once the owner's kernel has no sudo group, no page hello sends the gid storage still has", async (t) => {
-  const { vault, pages } = await connected(t, storage(), { sudoGid: async () => 30 });
-  await vault.sudoGid(undefined);
-  await vault.reconnect();
-  assert.deepEqual(gids(pages), [30, 'none', 'none']);
-});
-
-for (const [given, sent] of [
-  [undefined, 'none'],
-  [30, 30],
-]) {
-  test(`when the owner names ${given === undefined ? 'no sudo gid' : `sudo gid ${given}`} while a page hello still waits for the gid in storage, that hello sends ${sent === 'none' ? 'no gid' : sent}, not storage's 27`, async (t) => {
-    const read = Promise.withResolvers();
-    const { document, frame, hello, pages } = vaultFrame();
-    const vault = createVault({
-      origin: ORIGIN,
-      document,
-      storage: storage(),
-      media: null,
-      timers: { setTimeout: () => 0, clearTimeout() {} },
-      sudoGid: () => read.promise,
-    });
-    t.after(() => vault.close());
-    frame.load();
-    const named = vault.sudoGid(given);
-    read.resolve(27);
-    await bounded(hello, "the vault frame's page hello");
-    await named;
-    await read.promise;
-    assert.deepEqual(gids(pages), [sent]);
   });
 }

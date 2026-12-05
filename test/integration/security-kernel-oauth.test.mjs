@@ -43,7 +43,6 @@ async function setup(t, { workers = 1 } = {}) {
     globalThis.oauthVault = createVault({
       origin,
       users: () => 'enforce',
-      sudoGid: async () => 27,
       transport: {
         traits: { redirectPolicy: true },
         fetch: async () => {
@@ -51,6 +50,7 @@ async function setup(t, { workers = 1 } = {}) {
         },
       },
     });
+    void globalThis.oauthVault.sudoGid(27);
   }, fake.origin);
   await page.until(() => globalThis.oauthVault.port.availability() === 'ready');
   await page.evaluate(async (count) => {
