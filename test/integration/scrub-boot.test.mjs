@@ -20,6 +20,7 @@ import {
   UNVERSIONED,
   whileStarting,
 } from '../../src/seed/agent.js';
+import { edit, unfinished } from '../../src/seed/layer.js';
 import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
 
 const ORIGIN = 'https://vault.example.test';
@@ -158,11 +159,19 @@ for (const { name, cached } of CASES) {
   });
 }
 
+const faults = new Map();
+
+function fault(path, at) {
+  const name = faults.get(path)?.[at];
+  if (name) throw new DOMException(`${path} can't be read`, name);
+}
+
 function directory(files) {
   const missing = (path) => new DOMException(`${path} isn't there`, 'NotFoundError');
   const handle = (path) => ({
     getDirectoryHandle: async (name, { create = false } = {}) => {
       const dir = path ? `${path}/${name}` : name;
+      fault(dir, 'lookup');
       if (!create && !Object.keys(files).some((file) => file.startsWith(`${dir}/`)))
         throw missing(dir);
       return handle(dir);
@@ -177,9 +186,13 @@ function directory(files) {
     },
     getFileHandle: async (name, { create = false } = {}) => {
       const file = path ? `${path}/${name}` : name;
+      fault(file, 'lookup');
       if (!create && !Object.hasOwn(files, file)) throw missing(file);
       return {
-        getFile: async () => ({ text: async () => files[file] }),
+        getFile: async () => {
+          fault(file, 'read');
+          return { text: async () => files[file] };
+        },
         createWritable: async () => {
           let written = '';
           return {
@@ -272,6 +285,38 @@ function kernel(network = { up: true }) {
 }
 
 const INSTALLING = 'var/lib/slicc/agent/installing';
+const USER = 'var/lib/slicc/agent/user.json';
+const NO_LAYER = { layer: { add: {}, pin: {} } };
+
+const manifestAt = (version) =>
+  `${JSON.stringify(
+    {
+      name: 'slicc-bios-agent',
+      private: true,
+      dependencies: { '@ai-ecoverse/slicc-agent': version },
+    },
+    null,
+    2
+  )}\n`;
+
+const lockAt = (version) =>
+  `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      '@ai-ecoverse/slicc-agent':\n        specifier: ${version}\n        version: ${version}\n`;
+
+const deployment = (version) => async (name) =>
+  ({ 'pnpm-lock.yaml': lockAt(version), 'package.json': manifestAt(version) })[name];
+
+function completed(version, layer = { add: {}, pin: {} }) {
+  return {
+    ...installed(version),
+    [RECEIPT]: lockAt(version),
+    [RESOLVED]: lockAt(version),
+    'var/lib/slicc/agent/readable': '1\n',
+    'var/lib/slicc/agent/package.json': manifestAt(version),
+    'var/lib/slicc/agent/applied.json': manifestAt(version),
+    'opt/agent/package.json': manifestAt(version),
+    [USER]: `${JSON.stringify(layer, null, 2)}\n`,
+  };
+}
 
 function agents({ before, after, failing = false } = {}) {
   const starts = [];
@@ -545,11 +590,14 @@ test('a repair that fails offline stays pending until pnpm succeeds: the lock it
   assert.equal(starts.length, 1, "the rollback the check left didn't start");
   delete files[RESOLVED];
   await assert.rejects(repair(), { message: OFFLINE });
-  assert.deepEqual([files[RESOLVED], files[INSTALLING], installs()], [LOCK, '1\n', 1]);
+  assert.deepEqual(
+    [files[RESOLVED], JSON.parse(files[INSTALLING]), installs()],
+    [LOCK, NO_LAYER, 1]
+  );
   await assert.rejects(chatWith(), refused);
   await assert.rejects(repair(), { message: OFFLINE });
   assert.equal(installs(), 2, "Retry didn't run pnpm again after the failed repair");
-  assert.equal(files[INSTALLING], '1\n');
+  assert.deepEqual(JSON.parse(files[INSTALLING]), NO_LAYER);
   await assert.rejects(chatWith(), refused);
   assert.equal(starts.length, 1, 'the unrepaired tree started');
   network.up = true;
@@ -558,6 +606,134 @@ test('a repair that fails offline stays pending until pnpm succeeds: the lock it
   await chatWith();
   assert.equal(starts.length, 2, "the rollback the repair left didn't start");
   assert.equal(await check(), false, 'a check after the repair reinstalled the agent');
+});
+
+test("an interrupted deployment doesn't become a user pin: when an 8.4.2 deployment wrote its manifest and pnpm failed, and the deployment is 8.4.3 again, Retry installs 8.4.3 from the layer the marker saved, with no user pin", async () => {
+  const files = completed(STARTS_FROM);
+  opfs(files, true);
+  const network = { up: false };
+  const ran = kernel(network);
+  const deploy = (version) =>
+    installAgent(ran.started, { read: deployment(version), report: () => undefined });
+  const installs = () => ran.ran.filter(({ argv }) => argv.startsWith('pnpm install'));
+  await assert.rejects(deploy('8.4.2'), { message: OFFLINE });
+  assert.deepEqual(
+    [files['opt/agent/package.json'], files[RECEIPT], JSON.parse(files[INSTALLING])],
+    [manifestAt('8.4.2'), lockAt(STARTS_FROM), NO_LAYER]
+  );
+  network.up = true;
+  assert.equal(await deploy(STARTS_FROM), true);
+  assert.deepEqual(
+    installs().map(({ argv }) => argv.split(' ').slice(0, 3).join(' ')),
+    ['pnpm install --frozen-lockfile', 'pnpm install --frozen-lockfile']
+  );
+  assert.deepEqual(
+    [files['opt/agent/package.json'], files[RESOLVED], files[RECEIPT], files[INSTALLING]],
+    [manifestAt(STARTS_FROM), lockAt(STARTS_FROM), lockAt(STARTS_FROM), undefined]
+  );
+  assert.deepEqual(JSON.parse(files[USER]), { add: {}, pin: {} }, 'Retry recorded a user pin');
+});
+
+test('a first install that fails offline leaves the marker with the layer from user.json, and Retry installs it', async () => {
+  const files = {};
+  opfs(files, true);
+  const network = { up: false };
+  const ran = kernel(network);
+  const first = () =>
+    installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined });
+  await assert.rejects(first(), { message: OFFLINE });
+  assert.deepEqual(
+    [files[RECEIPT], JSON.parse(files[INSTALLING]), files['opt/agent/package.json']],
+    [undefined, NO_LAYER, manifestAt(STARTS_FROM)]
+  );
+  network.up = true;
+  assert.equal(await first(), true);
+  assert.deepEqual(
+    [files[RECEIPT], files[INSTALLING], JSON.parse(files[USER])],
+    [lockAt(STARTS_FROM), undefined, { add: {}, pin: {} }]
+  );
+});
+
+test('the marker keeps the layer the interrupted install was for: Unpin or Remove while it is there changes that layer too, so Retry installs without the package the user removed', async () => {
+  const added = { 'left-pad': { spec: '1.3.0', field: 'dependencies' } };
+  const files = completed(STARTS_FROM, { add: added, pin: {} });
+  files[INSTALLING] = `${JSON.stringify({ layer: { add: added, pin: {} } })}\n`;
+  files['opt/agent/package.json'] = manifestAt('8.4.2');
+  opfs(files, true);
+  await edit(await navigator.storage.getDirectory(), project, 'left-pad');
+  assert.deepEqual(JSON.parse(files[INSTALLING]), NO_LAYER);
+  assert.deepEqual(JSON.parse(files[USER]), { add: {}, pin: {}, pending: true });
+  const ran = kernel();
+  assert.equal(
+    await installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined }),
+    true
+  );
+  assert.deepEqual(
+    ran.ran
+      .filter(({ argv }) => argv.startsWith('pnpm install'))
+      .map(({ argv }) => argv.split(' ').slice(0, 3).join(' ')),
+    ['pnpm install --frozen-lockfile']
+  );
+  assert.deepEqual(
+    [files['opt/agent/package.json'], files[INSTALLING], JSON.parse(files[USER])],
+    [manifestAt(STARTS_FROM), undefined, { add: {}, pin: {} }]
+  );
+});
+
+test("a marker seven can't read is pending, not absent: only NotFoundError means there is none, so an earlier check's rollback doesn't start, and Retry takes the layer from user.json, not from the interrupted manifest", async (t) => {
+  t.after(() => faults.clear());
+  const files = completed('8.4.2');
+  opfs(files, true);
+  const { load, starts } = agents();
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  const root = () => navigator.storage.getDirectory();
+  assert.equal(
+    await installAgent(kernel().started, { read: deployment('8.4.2'), report: () => undefined }),
+    false
+  );
+  await chatWith();
+  assert.equal(starts.length, 1, "the rollback the check left didn't start");
+  assert.equal(await unfinished(await root(), project), false);
+  files[INSTALLING] = `${JSON.stringify(NO_LAYER)}\n`;
+  files['opt/agent/package.json'] = manifestAt('8.4.1');
+  for (const [path, at, name] of [
+    [INSTALLING, 'read', 'NotReadableError'],
+    [INSTALLING, 'lookup', 'NotReadableError'],
+    [INSTALLING, 'lookup', 'InvalidStateError'],
+    ['var/lib/slicc/agent', 'lookup', 'NotReadableError'],
+  ]) {
+    faults.set(path, { [at]: name });
+    assert.equal(await unfinished(await root(), project), true, `${name} on ${at} of ${path}`);
+    await assert.rejects(chatWith(), (error) => {
+      assert.equal(error.plain, UNCHECKED('8.4.2'), `${name} on ${at} of ${path}`);
+      return true;
+    });
+    faults.clear();
+  }
+  faults.set(INSTALLING, { read: 'NotReadableError' });
+  const ran = kernel();
+  assert.equal(
+    await installAgent(ran.started, { read: deployment('8.4.2'), report: () => undefined }),
+    true
+  );
+  faults.clear();
+  assert.deepEqual(
+    ran.ran
+      .filter(({ argv }) => argv.startsWith('pnpm install'))
+      .map(({ argv }) => argv.split(' ').slice(0, 3).join(' ')),
+    ['pnpm install --frozen-lockfile']
+  );
+  assert.deepEqual(
+    [files['opt/agent/package.json'], files[INSTALLING], JSON.parse(files[USER])],
+    [manifestAt('8.4.2'), undefined, { add: {}, pin: {} }]
+  );
+  assert.equal(await unfinished(await root(), project), false);
+  await chatWith();
+  assert.equal(starts.length, 2, "the rollback the repair left didn't start");
 });
 
 test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update check left: after the check, a missing version is no agent at all, which starts nothing and fails nothing, and a malformed one is refused with its own reason, even when it is the one the check recorded`, async () => {

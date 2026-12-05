@@ -34,9 +34,12 @@ function parse(data) {
   }
 }
 
-export function readLayer(data) {
-  const found = parse(data) ?? {};
+function layerOf(found) {
   return { ...found, add: found.add ?? {}, pin: found.pin ?? {} };
+}
+
+export function readLayer(data) {
+  return layerOf(parse(data) ?? {});
 }
 
 export function entries(manifest) {
@@ -234,8 +237,22 @@ function firstLine(message) {
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
+const MARKER = 'installing';
+
 export async function unfinished(root, { state }) {
-  return (await text(root, `${state}/installing`)) !== null;
+  let dir = root;
+  try {
+    for (const part of state.split('/')) dir = await dir.getDirectoryHandle(part);
+    await dir.getFileHandle(MARKER);
+    return true;
+  } catch (error) {
+    return error?.name !== 'NotFoundError';
+  }
+}
+
+async function intended(root, { state }) {
+  const found = parse(await text(root, `${state}/${MARKER}`));
+  return found?.layer ? layerOf(found.layer) : null;
 }
 
 async function relaxed(kernel, root, project, report, to, lock, certs) {
@@ -261,10 +278,9 @@ async function inspect(root, project, force) {
   const currentText = await text(root, `${folder}/package.json`);
   const saved = sealed(readLayer(await text(root, `${state}/user.json`)));
   const changed = lock !== receipt;
-  const broken =
-    receipt !== null &&
-    ((await unfinished(root, project)) || (await text(root, `${folder}/pnpm-lock.yaml`)) === null);
-  const asked = changed || force || broken || Boolean(saved.pending);
+  const pending = await unfinished(root, project);
+  const broken = receipt !== null && (await text(root, `${folder}/pnpm-lock.yaml`)) === null;
+  const asked = changed || force || pending || broken || Boolean(saved.pending);
   if (!asked && seen.get(folder) === currentText) return null;
   const current = parse(currentText);
   const recordedBase = await text(root, `${state}/package.json`);
@@ -273,11 +289,24 @@ async function inspect(root, project, force) {
   const base = JSON.parse(baseText);
   let before = parse(recordedBase);
   if (!before && receipt !== null) before = changed ? importers(receipt) : base;
-  const observed = sealed(before && current ? observe(before, current, saved) : saved);
+  const observed = pending
+    ? sealed((await intended(root, project)) ?? saved)
+    : sealed(before && current ? observe(before, current, saved) : saved);
   const provided = (await baseManifest(root)).dependencies ?? {};
   const { layer, refused } = settle(observed, base, provided);
   const due = asked || (!layer.error && !same(merge(base, layer), current));
-  return { lock, changed, currentText, recordedBase, baseText, base, layer, refused, due };
+  return {
+    lock,
+    changed,
+    currentText,
+    recordedBase,
+    baseText,
+    base,
+    observed,
+    layer,
+    refused,
+    due,
+  };
 }
 
 async function install(root, project, found, { start, report, certs }) {
@@ -285,7 +314,7 @@ async function install(root, project, found, { start, report, certs }) {
   const { lock, changed, baseText, base, layer } = found;
   const plain = empty(layer);
   const wanted = plain ? baseText : json(merge(base, layer));
-  await write(root, `${state}/installing`, '1\n');
+  await write(root, `${state}/${MARKER}`, json({ layer: found.observed }));
   await write(root, `${folder}/package.json`, wanted);
   if (changed || plain) await write(root, `${folder}/pnpm-lock.yaml`, lock);
   if (project.workspace && changed) {
@@ -347,7 +376,7 @@ export async function apply(root, project, options = {}) {
   await write(root, `${state}/applied.json`, wanted);
   await write(root, `${state}/pnpm-lock.yaml`, found.lock);
   await write(root, `${state}/readable`, '1\n');
-  await remove(root, `${state}/installing`);
+  await remove(root, `${state}/${MARKER}`);
   seen.set(folder, await text(root, `${folder}/package.json`));
   if (refused.length) options.refuse?.(refused, project);
   return true;
@@ -357,10 +386,14 @@ export async function edit(root, project, name = null) {
   const { folder, state } = project;
   const layer = readLayer(await text(root, `${state}/user.json`));
   const base = parse(await text(root, `${state}/package.json`)) ?? {};
+  const kept = (await unfinished(root, project)) ? await intended(root, project) : null;
   for (const one of [name ?? []].flat()) {
-    delete layer.add[one];
-    delete layer.pin[one];
+    for (const each of [layer, kept ?? layer]) {
+      delete each.add[one];
+      delete each.pin[one];
+    }
   }
+  if (kept) await write(root, `${state}/${MARKER}`, json({ layer: kept }));
   await write(root, `${state}/user.json`, json({ ...layer, pending: true }));
   await write(root, `${folder}/package.json`, json(merge(base, layer)));
 }
