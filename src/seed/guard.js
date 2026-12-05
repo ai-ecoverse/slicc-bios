@@ -8219,9 +8219,24 @@ class Guard {
     return !entry || this.unsafeUrl(entry.url) || this.hides(entry);
   }
 
+  heldInfo(info) {
+    const id = info?.targetId;
+    if (typeof id !== 'string' || !id) return true;
+    const page = this.tabPages.get(this.tabTargets.get(id))?.targetId;
+    const lineage = new Set([id, info.openerId, info.parentId, page].filter(Boolean));
+    for (const ancestor of lineage) {
+      if (isHeld(ancestor)) return true;
+      const known = this.targets.get(ancestor);
+      if (known?.openerId) lineage.add(known.openerId);
+      if (known?.parentId) lineage.add(known.parentId);
+    }
+    return false;
+  }
+
   privateInfo(info, proof) {
-    const id = info.targetId;
+    const id = info?.targetId;
     if (
+      this.heldInfo(info) ||
       this.pendingTarget(id) ||
       this.refusedSetups.has(id) ||
       this.sealedChild(info) ||
@@ -8231,6 +8246,7 @@ class Guard {
     )
       return true;
     const known = this.targets.get(id);
+    if (known && known.type !== info.type) return true;
     if (WORKER_TYPES.has(info.type))
       return (
         this.privateWorker(id, info) ||
@@ -8240,7 +8256,18 @@ class Guard {
     return this.privateTarget(info) || (known && this.privateTarget({ ...known, targetId: id }));
   }
 
+  withholdHeldTarget(message, info) {
+    if (!this.heldInfo(info) && !this.surfaceHeld(info)) return false;
+    if (message.method === 'Target.attachedToTarget') {
+      const session = message.params.sessionId;
+      if (!this.sessions.get(session)?.published) this.shown.delete(session);
+      this.cut(session, message.sessionId);
+    }
+    return true;
+  }
+
   shownTarget(message, info, source = message, proof) {
+    if (this.withholdHeldTarget(message, info)) return;
     const tag = this.readinessEvents.get(source);
     if (tag) {
       if (!tag.loader || info.url !== tag.state.owned?.url) return;
@@ -8579,21 +8606,21 @@ class Guard {
       }
     });
     await Promise.all(workers);
-    const targetInfos = [];
+    const candidates = [];
     for (let index = 0; index < infos.length; index++) {
       const info = infos[index];
       this.learn(info);
       const guarded =
         (await this.current(info.targetId, ANSWER_MS, early[index])) || this.privateTarget(info);
       const proof = guarded ? await this.stranded(info.targetId) : null;
-      if (!guarded || proof) targetInfos.push({ info, proof });
+      if (!guarded || proof) candidates.push({ info, proof });
     }
     return this.deliver(
       {
         ...message,
         result: {
           ...result,
-          targetInfos: targetInfos
+          targetInfos: candidates
             .map(({ info, proof }) => this.publicTarget(info, proof, message))
             .filter(Boolean),
         },
@@ -8870,8 +8897,16 @@ class Guard {
   targetAnswer(message, was) {
     const proof = this.recoveries.get(was);
     const info = message.result.targetInfo;
-    const requested = was.params?.targetId ?? info.targetId;
+    const requested =
+      was.params?.targetId ??
+      (was.sessionId === undefined ? info.targetId : this.sessionTarget(was.sessionId));
     if (requested !== info.targetId) return this.refuse(was);
+    if (
+      typeof requested === 'string' &&
+      requested &&
+      (this.heldInfo(info) || this.surfaceHeld(info))
+    )
+      return this.refuse(was, SIGNIN_HELD);
     const targetInfo = this.publicTarget(info, proof, message, this.freshReads.delete(was));
     if (!targetInfo) return this.refuse(was);
     this.deliver({ ...message, result: { targetInfo } }, true, message);

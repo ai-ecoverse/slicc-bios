@@ -200,6 +200,8 @@ export function leaderOf(rows) {
 export const NOTICE_ID_MAX = 128;
 export const NOTICE_AGENT_ID_MAX = 256;
 export const NOTICE_COMMAND_MAX = 1024;
+export const NOTICE_ARGV_MAX = 256;
+export const NOTICE_WORD_MAX = 1024;
 export const NOTICE_PATH_MAX = 1024;
 export const NOTICE_TAGS_MAX = 16;
 export const NOTICE_TAG_LEN = 256;
@@ -215,6 +217,14 @@ function noticeText(value, max) {
 
 function noticeCommand(command) {
   return noticeText(command, NOTICE_COMMAND_MAX);
+}
+
+function noticeArgv(replay) {
+  if (!replay || replay.validate || !Array.isArray(replay.argv)) return {};
+  const argv = [replay.path ?? replay.argv[0], ...replay.argv.slice(1)];
+  if (argv.length > NOTICE_ARGV_MAX) return {};
+  const fits = argv.every((word) => typeof word === 'string' && word.length <= NOTICE_WORD_MAX);
+  return fits ? { argv } : {};
 }
 
 function noticeId(id) {
@@ -279,6 +289,7 @@ export function startNotice(record, paths, { pid, at, replay } = {}) {
     phase: 'start',
     agentId: noticeAgentId(record.approval.requester.agentId),
     command: noticeCommand(record.approval.command),
+    ...noticeArgv(replay),
     requestedAt: record.approval.createdAt,
     at: at ?? record.run?.at ?? Date.now(),
     ...(pid !== undefined ? { pid } : {}),
@@ -300,6 +311,7 @@ export function endNotice(record, paths, exit = {}, { replay, stopped } = {}) {
     phase: 'end',
     agentId: noticeAgentId(record.approval.requester.agentId),
     command: noticeCommand(record.approval.command),
+    ...noticeArgv(replay),
     requestedAt: record.approval.createdAt,
     at: run.at ?? endedAt,
     ...(run.pid !== undefined ? { pid: run.pid } : {}),
@@ -317,4 +329,13 @@ export function endNotice(record, paths, exit = {}, { replay, stopped } = {}) {
 export function quietUndelivered(reason) {
   if (typeof reason !== 'string' || !reason) return false;
   return reason === 'This notice was already delivered.';
+}
+
+export const NOTICE_NO_ARGV = 'A run notice has no argv field.';
+
+export function withoutArgv(notice, answer) {
+  if (answer?.delivered !== false || answer.reason !== NOTICE_NO_ARGV) return null;
+  if (!notice || typeof notice !== 'object' || !('argv' in notice)) return null;
+  const { argv: _argv, ...rest } = notice;
+  return rest;
 }
