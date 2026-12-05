@@ -86,14 +86,22 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
       emit();
     },
     async unlink(id) {
-      if (pairing?.known(id)) await pairing.forget(id);
-      else if (tray?.known(id)) await tray.forget(id);
-      else links.drop(id, 'unlinked');
+      let caught = false;
+      let thrown;
+      try {
+        if (pairing?.known(id)) await pairing.forget(id);
+        else if (tray?.known(id)) await tray.forget(id);
+        else links.drop(id, 'unlinked');
+      } catch (error) {
+        caught = true;
+        thrown = error;
+      }
       if (router.chosen() === `link:${id}`) {
         router.choose(null);
         remember(null);
       }
       emit();
+      if (caught) throw thrown;
     },
     ...(linkedFolders
       ? {

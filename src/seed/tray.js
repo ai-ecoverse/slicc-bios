@@ -505,39 +505,55 @@ const unrevoked = (reason, kept) =>
       : `Seven refuses this guest until this tab closes, because this browser’s storage is full or blocked, and the tray hub didn’t revoke the link: ${reason}`
   );
 
-function seatHub({ hub, session, page, now, seats, denials, expiries }) {
+function seatHub({ hub, session, stored, page, now, seats, denials, expiries }) {
+  const issuers = new Map();
+  const trays = (id) => {
+    if (issuers.has(id)) return [issuers.get(id)];
+    const current = session();
+    const kept = stored();
+    return kept?.trayId && kept.trayId !== current?.trayId ? [current, kept] : [current];
+  };
   return {
     async mint({ label, expiresAt, agentId }) {
       const ttl = expiresAt == null ? {} : { ttlMs: Math.max(1, Math.round(expiresAt - now())) };
-      const minted = await hub.seat(session(), 'biscotto', {
+      const from = session();
+      const minted = await hub.seat(from, 'biscotto', {
         label,
         unitJid: agentId,
         ...ttl,
       });
       const url = typeof minted.value.url === 'string' ? minted.value.url : null;
       if (!minted.ok || typeof minted.value.id !== 'string' || !url) throw failed(minted);
+      issuers.set(minted.value.id, from);
       if (Number.isFinite(expiresAt)) expiries.set(minted.value.id, expiresAt);
       return { id: minted.value.id, url: seatUrl(page, url) };
     },
     async revoke(id) {
-      let thrown = null;
+      let caught = false;
+      let thrown;
       let kept = false;
       try {
         kept = denials.add(id, expiries.get(id));
       } catch (error) {
+        caught = true;
         thrown = error;
       }
       try {
         seats?.revoked(id);
       } catch (error) {
-        thrown ??= error;
+        if (!caught) thrown = error;
+        caught = true;
       }
-      const stopped = await hub
-        .seat(session(), 'biscotto/stop', { id })
-        .catch((error) => ({ ok: false, reason: error.message }));
-      if (thrown) throw thrown;
-      if (stopped.ok || stopped.status === 404) return;
-      throw unrevoked(stopped.reason ?? failed(stopped).message, kept);
+      const answers = await Promise.all(
+        trays(id).map((from) =>
+          hub
+            .seat(from, 'biscotto/stop', { id })
+            .catch((error) => ({ ok: false, reason: error?.message ?? String(error) }))
+        )
+      );
+      if (caught) throw thrown;
+      const missed = answers.find((answer) => !answer.ok && answer.status !== 404);
+      if (missed) throw unrevoked(missed.reason ?? failed(missed).message, kept);
     },
   };
 }
@@ -560,7 +576,11 @@ function guestSide({ storage, session, now, send, makePeer, onGuest, timers, hub
   const seats = onGuest
     ? guests({ send, makePeer, serve: onGuest, timers, denials, expiries })
     : null;
-  return { seats, guestHub: seatHub({ hub, session, page, now, seats, denials, expiries }) };
+  const stored = () => read(storage, SESSION_KEY, null);
+  return {
+    seats,
+    guestHub: seatHub({ hub, session, stored, page, now, seats, denials, expiries }),
+  };
 }
 
 export function seatNotices(guests, notices) {
@@ -654,6 +674,7 @@ function keptTray(storage, devices, unlinked) {
   Object.assign(devices, read(storage, DEVICES_KEY, {}));
   unlinked.clear();
   for (const id of read(storage, UNLINKED_KEY, [])) unlinked.add(id);
+  for (const id of unlinked) delete devices[id];
   return read(storage, SESSION_KEY, null);
 }
 
@@ -822,10 +843,10 @@ function leadTray(
     guests: guestHub,
     status: () => described(state, error, session, page),
     away: () => awayDevices(devices, links),
-    known: (id) => id in devices,
-    controlAllowed: (id) => devices[id]?.control === true,
-    browserAllowed: (id) => devices[id]?.browser === true,
-    access: (id) => granted(devices[id]),
+    known: (id) => !unlinked.has(id) && id in devices,
+    controlAllowed: (id) => !unlinked.has(id) && devices[id]?.control === true,
+    browserAllowed: (id) => !unlinked.has(id) && devices[id]?.browser === true,
+    access: (id) => granted(unlinked.has(id) ? undefined : devices[id]),
     setControl: (id, allowed) => setAccess(id, 'control', allowed),
     setAccess,
     async forget(id) {

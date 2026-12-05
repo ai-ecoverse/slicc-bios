@@ -4,27 +4,22 @@ import { test } from 'node:test';
 import {
   BACKOFF,
   createLeaders,
-  DISCONNECT_UNSAVED,
-  FORGET_UNSAVED,
   joinKey,
   LEADERS_KEY,
   readLeaders,
 } from '../../src/seed/leaders.js';
 import { createFolders, KEY, remember } from '../../src/seed/mounts.js';
-import { createNetwork } from '../../src/seed/network.js';
+import { createNetwork, EXIT_KEY } from '../../src/seed/network.js';
 import { createOs } from '../../src/seed/tabs.js';
 import {
-  ACCESS_UNSAVED,
   createTray,
   DENIED_KEY,
   DENY_MS,
   DEVICES_KEY,
-  ROTATE_UNSAVED,
   RUNTIME,
   SESSION_KEY,
   seatNotices,
   TRAY_HUB_KEY,
-  UNLINK_UNSAVED,
   UNLINKED_KEY,
 } from '../../src/seed/tray.js';
 import { protectInstalls } from '../../src/seed/update.js';
@@ -41,6 +36,12 @@ registerHooks({
 });
 const { mirrorNetwork, present, serveNetwork } = await import('../../src/seed/present.js');
 
+const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
+const FORGET_UNSAVED = `Seven forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
+const DISCONNECT_UNSAVED = `Seven disconnected that leader in this tab, ${UNSAVED} it reconnects after a reload.`;
+const ACCESS_UNSAVED = `Seven changed that device’s access in this tab, ${UNSAVED} a reload brings the old access back.`;
+const UNLINK_UNSAVED = `Seven unlinked that device in this tab, ${UNSAVED} it can link again after a reload.`;
+const ROTATE_UNSAVED = `Seven moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
 const REFUSALS = ['QuotaExceededError', 'SecurityError'];
 const ORIGIN = 'http://127.0.0.1:9';
 const refusal = (name) => () => new DOMException(`localStorage refused the write (${name})`, name);
@@ -407,9 +408,10 @@ const session = (id) => ({
   leaderKey: `key-${id}`,
 });
 
-function hub({ stop = 200 } = {}) {
+function hub({ stop } = {}) {
   const requests = [];
   const made = new Set();
+  const seats = new Map();
   const reply = (status, value) => ({
     status,
     ok: status < 400,
@@ -439,15 +441,30 @@ function hub({ stop = 200 } = {}) {
             websocket: { url: `${ORIGIN}/ws` },
           })
         : reply(404, {});
+    const tray = /^\/api\/tray\/([^/]+)\//.exec(path)?.[1];
     if (path.endsWith('/biscotto/stop')) {
       if (stop === 'offline') throw new TypeError('the tray hub is offline');
-      return reply(stop, {});
+      if (stop === 'hung') throw { toString: () => 'the tray hub hung up' };
+      if (stop) return reply(stop, {});
+      const seat = seats.get(JSON.parse(init.body).id);
+      if (seat?.tray !== tray || seat.revoked) return reply(404, {});
+      seat.revoked = true;
+      return reply(200, {});
     }
-    if (path.endsWith('/biscotto')) return reply(200, { id: 'minted', url: `${ORIGIN}/s/minted` });
+    if (path.endsWith('/biscotto')) {
+      const id = `minted-${seats.size + 1}`;
+      seats.set(id, { tray, revoked: false });
+      return reply(200, { id, url: `${ORIGIN}/s/${id}` });
+    }
     return reply(500, {});
   };
-  return { fetch, requests };
+  return { fetch, requests, seats };
 }
+
+const stops = (requests) =>
+  requests
+    .filter(({ path }) => path.endsWith('/biscotto/stop'))
+    .map(({ path, body }) => [path.split('/')[3], body.id]);
 
 function peers() {
   const made = [];
@@ -479,8 +496,8 @@ function peers() {
   return { made, makePeer };
 }
 
-function tray(kept, { links = new Map(), timers = clock(), stop } = {}) {
-  const { fetch, requests } = hub({ stop });
+function tray(kept, { links = new Map(), timers = clock(), stop, shared = hub({ stop }) } = {}) {
+  const { fetch, requests } = shared;
   const { made, makePeer } = peers();
   const sockets = [];
   const sent = [];
@@ -704,6 +721,125 @@ test("a stored deny list that isn't a map of seats is ignored, and the next revo
   assert.deepEqual(Object.keys(JSON.parse(kept.getItem(DENIED_KEY))), ['seat-1']);
 });
 
+test('a seat minted before a rotation is stopped on the tray that minted it, so when the denial and the rotated session are refused, a reload that leads that tray again finds the seat stopped', async () => {
+  const kept = storage({});
+  const shared = hub();
+  const leader = tray(kept, { shared });
+  await leader.lead();
+  const seat = await leader.tray.guests.mint({ label: 'Guest' });
+  kept.set = [SESSION_KEY, DENIED_KEY];
+  kept.remove = [SESSION_KEY];
+  await assert.rejects(leader.tray.rotate(), { message: ROTATE_UNSAVED });
+  leader.sockets.at(-1).deliver({ type: 'leader.connected' });
+  assert.equal(leader.tray.status().joinUrl, `${ORIGIN}/join/fresh-2`);
+  await leader.tray.guests.revoke(seat.id);
+  assert.deepEqual(stops(shared.requests), [['fresh-1', seat.id]]);
+  assert.equal(kept.getItem(DENIED_KEY), null);
+  const reloaded = tray(kept, { shared });
+  await reloaded.lead();
+  assert.equal(reloaded.tray.status().joinUrl, `${ORIGIN}/join/fresh-1`);
+  assert.deepEqual(shared.seats.get(seat.id), { tray: 'fresh-1', revoked: true });
+});
+
+test("a seat this tab didn't mint is stopped on the tray it leads and on the tray storage would lead after a reload", async () => {
+  const kept = storage({});
+  const shared = hub();
+  const first = tray(kept, { shared });
+  await first.lead();
+  const seat = await first.tray.guests.mint({ label: 'Guest' });
+  const second = tray(kept, { shared });
+  await second.lead();
+  kept.set = [SESSION_KEY];
+  kept.remove = [SESSION_KEY];
+  await assert.rejects(second.tray.rotate(), { message: ROTATE_UNSAVED });
+  await second.tray.guests.revoke(seat.id);
+  assert.deepEqual(stops(shared.requests).sort(), [
+    ['fresh-1', seat.id],
+    ['fresh-2', seat.id],
+  ]);
+  assert.deepEqual(shared.seats.get(seat.id), { tray: 'fresh-1', revoked: true });
+});
+
+test('a hub stop that fails with something other than an error is reported with what it said', async () => {
+  const leader = tray(storage({}), { stop: 'hung' });
+  await leader.lead();
+  await assert.rejects(leader.tray.guests.revoke('seat-1'), {
+    message:
+      'Seven refuses this guest from now on, but the tray hub didn’t revoke the link: the tray hub hung up',
+  });
+});
+
+test('a second revoke of a seat its own tray already stopped counts as stopped', async () => {
+  const kept = storage({});
+  const shared = hub();
+  const leader = tray(kept, { shared });
+  await leader.lead();
+  const seat = await leader.tray.guests.mint({ label: 'Guest' });
+  await leader.tray.guests.revoke(seat.id);
+  await leader.tray.guests.revoke(seat.id);
+  assert.deepEqual(stops(shared.requests), [
+    ['fresh-1', seat.id],
+    ['fresh-1', seat.id],
+  ]);
+});
+
+test('a deny-list write that throws null still closes the seat and stops it on the hub, and then throws null', async () => {
+  const kept = storage({}, { set: [DENIED_KEY], error: () => null });
+  const shared = hub();
+  const leader = tray(kept, { shared });
+  const socket = await leader.lead();
+  const seat = await leader.tray.guests.mint({ label: 'Guest' });
+  socket.deliver(guestJoin('guest-1', seat.id));
+  await assert.rejects(leader.tray.guests.revoke(seat.id), (thrown) => thrown === null);
+  assert.equal(leader.made[0].closed, true);
+  assert.deepEqual(stops(shared.requests), [['fresh-1', seat.id]]);
+});
+
+test('an unlink localStorage saves overrides the device grants it could neither rewrite nor remove, in the tab and after a reload', async () => {
+  const grants = {
+    name: 'SLICC on Mac',
+    kind: 'seven',
+    view: true,
+    control: true,
+    terminal: true,
+    browser: true,
+  };
+  const kept = storage(
+    { [DEVICES_KEY]: { aabb: grants } },
+    { set: [DEVICES_KEY], remove: [DEVICES_KEY] }
+  );
+  const leader = tray(kept);
+  await leader.lead();
+  assert.deepEqual(
+    [leader.tray.controlAllowed('aabb'), leader.tray.browserAllowed('aabb')],
+    [true, true]
+  );
+  assert.ok(Object.values(leader.tray.access('aabb')).every(Boolean));
+  assert.deepEqual(
+    [leader.tray.controlAllowed('ccdd'), leader.tray.browserAllowed('ccdd')],
+    [false, false]
+  );
+  await leader.tray.forget('aabb');
+  assert.deepEqual(JSON.parse(kept.getItem(UNLINKED_KEY)), ['aabb']);
+  assert.deepEqual(JSON.parse(kept.getItem(DEVICES_KEY)), { aabb: grants });
+  const reloaded = tray(kept);
+  const unlinked = (made) => ({
+    known: made.known('aabb'),
+    control: made.controlAllowed('aabb'),
+    browser: made.browserAllowed('aabb'),
+    access: Object.values(made.access('aabb')).some(Boolean),
+    away: made.away().map(({ id }) => id),
+  });
+  const none = { known: false, control: false, browser: false, access: false, away: [] };
+  assert.deepEqual(unlinked(leader.tray), none);
+  assert.deepEqual(unlinked(reloaded.tray), none);
+  await reloaded.lead();
+  assert.deepEqual(unlinked(reloaded.tray), none);
+  await assert.rejects(reloaded.tray.setAccess('aabb', 'control', true), {
+    message: 'That device isn’t linked.',
+  });
+});
+
 test('a tab that becomes the owner reads the tray session, device grants and unlinks the previous owner left, not what it saw when it loaded', async () => {
   const kept = storage({
     [SESSION_KEY]: session('stale'),
@@ -899,8 +1035,8 @@ test("a tab that isn't the owner mints and revokes guest seats through the owner
   socket.deliver(guestJoin('guest-1', 'seat-1'));
   const guests = await follower(t, owner, waiting);
   assert.deepEqual(await guests.mint({ label: 'Guest' }), {
-    id: 'minted',
-    url: `${ORIGIN}/#seat=${encodeURIComponent(`${ORIGIN}/s/minted`)}`,
+    id: 'minted-1',
+    url: `${ORIGIN}/#seat=${encodeURIComponent(`${ORIGIN}/s/minted-1`)}`,
   });
   assert.equal(owner.requests.at(-1).path, '/api/tray/fresh-1/biscotto');
   await guests.revoke('seat-1');
@@ -912,4 +1048,35 @@ test("a tab that isn't the owner mints and revokes guest seats through the owner
   socket.deliver(guestJoin('guest-2', 'seat-1'));
   assert.deepEqual(refusedJoins(owner.sent), [['guest-2', 'this guest seat was revoked']]);
   assert.deepEqual(waiting.requests, []);
+});
+
+test('an unlink localStorage refuses still clears the chosen exit, in the router and in storage, before it says the unlink was not saved', async () => {
+  const kept = storage(
+    { [DEVICES_KEY]: { aabb: { name: 'Laptop', exit: true } }, [EXIT_KEY]: 'link:aabb' },
+    { set: [UNLINKED_KEY] }
+  );
+  const leader = tray(kept);
+  await leader.lead();
+  let chosen = null;
+  const router = {
+    defaultExit: () => null,
+    choose(id) {
+      chosen = id;
+    },
+    chosen: () => chosen,
+  };
+  const dropped = [];
+  const network = createNetwork(PAGE, {
+    tray: leader.tray,
+    router,
+    links: { devices: () => [], on() {}, drop: (id) => dropped.push(id) },
+    storage: kept,
+  }).port;
+  assert.equal(chosen, 'link:aabb');
+  await assert.rejects(network.unlink('aabb'), { message: UNLINK_UNSAVED });
+  assert.equal(chosen, null);
+  assert.equal(kept.getItem(EXIT_KEY), null);
+  assert.equal(leader.tray.known('aabb'), false);
+  await network.unlink('eeff');
+  assert.deepEqual(dropped, ['eeff']);
 });
