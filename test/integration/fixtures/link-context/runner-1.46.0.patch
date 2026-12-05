@@ -55,7 +55,7 @@
 +    for (const browserContextId of new Set(this.contexts)) {
 +      if (browserContextId === this.seededContext) {
 +        const owner = this.exitedTo ? this.reader : this.seedOwner;
-+        await owner.send('Target.disposeBrowserContext', { browserContextId });
++        await outcome(owner.send('Target.disposeBrowserContext', { browserContextId }));
 +      } else {
 +        await outcome(
 +          (this.reader ?? this.client).send('Target.disposeBrowserContext', { browserContextId })
