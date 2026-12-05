@@ -138,15 +138,28 @@ for (const failure of [
     }
     await flush();
     for (const sessionId of sessions) {
-      for (const method of [
-        'Runtime.evaluate',
-        'DOM.getDocument',
-        'Page.captureScreenshot',
-        'Network.getCookies',
-        'Network.enable',
-        'Runtime.enable',
-      ])
+      for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
         assert.equal((await wire.send(method, {}, sessionId)).error?.message, PROTECTED, method);
+      const mixed = failure === 'live protected child';
+      assert.equal(
+        (await wire.send('Runtime.evaluate', { expression: 'document.title' }, sessionId)).error
+          ?.message,
+        mixed ? undefined : PROTECTED,
+        'only the proved ordinary root is readable'
+      );
+      if (!mixed)
+        assert.equal(
+          (await wire.send('Network.getCookies', {}, sessionId)).error?.message,
+          PROTECTED
+        );
+      if (failure === 'child commit' || mixed) {
+        for (const method of ['Network.enable', 'Runtime.enable'])
+          assert.equal(
+            (await wire.send(method, {}, sessionId)).error,
+            undefined,
+            'domain toggles do not grant access to a sealed document'
+          );
+      }
     }
   });
 }

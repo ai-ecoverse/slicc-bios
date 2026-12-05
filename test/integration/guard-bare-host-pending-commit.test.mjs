@@ -239,14 +239,10 @@ for (const [label, host, pendingUrl] of hosts) {
       assert.equal(windowOpen.params.windowName, '');
       assert.ok(download, 'downloadWillBegin reaches the client');
       assert.equal(download.params.suggestedFilename, '');
-      assert.ok(info, 'targetInfoChanged reaches the client');
       assert.equal(
-        info.params.targetInfo.title === '' ||
-          info.params.targetInfo.title === ordinary ||
-          new URL(ordinary).origin === info.params.targetInfo.title ||
-          !String(info.params.targetInfo.title).includes(host),
-        true,
-        `title blanks the host: ${info.params.targetInfo.title}`
+        info,
+        undefined,
+        'the pending protected destination is not published as an ordinary target'
       );
       assert.ok(navigated, 'frameNavigated reaches the client');
       const name = navigated.params.frame?.name;
@@ -285,12 +281,9 @@ for (const [routeName, route] of routes) {
       .slice(whilePending)
       .find((message) => message.method === 'Target.targetInfoChanged')?.params?.targetInfo?.title;
     assert.equal(
-      pendingTitle === '' ||
-        pendingTitle === ordinary ||
-        pendingTitle === new URL(ordinary).origin ||
-        !String(pendingTitle).includes(hosts[0][1]),
-      true,
-      `title blanks while pending: ${pendingTitle}`
+      pendingTitle,
+      undefined,
+      'no target title is published during the pending protected navigation'
     );
 
     entry.info.url = ordinary;

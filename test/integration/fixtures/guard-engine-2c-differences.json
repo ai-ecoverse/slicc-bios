@@ -1,0 +1,215 @@
+[
+  {
+    "op": "target",
+    "legacy": false,
+    "current": true,
+    "reason": "2c: a sealed iframe is protected and not attachable.",
+    "rows": [
+      {
+        "type": "iframe",
+        "url": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai/private"
+      },
+      {
+        "type": "iframe",
+        "url": "chrome-error://chromewebdata/",
+        "unreachableURL": "http://["
+      },
+      {
+        "type": "iframe",
+        "url": "about:srcdoc",
+        "originRead": "failed"
+      }
+    ]
+  },
+  {
+    "op": "target",
+    "legacy": false,
+    "current": true,
+    "reason": "2c: the inherited document has a positively identified protected context origin.",
+    "rows": [
+      {
+        "url": "about:blank",
+        "type": "page",
+        "opener": "unprotected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "https://vault.sliccy.ai"
+      },
+      {
+        "url": "about:blank",
+        "type": "page",
+        "opener": "unprotected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "https://seven.sliccy.ai"
+      },
+      {
+        "url": "about:srcdoc",
+        "type": "page",
+        "opener": "unprotected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "https://vault.sliccy.ai"
+      },
+      {
+        "url": "about:srcdoc",
+        "type": "page",
+        "opener": "unprotected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "https://seven.sliccy.ai"
+      },
+      {
+        "url": "",
+        "type": "page",
+        "opener": "unprotected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "https://vault.sliccy.ai"
+      },
+      {
+        "url": "",
+        "type": "page",
+        "opener": "unprotected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "https://seven.sliccy.ai"
+      }
+    ]
+  },
+  {
+    "op": "target",
+    "legacy": true,
+    "current": false,
+    "reason": "2c: the top is recoverable, but its document is sealed; this is not permission to read the content.",
+    "rows": [
+      {
+        "url": "about:blank",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "failed"
+      },
+      {
+        "url": "about:srcdoc",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "failed"
+      },
+      {
+        "url": "",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "failed"
+      },
+      {
+        "url": "https://seven.sliccy.ai/path?secret=query#fragment",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai/other"
+      },
+      {
+        "url": "https://seven.sliccy.ai/path?secret=query#fragment",
+        "documentURL": "chrome-error://chromewebdata/"
+      }
+    ]
+  },
+  {
+    "op": "target",
+    "legacy": true,
+    "current": false,
+    "reason": "2c: an empty or opaque successful origin read is ordinary; the opener does not protect the child.",
+    "rows": [
+      {
+        "url": "about:blank",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "://"
+      },
+      {
+        "url": "about:blank",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "null"
+      },
+      {
+        "url": "about:srcdoc",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "://"
+      },
+      {
+        "url": "about:srcdoc",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "null"
+      },
+      {
+        "url": "",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "://"
+      },
+      {
+        "url": "",
+        "type": "page",
+        "opener": "protected",
+        "securityOrigin": "://",
+        "originRead": "ok",
+        "contextOrigin": "null"
+      }
+    ]
+  },
+  {
+    "op": "frame",
+    "legacy": true,
+    "current": false,
+    "reason": "2c: the top is recoverable, but its document is sealed; this is not permission to read the content.",
+    "rows": [
+      {
+        "url": "https://vault.sliccy.ai/navigating",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://ordinary.example/failed",
+        "navigating": true
+      },
+      {
+        "url": "chrome-error://chromewebdata/",
+        "unreachableURL": "http://["
+      },
+      {
+        "url": "http://[",
+        "documentURL": "chrome-error://chromewebdata/"
+      },
+      {
+        "url": "http://[",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://other.example/x"
+      },
+      {
+        "url": "https://seven.sliccy.ai/a",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://vault.sliccy.ai/b"
+      },
+      {
+        "url": "blob:https://seven.sliccy.ai/id",
+        "documentURL": "chrome-error://chromewebdata/"
+      },
+      {
+        "url": "chrome-error://chromewebdata/",
+        "unreachableURL": "view-source:https://vault.sliccy.ai"
+      }
+    ]
+  }
+]

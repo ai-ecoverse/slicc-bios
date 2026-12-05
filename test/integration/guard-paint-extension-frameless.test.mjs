@@ -1,3 +1,4 @@
+import { test } from 'node:test';
 import { paintWithoutFrames } from './guard-paint.mjs';
 
-paintWithoutFrames();
+paintWithoutFrames((...row) => test(...row));

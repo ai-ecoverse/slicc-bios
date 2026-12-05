@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extensionConnection } from '../../src/seed/cdp.js';
-import { guardProtected, NO_AUTO_ATTACH, TAB_ONLY } from '../../src/seed/guard.js';
+import {
+  guardProtected,
+  NO_AUTO_ATTACH,
+  TAB_ONLY,
+  TRANSPORT_NO_AUTO_ATTACH,
+} from '../../src/seed/guard.js';
 
 const ORDINARY = 'https://ordinary.invalid/page';
 const GUARD_IDS = 2 ** 30;
@@ -18,7 +23,7 @@ function extension() {
   };
   const answers = {
     'Target.setAutoAttach': () => {
-      throw new Error(NO_AUTO_ATTACH);
+      throw new Error(TRANSPORT_NO_AUTO_ATTACH);
     },
     'Target.attachToTarget': () => {
       sessions += 1;
@@ -122,7 +127,7 @@ test('on the extension route a page-session auto-attach the extension refuses st
   const own = seen.filter((message) => autoAttaches.has(message.id));
   assert.ok(own.length > 0, 'the guard placed the page with its own auto-attach');
   assert.ok(
-    own.every((message) => message.error?.message === NO_AUTO_ATTACH),
+    own.every((message) => message.error?.message === TRANSPORT_NO_AUTO_ATTACH),
     JSON.stringify(own)
   );
   assert.deepEqual(

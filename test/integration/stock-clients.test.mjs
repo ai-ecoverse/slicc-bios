@@ -10,9 +10,12 @@ import { boot } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
 
-const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
-const SETTINGS = /slicc: refused: settings for a whole session/;
-const OUT_OF_REACH = /slicc: refused: seven’s own pages and the vault are out of reach/;
+const SCRIPTS =
+  /slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\./;
+const SETTINGS =
+  /slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\./;
+const OUT_OF_REACH =
+  /slicc: refused: this page or frame is protected and cannot be read or controlled\./;
 const STEP_MS = 30000;
 const PERMISSION_ORIGIN = 'https://ordinary.test';
 const SAME_SITE_IFRAMES_ONLY = new Set(['extension']);

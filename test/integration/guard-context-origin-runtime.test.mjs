@@ -11,7 +11,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const REFUSAL = catalog.protectedOrigins.refusal;
 const OWN = 'https://seven.sliccy.ai';
 
-function blankWire(t, { href = 'about:blank', locationPlan, hold } = {}) {
+function blankWire(t, { href = 'null', locationPlan, hold } = {}) {
   let guardInst;
   const targets = new Map();
   const sessions = new Map();
@@ -49,7 +49,10 @@ function blankWire(t, { href = 'about:blank', locationPlan, hold } = {}) {
     const target = targets.get(targetId);
     let result = {};
     let error;
-    if (method === 'Target.getTargetInfo') result = { targetInfo: target.info };
+    if (method === 'Target.getTargetInfo') {
+      if (target) result = { targetInfo: target.info };
+      else error = { code: -32602, message: 'unknown target' };
+    }
     if (method === 'Target.getTargets')
       result = { targetInfos: [...targets.values()].map((entry) => entry.info) };
     if (method === 'Target.attachToTarget') {
@@ -64,7 +67,7 @@ function blankWire(t, { href = 'about:blank', locationPlan, hold } = {}) {
         entries: [{ id: 1, url: target.info.url, title: 'blank' }],
       };
     if (method === 'Runtime.evaluate') {
-      if (params.expression === 'location.href') {
+      if (params.expression === 'self.origin') {
         if (locationPlan) {
           const step = locationPlan[Math.min(locationStep++, locationPlan.length - 1)];
           if (step.error) error = { code: -32000, message: step.error };
@@ -87,8 +90,8 @@ function blankWire(t, { href = 'about:blank', locationPlan, hold } = {}) {
     guard.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     return answer;
   }
-  async function attach() {
-    const answer = await send('Target.attachToTarget', { targetId: 'blank', flatten: true });
+  async function attach(targetId = 'blank') {
+    const answer = await send('Target.attachToTarget', { targetId, flatten: true });
     assert.equal(answer.error, undefined, JSON.stringify(answer));
     await flush();
     return answer.result.sessionId;
@@ -126,10 +129,11 @@ function blankWire(t, { href = 'about:blank', locationPlan, hold } = {}) {
     });
     return context;
   }
-  function release(message) {
+  function release(message, answer) {
     assert.ok(message, 'held message');
     held.splice(held.indexOf(message), 1);
-    respond(message);
+    if (answer) emit({ id: message.id, sessionId: message.sessionId, ...answer });
+    else respond(message);
   }
   return {
     send,
@@ -139,6 +143,17 @@ function blankWire(t, { href = 'about:blank', locationPlan, hold } = {}) {
     release,
     ready,
     contextCreated,
+    attach,
+    opener(frame) {
+      const blank = targets.get('blank');
+      blank.info.openerId = 'owner';
+      if (frame) {
+        const info = { targetId: 'owner', type: 'page', url: frame.url };
+        targets.set('owner', { info, tree: { frame } });
+        emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
+      }
+      emit({ method: 'Target.targetInfoChanged', params: { targetInfo: blank.info } });
+    },
     guard: guardInst,
     locationSteps: () => locationStep,
     hold(fn) {
@@ -149,13 +164,13 @@ function blankWire(t, { href = 'about:blank', locationPlan, hold } = {}) {
 
 const sliceMethods = (delivered, mark) => delivered.slice(mark).map((message) => message.method);
 
-test('an inheriting about:blank target hides a default context whose origin is about:blank', {
+test('an inheriting about:blank target hides a default context with Seven’s observed origin', {
   timeout: 5000,
 }, async (t) => {
   const wire = blankWire(t);
   const session = await wire.ready();
   const mark = wire.delivered.length;
-  wire.contextCreated(session, 'about:blank');
+  wire.contextCreated(session, OWN);
   await wait(150);
   await flush();
   const methods = sliceMethods(wire.delivered, mark);
@@ -169,44 +184,45 @@ test('an inheriting about:blank target hides a default context whose origin is a
   assert.equal(later.error?.message, PROTECTED, JSON.stringify(later));
 });
 
-test('an inheriting about:blank target admits a default context whose origin is about://', {
-  timeout: 5000,
-}, async (t) => {
-  const wire = blankWire(t);
-  const session = await wire.ready();
-  const mark = wire.delivered.length;
-  wire.contextCreated(session, 'about://');
-  await wait(150);
-  await flush();
-  const methods = sliceMethods(wire.delivered, mark);
-  assert.equal(methods.includes('Target.detachedFromTarget'), false, 'session stays attached');
-  const later = await wire.send('Runtime.evaluate', { expression: '1+1' }, session);
-  assert.equal(later.error, undefined, JSON.stringify(later));
-  assert.equal(later.result?.result?.value, 2);
-  const consoleMark = wire.delivered.length;
-  wire.emit({
-    method: 'Runtime.consoleAPICalled',
-    sessionId: session,
-    params: {
-      type: 'log',
-      executionContextId: 1,
-      args: [{ type: 'string', value: 'admitted-context' }],
-      timestamp: 1,
-    },
+for (const origin of ['about:blank', 'about://'])
+  test(`an inheriting about:blank target admits an opaque default context (${origin}) after a successful null-origin read`, {
+    timeout: 5000,
+  }, async (t) => {
+    const wire = blankWire(t);
+    const session = await wire.ready();
+    const mark = wire.delivered.length;
+    wire.contextCreated(session, origin);
+    await wait(150);
+    await flush();
+    const methods = sliceMethods(wire.delivered, mark);
+    assert.equal(methods.includes('Target.detachedFromTarget'), false, 'session stays attached');
+    const later = await wire.send('Runtime.evaluate', { expression: '1+1' }, session);
+    assert.equal(later.error, undefined, JSON.stringify(later));
+    assert.equal(later.result?.result?.value, 2);
+    const consoleMark = wire.delivered.length;
+    wire.emit({
+      method: 'Runtime.consoleAPICalled',
+      sessionId: session,
+      params: {
+        type: 'log',
+        executionContextId: 1,
+        args: [{ type: 'string', value: 'admitted-context' }],
+        timestamp: 1,
+      },
+    });
+    await flush();
+    const consoleEvent = wire.delivered
+      .slice(consoleMark)
+      .find((message) => message.method === 'Runtime.consoleAPICalled');
+    assert.ok(consoleEvent, 'runtime events on the admitted session reach the client');
+    assert.equal(
+      JSON.stringify(consoleEvent).includes('admitted-context'),
+      true,
+      'console payload is visible'
+    );
   });
-  await flush();
-  const consoleEvent = wire.delivered
-    .slice(consoleMark)
-    .find((message) => message.method === 'Runtime.consoleAPICalled');
-  assert.ok(consoleEvent, 'runtime events on the admitted session reach the client');
-  assert.equal(
-    JSON.stringify(consoleEvent).includes('admitted-context'),
-    true,
-    'console payload is visible'
-  );
-});
 
-test('scopeEvent invalidation refuses a blank screenshot once about:blank context arrives', {
+test('scopeEvent invalidation refuses a blank screenshot once a Seven-origin context arrives', {
   timeout: 5000,
 }, async (t) => {
   const wire = blankWire(t);
@@ -217,7 +233,7 @@ test('scopeEvent invalidation refuses a blank screenshot once about:blank contex
   const pending = wire.held.find((message) => message.method === 'Page.captureScreenshot');
   assert.ok(pending, 'screenshot is waiting on the wire');
   assert.equal(wire.guard.shots.size > 0, true, 'blank shot was noted');
-  wire.contextCreated(session, 'about:blank');
+  wire.contextCreated(session, OWN);
   await wait(150);
   await flush();
   assert.equal(wire.guard.shots.size, 0, 'protected context origin cleared the shot');
@@ -226,7 +242,7 @@ test('scopeEvent invalidation refuses a blank screenshot once about:blank contex
   assert.equal(answer.error?.message, PROTECTED, JSON.stringify(answer));
 });
 
-test('contextRetryBlocked refuses to retry a protected about:blank context probe', {
+test('a Seven-origin default context is not retried or reopened after a refused origin probe', {
   timeout: 5000,
 }, async (t) => {
   const wire = blankWire(t, {
@@ -234,7 +250,7 @@ test('contextRetryBlocked refuses to retry a protected about:blank context probe
   });
   const session = await wire.ready();
   const mark = wire.delivered.length;
-  wire.contextCreated(session, 'about:blank', { id: 7, uniqueId: 'retry-blank' });
+  wire.contextCreated(session, OWN, { id: 7, uniqueId: 'retry-blank' });
   await wait(250);
   await flush();
   assert.equal(wire.locationSteps(), 1, 'protected origin blocks the retry');
@@ -242,13 +258,9 @@ test('contextRetryBlocked refuses to retry a protected about:blank context probe
     sliceMethods(wire.delivered, mark).includes('Runtime.executionContextCreated'),
     false
   );
-  assert.equal(sliceMethods(wire.delivered, mark).includes('Target.detachedFromTarget'), false);
+  assert.equal(sliceMethods(wire.delivered, mark).includes('Target.detachedFromTarget'), true);
   const later = await wire.send('Runtime.evaluate', { expression: '1+1' }, session);
-  assert.equal(
-    later.error,
-    undefined,
-    'session was not cut by walked when the probe dropped first'
-  );
+  assert.equal(later.error?.message, PROTECTED);
 });
 
 test('contextRetryBlocked retries an ordinary about:// context probe', {
@@ -281,12 +293,12 @@ test('commitScope keeps an about:// context from stamping the frame as a protect
   assert.equal(later.error, undefined, JSON.stringify(later));
 });
 
-test('judgedMain leaves a protected about:blank default context out of world.main', {
+test('judgedMain leaves a Seven-origin default context out of world.main', {
   timeout: 5000,
 }, async (t) => {
   const wire = blankWire(t);
   const session = await wire.ready();
-  wire.contextCreated(session, 'about:blank', { id: 4, uniqueId: 'main-blank' });
+  wire.contextCreated(session, OWN, { id: 4, uniqueId: 'main-blank' });
   await wait(150);
   await flush();
   assert.equal(wire.guard.worlds.get(session)?.main, undefined);
@@ -303,12 +315,12 @@ test('judgedMain records an ordinary about:// default context as world.main', {
   assert.equal(wire.guard.worlds.get(session)?.main, 'main-about');
 });
 
-test('isolated world tracking ignores a protected about:blank isolated origin', {
+test('isolated world tracking ignores a protected isolated origin', {
   timeout: 5000,
 }, async (t) => {
   const wire = blankWire(t);
   const session = await wire.ready();
-  wire.contextCreated(session, 'about:blank', {
+  wire.contextCreated(session, OWN, {
     id: 11,
     uniqueId: 'iso-blank',
     type: 'isolated',
@@ -331,6 +343,143 @@ test('isolated world tracking ignores a protected about:blank isolated origin', 
     'binding from a non-isolated protected origin stays hidden'
   );
 });
+
+for (const outcome of ['protected', 'failed', 'replaced', 'destroyed', 'cleared']) {
+  test(`an unplaced root binding event stays withheld when its fresh origin proof is ${outcome}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const step =
+      outcome === 'failed'
+        ? { error: 'origin unavailable' }
+        : { value: outcome === 'protected' ? OWN : 'null' };
+    const wire = blankWire(t, { locationPlan: [step] });
+    const session = await wire.ready();
+    const context = wire.contextCreated(session, 'about://', {
+      id: 33,
+      uniqueId: 'unplaced-binding',
+      type: 'isolated',
+      isDefault: false,
+      name: 'binding-world',
+    });
+    await flush();
+    const mark = wire.delivered.length;
+    wire.hold(
+      (m) =>
+        m.method === 'Runtime.evaluate' &&
+        m.params.expression === 'self.origin' &&
+        m.params.uniqueContextId === context.uniqueId
+    );
+    wire.emit({
+      method: 'Runtime.bindingCalled',
+      sessionId: session,
+      params: { name: 'probe', executionContextId: context.id, payload: 'withhold' },
+    });
+    await flush();
+    const proof = wire.held.find((m) => m.params?.uniqueContextId === context.uniqueId);
+    assert.ok(proof, `no fresh origin read: ${JSON.stringify(wire.held)}`);
+    assert.ok(proof.id >= 2 ** 30);
+    if (outcome === 'replaced')
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'guard-blank',
+        params: {
+          frame: {
+            id: 'blank',
+            loaderId: 'next-document',
+            url: 'about:blank',
+            securityOrigin: '://',
+          },
+        },
+      });
+    if (outcome === 'destroyed')
+      wire.emit({
+        method: 'Runtime.executionContextDestroyed',
+        sessionId: session,
+        params: { executionContextId: context.id, executionContextUniqueId: context.uniqueId },
+      });
+    if (outcome === 'cleared')
+      wire.emit({ method: 'Runtime.executionContextsCleared', sessionId: session, params: {} });
+    wire.hold(() => false);
+    wire.release(proof);
+    await flush();
+    assert.equal(
+      wire.delivered.slice(mark).some((m) => m.method === 'Runtime.bindingCalled'),
+      false
+    );
+  });
+}
+
+for (const opener of [
+  'unknown',
+  'protected',
+  'sealed',
+  'ordinary',
+  'refused target info',
+  'changes before opener tree',
+  'changes before publication',
+]) {
+  test(`a null-origin root binding requires a verified ordinary opener: ${opener}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const wire = blankWire(t);
+    const session = await wire.ready();
+    const url = opener === 'protected' ? OWN : 'https://ordinary.invalid/';
+    const frame = {
+      id: 'owner',
+      loaderId: 'owner-document',
+      url,
+      securityOrigin: new URL(url).origin,
+    };
+    if (opener === 'sealed')
+      Object.assign(frame, {
+        url: 'chrome-error://chromewebdata/',
+        securityOrigin: '://',
+        unreachableUrl: OWN,
+      });
+    wire.opener(opener === 'unknown' ? undefined : frame);
+    if (!['unknown', 'protected', 'sealed'].includes(opener)) await wire.attach('owner');
+    await flush();
+    const ctx = wire.contextCreated(session, 'about://', {
+      id: 14,
+      uniqueId: 'root-callback',
+      type: 'isolated',
+      isDefault: false,
+    });
+    await flush();
+    const mark = wire.delivered.length;
+    const atInfo = ['refused target info', 'changes before opener tree'].includes(opener);
+    if (atInfo)
+      wire.hold((m) => m.method === 'Target.getTargetInfo' && m.params.targetId === 'blank');
+    else if (opener === 'changes before publication')
+      wire.hold((m) => m.params?.uniqueContextId === ctx.uniqueId);
+    wire.emit({
+      method: 'Runtime.bindingCalled',
+      sessionId: session,
+      params: { executionContextId: ctx.id, name: 'notify', payload: 'root callback' },
+    });
+    await flush();
+    if (atInfo || opener === 'changes before publication') {
+      const proof = wire.held.find((m) =>
+        atInfo ? m.method === 'Target.getTargetInfo' : m.params?.uniqueContextId === ctx.uniqueId
+      );
+      assert.ok(proof, 'the callback reached its private proof for the ordinary opener');
+      if (opener !== 'refused target info')
+        wire.opener({ ...frame, loaderId: 'protected-replacement', url: OWN, securityOrigin: OWN });
+      wire.hold(() => false);
+      wire.release(
+        proof,
+        opener === 'refused target info'
+          ? { error: { code: -32000, message: 'unavailable' } }
+          : undefined
+      );
+    }
+    await wire.guard.queues.get(session);
+    assert.equal(
+      wire.delivered.slice(mark).some((m) => m.method === 'Runtime.bindingCalled'),
+      opener === 'ordinary'
+    );
+  });
+}
 
 test('isolated world tracking admits an ordinary about:// isolated origin', {
   timeout: 5000,

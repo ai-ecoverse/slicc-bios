@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 import { run } from './guard-link-runner.mjs';
-import { fixture, guardHost, ROW_MS, targets } from './guard-set.mjs';
+import { fixture, guardHost, targets } from './guard-set.mjs';
+import { rowBudget } from './guard-vector-bounds.mjs';
 
 const selected = {
   ...set,
@@ -19,7 +20,7 @@ test('a static cross-site frame completes its refused navigation on the link pat
   for (let round = 1; round <= 3; round += 1) {
     const result = await run(selected, {
       clientFactory: clientFactory('link'),
-      rowTimeoutMs: ROW_MS,
+      rowTimeoutMs: rowBudget('prompt'),
       settleScale: 1,
       targets,
       capabilities: {

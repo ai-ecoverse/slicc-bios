@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTECTED } from '../../src/seed/guard.js';
+import { PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { hold, isHeld, KEY, sweep } from '../../src/seed/held.js';
 import { flush, ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
@@ -16,8 +16,8 @@ const page = (wire, id, url, openerId, canAccessOpener = true) => {
   return entry;
 };
 const attach = (wire, targetId) => wire.send('Target.attachToTarget', { targetId, flatten: true });
-const refused = (answer) => {
-  assert.equal(answer.error?.message, PROTECTED);
+const refused = (answer, text = PROTECTED) => {
+  assert.equal(answer.error?.message, text);
   assert.equal(answer.result, undefined);
 };
 
@@ -34,18 +34,19 @@ for (const access of [false, true]) {
       const wire = protocol(t);
       const prefix = `held-${name}-${access}`;
       page(wire, `${prefix}-seven`, seven);
+      hold(`${prefix}-seven`);
       const parent = page(wire, `${prefix}-parent`, 'about:blank', `${prefix}-seven`);
-      refused(await attach(wire, parent.info.targetId));
+      refused(await attach(wire, parent.info.targetId), SIGNIN_HELD);
       parent.info.url = ordinary;
       parent.tree.frame = plainFrame(parent.info.targetId);
       wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: parent.info } });
       await flush();
-      refused(await attach(wire, parent.info.targetId));
+      refused(await attach(wire, parent.info.targetId), SIGNIN_HELD);
       const child = page(wire, `${prefix}-child`, url, parent.info.targetId, access);
       wire.emit({ method: 'Target.targetCreated', params: { targetInfo: child.info } });
       await flush();
       const answer = await attach(wire, child.info.targetId);
-      if (!admitted) return refused(answer);
+      if (!admitted) return refused(answer, SIGNIN_HELD);
       assert.equal(answer.error, undefined, JSON.stringify(answer));
       assert.ok(answer.result.sessionId);
       assert.equal(isHeld(child.info.targetId), false);
@@ -56,8 +57,9 @@ for (const access of [false, true]) {
 test('opener policy retains an ordinary inherited tab after its opener closes', async (t) => {
   const wire = protocol(t);
   page(wire, 'retained-seven', seven);
+  hold('retained-seven');
   const child = page(wire, 'retained-child', 'about:srcdoc', 'retained-seven');
-  refused(await attach(wire, 'retained-child'));
+  refused(await attach(wire, 'retained-child'), SIGNIN_HELD);
   wire.emit({ method: 'Target.targetDestroyed', params: { targetId: 'retained-seven' } });
   child.info.url = other;
   delete child.info.openerId;
@@ -67,7 +69,7 @@ test('opener policy retains an ordinary inherited tab after its opener closes', 
     url: other,
     securityOrigin: new URL(other).origin,
   };
-  refused(await attach(wire, 'retained-child'));
+  refused(await attach(wire, 'retained-child'), SIGNIN_HELD);
   assert.equal(isHeld('retained-child'), true);
 });
 
@@ -92,7 +94,11 @@ test('opener policy admits a cross-origin page before and after opener closure a
 });
 
 for (const reason of ['protected frame', 'protected commit', 'explicit hold', 'protected type']) {
-  test(`opener policy retains ${reason} on a cross-origin page after opener closure`, async (t) => {
+  const title =
+    reason === 'protected frame'
+      ? 'refuses only the protected frame on a cross-origin page after opener closure'
+      : `retains ${reason} on a cross-origin page after opener closure`;
+  test(`opener policy ${title}`, async (t) => {
     const wire = protocol(t);
     const id = `other-reason-${reason}`;
     page(wire, `${id}-seven`, seven);
@@ -127,7 +133,16 @@ for (const reason of ['protected frame', 'protected commit', 'explicit hold', 'p
       delete child.info.openerId;
       child.info.canAccessOpener = false;
     }
-    refused(await attach(wire, id));
+    if (reason !== 'protected frame')
+      return refused(await attach(wire, id), reason === 'explicit hold' ? SIGNIN_HELD : PROTECTED);
+    const attached = await attach(wire, id);
+    assert.equal(attached.error, undefined, JSON.stringify(attached));
+    await flush();
+    const session = attached.result.sessionId;
+    const read = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
+    assert.equal(read.error, undefined, JSON.stringify(read));
+    for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
+      refused(await wire.send(method, {}, session));
   });
 }
 

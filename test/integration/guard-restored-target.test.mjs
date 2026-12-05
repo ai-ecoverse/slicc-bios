@@ -17,7 +17,7 @@ for (const kind of ['ordinary', 'error']) {
     const session = await wire.attach('target-hint');
     await wire.send('Page.enable', {}, session);
     if (kind === 'error') {
-      entry.tree.frame = errorFrame('target-hint');
+      entry.tree.frame = { ...errorFrame('target-hint'), loaderId: 'error' };
       wire.emit({
         method: 'Page.frameNavigated',
         sessionId: session,
@@ -25,7 +25,8 @@ for (const kind of ['ordinary', 'error']) {
       });
       await flush();
     }
-    entry.info.url = `${protectedOrigin}/private`;
+    entry.info.url =
+      kind === 'error' ? entry.tree.frame.unreachableUrl : protectedOrigin + '/private';
     entry.history = { currentIndex: 0, entries: [{ id: 1, url: ordinary }] };
     const mark = wire.sent.length;
     const messages = wire.delivered.length;
@@ -40,10 +41,7 @@ for (const kind of ['ordinary', 'error']) {
         ),
       false
     );
-    assert.equal(
-      JSON.stringify(wire.delivered.slice(messages)).includes(`${protectedOrigin}/private`),
-      false
-    );
+    assert.equal(JSON.stringify(wire.delivered.slice(messages)).includes(entry.info.url), false);
     assert.equal(
       (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
         ?.message,
@@ -54,7 +52,12 @@ for (const kind of ['ordinary', 'error']) {
       PROTECTED
     );
     entry.info.url = BLANKED;
-    entry.tree.frame = { id: 'target-hint', url: BLANKED, securityOrigin: '://' };
+    entry.tree.frame = {
+      id: 'target-hint',
+      url: BLANKED,
+      securityOrigin: '://',
+      loaderId: 'new-blank',
+    };
     entry.history = {
       currentIndex: 0,
       entries: [{ id: 1, url: BLANKED, userTypedURL: `${protectedOrigin}/private` }],

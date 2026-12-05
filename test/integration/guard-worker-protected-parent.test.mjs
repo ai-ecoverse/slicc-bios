@@ -8,6 +8,7 @@ const SEVEN_PAGE = `${SEVEN}/os/`;
 const ORDINARY = 'https://ordinary.invalid/page';
 const WORKER = 'https://cross.invalid/worker.js';
 const OUTER = 'https://cross.invalid/outer.js';
+const SEVEN_WORKER = `${SEVEN}/worker.js`;
 const SECRET = 'worker-secret-body';
 const DEVICE = { kind: 'device', id: 'device-1', name: 'phone' };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -152,27 +153,31 @@ function harness(infos, route, caller) {
 }
 
 const worlds = {
-  'a protected-URL iframe': () => ({
+  'a protected-URL iframe': (url) => ({
     host: { type: 'page', url: ORDINARY, title: 'Host' },
     seven: { type: 'iframe', url: SEVEN_PAGE, title: 'seven', parentId: 'host' },
-    worker: { type: 'worker', url: WORKER, title: 'Worker', parentId: 'seven' },
+    worker: { type: 'worker', url, title: 'Worker', parentId: 'seven' },
   }),
-  'a protected page': () => ({
+  'a protected page': (url) => ({
     host: { type: 'page', url: ORDINARY, title: 'Host' },
     seven: { type: 'page', url: SEVEN_PAGE, title: 'seven' },
-    worker: { type: 'worker', url: WORKER, title: 'Worker', parentId: 'seven' },
+    worker: { type: 'worker', url, title: 'Worker', parentId: 'seven' },
   }),
-  'a worker of a protected-URL iframe': () => ({
+  'a worker of a protected-URL iframe': (url) => ({
     host: { type: 'page', url: ORDINARY, title: 'Host' },
     seven: { type: 'iframe', url: SEVEN_PAGE, title: 'seven', parentId: 'host' },
     outer: { type: 'worker', url: OUTER, title: 'Outer', parentId: 'seven' },
-    worker: { type: 'worker', url: WORKER, title: 'Worker', parentId: 'outer' },
+    worker: { type: 'worker', url, title: 'Worker', parentId: 'outer' },
   }),
-  'a worker of a protected page': () => ({
+  'a worker of a protected page': (url) => ({
     host: { type: 'page', url: ORDINARY, title: 'Host' },
     seven: { type: 'page', url: SEVEN_PAGE, title: 'seven' },
     outer: { type: 'worker', url: OUTER, title: 'Outer', parentId: 'seven' },
-    worker: { type: 'worker', url: WORKER, title: 'Worker', parentId: 'outer' },
+    worker: { type: 'worker', url, title: 'Worker', parentId: 'outer' },
+  }),
+  'an ordinary page': (url) => ({
+    host: { type: 'page', url: ORDINARY, title: 'Host' },
+    worker: { type: 'worker', url, title: 'Worker', parentId: 'host' },
   }),
 };
 
@@ -200,78 +205,136 @@ async function refusedById(h, label) {
   assert.ok(!h.evaluated('worker'), `${label}: no Runtime.evaluate reaches the worker`);
 }
 
+async function reachedById(h, label) {
+  const info = await h.send('Target.getTargetInfo', { targetId: 'worker' });
+  assert.equal(info?.error, undefined, `${label}: ${JSON.stringify(info?.error)}`);
+  const attached = await h.send('Target.attachToTarget', { targetId: 'worker', flatten: true });
+  assert.equal(attached?.error, undefined, `${label}: ${JSON.stringify(attached?.error)}`);
+  const read = await h.send('Runtime.evaluate', { expression: '1' }, attached.result.sessionId);
+  assert.equal(read?.error, undefined, `${label}: ${JSON.stringify(read?.error)}`);
+}
+
+const owns = [
+  ['its own url is seven', SEVEN_WORKER, true],
+  ['its own url is a blob of seven', `blob:${SEVEN}/7c1d`, true],
+  ['its own url is ordinary', WORKER, false],
+];
+
 for (const [name, route] of routes) {
   for (const [who, caller] of callers) {
     for (const [parent, world] of Object.entries(worlds)) {
-      test(`over ${name}, for ${who}, a worker with an ordinary script URL whose parent is ${parent} is not attachable or describable by id`, async () => {
-        const h = harness(world(), route, caller);
-        await refusedById(h, 'before the ordinary page is attached');
-        const host = await h.send('Target.attachToTarget', { targetId: 'host', flatten: true });
-        assert.equal(host?.error, undefined, 'the ordinary page attaches');
-        await refusedById(h, 'after the ordinary page is attached');
-        assert.deepEqual(h.leaked(WORKER, OUTER, SECRET), []);
-      });
+      for (const [own, url, protectedOwn] of owns) {
+        const refused = protectedOwn || Boolean(caller);
+        test(`over ${name}, for ${who}, a worker whose parent is ${parent} and ${own} is ${refused ? 'not attachable or describable' : 'attachable and describable'} by id`, async () => {
+          const h = harness(world(url), route, caller);
+          const check = refused ? refusedById : reachedById;
+          await check(h, 'before the ordinary page is attached');
+          const host = await h.send('Target.attachToTarget', { targetId: 'host', flatten: true });
+          assert.equal(host?.error, undefined, 'the ordinary page attaches');
+          await check(h, 'after the ordinary page is attached');
+          assert.deepEqual(
+            h.leaked(
+              SEVEN_PAGE,
+              OUTER,
+              ...(refused ? [SECRET] : []),
+              ...(protectedOwn ? [url] : [])
+            ),
+            []
+          );
+        });
 
-      test(`over ${name}, for ${who}, a worker with an ordinary script URL whose parent is ${parent} is never listed or discovered`, async () => {
-        const infos = world();
-        const h = harness(infos, route, caller);
-        assert.ok(!(await listedIds(h)).includes('worker'), 'the worker is not listed');
-        await h.send('Target.setDiscoverTargets', { discover: true });
-        for (const method of ['Target.targetCreated', 'Target.targetInfoChanged'])
-          h.raw.emit({
-            method,
-            params: { targetInfo: { targetId: 'worker', attached: false, ...infos.worker } },
-          });
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        assert.ok(!(await listedIds(h)).includes('worker'), 'the worker is still not listed');
-        assert.deepEqual(h.leaked(WORKER, OUTER, SECRET), []);
-      });
+        test(`over ${name}, for ${who}, listing and discovery classify an unattached worker by its own script: ${parent}, ${own}`, async () => {
+          const infos = world(url);
+          const h = harness(infos, route, caller);
+          const first = await listedIds(h);
+          assert.equal(first.includes('worker'), !refused);
+          assert.equal(first.includes('outer'), Boolean(infos.outer) && !caller);
+          assert.equal(first.includes('seven'), false);
+          await h.send('Target.setDiscoverTargets', { discover: true });
+          for (const method of ['Target.targetCreated', 'Target.targetInfoChanged'])
+            h.raw.emit({
+              method,
+              params: { targetInfo: { targetId: 'worker', attached: false, ...infos.worker } },
+            });
+          const published = () =>
+            h.got.filter(
+              (m) =>
+                m.params?.targetInfo?.targetId === 'worker' &&
+                ['Target.targetCreated', 'Target.targetInfoChanged'].includes(m.method)
+            );
+          const ids = await listedIds(h);
+          assert.equal(ids.includes('worker'), !refused);
+          assert.equal(ids.includes('outer'), Boolean(infos.outer) && !caller);
+          if (!refused) await h.settle(() => published().length > 0);
+          assert.equal(published().length > 0, !refused);
+          for (const event of published()) assert.equal(event.params.targetInfo.url, url);
+          assert.deepEqual(
+            h.leaked(
+              SEVEN_PAGE,
+              ...(caller ? [OUTER] : []),
+              SECRET,
+              ...(protectedOwn ? [url] : [])
+            ),
+            []
+          );
+        });
 
-      test(`over ${name}, for ${who}, an auto-attached worker with an ordinary script URL whose parent is ${parent} is never shown`, async () => {
-        const infos = world();
-        const h = harness(infos, route, caller);
-        const host = (await h.send('Target.attachToTarget', { targetId: 'host', flatten: true }))
-          .result?.sessionId;
-        assert.ok(host, 'the ordinary page attaches');
-        await h.send(
-          'Target.setAutoAttach',
-          {
-            autoAttach: true,
-            waitForDebuggerOnStart: false,
-            flatten: true,
-            filter: [{ type: 'worker' }],
-          },
-          host
-        );
-        h.attach('worker~80', 'worker', host);
-        h.attach('worker~81', 'worker');
-        if (infos.seven.type === 'iframe') {
-          h.attach('seven~82', 'seven', host);
-          h.attach('worker~83', 'worker', 'seven~82');
-        }
-        const sessions = [
-          'worker~80',
-          'worker~81',
-          ...(infos.seven.type === 'iframe' ? ['worker~83'] : []),
-        ];
-        await h.settle(() => sessions.every((session) => h.detached(session)), 300);
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        for (const session of sessions) {
-          assert.ok(!h.shown(session), `${session} is not published`);
-          assert.ok(h.detached(session), `${session} is cut`);
-          const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
-          assert.ok(read?.error, `${session} refuses Runtime.evaluate`);
-        }
-        assert.ok(!h.evaluated('worker'), 'no Runtime.evaluate reaches the worker');
-        await refusedById(h, 'after the auto-attached sessions were cut');
-        assert.deepEqual(h.leaked(WORKER, OUTER, SECRET), []);
-      });
+        test(`over ${name}, for ${who}, an auto-attached worker whose parent is ${parent} and ${own} is ${refused ? 'never shown' : 'shown on a public session'}`, async () => {
+          const infos = world(url);
+          const h = harness(infos, route, caller);
+          const host = (await h.send('Target.attachToTarget', { targetId: 'host', flatten: true }))
+            .result?.sessionId;
+          assert.ok(host, 'the ordinary page attaches');
+          await h.send(
+            'Target.setAutoAttach',
+            {
+              autoAttach: true,
+              waitForDebuggerOnStart: false,
+              flatten: true,
+              filter: [{ type: 'worker' }],
+            },
+            host
+          );
+          h.attach('worker~80', 'worker', host);
+          const cut = refused ? ['worker~80'] : [];
+          if (infos.seven?.type === 'iframe') {
+            h.attach('seven~82', 'seven', host);
+            h.attach('worker~83', 'worker', 'seven~82');
+            cut.push('worker~83');
+          }
+          await h.settle(
+            () => cut.every((session) => h.detached(session)) && (refused || h.shown('worker~80')),
+            300
+          );
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          for (const session of cut) {
+            assert.ok(!h.shown(session), `${session} is not published`);
+            assert.ok(h.detached(session), `${session} is cut`);
+            const read = await h.send('Runtime.evaluate', { expression: 'self.secret' }, session);
+            assert.ok(read?.error, `${session} refuses Runtime.evaluate`);
+          }
+          if (!refused) {
+            assert.ok(h.shown('worker~80'), 'the worker on the ordinary page session is shown');
+            const read = await h.send('Runtime.evaluate', { expression: '1' }, 'worker~80');
+            assert.equal(read?.error, undefined, JSON.stringify(read?.error));
+          }
+          assert.deepEqual(
+            h.leaked(
+              SEVEN_PAGE,
+              OUTER,
+              ...(refused ? [SECRET] : []),
+              ...(protectedOwn ? [url] : [])
+            ),
+            []
+          );
+        });
+      }
     }
   }
 }
 
 for (const [name, route] of routes) {
-  test(`over ${name}, a worker in a parent cycle is refused`, async () => {
+  test(`over ${name}, a worker in a parent cycle is judged by its own url`, async () => {
     const h = harness(
       {
         a: { type: 'worker', url: OUTER, title: 'A', parentId: 'worker' },
@@ -279,25 +342,24 @@ for (const [name, route] of routes) {
       },
       route
     );
-    await refusedById(h, 'a cycle');
+    await reachedById(h, 'a cycle');
     assert.ok(!h.attachSent('a'));
-    assert.deepEqual(h.leaked(WORKER, SECRET), []);
   });
 
-  test(`over ${name}, a worker at the end of a chain longer than the depth bound is refused`, async () => {
+  test(`over ${name}, a worker at the end of a chain longer than the depth bound is judged by its own url`, async () => {
     const infos = { root: { type: 'page', url: ORDINARY, title: 'Root' } };
     let parent = 'root';
     for (let i = 0; i < 70; i++) {
       infos[`w${i}`] = { type: 'worker', url: `${OUTER}?${i}`, title: `W${i}`, parentId: parent };
       parent = `w${i}`;
     }
-    infos.worker = { type: 'worker', url: WORKER, title: 'Worker', parentId: parent };
+    infos.worker = { type: 'worker', url: SEVEN_WORKER, title: 'Worker', parentId: parent };
     const h = harness(infos, route);
-    await refusedById(h, 'a long chain');
-    assert.deepEqual(h.leaked(WORKER, SECRET), []);
+    await refusedById(h, 'a long chain to a seven worker');
+    assert.deepEqual(h.leaked(SEVEN_WORKER, SECRET), []);
   });
 
-  test(`over ${name}, a worker deep in a worker chain under a protected-URL iframe is refused`, async () => {
+  test(`over ${name}, an ordinary worker deep in a worker chain under a protected-URL iframe is judged by its own url`, async () => {
     const infos = {
       host: { type: 'page', url: ORDINARY, title: 'Host' },
       seven: { type: 'iframe', url: SEVEN_PAGE, title: 'seven', parentId: 'host' },
@@ -309,8 +371,8 @@ for (const [name, route] of routes) {
     }
     infos.worker = { type: 'worker', url: WORKER, title: 'Worker', parentId: parent };
     const h = harness(infos, route);
-    await refusedById(h, 'a deep chain');
-    assert.deepEqual(h.leaked(WORKER, SECRET), []);
+    await reachedById(h, 'a deep chain');
+    assert.deepEqual(h.leaked(SEVEN_PAGE), []);
   });
 
   test(`over ${name}, a worker of a worker of an ordinary iframe still attaches for a kernel program`, async () => {
@@ -323,9 +385,6 @@ for (const [name, route] of routes) {
       },
       route
     );
-    const attached = await h.send('Target.attachToTarget', { targetId: 'worker', flatten: true });
-    assert.equal(attached?.error, undefined, JSON.stringify(attached?.error));
-    const read = await h.send('Runtime.evaluate', { expression: '1' }, attached.result.sessionId);
-    assert.equal(read?.error, undefined, JSON.stringify(read?.error));
+    await reachedById(h, 'an ordinary chain');
   });
 }

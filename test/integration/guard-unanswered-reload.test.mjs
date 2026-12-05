@@ -66,10 +66,11 @@ const MUTANTS = {
       '  if (reloads.size >= TURNS_KEPT) reloads.delete(reloads.keys().next().value);',
     ],
   ],
-  'reserve-first': [
+  'busy-before-held': [
     [
-      'const busy = this.reloadShielded(targetId) ? PROTECTED : reserveReload(targetId);',
-      'const busy = reserveReload(targetId) ?? (this.reloadShielded(targetId) ? PROTECTED : null);',
+      'if (held && !flight) return this.refuseHeld(message);',
+      `if (held && !flight && reviving(message) && reloads.has(message.params.targetId)) return this.refuse(message, RELOADED);
+      if (held && !flight) return this.refuseHeld(message);`,
     ],
   ],
   'shared-turn': [['    while (this.turnBusy(targetId))\n', '    if (this.turnBusy(targetId))\n']],
@@ -128,8 +129,15 @@ async function seen(t, targetId, mod = guard, url = ordinary) {
 async function frozenConnection(t, targetId, mod = guard) {
   const p = protocol(t, mod.guardProtected);
   const entry = p.target(targetId, 'page', at(targetId, ordinary));
+  p.distinctSessions();
   p.hold(frozen);
-  const answer = await p.send('Target.attachToTarget', { targetId, flatten: true });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const attaching = p.send('Target.attachToTarget', { targetId, flatten: true });
+  for (let i = 0; i < 20 && !p.held.some(frozen); i++) await flush();
+  assert.ok(p.held.some(frozen));
+  t.mock.timers.tick(10001);
+  const answer = await attaching;
+  t.mock.timers.reset();
   assert.equal(answer.error?.message, UNANSWERED, JSON.stringify(answer));
   return { p, entry };
 }
@@ -304,8 +312,8 @@ const CHECKED = [
     },
   ],
   [
-    'reserve-first',
-    'a tab that became held while its slot is taken is refused as protected, not busy',
+    'busy-before-held',
+    'a tab that became held while its slot is taken receives the sign-in refusal, not busy',
     async (t, mod, tag) => {
       const targetId = `held-later${tag}`;
       const { p } = await unanswered(t, targetId, mod);
@@ -313,7 +321,7 @@ const CHECKED = [
       hold(targetId);
       const since = p.sent.length;
       const answer = await p.send('Page.reload', { targetId });
-      return answer.error?.message === PROTECTED && ownReloads(p, since).length === 0;
+      return answer.error?.message === mod.SIGNIN_HELD && ownReloads(p, since).length === 0;
     },
   ],
   [
@@ -407,12 +415,15 @@ const CHECKED = [
       for (const wire of [observer.p, p])
         await wire.send('Target.setDiscoverTargets', { discover: true });
       await observer.p.send('Page.enable', {}, observer.sessionId);
-      const privates = [guardSession(p, targetId), guardSession(observer.p, targetId)];
+      const observerSession = guardSession(observer.p, targetId);
+      const mineNav = t.mock.method(p.inner(), 'navEvent');
+      const otherNav = t.mock.method(observer.p.inner(), 'navEvent');
       const marks = [p.delivered.length, observer.p.delivered.length];
       const since = p.sent.length;
       p.hold((message) => frozen(message) || ownCall('Page.reload')(message));
       const reloading = p.request('Page.reload', { targetId });
       const reload = await heldCall(p, ownCall('Page.reload'), since);
+      const privates = [reload.sessionId, observerSession];
       const started = {
         frameId: targetId,
         url: ordinary,
@@ -467,6 +478,12 @@ const CHECKED = [
       return (
         answer.error === undefined &&
         !leaked &&
+        mineNav.mock.calls.some(
+          ({ arguments: [m] }) => m.method === 'Page.frameStartedNavigating'
+        ) &&
+        otherNav.mock.calls.some(
+          ({ arguments: [m] }) => m.method === 'Page.frameStartedNavigating'
+        ) &&
         changed(mine) &&
         changed(theirs) &&
         watched &&
@@ -496,7 +513,8 @@ test('an unanswered tab reloads through the guard’s own session and then attac
   assert.deepEqual(reloaded, { id: reloaded.id, result: {} });
   const sent = reloadsSent(p, since);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].sessionId, before);
+  assert.equal(before, undefined, 'the refused attach left no private session');
+  assert.ok(sent[0].sessionId);
   assert.deepEqual(sent[0].params, { loaderId: 'loader-recover' });
   assert.ok(sent[0].id >= GUARD, 'the reload goes out as the guard’s own command');
   await flush();
@@ -505,7 +523,8 @@ test('an unanswered tab reloads through the guard’s own session and then attac
       .slice(since)
       .some(
         (message) =>
-          message.method === 'Target.detachFromTarget' && message.params?.sessionId === before
+          message.method === 'Target.detachFromTarget' &&
+          message.params?.sessionId === sent[0].sessionId
       ),
     'the guard drops its session for the tab'
   );
@@ -571,6 +590,7 @@ for (const [label, params, sessionId] of [
     const targetId = `params-${label.replaceAll(' ', '-')}`;
     const { p } = await unanswered(t, targetId);
     const before = guardSession(p, targetId);
+    assert.equal(before, undefined);
     const since = p.sent.length;
     const answer = await p.send('Page.reload', { targetId, ...params }, sessionId);
     assert.ok(
@@ -578,7 +598,8 @@ for (const [label, params, sessionId] of [
       `nothing reached the guard’s session: ${JSON.stringify(answer)}`
     );
     assert.notDeepEqual(answer.result, {}, 'it was not answered as a recovery');
-    assert.equal(p.inner().navs.get(targetId)?.session, before, 'the nav was not retired');
+    assert.equal(p.inner().navs.has(targetId), false);
+    assert.equal(p.inner().reloadCandidates.has(targetId), true);
   });
 }
 
@@ -606,7 +627,7 @@ test('a reload of a held sign-in tab is refused as protected and sends nothing',
   p.hold(frozen);
   const since = p.sent.length;
   const answer = await p.send('Page.reload', { targetId: 'reload-held' });
-  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.error?.message, guard.SIGNIN_HELD);
   assert.equal(reloadsSent(p, since).length, 0);
 });
 
@@ -642,7 +663,7 @@ for (const [label, url] of [
     const { p } = await unanswered(t, targetId);
     p.emit({
       method: 'Page.frameStartedNavigating',
-      sessionId: guardSession(p, targetId),
+      sessionId: 'observer',
       params: { frameId: targetId, url, loaderId: 'next', navigationType: 'differentDocument' },
     });
     await flush();
@@ -653,7 +674,7 @@ for (const [label, url] of [
   });
 }
 
-for (const how of ['flips to seven', 'sees an ordinary target event', 'errors', 'times out']) {
+for (const how of ['flips to seven', 'sees an ordinary target event']) {
   test(`a reload whose fresh target read ${how} is refused as protected and sends nothing`, {
     timeout: 60000,
   }, async (t) => {
@@ -674,6 +695,21 @@ for (const how of ['flips to seven', 'sees an ordinary target event', 'errors', 
     });
     assert.equal(answer.error?.message, PROTECTED);
     assert.equal(sent, 0);
+  });
+}
+
+for (const how of ['errors', 'times out']) {
+  test(`a reload whose fresh target read ${how} on an ordinary tab is sent as ordinary`, {
+    timeout: 60000,
+  }, async (t) => {
+    const targetId = `race-${how.replaceAll(' ', '-')}`;
+    const { p } = await unanswered(t, targetId);
+    const { answer, sent } = await readHeld(p, targetId, (read) => {
+      if (how === 'errors')
+        p.release(read, { error: { code: -32000, message: 'synthetic read failure' } });
+    });
+    assert.equal(answer.error, undefined);
+    assert.equal(sent, 1);
   });
 }
 
@@ -748,11 +784,13 @@ test('a reload while another client’s dialog answer never lands is refused and
 test('a refused reload still holds the tab’s slot for the rate limit', {
   timeout: 60000,
 }, async (t) => {
-  const { p } = await unanswered(t, 'failed-slot');
+  const { p, entry } = await unanswered(t, 'failed-slot');
+  const stale = structuredClone(entry.info);
   const since = p.sent.length;
-  const { answer } = await readHeld(p, 'failed-slot', (read) =>
-    p.release(read, { error: { code: -32000, message: 'synthetic read failure' } })
-  );
+  const { answer } = await readHeld(p, 'failed-slot', (read) => {
+    p.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
+    p.release(read, { result: { targetInfo: stale } });
+  });
   assert.equal(answer.error?.message, PROTECTED);
   p.hold(frozen);
   const again = await p.send('Page.reload', { targetId: 'failed-slot' });
@@ -859,12 +897,12 @@ test('a same-document move onto a sign-in url after the match reloads that url; 
   timeout: 60000,
 }, async (t) => {
   const { p, entry } = await unanswered(t, 'same-doc-limit');
-  const privateSession = guardSession(p, 'same-doc-limit');
   const deliveredMark = p.delivered.length;
   const since = p.sent.length;
   p.hold((message) => frozen(message) || ownCall('Page.reload')(message));
   const reloading = p.send('Page.reload', { targetId: 'same-doc-limit' });
   const reload = await heldCall(p, ownCall('Page.reload'), since);
+  const privateSession = reload.sessionId;
   entry.info.url = SIGN_IN;
   entry.tree.frame = { ...entry.tree.frame, url: SIGN_IN };
   p.emit({

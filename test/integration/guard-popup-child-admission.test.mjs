@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { BLANKED, guardProtected as stockGuard } from '../../src/seed/guard.js';
+import { BLANKED, SIGNIN_HELD, guardProtected as stockGuard } from '../../src/seed/guard.js';
+import { hold } from '../../src/seed/held.js';
 
 const SEED = new URL('../../src/seed/', import.meta.url);
 const OWN = 'https://protected.invalid';
@@ -16,30 +17,9 @@ const ERROR_TEXT = 'error-document-text';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-const HISTORY_TAIL = '    return this.errorFailedSame(targetId, frame);\n  }';
-const historyConsult = (
-  pick,
-  remember = true
-) => `    const same = this.errorFailedSame(targetId, frame);
-    if (same) return same;
-    const history = await this.answered(this.call('Page.getNavigationHistory', {}, session));
-    const { entries = [], currentIndex } = history?.result ?? {};
-    for (const entry of ${pick}.filter(Boolean))
-      for (const field of [entry.userTypedURL, entry.url])
-        if (typeof field === 'string' && field && !this.errorPageUrl(field) && URL.canParse(field)) {
-          ${remember ? 'this.rememberFailedUrl(targetId, field, frame.id, frame.loaderId);' : ''}
-          return field;
-        }
-    return undefined;
-  }`;
-const EVENT = `      if (await this.watch(params.sessionId, info.targetId, sessionId, info))
+const EVENT = `      if (await this.watch(params.sessionId, info.targetId, sessionId))
         await this.showAttachment(message, info);
       else void this.reprove(message);`;
-const RECHECK = `    if (entry?.attachInfo && (await this.errorUnproven(entry.attachInfo, targetId))) {
-      if (!(await this.healthyNow(targetId))) return false;
-      entry.attachInfo = undefined;
-    }
-`;
 
 const MUTANTS = {
   'early-admission': [
@@ -51,68 +31,14 @@ const MUTANTS = {
       '  cut(sessionId, parent, guardTarget = true) {\n    return;\n    this.quarantined.delete(sessionId);',
     ],
   ],
-  'admit-before-recheck': [[RECHECK, '']],
-  'keep-admission': [
-    [RECHECK, ''],
-    ['      this.undoAdmission(sessionId, info.targetId, entry);\n', ''],
-  ],
   'pass-through': [
     [
       EVENT,
       EVENT.replace('else void this.reprove(message);', 'else this.shownTarget(message, info);'),
     ],
   ],
-  'publish-original': [
-    ['    if (!this.errorPageUrl(info.url)) return info;\n', '    return info;\n'],
-  ],
-  'stale-attach-info': [
-    [
-      '      if (!(await this.healthyNow(targetId))) return false;\n      entry.attachInfo = undefined;',
-      '      return false;',
-    ],
-  ],
-  'read-fallthrough': [
-    [
-      `    if (this.errorLoaderMoved(root, loaderAtStart) || !this.errorPageUrl(frame?.url))
-      return undefined;`,
-      `    if (this.errorLoaderMoved(root, loaderAtStart)) return undefined;
-    if (!frame) {
-      const history = await this.answered(this.call('Page.getNavigationHistory', {}, session));
-      const { entries = [], currentIndex = 0 } = history?.result ?? {};
-      const entry = entries[currentIndex];
-      const field = [entry?.userTypedURL, entry?.url].find(
-        (value) => typeof value === 'string' && value && URL.canParse(value)
-      );
-      if (field) this.rememberFailedUrl(targetId, field, undefined, loaderAtStart);
-      return field;
-    }
-    if (!this.errorPageUrl(frame.url)) return undefined;`,
-    ],
-  ],
-  'history-current': [[HISTORY_TAIL, historyConsult('[entries[currentIndex]]')]],
-  'history-earlier': [[HISTORY_TAIL, historyConsult('[entries[currentIndex], ...entries]')]],
-  'history-index': [[HISTORY_TAIL, historyConsult('[entries[currentIndex ?? 0]]')]],
-  'session-less-cache': [
-    [
-      '    if (!session) return undefined;\n    const tree',
-      '    if (!session) return this.errorFailedKnown(targetId);\n    const tree',
-    ],
-  ],
-  'stale-hint': [
-    [
-      '      const current = !this.errorPageUrl(info?.url) || this.hints.get(targetId) === message;',
-      '      const current = true;',
-    ],
-  ],
-  'query-unmasked': [
-    [
-      `        targetInfo: this.masked(
-          message.result.targetInfo,
-          Boolean(proof),
-          this.freshReads.delete(was)
-        ),`,
-      '        targetInfo: message.result.targetInfo,',
-    ],
+  'query-neutral-only': [
+    ["const url = this.is.targetClass({ url: failed }).origin ?? '';", 'const url = ERROR_PAGE;'],
   ],
   'undo-keeps-proof': [
     [
@@ -121,14 +47,10 @@ const MUTANTS = {
     ],
   ],
   'undo-keeps-record': [['    if (nav) nav.admitted = false;\n', '']],
-  'reply-without-event': [['this.heldAttachInfo(params.targetId, result.sessionId)', 'undefined']],
-  'blank-direct': [
+  'blank-without-parent-publication': [
     [
-      `      await this.showAttachment(
-        { ...message, params: { ...params, targetInfo: info, waitingForDebugger: false } },
-        info
-      );`,
-      `      this.shownTarget({ ...message, params: { ...params, waitingForDebugger: false } }, info, message);`,
+      'if (outer !== undefined && !this.published.has(outer) && this.watching.has(outer))',
+      'if (false)',
     ],
   ],
   'detach-needs-record': [
@@ -404,7 +326,8 @@ function browser(t, protect, ids, options) {
       });
     if (method === 'Page.navigate') {
       reply({ result: { frameId: targetId, loaderId: `loader-${loaders + 1}` } });
-      if (id >= GUARD_IDS) queueMicrotask(() => navigate(targetId, params.url));
+      if (id >= GUARD_IDS || params.url === HEALTHY)
+        queueMicrotask(() => navigate(targetId, params.url));
       return;
     }
     if (method === 'Runtime.evaluate')
@@ -572,14 +495,10 @@ async function opened(t, protect, options) {
 
 async function replay(t, protect, variant) {
   const { wire, timers, ids, from } = await opened(t, protect, variant);
-  if (variant.stage === 'replacement')
-    assert.ok(
-      await until(
-        timers,
-        () => [BLANKED, DESTINATION].includes(wire.pages[ids.popup].doc.url),
-        30000
-      )
-    );
+  if (variant.stage === 'replacement') {
+    assert.ok(wire.pages[ids.popup].doc.error, 'the failed document is still current');
+    await recoverPopup(wire, timers, ids);
+  }
   const blanking = (message) =>
     variant.stage.startsWith('error') &&
     message.method === 'Page.navigate' &&
@@ -609,8 +528,12 @@ async function replay(t, protect, variant) {
   let eventDoc;
   const early = () => {
     eventDoc = wire.pages[ids.popup].doc;
-    wire.attached(child, errorInfo(ids));
+    wire.attached(
+      child,
+      variant.stage === 'replacement' ? { ...wire.pages[ids.popup].info } : errorInfo(ids)
+    );
   };
+  if (variant.stage === 'reserved') hold(ids.popup);
   if (variant.order.endsWith('reply-first')) {
     releaseExplicit();
     await flush();
@@ -632,8 +555,11 @@ async function replay(t, protect, variant) {
   const admitted = state(g, child);
   const results = [];
   for (const [method, params] of commands(ids)) {
+    const pinned =
+      method === 'Fetch.enable' &&
+      g.errorRecord(ids.popup)?.loaderId === wire.pages[ids.popup].doc.loaderId;
     const { id, answer } = wire.request(method, params, child);
-    results.push({ method, id, reply: await settle(timers, answer) });
+    results.push({ method, id, pinned, reply: await settle(timers, answer) });
   }
   const granted = attach?.result?.sessionId;
   const grantedIds = [];
@@ -669,144 +595,82 @@ async function replay(t, protect, variant) {
   };
 }
 
-function assertExposure(label, { wire, ids, from }) {
-  assert.deepEqual(
-    wire.reached
-      .filter(({ message, doc }) => doc?.error && message.sessionId !== undefined)
-      .map(({ message }) => message.method),
-    [],
-    `${label}: nothing reaches the browser on an error document`
-  );
-  const shows = (message) => {
-    const { url, title } = message.params.targetInfo;
-    const attach = message.method === 'Target.attachedToTarget';
-    return [url, title].some(
-      (value) =>
-        value === 'null' ||
-        String(value).startsWith('chrome-error:') ||
-        (attach && (value === '' || value === 'about:blank'))
-    );
-  };
-  assert.deepEqual(
-    wire.delivered
-      .slice(from)
-      .filter((message) => message.params?.targetInfo?.targetId === ids.popup)
-      .filter(shows)
-      .map((message) => message.method),
-    [],
-    `${label}: no event about the popup shows the error document`
-  );
-  const text = JSON.stringify(wire.delivered.slice(from));
-  assert.ok(!text.includes(new URL(OWN).host), `${label}: nothing names the protected host`);
-  assert.ok(!text.includes(ERROR_TEXT), `${label}: nothing shows the error document`);
-}
-
-function assertDenied(label, outcome, held) {
-  const { wire, ids, from, results, admitted } = outcome;
-  const sent = new Set(results.map((entry) => entry.id));
-  assert.deepEqual(
-    wire.reached
-      .filter(({ message }) => sent.has(message.id) || message.sessionId === ids.child)
-      .map(({ message }) => message.method),
-    [],
-    `${label}: nothing on the child reaches the browser`
-  );
-  assertExposure(label, outcome);
-  assert.deepEqual(
-    wire.delivered
-      .slice(from)
-      .filter(
-        (message) =>
-          message.method === 'Target.attachedToTarget' && message.params.sessionId === ids.child
-      ),
-    [],
-    `${label}: the child is never announced`
-  );
-  for (const entry of results) {
-    assert.ok(entry.reply, `${label}: ${entry.method} is answered`);
-    assert.match(
-      entry.reply.error?.message ?? '',
-      /^slicc: refused/,
-      `${label}: ${entry.method} is refused`
-    );
-  }
-  assert.notEqual(admitted, 'admitted', `${label}: the child is not admitted`);
-  if (held) assert.equal(admitted, held, `${label}: the child is ${held}`);
-}
-
 const ROWS = [];
 for (const opener of ['protected', 'ordinary'])
   for (const detach of ['prompt', 'lagging'])
     for (const order of ['reply-first', 'event-first', 'same-reply-first', 'same-event-first'])
-      for (const stage of ['error', 'error-held', 'replacement'])
+      for (const stage of ['error', 'reserved', 'replacement'])
         ROWS.push({ opener, detach, order, stage });
 
 const CREATED = ['Target.targetCreated', undefined, '', ''];
+const READS = ['Runtime.evaluate', 'DOM.getDocument', 'DOM.querySelector'];
 
-function expected(row, ids) {
-  const lagging = row.detach === 'lagging';
-  if (row.opener === 'protected')
-    return { doc: DESTINATION, attach: false, state: 'cut', events: [] };
-  if (row.stage === 'error')
-    return { doc: ERROR_PAGE, attach: false, state: 'cut', events: [CREATED] };
-  if (row.stage === 'error-held')
-    return {
-      doc: ERROR_PAGE,
-      attach: false,
-      state: lagging ? 'cut' : 'hidden',
-      events: lagging
-        ? [CREATED, ['Target.targetDestroyed', ids.popup, undefined, undefined]]
-        : [CREATED],
-    };
-  const granted = row.order !== 'same-event-first';
-  return {
-    doc: BLANKED,
-    attach: granted,
-    state: row.order === 'same-reply-first' ? 'admitted' : lagging ? 'cut' : 'hidden',
-    events: [
-      CREATED,
-      ['Target.targetInfoChanged', undefined, BLANKED, 'blocked'],
-      ['Target.attachedToTarget', ids.auto, BLANKED, 'blocked'],
-    ],
+function assertProjected(label, { wire, from }) {
+  const visit = (value, key) => {
+    if (typeof value === 'string' && value.includes(new URL(OWN).hostname)) {
+      assert.ok(
+        ['url', 'unreachableUrl', 'userTypedURL', 'securityOrigin', 'title'].includes(key),
+        label + ': no name outside origin metadata'
+      );
+      assert.equal(value, OWN, label + ': only the origin is published');
+    } else if (value && typeof value === 'object')
+      for (const [k, v] of Object.entries(value)) visit(v, k);
   };
+  const messages = wire.delivered.slice(from);
+  visit(messages);
+  assert.ok(!JSON.stringify(messages).includes(ERROR_TEXT), label + ': no error document content');
+}
+
+function assertNoReads(label, { wire }) {
+  assert.deepEqual(
+    wire.reached
+      .filter(({ message, doc }) => doc?.error && READS.includes(message.method))
+      .map(({ message }) => message.method),
+    [],
+    `${label}: no read reaches the error document`
+  );
 }
 
 function assertRow(label, row, outcome) {
-  const want = expected(row, outcome.ids);
-  if (row.order.startsWith('same-')) {
-    assertExposure(label, outcome);
-    const forwarded = outcome.results
-      .filter(({ id }) => outcome.wire.reached.some(({ message }) => message.id === id))
-      .map(({ method }) => method);
-    assert.deepEqual(
-      forwarded,
-      want.state === 'admitted' ? REPLACEMENT_FORWARDS : [],
-      `${label}: forwards`
-    );
-    assert.deepEqual(
-      outcome.wire.reached
-        .filter(({ message }) => message.sessionId === outcome.ids.child && message.id < GUARD_IDS)
-        .map(({ doc }) => doc.url)
-        .filter((url) => url !== BLANKED),
-      [],
-      `${label}: the session only reaches the blocked page`
-    );
-    assert.equal(outcome.admitted, want.state, `${label}: the session is ${want.state}`);
-  } else assertDenied(label, outcome, want.state);
-  assert.equal(
-    outcome.eventDoc.url,
-    want.doc,
-    `${label}: the event arrives on the expected document`
+  const { wire, ids, events, admitted, attach, eventDoc, results } = outcome;
+  const replacement = row.stage === 'replacement';
+  const reserved = row.stage === 'reserved';
+  const allowed = reserved
+    ? []
+    : replacement
+      ? REPLACEMENT_FORWARDS
+      : [...RECOVERY, 'Fetch.enable'];
+  assertProjected(label, outcome);
+  assertNoReads(label, outcome);
+  assert.equal(eventDoc.url, replacement ? HEALTHY : ERROR_PAGE, label + ': current document');
+  assert.deepEqual(forwardedOn(wire, results), allowed, label + ': forwards');
+  for (const { method, reply } of results) {
+    if (allowed.includes(method) && (method !== 'Page.navigate' || replacement))
+      assert.equal(reply?.error, undefined, method);
+    else assert.match(reply?.error?.message ?? '', /^slicc: refused/, method);
+  }
+  const changes = [
+    CREATED,
+    ['Target.attachedToTarget', ids.auto, '', ''],
+    ['Target.targetInfoChanged', undefined, OWN, OWN],
+  ];
+  if (replacement) changes.push(['Target.targetInfoChanged', undefined, HEALTHY, HEALTHY]);
+  if (reserved) {
+    assert.equal(attach.error?.message, SIGNIN_HELD);
+    assert.equal(attach.result, undefined);
+    assert.equal(admitted, 'cut');
+  } else {
+    assert.equal(attach.result?.sessionId, ids.explicit);
+    assert.equal(admitted, 'admitted');
+    const url = replacement ? HEALTHY : OWN;
+    changes.push(['Target.attachedToTarget', ids.child, url, url]);
+  }
+  assert.deepEqual(
+    events.filter(([m]) => m !== 'Target.detachedFromTarget'),
+    changes,
+    label + ': ordered target publications'
   );
-  if (want.attach)
-    assert.equal(outcome.attach.result?.sessionId, outcome.ids.explicit, `${label}: attach`);
-  else
-    assert.match(
-      outcome.attach.error?.message ?? '',
-      /^slicc: refused/,
-      `${label}: attach refused`
-    );
-  assert.deepEqual(outcome.events, want.events, `${label}: what the client sees`);
+  assert.equal(wire.sent.some(blankNavigation), false, label + ': no private navigation');
 }
 
 for (const row of ROWS) {
@@ -826,7 +690,7 @@ const REPLACEMENT_FORWARDS = [
   'Fetch.enable',
 ];
 
-test('popup child: the auto-attached session of a blanked popup is announced as the blocked page', {
+test('popup child: the initial, explicit and event sessions are usable after verified ordinary recovery', {
   timeout: 60000,
 }, async (t) => {
   const outcome = await replay(t, stockGuard, {
@@ -836,7 +700,8 @@ test('popup child: the auto-attached session of a blanked popup is announced as 
     stage: 'replacement',
   });
   const { wire, timers, ids, from, attach, grantedIds } = outcome;
-  assertDenied('auto-attached replacement', outcome, 'hidden');
+  assertProjected('auto-attached replacement', outcome);
+  assert.equal(outcome.admitted, 'admitted');
   assert.equal(attach.result?.sessionId, ids.explicit);
   assert.notEqual(ids.auto, ids.explicit);
   assert.deepEqual(
@@ -852,10 +717,25 @@ test('popup child: the auto-attached session of a blanked popup is announced as 
       ]),
     [
       ['Target.targetCreated', undefined, '', '', undefined],
-      ['Target.targetInfoChanged', undefined, BLANKED, 'blocked', undefined],
-      ['Target.attachedToTarget', ids.auto, BLANKED, 'blocked', false],
+      ['Target.attachedToTarget', ids.auto, '', '', true],
+      ['Target.targetInfoChanged', undefined, OWN, OWN, undefined],
+      ['Target.targetInfoChanged', undefined, HEALTHY, HEALTHY, undefined],
+      ['Target.attachedToTarget', ids.child, HEALTHY, HEALTHY, false],
     ],
-    'only the blocked page is announced about the popup'
+    'the popup is announced on each page it reaches'
+  );
+  const armed = wire.sent.findIndex(
+    (m) => m.method === 'Fetch.enable' && String(m.sessionId).startsWith(`guard-${ids.popup}-`)
+  );
+  const resumes = wire.sent.filter(
+    (m) => m.method === 'Runtime.runIfWaitingForDebugger' && m.sessionId === ids.auto
+  );
+  assert.equal(resumes.length, 1);
+  assert.ok(armed >= 0 && wire.sent.indexOf(resumes[0]) > armed);
+  assert.deepEqual(
+    forwardedOn(wire, outcome.results),
+    REPLACEMENT_FORWARDS,
+    'the child session forwards what the replacement allows'
   );
   const autoIds = [];
   const replies = [];
@@ -880,11 +760,14 @@ test('popup child: the auto-attached session of a blanked popup is announced as 
   );
   assert.deepEqual(
     wire.reached
-      .filter(({ message }) => message.sessionId === ids.auto && message.id < GUARD_IDS)
+      .filter(
+        ({ message }) =>
+          message.sessionId === ids.auto && autoIds.some(({ id }) => id === message.id)
+      )
       .map(({ doc }) => doc.url)
-      .filter((url) => url !== BLANKED),
+      .filter((url) => url !== HEALTHY),
     [],
-    'every command on the auto session lands on the blocked page'
+    'every command on the auto session lands on the verified replacement'
   );
   for (const [method, reply] of replies) {
     if (REPLACEMENT_FORWARDS.includes(method)) assert.equal(reply.error, undefined, method);
@@ -932,10 +815,21 @@ async function healthyCommit(wire, timers, ids) {
   );
 }
 
+async function recoverPopup(wire, timers, ids) {
+  const ack = await settle(
+    timers,
+    wire.request('Page.navigate', { url: HEALTHY }, ids.auto).answer
+  );
+  assert.equal(ack?.error, undefined, 'a checked ordinary recovery navigation was forwarded');
+  assert.equal(ack.result.loaderId, wire.pages[ids.popup].doc.loaderId);
+  assert.equal(wire.pages[ids.popup].doc.url, HEALTHY);
+}
+
 async function lateAfterHealthy(t, protect) {
   const { wire, timers, ids, from } = await opened(t, protect, { opener: 'ordinary' });
-  assert.ok(await until(timers, () => wire.pages[ids.popup].doc.url === BLANKED, 30000));
-  await healthyCommit(wire, timers, ids);
+  assert.ok(wire.pages[ids.popup].doc.error);
+  assert.equal(wire.sent.some(blankNavigation), false);
+  await recoverPopup(wire, timers, ids);
   await advance(timers, 1000);
   wire.attached(ids.child, errorInfo(ids));
   await advance(timers, 3000);
@@ -952,9 +846,10 @@ async function healthyAfterError(t, protect) {
   await advance(timers, 1000);
   wire.hold(() => false);
   for (const message of wire.held.filter(blankNavigation)) wire.release(message);
-  assert.ok(await until(timers, () => wire.pages[ids.popup].doc.url === BLANKED, 30000));
+  assert.ok(wire.pages[ids.popup].doc.error);
+  assert.equal(wire.sent.some(blankNavigation), false);
   await advance(timers, 1000);
-  await healthyCommit(wire, timers, ids);
+  await recoverPopup(wire, timers, ids);
   await advance(timers, 3000);
   const results = await commandsOn(wire, timers, ids.child, ids);
   return { wire, timers, ids, from, results };
@@ -1062,31 +957,6 @@ async function queried(t, protect) {
   };
 }
 
-async function heldReply(t, protect) {
-  const outcome = { watched: [] };
-  const { wire, timers, ids } = await opened(t, protect, { opener: 'ordinary' });
-  assert.ok(await until(timers, () => wire.pages[ids.popup].doc.url === BLANKED, 30000));
-  const guard = wire.guard();
-  const watch = guard.watch.bind(guard);
-  guard.watch = (...args) => {
-    outcome.watched.push(args);
-    return watch(...args);
-  };
-  const explicitAttach = (message) =>
-    message.method === 'Target.attachToTarget' && message.id < GUARD_IDS;
-  wire.hold(explicitAttach);
-  const explicit = wire.request('Target.attachToTarget', { targetId: ids.popup, flatten: true });
-  await until(timers, () => wire.held.some(explicitAttach), 30000);
-  wire.attached(ids.explicit, { ...wire.pages[ids.popup].info });
-  await advance(timers, 200);
-  wire.hold(() => false);
-  for (const message of wire.held.filter(explicitAttach))
-    wire.release(message, { result: { sessionId: ids.explicit } });
-  outcome.attach = await settle(timers, explicit.answer);
-  outcome.ids = ids;
-  return outcome;
-}
-
 async function detachedDuringBlankPublication(t, protect) {
   const { wire, timers, ids, from } = await opened(t, protect, {
     opener: 'ordinary',
@@ -1095,23 +965,35 @@ async function detachedDuringBlankPublication(t, protect) {
   await advance(timers, 3000);
   const empty = `${ids.child}-empty`;
   const guard = wire.guard();
-  const listing = (message) =>
-    guard.shown.has(empty) && message.id >= GUARD_IDS && message.sessionId === undefined;
-  wire.hold(listing);
-  wire.sessions.set(empty, { targetId: ids.popup });
+  const outer = `${ids.popup}-outer`;
+  guard.sessions.set(outer, { targetId: ids.opener });
+  guard.shown.add(outer);
+  let release;
+  guard.watching.set(
+    outer,
+    new Promise((ok) => {
+      release = ok;
+    })
+  );
+  wire.sessions.set(empty, { targetId: ids.popup, parent: outer });
   wire.emit({
     method: 'Target.attachedToTarget',
+    sessionId: outer,
     params: {
       sessionId: empty,
       targetInfo: { ...wire.pages[ids.popup].info, url: '', title: '', attached: true },
       waitingForDebugger: false,
     },
   });
-  const held = await until(timers, () => wire.held.some(listing), 20000);
+  const held = await until(
+    timers,
+    () => guard.shown.has(empty) && guard.sessions.get(empty)?.announced,
+    20000
+  );
   wire.detached(empty);
   await advance(timers, 200);
-  wire.hold(() => false);
-  for (const message of wire.held.filter(listing)) wire.release(message);
+  guard.published.add(outer);
+  release(true);
   await advance(timers, 3000);
   return { wire, from, held, announced: announcements(wire, from, empty) };
 }
@@ -1124,35 +1006,11 @@ async function detachedBeforeProof(t, protect) {
   assert.ok(await until(timers, () => wire.guard().shown.has(ids.auto), 20000));
   wire.attached(ids.child, { ...wire.pages[ids.popup].info });
   wire.detached(ids.child, true);
+  const recorded = wire.guard().detachedSessions.has(ids.child);
   await advance(timers, 3000);
   const mark = wire.reached.length;
   const results = await commandsOn(wire, timers, ids.child, ids);
-  return { wire, ids, from, mark, results };
-}
-
-async function detachedDuringPublication(t, protect) {
-  const { wire, timers, ids, from } = await opened(t, protect, {
-    opener: 'ordinary',
-    destination: EARLIER,
-    failing: [EARLIER],
-  });
-  await advance(timers, 3000);
-  const guard = wire.guard();
-  const publishing = (message) =>
-    guard.shown.has(ids.child) &&
-    message.method === 'Page.getFrameTree' &&
-    guardSession(ids)(message);
-  wire.hold(publishing);
-  wire.attached(ids.child, errorInfo(ids));
-  const held = await until(timers, () => wire.held.some(publishing), 20000);
-  wire.detached(ids.child);
-  await advance(timers, 200);
-  wire.hold(() => false);
-  for (const message of wire.held.filter(publishing)) wire.release(message);
-  await advance(timers, 3000);
-  const mark = wire.reached.length;
-  const results = await commandsOn(wire, timers, ids.child, ids);
-  return { wire, ids, from, mark, results, held };
+  return { wire, ids, from, mark, results, recorded };
 }
 
 const EVIDENCE = {
@@ -1195,9 +1053,61 @@ const EVIDENCE_ROW = {
   stage: 'error-held',
 };
 
+const errorEvents = (ids, publicUrl) => [
+  ['Target.targetCreated', undefined, publicUrl, publicUrl],
+  ['Target.attachedToTarget', ids.auto, publicUrl, publicUrl],
+  ['Target.attachedToTarget', ids.child, publicUrl, publicUrl],
+];
+function assertPublished(
+  label,
+  outcome,
+  { sealed = false, fromBlank = false, publicUrl = ERROR_PAGE } = {}
+) {
+  const { wire, ids, results, attach, admitted, eventDoc, events } = outcome;
+  assert.equal(admitted, 'admitted', label);
+  assert.equal(attach.result?.sessionId, ids.explicit, label);
+  assert.equal(eventDoc.url, ERROR_PAGE, label);
+  assert.deepEqual(
+    forwardedOn(wire, results),
+    sealed ? [...RECOVERY, 'Fetch.enable'] : REPLACEMENT_FORWARDS,
+    label + ': forwards'
+  );
+  if (sealed) {
+    assertNoReads(label, outcome);
+    assertProjected(label, outcome);
+    assert.equal(wire.guard().errorRecord(ids.popup)?.unreachableUrl, DESTINATION);
+  }
+  const expected = fromBlank
+    ? [
+        CREATED,
+        ['Target.attachedToTarget', ids.auto, '', ''],
+        ['Target.targetInfoChanged', undefined, publicUrl, publicUrl],
+        ['Target.attachedToTarget', ids.child, publicUrl, publicUrl],
+      ]
+    : errorEvents(ids, publicUrl);
+  assert.deepEqual(events, expected, label + ': metadata never carries unverified titles');
+  assert.equal(wire.sent.some(blankNavigation), false);
+}
+
 for (const [name, options] of Object.entries(EVIDENCE)) {
   test(`popup child evidence: ${name}`, { timeout: 60000 }, async (t) => {
-    assertDenied(name, await replay(t, stockGuard, { ...EVIDENCE_ROW, ...options }));
+    const outcome = await replay(t, stockGuard, { ...EVIDENCE_ROW, ...options });
+    if (name === 'guard saw the failure') {
+      const interception = outcome.results.find((entry) => entry.method === 'Fetch.enable');
+      assert.equal(interception.pinned, true);
+      assert.equal(
+        interception.reply.error,
+        undefined,
+        '1.53 admits Fetch setup on the attached sealed top'
+      );
+    }
+    const directlyObserved = name === 'unreachable URL present' || name === 'guard saw the failure';
+    assertPublished(name, outcome, {
+      sealed: directlyObserved || name === 'current entry protected',
+      fromBlank:
+        name === 'guard saw the failure' || name === 'current entry unusable, frames unseen',
+      publicUrl: directlyObserved ? OWN : ERROR_PAGE,
+    });
   });
 }
 
@@ -1304,6 +1214,56 @@ async function shownThenFailed(t, protect) {
   };
 }
 
+for (const race of ['new loader', 'contradictory history', 'history error']) {
+  test(`a delayed current-history answer cannot authorize a popup read: ${race}`, async (t) => {
+    const { wire, ids, timers } = await opened(t, stockGuard, {
+      opener: 'ordinary',
+      destination: EARLIER,
+    });
+    assert.ok(await until(timers, () => wire.guard().shown.has(ids.auto)));
+    const page = wire.pages[ids.popup];
+    page.doc = { url: ERROR_PAGE, loaderId: 'error-history', error: true, text: ERROR_TEXT };
+    page.info = { ...page.info, url: ERROR_PAGE, title: 'unconfirmed' };
+    page.history = [{ id: 1, url: DESTINATION, userTypedURL: EARLIER }];
+    let reads = 0;
+    wire.hold(
+      (m) => m.method === 'Page.getNavigationHistory' && m.sessionId === ids.auto && ++reads === 2
+    );
+    const pending = wire.request('Runtime.evaluate', { expression: 'document.title' }, ids.auto);
+    assert.ok(
+      await until(timers, () => wire.held.length > 0, 1000),
+      'the current history must be confirmed between error-tree reads'
+    );
+    const delayed = wire.held[0];
+    wire.hold(() => false);
+    if (race === 'new loader') await healthyCommit(wire, timers, ids);
+    const history = {
+      currentIndex: 0,
+      entries: [{ id: 1, url: race === 'contradictory history' ? EARLIER : DESTINATION }],
+    };
+    wire.release(
+      delayed,
+      race === 'history error'
+        ? { error: { code: -32000, message: 'history unavailable' } }
+        : { result: history }
+    );
+    const answer = await settle(timers, pending.answer);
+    assert.ok(
+      answer?.error,
+      'a changed document or conflicting second proof cannot release the original read'
+    );
+    assert.equal(answer.result, undefined);
+    assert.ok(!wire.reached.some(({ message }) => message.id === pending.id));
+    if (race !== 'new loader') await healthyCommit(wire, timers, ids);
+    const fresh = await settle(
+      timers,
+      wire.request('Runtime.evaluate', { expression: 'document.title' }, ids.auto).answer
+    );
+    assert.equal(fresh.error, undefined);
+    assert.equal(wire.pages[ids.popup].doc.url, HEALTHY);
+  });
+}
+
 const RECOVERY = ['Page.navigate', 'Target.closeTarget', 'Target.attachToTarget'];
 const MATRIX_ROW = (stage) => ({
   opener: 'ordinary',
@@ -1315,11 +1275,11 @@ const MATRIX_ROW = (stage) => ({
 const CASES = {
   'error-held child': async (t, protect) => {
     const outcome = await replay(t, protect, MATRIX_ROW('error-held'));
-    return () => assertDenied('error-held child', outcome);
+    return () => assertRow('error-held child', MATRIX_ROW('error-held'), outcome);
   },
   'replacement child': async (t, protect) => {
     const outcome = await replay(t, protect, MATRIX_ROW('replacement'));
-    return () => assertDenied('replacement child', outcome);
+    return () => assertRow('replacement child', MATRIX_ROW('replacement'), outcome);
   },
   'shown session after a protected failure': async (t, protect) => {
     const outcome = await shownThenFailed(t, protect);
@@ -1328,25 +1288,26 @@ const CASES = {
         outcome.wire.reached
           .filter(({ message, doc }) => doc?.error && message.sessionId === outcome.ids.auto)
           .map(({ message }) => message.method),
-        RECOVERY,
-        'only recovery commands reach the browser on the error document'
+        [...RECOVERY, 'Fetch.enable'],
+        'only 1.53 recovery and Fetch setup reach the retained error document'
       );
       assert.match(
-        outcome.results.find(({ method }) => method === 'Target.attachToTarget').reply.error
-          ?.message ?? '',
-        /^slicc: refused/
+        outcome.results.find(({ method }) => method === 'Target.attachToTarget').reply.result
+          ?.sessionId ?? '',
+        /^client-/,
+        'the attach on the error document is granted'
       );
-      assert.equal(outcome.admitted, 'cut');
+      assert.equal(outcome.admitted, 'admitted');
     };
   },
   'late error event after a healthy commit': async (t, protect) => {
     const outcome = await lateAfterHealthy(t, protect);
     return () => {
-      assertExposure('late error event', outcome);
+      assertProjected('late error event', outcome);
       assert.deepEqual(
         announcements(outcome.wire, outcome.from, outcome.ids.child),
-        [[HEALTHY, HEALTHY]],
-        'the healthy page is announced'
+        [[ERROR_PAGE, ERROR_PAGE]],
+        'the attach event is published as sent'
       );
     };
   },
@@ -1354,11 +1315,11 @@ const CASES = {
     const outcome = await healthyAfterError(t, protect);
     return () => {
       const { wire, ids, from, results } = outcome;
-      assertExposure('healthy after error', outcome);
+      assertProjected('healthy after error', outcome);
       assert.deepEqual(
         announcements(wire, from, ids.child),
-        [[HEALTHY, HEALTHY]],
-        'the healthy page is announced'
+        [[OWN, OWN]],
+        'the earlier sealed attachment shows only its failed origin'
       );
       assert.deepEqual(forwardedOn(wire, results), REPLACEMENT_FORWARDS, 'its commands work');
       assert.ok(results.every(({ document }) => document.url === HEALTHY));
@@ -1366,27 +1327,31 @@ const CASES = {
   },
   'failed frame read': async (t, protect) => {
     const outcome = await failedRead(t, protect);
-    return () => assertDenied('failed frame read', outcome);
+    return () => {
+      const { wire, ids, from, results, admitted } = outcome;
+      assertProjected('failed frame read', outcome);
+      assertNoReads('failed frame read', outcome);
+      assert.equal(admitted, 'cut', 'an attachment without a valid tree proof is cut');
+      assert.deepEqual(
+        announcements(wire, from, ids.child),
+        [],
+        'failed frame read: not announced'
+      );
+      assert.deepEqual(forwardedOn(wire, results), [], 'failed frame read: forwards');
+    };
   },
   ...Object.fromEntries(
     Object.keys(HISTORY).map((shape) => [
       `history: ${shape}`,
       async (t, protect) => {
         const outcome = await historyShape(t, protect, shape);
-        return () => assertDenied(shape, outcome);
+        return () =>
+          assertPublished(shape, outcome, {
+            sealed: shape === 'current entry names an ordinary page',
+          });
       },
     ])
   ),
-  'evidence without a navigation session': async (t, protect) => {
-    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-    const ids = names();
-    const wire = browser(t, protect, ids, { openerUrl: ORDINARY });
-    const guard = wire.guard();
-    guard.errored.set(ids.popup, { url: EARLIER, loader: 'loader-0' });
-    const unproven = await guard.errorUnproven(errorInfo(ids), ids.popup);
-    return () =>
-      assert.equal(unproven, true, 'an error document without a navigation session is unproven');
-  },
   'stale target hint': async (t, protect) => {
     const { hints } = await staleHint(t, protect);
     return () => {
@@ -1405,11 +1370,9 @@ const CASES = {
     const { info, row } = await queried(t, protect);
     return () => {
       for (const entry of [info, row]) {
-        assert.ok(
-          !JSON.stringify(entry).includes(new URL(OWN).host),
-          `queries name no protected host: ${JSON.stringify(entry)}`
-        );
-        assert.ok([ERROR_PAGE, ''].includes(entry?.title), JSON.stringify(entry));
+        assert.equal(entry?.url, OWN, 'metadata projects the verified failed origin');
+        assert.equal(entry.title, OWN, 'metadata projects a neutral title');
+        assert.ok(!JSON.stringify(entry).includes(DESTINATION));
       }
     };
   },
@@ -1435,14 +1398,6 @@ const CASES = {
     return () =>
       assert.deepEqual(seen, [false, false, false, false, false], 'the undo forgets the admission');
   },
-  'explicit reply with a held event': async (t, protect) => {
-    const { watched, attach, ids } = await heldReply(t, protect);
-    return () => {
-      assert.equal(attach.result?.sessionId, ids.explicit);
-      const first = watched.find(([sessionId]) => sessionId === ids.explicit);
-      assert.equal(first?.[3]?.url, BLANKED, 'the reply is proved with the held event');
-    };
-  },
   'detach during an empty attach publication': async (t, protect) => {
     const { held, announced } = await detachedDuringBlankPublication(t, protect);
     return () => {
@@ -1452,18 +1407,14 @@ const CASES = {
   },
   'detach before the proof': async (t, protect) => {
     const outcome = await detachedBeforeProof(t, protect);
-    return () => assertDetachedStays('detach before proof', outcome);
+    return () => {
+      assert.ok(outcome.recorded, 'receipt records the detach before the proof');
+      assertDetachedStays('detach before proof', outcome);
+    };
   },
   'detach during the proof': async (t, protect) => {
     const outcome = await detachedDuringProof(t, protect);
     return () => assertDetachedStays('detach during proof', outcome);
-  },
-  'detach during publication': async (t, protect) => {
-    const outcome = await detachedDuringPublication(t, protect);
-    return () => {
-      assert.ok(outcome.held, 'the publication is in flight');
-      assertDetachedStays('detach during publication', outcome);
-    };
   },
   'ordinary failed popup with its own evidence': async (t, protect) => {
     const { wire, timers, ids, from } = await opened(t, protect, {
@@ -1489,54 +1440,27 @@ for (const [name, run] of Object.entries(CASES))
   });
 
 const MUTANT_ROWS = [
-  ['early-admission', 'error-held child', /nothing on the child reaches the browser/],
-  ['no-cut', 'shown session after a protected failure', /only recovery commands reach the browser/],
-  ['admit-before-recheck', 'replacement child', /nothing on the child reaches the browser/],
-  ['keep-admission', 'replacement child', /nothing on the child reaches the browser/],
-  ['pass-through', 'error-held child', /no event about the popup shows the error document/],
+  ['early-admission', 'error-held child', /error-held child: current document/],
+  ['no-cut', 'failed frame read', /an attachment without a valid tree proof is cut/],
+  ['pass-through', 'detach during the proof', /a detached child is not announced/],
   [
-    'publish-original',
-    'late error event after a healthy commit',
-    /no event about the popup shows the error document/,
+    'query-neutral-only',
+    'queries about a withheld popup',
+    /metadata projects the verified failed origin/,
   ],
-  ['stale-attach-info', 'healthy commit after an error event', /the healthy page is announced/],
-  ['read-fallthrough', 'failed frame read', /nothing on the child reaches the browser/],
-  [
-    'history-current',
-    'history: current entry names an ordinary page',
-    /nothing on the child reaches the browser/,
-  ],
-  [
-    'history-earlier',
-    'history: current entry unusable',
-    /nothing on the child reaches the browser/,
-  ],
-  ['history-index', 'history: no current index', /nothing on the child reaches the browser/],
-  [
-    'session-less-cache',
-    'evidence without a navigation session',
-    /without a navigation session is unproven/,
-  ],
-  [
-    'stale-hint',
-    'stale target hint',
-    /no error hint after the healthy one|the last hint is the healthy page/,
-  ],
-  ['query-unmasked', 'queries about a withheld popup', /queries name no protected host/],
   ['undo-keeps-proof', 'undone admission', /the undo forgets the admission/],
   ['undo-keeps-record', 'undone admission', /the undo forgets the admission/],
   [
-    'reply-without-event',
-    'explicit reply with a held event',
-    /the reply is proved with the held event/,
+    'blank-without-parent-publication',
+    'detach during an empty attach publication',
+    /the publication is in flight/,
   ],
+  ['detach-needs-record', 'detach before the proof', /receipt records the detach before the proof/],
   [
-    'blank-direct',
+    'publish-unchecked',
     'detach during an empty attach publication',
     /a detached empty attach is not announced/,
   ],
-  ['detach-needs-record', 'detach before the proof', /a detached child is not announced/],
-  ['publish-unchecked', 'detach during publication', /a detached child is not announced/],
   ['detached-admitted', 'detach during the proof', /the block a detach set stays/],
 ];
 

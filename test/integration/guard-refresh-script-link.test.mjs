@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 import { run } from './guard-link-runner.mjs';
-import { fixture, guardHost, ROW_MS, SCALE, targets } from './guard-set.mjs';
+import { fixture, guardHost, SCALE, targets } from './guard-set.mjs';
+import { rowBudget } from './guard-vector-bounds.mjs';
 
 const vector = set.vectors.find((vector) => vector.id === 'C4.script-cross-site');
 
@@ -17,7 +18,7 @@ for (const target of ['seven', 'vault']) {
       for (let round = 1; round <= 3; round += 1) {
         const execution = await run(selected, {
           clientFactory: clientFactory('link'),
-          rowTimeoutMs: ROW_MS,
+          rowTimeoutMs: rowBudget(variant),
           settleScale: SCALE[variant] ?? 1,
           targets,
           capabilities: {

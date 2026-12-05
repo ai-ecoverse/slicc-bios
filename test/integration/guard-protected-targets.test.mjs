@@ -1,65 +1,90 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { test } from 'node:test';
+import test from 'node:test';
+import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
 import { protection } from '../../src/seed/guard.js';
+import { ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
-const vectors = JSON.parse(
-  await readFile(new URL(import.meta.resolve('@ai-ecoverse/slicc-browsers/protected.json')))
-);
+for (const route of ['devtools', 'extension', 'link']) {
+  test(`on ${route} the guard classifies every published target and frame from its own fields`, () => {
+    const is = protection(vectors.origins, { cut: route === 'link' });
+    for (const [group, method] of [
+      ['targets', 'target'],
+      ['frames', 'frame'],
+    ]) {
+      for (const { protected: expected, role, ...facts } of vectors[group]) {
+        assert.equal(is[method](facts), expected, JSON.stringify(facts));
+        if (role) assert.equal(is[`${method}Class`](facts).role, role, JSON.stringify(facts));
+      }
+    }
+    console.log(
+      `ROW-OBSERVED protected-targets ${JSON.stringify({ route, targets: vectors.targets.length, frames: vectors.frames.length })}`
+    );
+  });
+}
 
-const ROUTES = ['devtools', 'extension', 'link'];
-const MAPPED = ['url', 'type', 'previous', 'opener', 'contextOrigin'];
-const ERROR_PAGE =
-  'bios never hands target() this field: its target() calls pass Chrome’s TargetInfo or the guard’s own { url, type, previous, opener }, and the guard reads a failed load from Page.frameNavigated’s frame.unreachableUrl into its error-frame state instead';
-const UNMAPPED = {
-  documentURL: ERROR_PAGE,
-  unreachableURL: ERROR_PAGE,
-  navigating: ERROR_PAGE,
-};
-
-const unmapped = (row) => Object.keys(row).filter((field) => Object.hasOwn(UNMAPPED, field));
-const label = (row, index) => `targets[${index}] ${JSON.stringify(row)}`;
-
-const judged = (is, { url, type, previous, opener, contextOrigin }) =>
-  Boolean(
-    is.target({ url, type, previous, opener }) ||
-      (contextOrigin !== undefined && is.contextOrigin(contextOrigin))
+test('only a URL-less dedicated worker inherits the observed origin of its attaching document', async (t) => {
+  const p = protocol(t);
+  const g = p.inner();
+  g.learn({ targetId: 'owner', type: 'iframe', url: 'about:blank' });
+  g.sessions.set('owner-session', { targetId: 'owner' });
+  g.ownDocument(
+    'owner',
+    { id: 'doc', url: 'about:blank', securityOrigin: 'https://vault.sliccy.ai', loaderId: 'first' },
+    true,
+    true
   );
-
-test('every shared protected target descriptor field maps onto bios’s target path or is named as unmapped', () => {
-  assert.ok(vectors.targets.length > 0);
-  assert.ok(vectors.targets.some((row) => Object.hasOwn(row, 'contextOrigin')));
-  const unknown = vectors.targets.flatMap((row, index) =>
-    Object.keys(row)
-      .filter(
-        (field) =>
-          field !== 'protected' && !MAPPED.includes(field) && !Object.hasOwn(UNMAPPED, field)
-      )
-      .map((field) => `${label(row, index)}: ${field} is neither mapped nor named`)
-  );
-  assert.deepEqual(unknown, []);
-  for (const [index, row] of vectors.targets.entries())
-    for (const field of unmapped(row))
-      console.log(`GUARD-TARGET-UNMAPPED ${label(row, index)}: ${field}: ${UNMAPPED[field]}`);
+  for (const [id, type, url, expected] of [
+    ['dedicated', 'worker', '', true],
+    ['shared', 'shared_worker', '', false],
+    ['service', 'service_worker', '', false],
+    ['named', 'worker', ordinary, false],
+  ]) {
+    const targetInfo = { targetId: id, type, url };
+    g.receiveAttachment({
+      method: 'Target.attachedToTarget',
+      sessionId: 'owner-session',
+      params: { targetInfo, sessionId: `${id}-session` },
+    });
+    assert.equal(await g.target(id), expected, id);
+  }
+  g.ownDocument('owner', { ...plainFrame('doc'), loaderId: 'next' }, true, true);
+  assert.equal(await g.target('dedicated'), true, 'the owner navigated, not the worker');
 });
 
-for (const route of ROUTES)
-  test(`on the ${route} route, bios judges every mapped shared target descriptor as protected.json does, a contextOrigin as the default context’s reported origin`, () => {
-    const is = protection(vectors.origins, { cut: route === 'link' });
-    const rows = vectors.targets
-      .map((row, index) => ({ row, index }))
-      .filter(({ row }) => unmapped(row).length === 0);
-    const disagreements = rows
-      .filter(({ row }) => judged(is, row) !== row.protected)
-      .map(({ row, index }) => `${label(row, index)}: bios says ${judged(is, row)}`);
-    console.log(
-      `ROW-OBSERVED protected-targets ${JSON.stringify({
-        route,
-        judged: rows.length,
-        unmapped: vectors.targets.length - rows.length,
-        contextOrigin: rows.filter(({ row }) => Object.hasOwn(row, 'contextOrigin')).length,
-        disagreements,
-      })}`
-    );
-    assert.deepEqual(disagreements, []);
-  });
+for (const relation of ['openerId', 'parentId']) {
+  for (const type of ['page', 'iframe', 'worker']) {
+    test(`a non-held ${type} with a protected ${relation} is ordinary`, async (t) => {
+      const p = protocol(t);
+      const guard = p.inner();
+      const parent = p.target('non-held-vault', 'page', {
+        ...plainFrame('non-held-vault'),
+        url: 'https://vault.sliccy.ai',
+        securityOrigin: 'https://vault.sliccy.ai',
+      });
+      const child = p.target('non-held-child', type, plainFrame('non-held-child'));
+      child.info[relation] = parent.info.targetId;
+      guard.learn(parent.info);
+      guard.learn(child.info);
+      assert.equal(await guard.target('non-held-vault'), true);
+      assert.equal(await guard.target('non-held-child'), false);
+      if (type !== 'worker') {
+        const attached = await p.send('Target.attachToTarget', {
+          targetId: child.info.targetId,
+          flatten: true,
+        });
+        assert.equal(attached.error, undefined, JSON.stringify(attached));
+      }
+      const root = plainFrame('non-held-child');
+      assert.equal(guard.is.frame({ ...root, parentId: 'non-held-vault' }), false);
+      assert.equal(
+        guard.hinted({
+          targetId: 'non-held-child',
+          type,
+          url: ordinary,
+          [relation]: 'non-held-vault',
+        }),
+        false
+      );
+    });
+  }
+}

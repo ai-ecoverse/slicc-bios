@@ -193,50 +193,65 @@ test('restored quarantine unanswered evidence cuts at the deadline without block
   assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
 });
 
-for (const stale of ['ordinary', 'protected']) {
-  test(`restored quarantine a superseded ${stale} answer cannot decide the newer hint`, async (t) => {
-    const wire = protocol(t);
-    cleanup(t, wire);
-    const entry = wire.target('superseded');
-    const session = await wire.attach('superseded');
-    wire.hold((message) => message.method === 'Page.getFrameTree');
-    const mark = wire.sent.length;
-    hint(wire, entry);
-    await flush();
-    const first = wire.held[0];
-    hint(wire, entry);
-    await flush();
-    const second = wire.held.find((message) => message !== first);
-    assert.ok(second);
-    wire.release(first, {
-      result: {
-        frameTree: {
-          frame:
-            stale === 'ordinary'
-              ? plainFrame('superseded')
-              : { ...plainFrame('superseded'), securityOrigin: protectedOrigin },
+for (const stale of ['ordinary', 'protected'])
+  for (const newestFirst of [false, true]) {
+    test(`restored quarantine a superseded ${stale} answer cannot decide the newer hint (newest first: ${newestFirst})`, async (t) => {
+      const wire = protocol(t);
+      cleanup(t, wire);
+      const entry = wire.target('superseded');
+      entry.tree.frame.loaderId = 'first';
+      const session = await wire.attach('superseded');
+      wire.hold((message) => message.method === 'Page.getFrameTree');
+      const mark = wire.sent.length;
+      hint(wire, entry);
+      await flush();
+      const first = wire.held[0];
+      entry.tree.frame.loaderId = 'second';
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'guard-superseded',
+        params: { frame: { ...entry.tree.frame } },
+      });
+      hint(wire, entry);
+      await flush();
+      const second = wire.held.findLast(
+        (message) => message.sessionId === session && message !== first
+      );
+      assert.ok(second);
+      if (newestFirst) {
+        wire.release(second);
+        await flush();
+      }
+      wire.release(first, {
+        result: {
+          frameTree: {
+            frame: {
+              ...plainFrame('superseded'),
+              loaderId: 'first',
+              ...(stale === 'protected' ? { securityOrigin: protectedOrigin } : {}),
+            },
+          },
         },
-      },
+      });
+      await flush();
+      assert.equal(detached(wire, session, mark), false);
+      assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
+      wire.hold(() => false);
+      if (!newestFirst) wire.release(second);
+      await flush();
+      assert.equal(detached(wire, session, mark), false);
+      blank(entry);
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: session,
+        params: { frame: entry.tree.frame },
+      });
+      await flush();
+      hint(wire, entry, BLANKED);
+      await flush();
+      assert.equal((await wire.send('Page.captureScreenshot', {}, session)).error, undefined);
     });
-    await flush();
-    assert.equal(detached(wire, session, mark), false);
-    assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
-    wire.hold(() => false);
-    wire.release(second);
-    await flush();
-    assert.equal(detached(wire, session, mark), false);
-    blank(entry);
-    wire.emit({
-      method: 'Page.frameNavigated',
-      sessionId: session,
-      params: { frame: entry.tree.frame },
-    });
-    await flush();
-    hint(wire, entry, BLANKED);
-    await flush();
-    assert.equal((await wire.send('Page.captureScreenshot', {}, session)).error, undefined);
-  });
-}
+  }
 
 for (const method of ['Target.targetDestroyed', 'Target.detachedFromTarget']) {
   test(`restored quarantine ${method} cannot be undone by late evidence`, async (t) => {

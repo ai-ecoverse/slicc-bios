@@ -310,8 +310,9 @@ test('the workflows have no comments but renovate annotations', () => {
   for (const line of ci.split('\n')) if (/^\s*#/.test(line)) assert.match(line, /^\s*# renovate:/);
 });
 
-test('the guard-set vectors run as one file per path, target group and detach variant, so the shards can balance them', async () => {
-  const { ALL_TARGETS, GROUPS, groupTargets } = await import('./guard-groups.mjs');
+test('the guard-set split covers every path, target and variant, including every DevTools/Seven lagging vector exactly once', async () => {
+  const { ALL_TARGETS, GROUPS, groupTargets, SEVEN_LAGGING_PARTS, sevenLaggingVectors } =
+    await import('./guard-groups.mjs');
   const groups = [...Object.keys(GROUPS), 'rest'];
   for (const group of groups) assert.ok(groupTargets(group).length, `empty ${group} shard`);
   assert.deepEqual(groups.flatMap(groupTargets).sort(), [...ALL_TARGETS].sort());
@@ -326,7 +327,44 @@ test('the guard-set vectors run as one file per path, target group and detach va
       ])
     )
     .sort();
-  assert.deepEqual(files, want);
+  const { default: set } = await import('@ai-ecoverse/slicc-browsers/guard-vectors.json', {
+    with: { type: 'json' },
+  });
+  const seen = [];
+  const sizes = [];
+  for (let part = 1; part <= SEVEN_LAGGING_PARTS; part++) {
+    const rows = sevenLaggingVectors(part);
+    sizes.push(rows.length);
+    seen.push(...rows.map((v) => v.id));
+    const suffix = part === 1 ? '' : '-' + part;
+    const name = `guard-set-devtools-seven-lagging${suffix}.test.mjs`;
+    if (part > 1) want.push(name);
+    const wrapper = await read('test/integration/' + name);
+    assert.ok(wrapper.includes(`part: ${part} }`), name);
+    assert.match(
+      wrapper,
+      /\(\.\.\.row\) =>\s*test\(\.\.\.row\)/,
+      'JUnit attribution must come from ' + name
+    );
+  }
+  assert.deepEqual(files, want.sort());
+  assert.ok(Math.min(...sizes) > 0 && Math.max(...sizes) - Math.min(...sizes) <= 1);
+  assert.deepEqual(
+    seen.sort(),
+    set.vectors
+      .filter((v) => v.targets.includes('seven'))
+      .map((v) => v.id)
+      .sort()
+  );
+  assert.throws(() => sevenLaggingVectors(0), RangeError);
+  assert.throws(() => sevenLaggingVectors(SEVEN_LAGGING_PARTS + 1), RangeError);
+});
+
+test('paint failures identify the test file that the hosted retry can rerun', async () => {
+  for (const route of ['extension', 'link', 'extension-frameless']) {
+    const path = `test/integration/guard-paint-${route}.test.mjs`;
+    assert.match(await read(path), /\(\.\.\.row\) => test\(\.\.\.row\)/, path);
+  }
 });
 
 test('the pre-commit diff coverage measures every directory of code outside the tests: src and edge', () => {

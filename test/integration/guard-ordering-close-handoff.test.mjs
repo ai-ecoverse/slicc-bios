@@ -10,8 +10,7 @@ import {
 } from './guard-recovery-fixture.mjs';
 
 function gate(t) {
-  let release;
-  let requested;
+  let release, requested;
   const ready = new Promise((resolve) => {
     release = resolve;
   });
@@ -31,121 +30,118 @@ for (const outcome of [
   'guardian deadline',
   'guardian detached',
 ]) {
-  test(`close completes an admitted client's private proof handoff: ${outcome}`, {
+  test(`close settles only checks started before detach and preserves only positive document evidence: ${outcome}`, {
     timeout: 5000,
   }, async (t) => {
-    const wire = recoveryProtocol(t);
-    const id = 'close-handoff';
+    const wire = recoveryProtocol(t),
+      id = 'close-handoff';
     const entry = wire.target(id);
     const ordinaryTree = structuredClone(entry.tree);
-    const client = await wire.connect();
-    const session = await client.attach(id);
+    const client = await wire.connect(),
+      session = await client.attach(id);
     assert.equal((await client.send('Page.enable', {}, session)).error, undefined);
-    const owner = wire.calls.find((call) => call.method === 'Fetch.enable')?.sessionId;
+    const owner = wire.calls.find((c) => c.method === 'Fetch.enable')?.sessionId;
     assert.ok(owner);
-    const caller = gate(t);
-    const guardian = gate(t);
-    let hinted = false;
+    const caller = gate(t),
+      guardian = gate(t);
+    const errorTree = {
+      frame: {
+        ...ordinaryTree.frame,
+        loaderId: 'close-error',
+        url: 'chrome-error://chromewebdata/',
+        securityOrigin: '://',
+        unreachableUrl: failed,
+      },
+    };
+    const owned = !outcome.startsWith('client');
     wire.trees(async (current, reader) => {
       if (reader === session) {
         caller.requested();
         await caller.ready;
         if (outcome === 'client refusal') throw new Error('client tree unavailable');
-        hinted = true;
-        return current.tree;
+        return ordinaryTree;
       }
-      if (reader === owner && hinted) {
+      if (reader === owner && owned) {
         guardian.requested();
         await guardian.ready;
         if (outcome === 'owned refusal') throw new Error('owned tree unavailable');
-        return outcome === 'owned ordinary' ? ordinaryTree : current.tree;
+        return outcome === 'owned ordinary' ? ordinaryTree : errorTree;
       }
-      return ordinaryTree;
+      return current.tree;
     });
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    wire.blocked(id, false);
+    void client.send('Runtime.evaluate', { expression: '1' }, session);
     await caller.seen;
-    assert.equal(
-      wire.calls.some(
-        (call) => call.method === 'Page.getFrameTree' && call.sessionId === owner && hinted
-      ),
-      false
-    );
     assert.equal(
       (await client.send('Target.detachFromTarget', { sessionId: session })).error,
       undefined
     );
-    const mark = wire.calls.length;
-    const delivered = client.delivered.length;
-    const detached = () =>
+    entry.info = { ...entry.info, url: failed };
+    if (owned) {
+      void client.send('Target.getTargetInfo', { targetId: id });
+      await guardian.seen;
+    }
+    const mark = wire.calls.length,
+      delivered = client.delivered.length;
+    const detachCount = () =>
       wire.calls
         .slice(mark)
-        .filter(
-          (call) => call.method === 'Target.detachFromTarget' && call.params.sessionId === owner
-        );
+        .filter((c) => c.method === 'Target.detachFromTarget' && c.params.sessionId === owner)
+        .length;
     client.close();
     await flush();
-    assert.equal(detached().length, 0, 'the already-started caller proof is drained');
-    if (outcome === 'client deadline') {
+    assert.equal(detachCount(), 0, 'a previously issued check is still pending');
+    if (outcome === 'guardian detached')
+      wire.emit({ method: 'Target.detachedFromTarget', params: { sessionId: owner } });
+    if (outcome !== 'client deadline') caller.release();
+    if (outcome.includes('deadline')) {
       t.mock.timers.tick(5000);
       await flush();
-      assert.equal(detached().length, 1);
-      caller.release();
-      await flush();
-      assert.equal(hinted, true);
       assert.equal(
-        wire.calls.slice(mark).some((call) => call.method === 'Page.getFrameTree'),
-        false,
-        'a caller reply after the bound cannot start a guardian proof'
-      );
-    } else {
-      if (outcome === 'guardian detached')
-        wire.emit({ method: 'Target.detachedFromTarget', params: { sessionId: owner } });
-      caller.release();
-      await flush();
-      await flush();
-      if (!['client refusal', 'guardian detached'].includes(outcome)) {
-        await guardian.seen;
-        assert.equal(detached().length, 0, 'the handoff retains only its required private proof');
-        if (outcome === 'guardian deadline') {
-          t.mock.timers.tick(5000);
-          await flush();
-          assert.equal(detached().length, 1);
-        }
-      }
-      guardian.release();
-      await flush();
-      await flush();
-      assert.equal(
-        detached().length,
+        detachCount(),
         1,
-        'transport close follows settlement or the existing bound'
+        'a non-answer cannot hold the closing connection beyond five seconds'
       );
     }
-    assert.equal(client.delivered.length, delivered, 'closed clients receive no late messages');
+    caller.release();
+    guardian.release();
+    await flush();
+    await flush();
+    assert.equal(detachCount(), 1, 'the predecessor releases its private session exactly once');
+    assert.equal(client.delivered.length, delivered, 'no late client messages');
+    assert.ok(
+      !wire.calls.slice(mark).some((c) => c.method === 'Page.getFrameTree'),
+      'close does not start a new verification or private wipe'
+    );
+    const { unreachableUrl, ...partial } = errorTree.frame;
+    assert.equal(unreachableUrl, failed);
+    entry.tree = { frame: partial };
     const next = await wire.connect();
     const info = await next.send('Target.getTargetInfo', { targetId: id });
     if (outcome !== 'owned error') {
-      assert.equal(info.error?.message, PROTECTED);
+      assert.equal(
+        info.error?.message,
+        PROTECTED,
+        'a failed, missing, ordinary or detached proof cannot certify the claimed failed destination'
+      );
       assert.equal(info.result, undefined);
       return;
     }
-    assert.equal(info.error, undefined);
-    assert.equal(info.result.targetInfo.url, protectedOrigin);
+    assert.equal(info.result?.targetInfo.url, protectedOrigin);
     const recovered = await next.attach(id);
     assert.equal((await next.send('Runtime.evaluate', {}, recovered)).error?.message, PROTECTED);
-    const destination = `${ordinary}?after=handoff`;
+    const destination = ordinary + '?after=handoff';
     assert.equal(
       (await next.send('Page.navigate', { url: destination }, recovered)).error,
       undefined
     );
-    const read = await next.send('Runtime.evaluate', {}, recovered);
-    assert.equal(read.error, undefined);
-    assert.equal(read.result.result.value, `${destination} recovered`);
-    const snapshot = await next.send('Accessibility.getFullAXTree', {}, recovered);
-    assert.equal(snapshot.error, undefined);
-    assert.equal(snapshot.result.nodes[0].name.value, 'recovered');
-    assert.equal(entry.info.url, destination);
-    assert.notEqual(entry.info.url, failed);
+    assert.equal(
+      (await next.send('Runtime.evaluate', {}, recovered)).result.result.value,
+      destination + ' recovered'
+    );
+    assert.equal(
+      (await next.send('Accessibility.getFullAXTree', {}, recovered)).result.nodes[0].name.value,
+      'recovered'
+    );
   });
 }

@@ -43,7 +43,7 @@ async function blocked(t) {
   return { wire, entry, session };
 }
 
-test('a new protected error document replaces the old scrub without losing the deferred blank', async (t) => {
+test('a second protected error loader stays sealed without a delayed private navigation', async (t) => {
   const { wire, entry, session } = await blocked(t);
   t.mock.timers.tick(2000);
   wire.emit({
@@ -71,19 +71,20 @@ test('a new protected error document replaces the old scrub without losing the d
   assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
   t.mock.timers.tick(5000);
   await flush();
-  assert.equal(wipes(wire).length, 1);
+  assert.equal(wipes(wire).length, 0);
+  assert.equal((await wire.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
 });
 
-test('a replaced protected error cancels the older in-flight expiry and still blanks its own document', async (t) => {
-  const { wire, entry } = await blocked(t);
+test('a delayed proof from the replaced error loader cannot change the new document', async (t) => {
+  const { wire, entry, session } = await blocked(t);
   wire.hold(
     (message) =>
       message.method === 'Page.getFrameTree' && message.sessionId === 'guard-review-owner'
   );
-  t.mock.timers.tick(5000);
+  const checking = wire.request('Target.getTargetInfo', { targetId: 'review-owner' });
   await flush();
-  const oldExpiry = wire.held[0];
-  assert.ok(oldExpiry);
+  const oldProof = wire.held.find((m) => m.method === 'Page.getFrameTree');
+  assert.ok(oldProof);
   wire.hold(() => false);
   entry.tree.frame = { ...errorFrame('review-owner'), loaderId: 'new-error' };
   wire.emit({
@@ -92,14 +93,16 @@ test('a replaced protected error cancels the older in-flight expiry and still bl
     params: { frame: entry.tree.frame },
   });
   await flush();
-  wire.release(oldExpiry, {
+  wire.release(oldProof, {
     result: { frameTree: { frame: { ...errorFrame('review-owner'), loaderId: 'first-error' } } },
   });
+  await checking.answer;
   await flush();
   assert.equal(wipes(wire).length, 0);
   t.mock.timers.tick(5000);
   await flush();
-  assert.equal(wipes(wire).length, 1);
+  assert.equal(wipes(wire).length, 0);
+  assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
 });
 
 for (const typed of [false, true]) {

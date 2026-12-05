@@ -7,6 +7,7 @@ const SEVEN_PAGE = `${SEVEN}/os/`;
 const ORDINARY = 'https://ordinary.invalid/page';
 const CROSS = 'https://cross.invalid/inner';
 const WORKER = 'https://cross.invalid/worker.js';
+const SEVEN_WORKER = `${SEVEN}/worker.js`;
 const DEVICE = { kind: 'device', id: 'device-1', name: 'phone' };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -167,6 +168,75 @@ async function reachable(h) {
   return Boolean(info.result?.targetInfo) || !read.error;
 }
 
+async function workerOfOrdinaryFrame(h, caller) {
+  const kid = (await h.send('Target.attachToTarget', { targetId: 'kid', flatten: true })).result
+    ?.sessionId;
+  assert.ok(kid, 'its ordinary iframe attaches');
+  await h.send(
+    'Target.setAutoAttach',
+    {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+      filter: [{ type: 'worker' }],
+    },
+    kid
+  );
+  h.attach('worker~1', 'worker', kid);
+  if (caller) {
+    await h.settle(() => h.detached('worker~1'), 100);
+    assert.ok(!h.shown('worker~1'), 'a device gets no worker session');
+    assert.ok(h.detached('worker~1'), 'the device worker session is cut');
+    return;
+  }
+  await h.settle(() => h.shown('worker~1'), 400);
+  assert.ok(h.shown('worker~1'), 'a kernel program gets the worker');
+  assert.ok(!h.detached('worker~1'), 'and it stays attached');
+  const read = await h.send('Runtime.evaluate', { expression: '1' }, 'worker~1');
+  assert.equal(read.error, undefined, JSON.stringify(read.error));
+  assert.equal(await reachable(h), true, 'the worker is described and attachable');
+}
+
+function turnSeven(h, infos, targetId) {
+  infos[targetId] = { ...infos[targetId], url: SEVEN_PAGE };
+  h.raw.emit({
+    method: 'Target.targetInfoChanged',
+    params: { targetInfo: { targetId, attached: true, ...infos[targetId] } },
+  });
+}
+
+async function shownWorker(route, turn) {
+  const infos = world({ parentId: 'kid' }, ORDINARY);
+  infos['seven-page'] = { type: 'page', url: SEVEN_PAGE, title: 'seven' };
+  const h = harness(infos, route);
+  if (turn === 'owner moves onto seven') {
+    const host = (await h.send('Target.attachToTarget', { targetId: 'host', flatten: true })).result
+      ?.sessionId;
+    assert.ok(host, 'the page attaches');
+  }
+  const kid = (await h.send('Target.attachToTarget', { targetId: 'kid', flatten: true })).result
+    ?.sessionId;
+  assert.ok(kid, 'its iframe attaches');
+  await h.send(
+    'Target.setAutoAttach',
+    {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+      filter: [{ type: 'worker' }],
+    },
+    kid
+  );
+  h.attach('worker~1', 'worker', kid);
+  await h.settle(() => h.shown('worker~1'), 400);
+  assert.ok(h.shown('worker~1'), 'the worker is shown while its creator is ordinary');
+  assert.equal(
+    (await h.send('Runtime.evaluate', { expression: '1' }, 'worker~1')).error,
+    undefined
+  );
+  return { h, infos };
+}
+
 for (const route of [undefined, { kind: 'link' }]) {
   const name = route?.kind ?? 'devtools';
   for (const [who, caller] of [
@@ -174,11 +244,11 @@ for (const route of [undefined, { kind: 'link' }]) {
     ['a remote device', DEVICE],
   ]) {
     for (const [form, creator] of Object.entries(creatorForms)) {
-      test(`over ${name}, for ${who}, a worker created by an iframe that the protected-parent rule hides is never shown, listed, described or attachable (${form})`, async () => {
+      test(`over ${name}, for ${who}, a worker of a seven iframe whose own url is seven is never shown, listed, described or attachable (${form})`, async () => {
         const infos = {
-          'seven-page': { type: 'page', url: SEVEN_PAGE, title: 'seven' },
-          kid: { type: 'iframe', url: CROSS, title: 'Frame', parentId: 'seven-page' },
-          worker: { type: 'worker', url: WORKER, title: 'Worker', ...creator('kid') },
+          host: { type: 'page', url: ORDINARY, title: 'Host' },
+          kid: { type: 'iframe', url: SEVEN_PAGE, title: 'Frame', parentId: 'host' },
+          worker: { type: 'worker', url: SEVEN_WORKER, title: 'Worker', ...creator('kid') },
         };
         const h = harness(infos, route, caller);
         h.attach('worker~1', 'worker');
@@ -190,7 +260,34 @@ for (const route of [undefined, { kind: 'link' }]) {
         assert.ok(!ids.includes('worker'), 'the worker is not listed');
         assert.ok(!ids.includes('kid'), 'the iframe is not listed');
         assert.equal(await reachable(h), false, 'the worker is neither described nor attachable');
-        assert.deepEqual(h.leaked(WORKER, CROSS, 'worker-secret-body'), []);
+        assert.deepEqual(h.leaked(SEVEN_WORKER, SEVEN_PAGE, 'worker-secret-body'), []);
+      });
+
+      test(`over ${name}, for ${who}, a worker whose own url is ordinary is judged by that url, not by its seven creator iframe (${form})`, async () => {
+        const infos = {
+          host: { type: 'page', url: ORDINARY, title: 'Host' },
+          kid: { type: 'iframe', url: SEVEN_PAGE, title: 'Frame', parentId: 'host' },
+          worker: { type: 'worker', url: WORKER, title: 'Worker', ...creator('kid') },
+        };
+        const h = harness(infos, route, caller);
+        const ids = await listedIds(h);
+        assert.ok(!ids.includes('kid'), 'the seven iframe is not listed');
+        assert.equal(await reachable(h), !caller, 'the worker is described and attachable');
+        assert.deepEqual(h.leaked(SEVEN_PAGE), []);
+      });
+
+      test(`over ${name}, for ${who}, a worker created by an ordinary iframe inside seven's page is ordinary (${form})`, async () => {
+        const infos = {
+          'seven-page': { type: 'page', url: SEVEN_PAGE, title: 'seven' },
+          kid: { type: 'iframe', url: CROSS, title: 'Frame', parentId: 'seven-page' },
+          worker: { type: 'worker', url: WORKER, title: 'Worker', ...creator('kid') },
+        };
+        const h = harness(infos, route, caller);
+        const ids = await listedIds(h);
+        assert.ok(ids.includes('kid'), 'the iframe is listed');
+        assert.ok(!ids.includes('seven-page'), "seven's page is not listed");
+        await workerOfOrdinaryFrame(h, caller);
+        assert.deepEqual(h.leaked(SEVEN_PAGE), []);
       });
     }
 
@@ -233,43 +330,23 @@ for (const route of [undefined, { kind: 'link' }]) {
     'owner moves onto seven',
     'owner without a session is learned protected late',
   ]) {
-    test(`over ${name}, a worker of an iframe that turns protected after the worker was shown is cut too (${turn})`, async () => {
-      const infos = world({ parentId: 'kid' }, ORDINARY);
-      infos['seven-page'] = { type: 'page', url: SEVEN_PAGE, title: 'seven' };
-      const h = harness(infos, route);
-      if (turn === 'owner moves onto seven') {
-        const host = (await h.send('Target.attachToTarget', { targetId: 'host', flatten: true }))
-          .result?.sessionId;
-        assert.ok(host, 'the page attaches');
-      }
-      const kid = (await h.send('Target.attachToTarget', { targetId: 'kid', flatten: true })).result
-        ?.sessionId;
-      assert.ok(kid, 'its iframe attaches');
-      await h.send(
-        'Target.setAutoAttach',
-        {
-          autoAttach: true,
-          waitForDebuggerOnStart: false,
-          flatten: true,
-          filter: [{ type: 'worker' }],
-        },
-        kid
-      );
-      h.attach('worker~1', 'worker', kid);
-      await h.settle(() => h.shown('worker~1'), 400);
-      assert.ok(h.shown('worker~1'), 'the worker is shown while its creator is ordinary');
-      assert.equal(
-        (await h.send('Runtime.evaluate', { expression: '1' }, 'worker~1')).error,
-        undefined
-      );
-      infos.host = { ...infos.host, url: SEVEN_PAGE };
-      h.raw.emit({
-        method: 'Target.targetInfoChanged',
-        params: { targetInfo: { targetId: 'host', attached: true, ...infos.host } },
-      });
+    test(`over ${name}, a worker of an ordinary iframe stays drivable when the iframe's parent page turns seven (${turn})`, async () => {
+      const { h, infos } = await shownWorker(route, turn);
+      turnSeven(h, infos, 'host');
       await new Promise((resolve) => setTimeout(resolve, 100));
       const read = await h.send('Runtime.evaluate', { expression: '1' }, 'worker~1');
-      assert.ok(read.error, 'the worker session refuses commands once its creator chain turned');
+      assert.equal(read.error, undefined, JSON.stringify(read.error));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.ok(!h.detached('worker~1'), 'the worker session is kept');
+      assert.deepEqual(h.leaked(SEVEN_PAGE), []);
+    });
+
+    test(`over ${name}, a worker of an iframe that itself moves onto seven after the worker was shown is cut (${turn})`, async () => {
+      const { h, infos } = await shownWorker(route, turn);
+      turnSeven(h, infos, 'kid');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const read = await h.send('Runtime.evaluate', { expression: '1' }, 'worker~1');
+      assert.ok(read.error, 'the worker session refuses commands once its creator turned');
       await h.settle(() => h.detached('worker~1'), 300);
       assert.ok(h.detached('worker~1'), 'the worker session is cut');
       const after = h.got.length;
@@ -285,6 +362,7 @@ for (const route of [undefined, { kind: 'link' }]) {
       });
       await new Promise((resolve) => setTimeout(resolve, 100));
       assert.ok(!JSON.stringify(h.got.slice(after)).includes(`AFTER-${name}`));
+      assert.deepEqual(h.leaked(SEVEN_PAGE), []);
     });
   }
 }
