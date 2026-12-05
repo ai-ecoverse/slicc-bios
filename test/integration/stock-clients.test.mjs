@@ -14,6 +14,7 @@ const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
 const SETTINGS = /slicc: refused: settings for a whole session/;
 const OUT_OF_REACH = /slicc: refused: seven’s own pages and the vault are out of reach/;
 const STEP_MS = 30000;
+const PERMISSION_ORIGIN = 'https://ordinary.test';
 const SAME_SITE_IFRAMES_ONLY = new Set(['extension']);
 const HELD_MS = 5000;
 const STOCK_CLI_MIN = '1.64.0';
@@ -574,14 +575,26 @@ async function playwright(route, endpoint) {
       }
     });
     assert.equal(await run('iframe read', () => frame.textContent('#inner')), 'inner');
-    for (const acceptDownloads of [true, false]) {
+    for (const acceptDownloads of [undefined, true, false]) {
       const other = await run(`newContext acceptDownloads:${acceptDownloads}`, () =>
-        connected.newContext({ acceptDownloads })
+        acceptDownloads === undefined
+          ? connected.newContext()
+          : connected.newContext({ acceptDownloads })
       );
       try {
         const second = await run('newContext newPage', () => other.newPage());
         await run('newContext goto', () => second.goto(`${ORDINARY}/page`));
         assert.equal(await second.title(), 'page');
+        if (acceptDownloads === undefined) {
+          assert.deepEqual(
+            await run('default viewport', () => second.evaluate(() => [innerWidth, innerHeight])),
+            [1280, 720]
+          );
+          await run('grantPermissions', () =>
+            other.grantPermissions(['geolocation'], { origin: PERMISSION_ORIGIN })
+          );
+          await run('clearPermissions', () => other.clearPermissions());
+        }
       } finally {
         await run('newContext close', () => other.close());
       }
@@ -643,6 +656,21 @@ async function puppeteerFlow(route, endpoint) {
       !(await connected.pages()).some((page) => protectedUrl(page.url())),
       'no protected page listed'
     );
+    const other = await run('new context for permissions', () => connected.createBrowserContext());
+    try {
+      await run('overridePermissions', () =>
+        other.overridePermissions(PERMISSION_ORIGIN, ['geolocation'])
+      );
+      await run('setPermission', () =>
+        other.setPermission(PERMISSION_ORIGIN, {
+          permission: { name: 'geolocation' },
+          state: 'granted',
+        })
+      );
+      await run('clearPermissionOverrides', () => other.clearPermissionOverrides());
+    } finally {
+      await run('close permission context', () => other.close());
+    }
     const page = await run('newPage', () => connected.newPage());
     await run('goto', () => page.goto(`${ORDINARY}/page`));
     await visibility(route, 'puppeteer', page);
