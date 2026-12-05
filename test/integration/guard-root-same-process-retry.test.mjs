@@ -3,6 +3,7 @@ import test from 'node:test';
 
 const { guardProtected } = await import(process.env.GUARD_SOURCE ?? '../../src/seed/guard.js');
 
+import { eventually } from './bios.mjs';
 import { flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const origin = 'https://ordinary.invalid';
@@ -21,8 +22,12 @@ test('concrete protected owner evidence still stops root placement retry immedia
         nodeId: 2,
         nodeName: 'IFRAME',
         frameId: 'PROTECTED',
-        attributes: ['src', 'https://protected.invalid/frame'],
-        contentDocument: { nodeId: 3, nodeName: '#document', documentURL: 'about:blank' },
+        attributes: ['src', '/requested-elsewhere'],
+        contentDocument: {
+          nodeId: 3,
+          nodeName: '#document',
+          documentURL: 'https://protected.invalid/frame',
+        },
       },
     ],
   };
@@ -63,7 +68,13 @@ test('concrete protected owner evidence still stops root placement retry immedia
       },
     },
   });
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await eventually(() =>
+    assert.equal(
+      p.inner().contextChecks.get(session)?.get(9)?.done,
+      true,
+      `context 9 proof has not settled; ${attempts} private attempts`
+    )
+  );
   assert.equal(attempts, 1);
   assert.match(
     (
@@ -78,7 +89,7 @@ test('concrete protected owner evidence still stops root placement retry immedia
   assert.equal(p.clients().filter(({ method }) => method === 'Runtime.evaluate').length, 0);
 });
 
-test('the same root unique selector is re-proved after a provisional same-process child becomes ordinary', async (t) => {
+async function retryAfterPlacement(t, requested) {
   const p = protocol(t, (raw, own) =>
     guardProtected(raw, own, new Map(), { kind: 'extension', version: '7.12.0' }, async () => null)
   );
@@ -98,7 +109,7 @@ test('the same root unique selector is re-proved after a provisional same-proces
         nodeId: 2,
         nodeName: 'IFRAME',
         frameId: 'CHILD',
-        attributes: ['src', '/same-child'],
+        attributes: ['src', requested],
         contentDocument: {
           nodeId: 3,
           nodeName: '#document',
@@ -117,10 +128,7 @@ test('the same root unique selector is re-proved after a provisional same-proces
   await flush();
   let placed = false;
   const attempts = [];
-  let refused;
-  const refusal = new Promise((resolve) => {
-    refused = resolve;
-  });
+
   p.hold((message) => {
     if (
       message.id < 2 ** 30 ||
@@ -128,13 +136,14 @@ test('the same root unique selector is re-proved after a provisional same-proces
       message.params.uniqueContextId !== 'SAME-ROOT-UNIQUE'
     )
       return false;
-    attempts.push({ at: Date.now(), selector: message.params.uniqueContextId, placed });
+    const attempt = { at: Date.now(), selector: message.params.uniqueContextId, placed };
+    attempts.push(attempt);
     if (placed) return false;
     queueMicrotask(() => {
       p.release(message, {
         error: { code: -32000, message: "slicc: refused: target is on seven's origin" },
       });
-      refused();
+      attempt.refusalDelivered = true;
     });
     return true;
   });
@@ -151,7 +160,18 @@ test('the same root unique selector is re-proved after a provisional same-proces
       },
     },
   });
-  await refusal;
+  await eventually(() =>
+    assert.equal(
+      attempts[0]?.refusalDelivered,
+      true,
+      `waiting for the first private refusal to be delivered; saw ${attempts.length} attempts`
+    )
+  );
+  assert.equal(attempts.length, 1, 'only the first private probe ran before placement');
+  const isRootContext = (m) =>
+    m.method === 'Runtime.executionContextCreated' &&
+    m.params.context.uniqueId === 'SAME-ROOT-UNIQUE';
+  assert.equal(p.delivered.some(isRootContext), false, 'the pending root proof is not published');
   root.tree.childFrames[0].frame = {
     ...plainFrame('CHILD', 'ROOT'),
     loaderId: 'CHILD-NEW',
@@ -177,7 +197,13 @@ test('the same root unique selector is re-proved after a provisional same-proces
       },
     },
   });
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await eventually(() =>
+    assert.equal(
+      p.inner().contextChecks.get(session)?.get(4)?.done,
+      true,
+      `root proof has not settled; ${attempts.length} private attempts`
+    )
+  );
   const runtime = await p.send('Runtime.enable', {}, session);
   assert.equal(runtime.error, undefined);
   assert.equal(attempts.length, 2);
@@ -187,4 +213,15 @@ test('the same root unique selector is re-proved after a provisional same-proces
     attempts.map(({ selector }) => selector),
     ['SAME-ROOT-UNIQUE', 'SAME-ROOT-UNIQUE']
   );
-});
+  assert.equal(
+    p.delivered.filter(isRootContext).length,
+    1,
+    'only the verified root context is published'
+  );
+}
+
+test('the same root unique selector is re-proved after a provisional same-process child becomes ordinary', (t) =>
+  retryAfterPlacement(t, '/same-child'));
+
+test('a requested but uncommitted protected src does not stop reproof after an ordinary child commit', (t) =>
+  retryAfterPlacement(t, 'https://protected.invalid/requested'));
