@@ -322,6 +322,10 @@ const helpers = () => {
     return id ? dock.content(id) : null;
   };
   window.memoryView = () => document.querySelector('slicc-app').dock.content('memory');
+  window.memoryRow = (title) =>
+    [...(window.memoryView()?.shadowRoot?.querySelectorAll('.row') ?? [])].find(
+      (row) => row.querySelector('.title')?.textContent === title
+    );
   const folder = async (parts) => {
     let handle = await navigator.storage.getDirectory();
     for (const part of parts) handle = await handle.getDirectoryHandle(part, { create: true });
@@ -1065,12 +1069,22 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     await page.evaluate((path) => window.readFile(path), GLOBAL_MEMORY),
     '## About the user\n\n### Name\ntag: user\n\nThe user is Sam, at Example Inc.\n\n### Meetings\ntag: user\n\nSam prefers meetings in the morning.\n\n## Preferences\n\n### Short replies\ntag: feedback\n\nSam likes short replies with the answer first.\n'
   );
-  const scope = (id) =>
-    page.evaluate((value) => {
-      const picker = window.memoryView().shadowRoot.querySelector('.tools sp-picker[label=Scope]');
-      picker.value = value;
+  const scope = (name) =>
+    page.evaluate((wanted) => {
+      const view = window.memoryView();
+      const { id } = view.model.memory.scopes().find((item) => item.name === wanted);
+      const picker = view.shadowRoot.querySelector('.tools sp-picker[label=Scope]');
+      picker.value = id;
       picker.dispatchEvent(new Event('change'));
-    }, id);
+    }, name);
+  const only = (shown, hidden) =>
+    page.until(
+      ([wanted, unwanted]) => {
+        const text = window.deepText(window.memoryView().shadowRoot);
+        return text.includes(wanted) && !text.includes(unwanted);
+      },
+      [shown, hidden]
+    );
   const color = async (value) => {
     await page.evaluate((wanted) => {
       const app = document.querySelector('slicc-app');
@@ -1107,9 +1121,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
   await screen('desktop');
   await shots('global');
   await scope('cone');
-  await page.until(() =>
-    window.deepText(window.memoryView().shadowRoot).includes('harbor ships on Fridays')
-  );
+  await only('harbor ships on Fridays', 'The user is Sam, at Example Inc.');
   await shots('cone');
   await page.send('Emulation.setDeviceMetricsOverride', {
     width: 420,
@@ -1119,44 +1131,22 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
   });
   await screen('phone');
   await scope('cone');
-  await page.until(() =>
-    window.deepText(window.memoryView().shadowRoot).includes('harbor ships on Fridays')
-  );
+  await only('harbor ships on Fridays', 'The user is Sam, at Example Inc.');
   await page.screenshot(new URL('memory-cone-420.png', page.dir));
   await scope('global');
-  await page.until(() =>
-    window.deepText(window.memoryView().shadowRoot).includes('The user is Sam, at Example Inc.')
-  );
+  await only('The user is Sam, at Example Inc.', 'harbor ships on Fridays');
   await page.screenshot(new URL('memory-global-420.png', page.dir));
   await page.send('Emulation.clearDeviceMetricsOverride');
   await screen('desktop');
   await scope('global');
-  await page.until(
-    () =>
-      !!window
-        .memoryView()
-        .shadowRoot.querySelector('[data-id="global/about-the-user/meetings"] .head')
-  );
+  await page.until(() => !!window.memoryRow('Meetings')?.querySelector('.head'));
   await page.evaluate(() => {
-    const head = window
-      .memoryView()
-      .shadowRoot.querySelector('[data-id="global/about-the-user/meetings"] .head');
+    const head = window.memoryRow('Meetings').querySelector('.head');
     if (head.getAttribute('aria-expanded') !== 'true') head.click();
   });
-  await page.until(
-    () =>
-      !!window
-        .memoryView()
-        .shadowRoot.querySelector('[data-id="global/about-the-user/meetings"] .actions')
-  );
+  await page.until(() => !!window.memoryRow('Meetings')?.querySelector('.actions'));
   await page.evaluate(() =>
-    [
-      ...window
-        .memoryView()
-        .shadowRoot.querySelectorAll(
-          '[data-id="global/about-the-user/meetings"] .actions swc-action-button'
-        ),
-    ]
+    [...window.memoryRow('Meetings').querySelectorAll('.actions swc-action-button')]
       .find((button) => button.textContent.includes('Forget'))
       .click()
   );
