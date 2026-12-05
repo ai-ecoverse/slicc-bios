@@ -186,6 +186,7 @@ function honorsRedirect(traits, mode) {
 export function createExitRouter({ protectedUrl = () => false } = {}) {
   const exits = [];
   const listeners = new Set();
+  const attaching = new Set();
   const own = new Set(KERNEL_NAMES);
   const asked = [];
   const forwarded = [];
@@ -233,6 +234,10 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    onAttach(listener) {
+      attaching.add(listener);
+      return () => attaching.delete(listener);
+    },
     selectCredentialed(url, base, protectedUrl = () => false, why = () => {}) {
       return credentialedSelection(
         url,
@@ -256,6 +261,7 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
     },
     attach(attached) {
       kernel = attached;
+      for (const listener of [...attaching]) listener();
       router.sync();
     },
     sync() {

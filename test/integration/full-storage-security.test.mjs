@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { createExitRouter, DIRECT } from '../../src/seed/exits.js';
 import {
   BACKOFF,
   createLeaders,
@@ -10,7 +11,7 @@ import {
 } from '../../src/seed/leaders.js';
 import { createFolders, KEY, remember } from '../../src/seed/mounts.js';
 import { createNetwork, EXIT_KEY } from '../../src/seed/network.js';
-import { createOs } from '../../src/seed/tabs.js';
+import { createOs, osClient } from '../../src/seed/tabs.js';
 import {
   createTray,
   DENIED_KEY,
@@ -93,7 +94,7 @@ function clock(start = 1_000) {
   };
 }
 
-function storage(entries = {}, { set = [], remove = [], error = quota } = {}) {
+function storage(entries = {}, { set = [], remove = [], get = [], error = quota } = {}) {
   const kept = new Map(
     Object.entries(entries).map(([key, value]) => [
       key,
@@ -103,14 +104,18 @@ function storage(entries = {}, { set = [], remove = [], error = quota } = {}) {
   return {
     set,
     remove,
+    get,
     error,
-    getItem: (key) => kept.get(key) ?? null,
+    getItem(key) {
+      if (this.get.includes(key)) throw this.error(key);
+      return kept.get(key) ?? null;
+    },
     setItem(key, value) {
-      if (this.set.includes(key)) throw this.error();
+      if (this.set.includes(key)) throw this.error(key);
       kept.set(key, String(value));
     },
     removeItem(key) {
-      if (this.remove.includes(key)) throw this.error();
+      if (this.remove.includes(key)) throw this.error(key);
       kept.delete(key);
     },
   };
@@ -412,6 +417,15 @@ function hub({ stop } = {}) {
   const requests = [];
   const made = new Set();
   const seats = new Map();
+  const holds = new Map();
+  const hold = (id) => {
+    const gate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+    holds.set(id, gate);
+    return {
+      arrived: gate.arrived.promise,
+      release: (failure) => gate.release.resolve(failure),
+    };
+  };
   const reply = (status, value) => ({
     status,
     ok: status < 400,
@@ -433,6 +447,13 @@ function hub({ stop } = {}) {
       });
     }
     const controller = /^\/controller\/(.+)$/.exec(path)?.[1];
+    const gate = holds.get(controller);
+    if (gate) {
+      holds.delete(controller);
+      gate.arrived.resolve();
+      const failure = await gate.release.promise;
+      if (failure) throw failure;
+    }
     if (controller)
       return made.has(controller)
         ? reply(200, {
@@ -458,7 +479,7 @@ function hub({ stop } = {}) {
     }
     return reply(500, {});
   };
-  return { fetch, requests, seats };
+  return { fetch, requests, seats, hold };
 }
 
 const stops = (requests) =>
@@ -518,8 +539,13 @@ function tray(kept, { links = new Map(), timers = clock(), stop, shared = hub({ 
     }
     close() {}
     deliver(message) {
-      for (const listener of this.listeners.message ?? [])
-        listener({ data: JSON.stringify(message) });
+      this.raw(JSON.stringify(message));
+    }
+    raw(data) {
+      for (const listener of this.listeners.message ?? []) listener({ data });
+    }
+    drop() {
+      for (const listener of this.listeners.close ?? []) listener({});
     }
   }
   const created = createTray({
@@ -923,14 +949,13 @@ const networkOf = (made) =>
     storage: storage(),
   }).port;
 
-async function follower(t, owner, followingTray) {
+async function follower(t, owner, followingTray, notices = { show() {}, remove() {} }) {
   const serving = createOs(serveNetwork(networkOf(owner)).handlers);
   const local = networkOf(followingTray);
   const opened = [];
   t.after(() => {
     for (const port of opened) port.close();
   });
-  const notices = { show() {}, remove() {} };
   const guests = Promise.withResolvers();
   const versions = { agent: '9.0.0' };
   const presentation = present({
@@ -1079,4 +1104,261 @@ test('an unlink localStorage refuses still clears the chosen exit, in the router
   assert.equal(leader.tray.known('aabb'), false);
   await network.unlink('eeff');
   assert.deepEqual(dropped, ['eeff']);
+});
+
+test('a claim of the old tray that answers only after a rotation is dropped, so with the denial refused a reload leads the rotated tray, not the old one', async () => {
+  const kept = storage({});
+  const shared = hub();
+  const first = tray(kept, { shared });
+  await first.lead();
+  const seat = await first.tray.guests.mint({ label: 'Guest' });
+  first.tray.stop();
+  kept.set = [DENIED_KEY];
+  const late = shared.hold('fresh-1');
+  const second = tray(kept, { shared });
+  second.tray.start();
+  await bounded(late.arrived, 'the claim of the old tray');
+  await second.tray.rotate();
+  second.sockets.at(-1).deliver({ type: 'leader.connected' });
+  await second.tray.guests.revoke(seat.id);
+  late.release();
+  await flush();
+  await flush();
+  assert.equal(second.tray.status().joinUrl, `${ORIGIN}/join/fresh-2`);
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-2');
+  assert.equal(second.sockets.length, 1);
+  const before = shared.requests.length;
+  const reloaded = tray(kept, { shared });
+  await reloaded.lead();
+  assert.equal(reloaded.tray.status().joinUrl, `${ORIGIN}/join/fresh-2`);
+  assert.deepEqual(
+    shared.requests.slice(before).map(({ path }) => path),
+    ['/controller/fresh-2']
+  );
+});
+
+test('a claim that fails only after the tray stopped and started again is dropped, so the tray stays ready', async () => {
+  const kept = storage({});
+  const shared = hub();
+  const first = tray(kept, { shared });
+  await first.lead();
+  first.tray.stop();
+  const late = shared.hold('fresh-1');
+  const second = tray(kept, { shared });
+  second.tray.start();
+  await bounded(late.arrived, 'the first claim');
+  second.tray.stop();
+  await second.lead();
+  assert.equal(second.tray.status().state, 'ready');
+  late.release(new TypeError('the hub hung up'));
+  await flush();
+  assert.equal(second.tray.status().state, 'ready');
+  assert.equal(second.sockets.length, 1);
+});
+
+for (const [name, get, stale, sent] of [
+  ['refuses to be read', [SESSION_KEY], null, 'unconfirmed'],
+  ["isn't JSON", [], 'not json', 'stopped'],
+]) {
+  test(`when the stored tray session ${name}, a revoke of a seat another owner minted, which the led tray doesn't know, is ${sent}`, async () => {
+    const kept = storage({});
+    const shared = hub();
+    const first = tray(storage({}), { shared });
+    await first.lead();
+    const seat = await first.tray.guests.mint({ label: 'Guest' });
+    const leader = tray(kept, { shared });
+    await leader.lead();
+    if (stale) kept.setItem(SESSION_KEY, stale);
+    kept.get = get;
+    const revoked = leader.tray.guests.revoke(seat.id);
+    if (sent === 'stopped') await revoked;
+    else
+      await assert.rejects(revoked, {
+        message:
+          'Seven refuses this guest from now on, but couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.',
+      });
+    assert.deepEqual(stops(shared.requests), [['fresh-2', seat.id]]);
+  });
+}
+
+test("when the stored tray session can't be read, a revoke the led tray confirms is stopped, and an unsaved denial says it holds until the tab closes", async () => {
+  const kept = storage({});
+  const shared = hub();
+  const leader = tray(kept, { shared });
+  await leader.lead();
+  const seat = await leader.tray.guests.mint({ label: 'Guest' });
+  const other = tray(kept, { shared });
+  await other.lead();
+  kept.get = [SESSION_KEY];
+  await other.tray.guests.revoke(seat.id);
+  assert.deepEqual(shared.seats.get(seat.id), { tray: 'fresh-1', revoked: true });
+  kept.set = [DENIED_KEY];
+  await assert.rejects(other.tray.guests.revoke(seat.id), {
+    message:
+      'Seven refuses this guest until this tab closes, but couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.',
+  });
+});
+
+function exitTab(kept, made) {
+  const router = createExitRouter();
+  const dropped = [];
+  const network = createNetwork(PAGE, {
+    ...(made ? { tray: made.tray } : {}),
+    router,
+    links: { devices: () => [], on() {}, drop: (id) => dropped.push(id) },
+    storage: kept,
+  }).port;
+  let emitted = 0;
+  network.on('network', () => {
+    emitted += 1;
+  });
+  return { router, network, dropped, emitted: () => emitted };
+}
+
+test('a waiting tab that becomes the owner rereads the chosen exit, so an exit the old owner forgot is forgotten there too, and a stored choice is taken up', async () => {
+  const kept = storage(
+    { [DEVICES_KEY]: { aabb: { name: 'Laptop', exit: true } }, [EXIT_KEY]: 'link:aabb' },
+    { set: [UNLINKED_KEY] }
+  );
+  const leader = tray(kept);
+  await leader.lead();
+  const owner = exitTab(kept, leader);
+  const waiting = exitTab(kept);
+  assert.deepEqual([owner.router.chosen(), waiting.router.chosen()], ['link:aabb', 'link:aabb']);
+  await assert.rejects(owner.network.unlink('aabb'), { message: UNLINK_UNSAVED });
+  assert.equal(kept.getItem(EXIT_KEY), null);
+  assert.equal(waiting.router.chosen(), 'link:aabb');
+  waiting.router.attach({});
+  assert.equal(waiting.router.chosen(), null);
+  for (const [stored, chosen] of [
+    [DIRECT, DIRECT],
+    ['link:ccdd', 'link:ccdd'],
+    ['somewhere', null],
+  ]) {
+    const later = storage({});
+    const tab = exitTab(later);
+    assert.equal(tab.router.chosen(), null);
+    later.setItem(EXIT_KEY, stored);
+    tab.router.attach({});
+    assert.equal(tab.router.chosen(), chosen, stored);
+  }
+});
+
+const exiting = (error) =>
+  storage(
+    { [DEVICES_KEY]: { aabb: { name: 'Laptop', exit: true } }, [EXIT_KEY]: 'link:aabb' },
+    {
+      set: [UNLINKED_KEY],
+      remove: [EXIT_KEY],
+      error: (key) => (key === EXIT_KEY ? error : quota()),
+    }
+  );
+
+for (const [what, error] of [...rethrown(), ['something without a message', { reason: 'odd' }]]) {
+  test(`an unlink that can't be saved and an exit choice whose removal throws ${what} still emit, and report both, the unlink's error first`, async () => {
+    const kept = exiting(error);
+    const leader = tray(kept);
+    await leader.lead();
+    const owner = exitTab(kept, leader);
+    const thrown = await owner.network.unlink('aabb').then(
+      () => assert.fail('the unlink resolved'),
+      (caught) => caught
+    );
+    assert.ok(thrown instanceof AggregateError);
+    assert.equal(thrown.errors[0].message, UNLINK_UNSAVED);
+    assert.equal(thrown.errors[1], error);
+    const said = typeof error.message === 'string' ? error.message : 'it failed without a message';
+    assert.equal(
+      thrown.message,
+      `${UNLINK_UNSAVED} Seven also couldn’t forget that device as the exit for the next load: ${said}`
+    );
+    assert.equal(owner.router.chosen(), null);
+    assert.ok(owner.emitted() > 0);
+  });
+}
+
+test('an exit choice whose removal throws null after a saved unlink still emits, and then throws null', async () => {
+  const kept = storage(
+    { [DEVICES_KEY]: { aabb: { name: 'Laptop', exit: true } }, [EXIT_KEY]: 'link:aabb' },
+    { remove: [EXIT_KEY], error: () => null }
+  );
+  const leader = tray(kept);
+  await leader.lead();
+  const owner = exitTab(kept, leader);
+  await assert.rejects(owner.network.unlink('aabb'), (thrown) => thrown === null);
+  assert.equal(owner.router.chosen(), null);
+  assert.equal(leader.tray.known('aabb'), false);
+  assert.ok(owner.emitted() > 0);
+});
+
+test("a revoke through the agent's guests adapter that rejects with null shows a notice that says so and rejects with null", async () => {
+  const kept = storage({}, { set: [DENIED_KEY], error: () => null });
+  const leader = tray(kept);
+  await leader.lead();
+  const shown = [];
+  const guests = seatNotices(leader.tray.guests, {
+    show: (notice) => shown.push(notice),
+    remove() {},
+  });
+  await assert.rejects(guests.revoke('seat-1'), (thrown) => thrown === null);
+  assert.deepEqual(
+    shown.map(({ id, body }) => [id, body]),
+    [['guest-seat-stop:seat-1', 'Seven couldn’t confirm that the tray hub revoked the link.']]
+  );
+});
+
+test('a call to the tab running SLICC whose handler throws null or a string is still answered, with a message', async (t) => {
+  const os = createOs({
+    nothing: () => {
+      throw null;
+    },
+    words: () => {
+      throw 'no';
+    },
+  });
+  const ports = [os.open()];
+  t.after(() => {
+    for (const port of ports) port.close();
+  });
+  const client = osClient(ports[0]);
+  await assert.rejects(bounded(client.call('nothing'), 'the answer'), {
+    message: 'the tab running SLICC failed nothing without a message',
+  });
+  await assert.rejects(bounded(client.call('words'), 'the answer'), {
+    message: 'the tab running SLICC failed words without a message',
+  });
+  await assert.rejects(bounded(client.call('missing'), 'the answer'), {
+    message: 'the tab running SLICC has no missing',
+  });
+});
+
+test('the leader socket ignores a message that is not JSON, and when the live socket closes the tray reconnects with backoff', async () => {
+  const leader = tray(storage({}));
+  const socket = await leader.lead();
+  socket.raw('not json');
+  assert.equal(leader.tray.status().state, 'ready');
+  socket.drop();
+  assert.equal(leader.tray.status().state, 'reconnecting');
+  await bounded(leader.timers.armed(1_000), 'the reconnect backoff');
+});
+
+test("a tab that isn't the owner gets an answer and a notice when the owner's revoke rejects with null", async (t) => {
+  const kept = storage({});
+  const waiting = { ...tray(kept), kept };
+  const owner = tray(kept);
+  await owner.lead();
+  kept.set = [DENIED_KEY];
+  kept.error = () => null;
+  const shown = [];
+  const guests = await follower(t, owner, waiting, {
+    show: (notice) => shown.push(notice),
+    remove() {},
+  });
+  await assert.rejects(bounded(guests.revoke('seat-1'), "the owner's answer"), {
+    message: 'the tab running SLICC failed networkCall without a message',
+  });
+  assert.deepEqual(
+    shown.map(({ body }) => body),
+    ['the tab running SLICC failed networkCall without a message']
+  );
 });

@@ -498,6 +498,13 @@ const webhookHandler = (onWebhook) => (message) => {
 const failed = (answered) =>
   new Error(answered.value.error ?? `the tray hub answered ${answered.status}`);
 
+const UNREAD =
+  'couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.';
+const unread = (kept) =>
+  new Error(
+    `Seven refuses this guest ${kept ? 'from now on' : 'until this tab closes'}, but ${UNREAD}`
+  );
+
 const unrevoked = (reason, kept) =>
   new Error(
     kept
@@ -508,10 +515,12 @@ const unrevoked = (reason, kept) =>
 function seatHub({ hub, session, stored, page, now, seats, denials, expiries }) {
   const issuers = new Map();
   const trays = (id) => {
-    if (issuers.has(id)) return [issuers.get(id)];
+    if (issuers.has(id)) return { from: [issuers.get(id)], known: true };
     const current = session();
     const kept = stored();
-    return kept?.trayId && kept.trayId !== current?.trayId ? [current, kept] : [current];
+    if (!kept.read) return { from: [current], known: false };
+    const other = kept.session?.trayId && kept.session.trayId !== current?.trayId;
+    return { from: other ? [current, kept.session] : [current], known: true };
   };
   return {
     async mint({ label, expiresAt, agentId }) {
@@ -544,8 +553,9 @@ function seatHub({ hub, session, stored, page, now, seats, denials, expiries }) 
         if (!caught) thrown = error;
         caught = true;
       }
+      const asked = trays(id);
       const answers = await Promise.all(
-        trays(id).map((from) =>
+        asked.from.map((from) =>
           hub
             .seat(from, 'biscotto/stop', { id })
             .catch((error) => ({ ok: false, reason: error?.message ?? String(error) }))
@@ -554,6 +564,7 @@ function seatHub({ hub, session, stored, page, now, seats, denials, expiries }) 
       if (caught) throw thrown;
       const missed = answers.find((answer) => !answer.ok && answer.status !== 404);
       if (missed) throw unrevoked(missed.reason ?? failed(missed).message, kept);
+      if (!asked.known && answers.some((answer) => !answer.ok)) throw unread(kept);
     },
   };
 }
@@ -576,7 +587,19 @@ function guestSide({ storage, session, now, send, makePeer, onGuest, timers, hub
   const seats = onGuest
     ? guests({ send, makePeer, serve: onGuest, timers, denials, expiries })
     : null;
-  const stored = () => read(storage, SESSION_KEY, null);
+  const stored = () => {
+    let text;
+    try {
+      text = storage.getItem(SESSION_KEY);
+    } catch {
+      return { read: false };
+    }
+    try {
+      return { read: true, session: JSON.parse(text) };
+    } catch {
+      return { read: true, session: null };
+    }
+  };
   return {
     seats,
     guestHub: seatHub({ hub, session, stored, page, now, seats, denials, expiries }),
@@ -595,7 +618,10 @@ export function seatNotices(guests, notices) {
           id: notice,
           tone: 'warning',
           title: 'A revoked guest’s link is still on the tray hub',
-          body: error.message,
+          body:
+            typeof error?.message === 'string'
+              ? error.message
+              : 'Seven couldn’t confirm that the tray hub revoked the link.',
           actions: [{ id: 'retry', label: 'Try again' }],
         },
         () => revoke(id).catch(() => undefined)
@@ -678,6 +704,23 @@ function keptTray(storage, devices, unlinked) {
   return read(storage, SESSION_KEY, null);
 }
 
+function leaderSocket(Socket, url, { current, handle, closed }) {
+  const next = new Socket(url);
+  next.addEventListener('message', (event) => {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (current(next)) handle(message);
+  });
+  next.addEventListener('close', () => {
+    if (current(next)) closed();
+  });
+  return next;
+}
+
 function leadTray(
   {
     links,
@@ -704,6 +747,7 @@ function leadTray(
   let retry = null;
   let attempts = 0;
   let stopped = true;
+  let claims = 0;
   let state = 'idle';
   let error = null;
   const hub = trayHub(origin, fetcher);
@@ -737,28 +781,21 @@ function leadTray(
   };
 
   function open(claimed) {
-    const next = new Socket(claimed.url);
-    next.addEventListener('message', (event) => {
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (next === socket) handlers[message.type]?.(message);
+    return leaderSocket(Socket, claimed.url, {
+      current: (next) => next === socket,
+      handle: (message) => handlers[message.type]?.(message),
+      closed() {
+        socket = null;
+        timers.clearInterval(ping);
+        state = 'reconnecting';
+        changed();
+        schedule();
+      },
     });
-    next.addEventListener('close', () => {
-      if (next !== socket) return;
-      socket = null;
-      timers.clearInterval(ping);
-      state = 'reconnecting';
-      changed();
-      schedule();
-    });
-    return next;
   }
 
   function adopt(claimed) {
+    claims += 1;
     const old = socket;
     session = claimed.session;
     const kept = persist(storage, SESSION_KEY, session, { drop: true });
@@ -772,12 +809,13 @@ function leadTray(
 
   async function connect() {
     retry = null;
+    const claim = claims;
     try {
       const claimed = await hub.lead(session);
-      if (stopped) return;
+      if (stopped || claim !== claims) return;
       adopt(claimed);
     } catch (failure) {
-      if (stopped) return;
+      if (stopped || claim !== claims) return;
       state = 'failed';
       error = failure.message;
       changed();
@@ -822,6 +860,7 @@ function leadTray(
     },
     stop() {
       stopped = true;
+      claims += 1;
       timers.clearTimeout(retry);
       timers.clearInterval(ping);
       const old = socket;
@@ -859,6 +898,7 @@ function leadTray(
       if (!kept.unlinked) throw new Error(UNLINK_UNSAVED);
     },
     async rotate() {
+      claims += 1;
       const fresh = await hub.lead(session, true);
       const told = await Promise.all(
         [...links.links.values()]
