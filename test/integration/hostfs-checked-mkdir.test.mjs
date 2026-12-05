@@ -11,6 +11,14 @@ const fail = (code, message = code) => Object.assign(new Error(`${code}: ${messa
 
 const names = (path) => path.split('/').filter(Boolean);
 
+class Raw {
+  constructor(text) {
+    this.text = text;
+  }
+}
+
+const line = (entry) => (entry instanceof Raw ? entry.text : JSON.stringify(entry));
+
 function folderHost({ keys = true, mode = 0o40777 } = {}) {
   let made = 0;
   const directory = () => ({ key: `d${++made}`, entries: new Map() });
@@ -114,20 +122,22 @@ function linkedNode({ mounts, hosts, attr = {} }) {
     if (op === 'watch') return { handle: (s) => s.accepted({}) };
     const host = hosts[mount];
     if (!host?.ops[op]) throw fail('ENOSYS', op);
+    const failed = attr.fail?.(op, body);
+    if (failed) throw fail(failed, body.path);
     const result = host.ops[op](body);
     const extra = attr[op]?.(body, result);
     if (op === 'list')
       return {
         async handle(s) {
           s.accepted({});
-          const lines = (extra ?? result).map((entry) => `${JSON.stringify(entry)}\n`);
+          const lines = (extra ?? result).map((entry) => `${line(entry)}\n`);
           if (lines.length) await s.write(encoder.encode(lines.join('')));
           s.closeWrite();
         },
       };
     return {
       handle(s) {
-        s.accepted({ ...result, ...extra });
+        s.accepted(Array.isArray(extra) ? extra : { ...result, ...extra });
         s.closeWrite();
       },
     };
@@ -387,6 +397,9 @@ test('a parent key from another grant, another folder, an earlier link, another 
     { connection: 0, path: 'shared/x/y', parent: listed },
     { connection: 0, path: 'top', parent: proj.keyOf('') },
   ]);
+  await refused(first, 'shared/z', later);
+  await refused(first, 'shared/x/z', listed);
+  assert.equal((await first.call('stat', { path: 'shared' })).directoryKey, later);
 
   node.links.drop('remote:node', 'the test dropped the link');
   await assert.rejects(first.call('mkdir', { path: 'shared/z', parent: later }), {
@@ -565,6 +578,94 @@ test('a directory a listing reports anew at the same name, spaces and Unicode in
   assert.equal(node.mkdirs('proj').length, 5);
 });
 
+test('a key kept only for a descendant goes out of use when a reply shows an ancestor missing, a file, keyless or of an identity it can’t compare, or a stat or list fails with ENOENT or ENOTDIR, and no such mkdir reaches the CLI (#2117)', async (t) => {
+  const odd = new Map();
+  const failing = new Map();
+  const { node, hosts } = await checkedNode(t, ['proj'], {
+    attr: {
+      stat: ({ path }) => odd.get(path),
+      list: ({ path }, listed) =>
+        path === 'v'
+          ? listed.map((entry) =>
+              entry.name === 'four' ? { name: 'four', attr: { kind: 'file', size: 0 } } : entry
+            )
+          : listed,
+      fail: (_, { path }) => failing.get(path),
+    },
+  });
+  const host = hosts.proj;
+  const cases = ['file', 'keyless', 'unknown', 'gone', 'self', 'listed', 'notdir', 'kept'];
+  const leaves = ['v/one/sub', 'v/two/a/b', 'v/three/sub', 'v/four/sub'];
+  for (const name of ['v', 'v/one', 'v/two', 'v/two/a', 'v/three', 'v/four', ...cases])
+    host.make(name);
+  for (const path of [...leaves, ...cases.map((n) => `${n}/sub`)]) host.make(path);
+  const { transport } = await node.grant('node/proj');
+  const key = async (path) => (await transport.call('stat', { path })).directoryKey;
+  const kept = await key('kept');
+  const three = await key('v/three');
+  const sub = {};
+  for (const path of [...leaves, ...cases.map((n) => `${n}/sub`)]) sub[path] = await key(path);
+  assert.deepEqual(
+    node.calls
+      .filter((c) => c.op === 'stat')
+      .map((c) => c.path)
+      .filter((p) => !p.includes('/')),
+    ['kept']
+  );
+
+  host.remove('v/one');
+  host.remove('v/two');
+  const { entries } = await transport.call('list', { path: 'v' });
+  assert.deepEqual(
+    entries.map((entry) => [entry.name, entry.attr.kind]),
+    [
+      ['three', 'directory'],
+      ['four', 'file'],
+    ]
+  );
+  odd.set('file', { kind: 'file', directoryKey: 'file-key' });
+  assert.equal('directoryKey' in (await transport.call('stat', { path: 'file' })), false);
+  odd.set('keyless', { directoryKey: 7 });
+  assert.equal('directoryKey' in (await transport.call('stat', { path: 'keyless' })), false);
+  assert.equal(await key('unknown'), host.keyOf('unknown'));
+  host.remove('gone');
+  await assert.rejects(transport.call('stat', { path: 'gone' }), { code: 'ENOENT' });
+  host.remove('self/sub');
+  await assert.rejects(transport.call('stat', { path: 'self/sub' }), { code: 'ENOENT' });
+  host.remove('listed');
+  await assert.rejects(transport.call('list', { path: 'listed' }), { code: 'ENOENT' });
+  failing.set('notdir/sub', 'ENOTDIR');
+  await assert.rejects(transport.call('stat', { path: 'notdir/sub' }), { code: 'ENOTDIR' });
+  failing.set('kept/sub', 'EIO');
+  await assert.rejects(transport.call('stat', { path: 'kept/sub' }), { code: 'EIO' });
+
+  for (const path of [
+    'v/one/sub',
+    'v/two/a/b',
+    'v/four/sub',
+    ...cases.slice(0, -1).map((n) => `${n}/sub`),
+  ])
+    await refuses(transport, `${path}/x`, sub[path]);
+  assert.deepEqual(node.mkdirs('proj'), []);
+
+  await transport.call('mkdir', { path: 'v/three/sub/x', parent: sub['v/three/sub'] });
+  await transport.call('mkdir', { path: 'v/three/y', parent: three });
+  await transport.call('mkdir', { path: 'kept/sub/x', parent: sub['kept/sub'] });
+  await transport.call('mkdir', { path: 'kept/y', parent: kept });
+  assert.equal(await key('unknown/sub'), sub['unknown/sub']);
+  await transport.call('mkdir', { path: 'unknown/sub/x', parent: sub['unknown/sub'] });
+  assert.deepEqual(
+    node.mkdirs('proj').map(({ path, parent }) => [path, parent]),
+    [
+      ['v/three/sub/x', sub['v/three/sub']],
+      ['v/three/y', three],
+      ['kept/sub/x', sub['kept/sub']],
+      ['kept/y', kept],
+      ['unknown/sub/x', sub['unknown/sub']],
+    ]
+  );
+});
+
 test('a port body cannot reroute a call: the grant’s kind, folder, op and read-only win, and only a mkdir carries a parent, which is the one checked; mode and recursive still pass (#2117)', async (t) => {
   const { node, hosts } = await checkedNode(t, ['proj', 'other']);
   for (const host of Object.values(hosts)) host.make('shared');
@@ -605,10 +706,11 @@ test('a port body cannot reroute a call: the grant’s kind, folder, op and read
   assert.deepEqual(hosts.other.list('shared'), []);
 });
 
-test('a listing is checked whole before any of its keys is kept, so one malformed entry part-way through keeps none of them and changes nothing already kept (#2117)', async (t) => {
-  const listing = { bad: null, relabel: true };
+test('a listing is checked whole before any of its keys is kept, so one malformed entry, attribute, name, line or a name listed twice part-way through fails it with EPROTO, keeps none of its keys and changes nothing already kept (#2117)', async (t) => {
+  const listing = { bad: null, relabel: true, stat: undefined };
   const { node, hosts } = await checkedNode(t, ['proj'], {
     attr: {
+      stat: ({ path }) => (path === 'wide/c' ? listing.stat : undefined),
       list: ({ path }, listed) => {
         if (path !== 'wide') return listed;
         const entries = listed.map((entry) =>
@@ -626,13 +728,34 @@ test('a listing is checked whole before any of its keys is kept, so one malforme
   for (const name of ['wide', 'wide/a', 'wide/b', 'wide/c', 'wide/d']) host.make(name);
   const { transport } = await node.grant('node/proj');
   const kept = (await transport.call('stat', { path: 'wide/c' })).directoryKey;
-  for (const bad of [null, 7, 'text', ['a'], { name: 'e' }, { name: 'e', attr: null }]) {
+  const shapes = [
+    null,
+    7,
+    'text',
+    ['a'],
+    { name: 'e' },
+    { name: 'e', attr: null },
+    { name: 'e', attr: [] },
+    { name: 'e', attr: ['kind', 'directory'] },
+    { name: 5, attr: { kind: 'directory' } },
+    { attr: { kind: 'directory' } },
+    { name: 'a', attr: { kind: 'directory' } },
+    { name: 'd', attr: { kind: 'directory', directoryKey: 'twin' } },
+    new Raw('{"name": "e", "attr":'),
+    new Raw('not json'),
+  ];
+  for (const bad of shapes) {
     listing.bad = bad;
     await assert.rejects(transport.call('list', { path: 'wide' }), { code: 'EPROTO' });
     for (const name of ['a', 'b', 'd'])
       await refuses(transport, `wide/${name}/x`, host.keyOf(`wide/${name}`));
     await refuses(transport, 'wide/c/x', 'relabelled');
   }
+  for (const stat of [['kind', 'directory'], []]) {
+    listing.stat = stat;
+    await assert.rejects(transport.call('stat', { path: 'wide/c' }), { code: 'EPROTO' });
+  }
+  listing.stat = undefined;
   await transport.call('mkdir', { path: 'wide/c/x', parent: kept });
   assert.deepEqual(node.mkdirs('proj'), [{ connection: 0, path: 'wide/c/x', parent: kept }]);
 
@@ -657,18 +780,20 @@ test('a listing is checked whole before any of its keys is kept, so one malforme
   assert.equal(node.mkdirs('proj').length, 2);
 });
 
-test('a live folder update that removes a folder or takes its checkedMkdir away retires the key and capability of every grant of it while its port stays open (#2117)', async (t) => {
+test('a live folder update that removes a folder or takes its checkedMkdir away retires every mkdir of every grant of it while its port stays open, and a grant that started without it keeps its plain mkdir (#2117)', async (t) => {
   const proj = folderHost();
   const other = folderHost();
   const steady = folderHost();
-  for (const host of [proj, other, steady]) host.make('shared');
+  const legacy = folderHost();
+  for (const host of [proj, other, steady, legacy]) host.make('shared');
   const checked = { checkedMkdir: true };
   const mounts = [
     { name: 'proj', capabilities: checked },
     { name: 'other', capabilities: checked },
     { name: 'steady', capabilities: checked },
+    { name: 'legacy', capabilities: {} },
   ];
-  const node = linkedNode({ mounts, hosts: { proj, other, steady } });
+  const node = linkedNode({ mounts, hosts: { proj, other, steady, legacy } });
   await node.connect();
   t.after(() => node.close());
   const { kernel, mkdir, mount } = await kernelOn(t, node);
@@ -677,6 +802,7 @@ test('a live folder update that removes a folder or takes its checkedMkdir away 
   const [mounted] = node.transports;
   const { transport: removed } = await node.grant('node/other');
   const { transport: kept } = await node.grant('node/steady');
+  const { transport: plain } = await node.grant('node/legacy');
   const removedKey = (await removed.call('stat', { path: 'shared' })).directoryKey;
   const keptKey = (await kept.call('stat', { path: 'shared' })).directoryKey;
 
@@ -690,12 +816,19 @@ test('a live folder update that removes a folder or takes its checkedMkdir away 
   assert.deepEqual(proj.list('shared'), ['before']);
   assert.deepEqual(mounted.capabilities, {});
   assert.equal('directoryKey' in (await mounted.call('stat', { path: 'shared' })), false);
+  await assert.rejects(mounted.call('mkdir', { path: 'plain' }), { code: 'ENOTSUP' });
+  await plain.call('mkdir', { path: 'one' });
   assert.equal(await mkdir('/mnt/h/top', { recursive: false }, { user: 'root' }), 'ENOTSUP');
   assert.deepEqual(proj.list(''), ['shared']);
 
   await refuses(removed, 'shared/x', removedKey, 'ENOTSUP');
+  await assert.rejects(removed.call('mkdir', { path: 'plain' }), { code: 'ENOTSUP' });
   await node.update(mounts);
   await refuses(removed, 'shared/x', removedKey, 'ENOTSUP');
+  await assert.rejects(removed.call('mkdir', { path: 'plain' }), { code: 'ENOTSUP' });
+  await node.update(mounts.filter((m) => m.name !== 'legacy'));
+  await plain.call('mkdir', { path: 'two' });
+  assert.deepEqual(plain.capabilities, {});
   assert.equal('directoryKey' in (await removed.call('stat', { path: 'shared' })), false);
   assert.deepEqual(removed.capabilities, {});
   await kept.call('mkdir', { path: 'shared/x', parent: keptKey });
@@ -704,7 +837,17 @@ test('a live folder update that removes a folder or takes its checkedMkdir away 
   const fresh = (await again.call('stat', { path: 'shared' })).directoryKey;
   await again.call('mkdir', { path: 'shared/x', parent: fresh });
   assert.deepEqual(
-    ['proj', 'other', 'steady'].map((name) => node.mkdirs(name).map((c) => [c.path, c.parent])),
-    [[['shared/before', proj.keyOf('shared')]], [['shared/x', fresh]], [['shared/x', keptKey]]]
+    ['proj', 'other', 'steady', 'legacy'].map((name) =>
+      node.mkdirs(name).map((c) => [c.path, c.parent])
+    ),
+    [
+      [['shared/before', proj.keyOf('shared')]],
+      [['shared/x', fresh]],
+      [['shared/x', keptKey]],
+      [
+        ['one', undefined],
+        ['two', undefined],
+      ],
+    ]
   );
 });
