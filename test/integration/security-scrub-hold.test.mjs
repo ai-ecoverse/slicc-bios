@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
-import { KEEPS, STARTS_FROM, UNCHECKED } from '../../src/seed/agent.js';
+import { atFloor, KEEPS, STARTS_FROM, UNCHECKED } from '../../src/seed/agent.js';
 import { agentUp, eventually, ready } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
 import { startFakeVault } from './fake-vault.mjs';
@@ -619,7 +619,11 @@ test('slicc-agent holds output until its own vault port welcomes, and a worker w
         return row?.state === 'ready' && row.actions.includes('restart-agent');
       });
       const was = await relabel(page, '8.4.2');
-      assert.equal(was, STARTS_FROM);
+      const pinned = JSON.parse(
+        await readFile(new URL('../../src/packages/agent/package.json', import.meta.url), 'utf8')
+      ).dependencies['@ai-ecoverse/slicc-agent'];
+      assert.equal(was, pinned);
+      assert.equal(atFloor(was), true, `seven's agent ${was} is below ${STARTS_FROM}`);
       const before = await page.evaluate(() => ({
         workers: window.agentWorkers(),
         imports: window.agentImports(),
