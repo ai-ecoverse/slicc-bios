@@ -6,6 +6,7 @@ import {
   atFloor,
   BELOW_FLOOR,
   installAgent,
+  judges,
   precedence,
   project,
   restartChat,
@@ -545,8 +546,8 @@ test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update che
   );
 });
 
-test('Restart agent admits the replacement before it imports anything: a refused replacement loads no module and keeps the running agent, and an admitted one imports, releases the old agent once and starts', async () => {
-  const files = checking(installed('8.4.1'));
+test('Restart agent admits the replacement before it imports anything: a refused replacement loads no module and leaves the running agent running and judging, and an admitted one imports, releases the old agent once and starts', async () => {
+  const files = checking(installed('8.99.0'));
   opfs(files);
   files[RECEIPT] = OTHER_LOCK;
   made.length = 0;
@@ -556,24 +557,42 @@ test('Restart agent admits the replacement before it imports anything: a refused
     loaded.push(file);
     return plain(file);
   };
-  const running = { releases: 0 };
+  const running = await whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+    ms: 1000,
+    locks: navigator.locks,
+  });
+  assert.equal(judges(), true);
+  loaded.length = 0;
+  starts.length = 0;
+  made.length = 0;
+  let releases = 0;
+  const release = running.release;
   running.release = async () => {
-    running.releases += 1;
+    releases += 1;
+    await release();
   };
   const restart = () =>
     whileStarting(() => restartChat({}, running, { vault: null, load }), {
       ms: 1000,
       locks: navigator.locks,
     });
+  files[AGENT] = installed('8.4.1')[AGENT];
   await assert.rejects(restart(), (error) => {
-    assert.equal(error.plain, UNCHECKED('8.4.1'));
+    assert.deepEqual([error.plain, error.kept], [UNCHECKED('8.4.1'), true]);
     return true;
   });
-  assert.deepEqual([loaded, running.releases, starts.length, made.length], [[], 0, 0, 0]);
+  delete files[AGENT];
+  await assert.rejects(restart(), (error) => {
+    assert.deepEqual([error.absent, error.kept], [true, true]);
+    return true;
+  });
+  assert.deepEqual([loaded, releases, starts.length, made.length], [[], 0, 0, 0]);
+  assert.equal(judges(), true, 'a refused restart stopped the running agent judging');
   files[AGENT] = installed('8.99.0')[AGENT];
   await restart();
   assert.equal(loaded.length > 0, true);
-  assert.deepEqual([running.releases, starts.length, made.length], [1, 1, 1]);
+  assert.deepEqual([releases, starts.length, made.length], [1, 1, 1]);
+  assert.equal(judges(), true);
 });
 
 test("with Node's own Web Locks, a start that runs past its deadline keeps no worker once the lock goes, and seven starts again from a fresh lock and a fresh version read", async (t) => {
