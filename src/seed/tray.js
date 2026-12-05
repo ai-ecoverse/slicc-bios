@@ -752,7 +752,7 @@ async function rotation(tray) {
   return turn;
 }
 
-async function announce({ tell, stage, led }, fresh, current, recover) {
+async function announce({ tell, stage, led, report }, fresh, current, recover) {
   if (!current()) throw new Error(ROTATE_SUPERSEDED);
   let staged;
   try {
@@ -783,13 +783,20 @@ async function announce({ tell, stage, led }, fresh, current, recover) {
     await back();
     recover(failure);
   }
-  if (committed.errors.length) throw committed.errors[0];
+  if (committed.errors.length) report(committed.errors);
   if (!committed.kept) throw new Error(ROTATE_UNSAVED);
   return told.filter(Boolean).length;
 }
 
 const said = (failure) =>
   typeof failure?.message === 'string' ? failure.message : 'the tray failed without a message';
+
+const telling = (links, notify, url) =>
+  Promise.all(
+    [...links.links.values()]
+      .filter((link) => link.mode === 'remote')
+      .map((link) => notify(link, { kind: 'join', url }))
+  );
 
 const pinging = (timers, ping, send) => {
   timers.clearInterval(ping);
@@ -1024,15 +1031,15 @@ function leadTray(
         lead: () => hub.lead(session, true),
         live: () => !stopped,
         idle: () => !socket && !runs.connecting,
-        tell: (url) =>
-          Promise.all(
-            [...links.links.values()]
-              .filter((link) => link.mode === 'remote')
-              .map((link) => notify(link, { kind: 'join', url }))
-          ),
+        tell: (url) => telling(links, notify, url),
         stage,
         led: () => session,
         schedule,
+        report(errors) {
+          error = said(errors[0]);
+          for (const each of errors) console.warn(`tray: ${said(each)}`);
+          changed();
+        },
       }),
   };
 }

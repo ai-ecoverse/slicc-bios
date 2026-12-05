@@ -1531,7 +1531,8 @@ test('a rotate whose telling and correction both throw still closes its new sock
   assert.deepEqual(leader.sockets, [socket]);
 });
 
-test('a committed rotation hands the tray every message its new socket got while staged, and its close, even when one of them throws, and then throws that error', async () => {
+test('a committed rotation hands the tray every message its new socket got while staged, and its close, even when one of them throws, resolves, and reports that error', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
   const failure = new TypeError('storage broke');
   const kept = storage({}, { error: () => failure });
   const followers = listening();
@@ -1547,7 +1548,12 @@ test('a committed rotation hands the tray every message its new socket got while
   staged.deliver({ type: 'biscotto.revoked', biscottoId: 'seat-1' });
   staged.drop();
   slow.release();
-  await assert.rejects(rotating, (thrown) => thrown === failure);
+  assert.equal(await rotating, 1);
+  assert.deepEqual(
+    warned.mock.calls.map(({ arguments: [line] }) => line),
+    ['tray: storage broke']
+  );
+  assert.equal(leader.tray.status().error, 'storage broke');
   assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-2');
   assert.equal(leader.tray.status().state, 'reconnecting');
   await bounded(leader.timers.armed(1_000), 'the reconnect the close scheduled');
@@ -1556,6 +1562,33 @@ test('a committed rotation hands the tray every message its new socket got while
   assert.equal(leader.sockets.length, before + 1);
   leader.sockets.at(-1).deliver(guestJoin('guest-2', 'seat-1'));
   assert.deepEqual(refusedJoins(leader.sent), [['guest-2', 'this guest seat was revoked']]);
+});
+
+test("a new join URL whose taking-up throws in a replayed handler still resolves in the Network panel, which shows the new URL, and the tray's status and the console report the handler's error", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const failure = { reason: 'an odd failure' };
+  const kept = storage({}, { error: () => failure });
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  const network = networkOf(leader);
+  kept.set = [DENIED_KEY];
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = network.rotateJoinUrl();
+  await bounded(slow.arrived, "the rotation's telling");
+  const staged = leader.sockets.at(-1);
+  staged.deliver({ type: 'biscotto.revoked', biscottoId: 'seat-1' });
+  staged.deliver({ type: 'leader.connected' });
+  slow.release();
+  await rotating;
+  assert.equal(network.status().links.joinUrl, joinOf('fresh-2'));
+  assert.deepEqual(
+    [leader.tray.status().state, leader.tray.status().joinUrl],
+    ['ready', joinOf('fresh-2')]
+  );
+  assert.equal(leader.tray.status().error, 'the tray failed without a message');
+  assert.equal(warned.mock.callCount(), 1);
+  assert.equal(warned.mock.calls[0].arguments[0], 'tray: the tray failed without a message');
 });
 
 test('a linked device hears about a changed switch and a new join URL, and the rotate says how many were told', async () => {
