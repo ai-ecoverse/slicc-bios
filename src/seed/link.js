@@ -952,6 +952,12 @@ function acceptOpen(link, meta, { seven, sevens, agent, kernel, cdpIn, changed }
   }
   if (meta.kind === 'mounts') {
     link.mounts = mountList(meta.mounts);
+    const checked = new Set(
+      link.mounts
+        .filter((mount) => grantCapabilities(mount.capabilities).checkedMkdir === true)
+        .map((mount) => mount.name)
+    );
+    for (const folder of link.folders) if (!checked.has(folder.name)) folder.retire();
     changed();
     return null;
   }
@@ -1064,6 +1070,7 @@ export function createLinks({
         readonly: readonly || mount.readonly,
         token,
       });
+      link.folders.push(transport);
       link.served.push(serveFs(port2, transport));
       return { port: port1, token, capabilities: transport.capabilities };
     },
@@ -1083,6 +1090,7 @@ export function createLinks({
         peer: null,
         serial,
         served: [],
+        folders: [],
       };
       const pc = makePeer(certificates ? { iceServers, certificates } : { iceServers });
       link.pc = pc;
@@ -1213,8 +1221,11 @@ function grantCapabilities(capabilities) {
 
 const parentPath = (path) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
 
+const pathComponent = (name) =>
+  typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !/[/\0]/.test(name);
+
 const childPath = (dir, name) =>
-  typeof dir === 'string' && plainName(name) ? (dir ? `${dir}/${name}` : name) : null;
+  typeof dir === 'string' && pathComponent(name) ? (dir ? `${dir}/${name}` : name) : null;
 
 function unkeyed(attr) {
   if (!attr || typeof attr !== 'object' || !('directoryKey' in attr)) return attr;
@@ -1230,6 +1241,13 @@ const keyOf = (attr) =>
     ? attr.directoryKey
     : undefined;
 
+const listing = (entry) =>
+  entry !== null &&
+  typeof entry === 'object' &&
+  !Array.isArray(entry) &&
+  entry.attr !== null &&
+  typeof entry.attr === 'object';
+
 function directoryKeys() {
   const paths = new Map();
   const keys = new Map();
@@ -1237,17 +1255,54 @@ function directoryKeys() {
     if (paths.get(keys.get(key)) === key) paths.delete(keys.get(key));
     keys.delete(key);
   };
+  const under = (path, gone) => {
+    for (let at = path; ; at = parentPath(at)) {
+      if (gone.has(at)) return true;
+      if (at === '') return false;
+    }
+  };
+  const forget = (gone) => {
+    if (gone.size === 0) return;
+    for (const [path, key] of [...paths]) if (under(path, gone)) drop(key);
+  };
+  const record = (path, key) => {
+    if (paths.has(path)) drop(paths.get(path));
+    drop(key);
+    keys.set(key, path);
+    paths.set(path, key);
+    if (keys.size > DIRECTORY_KEYS) drop(keys.keys().next().value);
+  };
+  const update = (seen, gone = new Set()) => {
+    for (const [path, key] of seen) {
+      if (paths.has(path) && paths.get(path) !== key) gone.add(path);
+      if (keys.has(key) && keys.get(key) !== path) gone.add(keys.get(key));
+    }
+    forget(gone);
+    for (const [path, key] of seen) if (key !== undefined) record(path, key);
+  };
+  const answer = (path, attr) =>
+    path !== null && keyOf(attr) !== undefined ? attr : unkeyed(attr);
   return {
-    seen(path, attr) {
+    stat(path, attr) {
       if (typeof path !== 'string') return unkeyed(attr);
-      const key = keyOf(attr);
-      if (paths.has(path) && paths.get(path) !== key) drop(paths.get(path));
-      if (key === undefined) return unkeyed(attr);
-      drop(key);
-      keys.set(key, path);
-      paths.set(path, key);
-      if (keys.size > DIRECTORY_KEYS) drop(keys.keys().next().value);
-      return attr;
+      update([[path, keyOf(attr)]]);
+      return answer(path, attr);
+    },
+    list(dir, entries) {
+      const named = entries.map((entry) => [childPath(dir, entry.name), entry]);
+      if (typeof dir === 'string') {
+        const listed = new Set(named.map(([path]) => path));
+        const gone = new Set(
+          [...paths.keys()].filter(
+            (path) => path !== dir && parentPath(path) === dir && !listed.has(path)
+          )
+        );
+        update(
+          named.filter(([path]) => path !== null).map(([path, entry]) => [path, keyOf(entry.attr)]),
+          gone
+        );
+      }
+      return named.map(([path, entry]) => ({ ...entry, attr: answer(path, entry.attr) }));
     },
     parent: (path, key) =>
       typeof path === 'string' && typeof key === 'string' && keys.get(key) === parentPath(path),
@@ -1255,13 +1310,19 @@ function directoryKeys() {
 }
 
 export function linkFs(session, { mount, readonly, token }) {
-  const capabilities = grantCapabilities(mount.capabilities);
-  const keys = capabilities.checkedMkdir === true ? directoryKeys() : null;
-  const known = (path, attr) => (keys ? keys.seen(path, attr) : unkeyed(attr));
-  const open = (op, args, shared = true) =>
+  let capabilities = grantCapabilities(mount.capabilities);
+  let keys = capabilities.checkedMkdir === true ? directoryKeys() : null;
+  const open = (op, { parent, ...args }, shared = true) =>
     session
       .open(
-        { kind: 'fs', mount: mount.name, op, ...args, ...(readonly ? { readonly: true } : {}) },
+        {
+          ...args,
+          ...(op === 'mkdir' && parent !== undefined ? { parent } : {}),
+          kind: 'fs',
+          mount: mount.name,
+          op,
+          ...(readonly ? { readonly: true } : {}),
+        },
         { shared }
       )
       .catch((error) => Promise.reject(notConnected(error)));
@@ -1271,11 +1332,18 @@ export function linkFs(session, { mount, readonly, token }) {
     return bytes;
   };
   return {
-    capabilities,
+    name: mount.name,
+    get capabilities() {
+      return capabilities;
+    },
     token,
     maxIo: capabilities.maxIo ?? 16 * 1024 * 1024,
     get gone() {
       return session.closed() !== null;
+    },
+    retire() {
+      capabilities = grantCapabilities({ ...capabilities, checkedMkdir: false });
+      keys = null;
     },
     async call(op, body = {}) {
       if (op === 'mkdir' && body.parent !== undefined) {
@@ -1285,15 +1353,16 @@ export function linkFs(session, { mount, readonly, token }) {
       }
       const stream = await open(op, body);
       const extra = await finish(stream);
-      if (op === 'stat') return known(body.path, stream.info);
+      if (op === 'stat') return keys ? keys.stat(body.path, stream.info) : unkeyed(stream.info);
       if (op !== 'list') return stream.info;
       const entries = decoder
         .decode(extra)
         .split('\n')
         .filter(Boolean)
-        .map((line) => JSON.parse(line))
-        .map((entry) => ({ ...entry, attr: known(childPath(body.path, entry.name), entry.attr) }));
-      return { entries };
+        .map((line) => JSON.parse(line));
+      if (!entries.every(listing)) throw failure('EPROTO: the folder sent a malformed listing');
+      if (keys) return { entries: keys.list(body.path, entries) };
+      return { entries: entries.map((entry) => ({ ...entry, attr: unkeyed(entry.attr) })) };
     },
     async read(fh, offset, size, ifMatch) {
       const stream = await open(
