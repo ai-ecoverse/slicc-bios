@@ -1312,6 +1312,9 @@ class Guard {
   selectedWorlds = new WeakMap();
   treeReads = new WeakMap();
   inventoryNotices = new WeakMap();
+  dedicatedOwners = new Map();
+  workerSlots = new Map();
+  workerReceipts = new WeakMap();
   closingPages = new Map();
   readiness = new Map();
   readinessReplies = new WeakMap();
@@ -1658,6 +1661,7 @@ class Guard {
       message = this.workerGate(message);
       if (message === null) return;
     }
+    if (message.method === 'Target.attachedToTarget') this.firstWorkerPlacement(message, source);
     if (release && message.id !== undefined) {
       const key = requestKey(message);
       const command = this.commands.get(key);
@@ -1729,6 +1733,17 @@ class Guard {
       }
     }
     if (!this.guarded.onmessage || this.withheldCast(message)) return;
+    if (
+      (message.method ?? caller?.method)?.startsWith('Target.') &&
+      (this.workerReceipts.has(caller) || this.workerReceipts.has(source))
+    ) {
+      message = this.ownerPublication(message, caller, source);
+      if (!message) return;
+    }
+    this.publishAdmitted(message, caller, source);
+  }
+
+  publishAdmitted(message, caller, source) {
     if (message.method === 'Target.attachedToTarget' && !this.inventoryAllowed(source)) return;
     if (message.id === undefined) {
       if (message.method === 'Target.detachedFromTarget') {
@@ -1770,6 +1785,7 @@ class Guard {
           entry.blankContextLoader = entry.provedBlankLoader;
           this.rememberOrdinaryAdmission(entry);
         }
+        if (!entry.published) entry.admittedAt = ++this.clock;
         entry.published = true;
       }
     }
@@ -3635,8 +3651,18 @@ class Guard {
 
   cut(sessionId, parent, guardTarget = true) {
     this.quarantined.delete(sessionId);
+    this.cutSession(sessionId, parent, guardTarget, true);
+  }
+
+  cutUnplacedWorker(sessionId, parent) {
+    this.quarantined.delete(sessionId);
+    this.cutSession(sessionId, parent, false, false);
+  }
+
+  cutSession(sessionId, parent, guardTarget, cutPeers) {
     if (this.blocked.has(sessionId)) return;
     this.blocked.add(sessionId);
+    this.revokeWorkerOwner(sessionId);
     void this.finishWatch(sessionId);
     this.refusePending(sessionId);
     const entry = this.sessions.get(sessionId);
@@ -3669,7 +3695,236 @@ class Guard {
     void this.call('Target.detachFromTarget', { sessionId }, outer);
     if (this.tabPages.get(outer)?.session === sessionId)
       this.cut(outer, this.sessions.get(outer)?.parent, false);
-    this.cutWorkersOf(sessionId, targetId);
+    this.cutWorkersOf(sessionId, cutPeers ? targetId : undefined);
+  }
+
+  creatorEdge(session) {
+    const entry = this.sessions.get(session);
+    if (!entry) return;
+    const type = this.targets.get(entry.targetId)?.type;
+    const doc = NAV_TYPES.has(type) && this.worldDocument(session, this.mainFrame(session));
+    if (doc ? !doc.loaderId : !WORKER_TYPES.has(type) || (type === 'worker' && !entry.workerOwner))
+      return;
+    return { session, entry, doc, parent: entry.workerOwner };
+  }
+
+  ownerAvailable(edge, target) {
+    if (!edge) return false;
+    const seen = new Set([target]);
+    for (let current = edge; current; current = current.parent) {
+      const { session, entry, doc } = current;
+      const id = entry.targetId;
+      if (
+        seen.has(id) ||
+        current.revoked ||
+        !entry.published ||
+        !this.publishing(session, id, entry) ||
+        !this.published.has(session) ||
+        !this.shown.has(session) ||
+        this.quarantined.has(session) ||
+        this.retiredTargets.has(id) ||
+        isHeld(id) ||
+        this.pendingTarget(id) ||
+        this.ownOrigin(id)
+      )
+        return false;
+      seen.add(id);
+      if (
+        doc &&
+        (this.mainFrame(session) !== doc.frameId ||
+          !this.sameWorldDocument(session, doc) ||
+          this.rootSealed(session) ||
+          this.ownOrigin(doc.frameId))
+      )
+        return false;
+      if (
+        current.parent &&
+        (entry.workerOwner !== current.parent || this.dedicatedOwners.get(id) !== current.parent)
+      )
+        return false;
+    }
+    return true;
+  }
+
+  workerAuthority(target) {
+    const owner = this.dedicatedOwners.get(target);
+    return { target, owner, denied: owner && !this.ownerAvailable(owner, target) };
+  }
+
+  revokedReceipt(message) {
+    return this.changedWorkerOwner(this.workerReceipts.get(message));
+  }
+
+  changedWorkerOwner(receipt) {
+    if (!receipt || (!receipt.owner && this.targets.get(receipt.target)?.type !== 'worker'))
+      return false;
+    return (
+      receipt.denied ||
+      this.retiredTargets.has(receipt.target) ||
+      this.dedicatedOwners.get(receipt.target) !== receipt.owner ||
+      (receipt.owner && !this.ownerAvailable(receipt.owner, receipt.target))
+    );
+  }
+
+  recordWorkerMetadata(message, was) {
+    if (this.device) return;
+    const one =
+      was?.method === 'Target.getTargetInfo'
+        ? message.result?.targetInfo
+        : message.method === 'Target.targetCreated' || message.method === 'Target.targetInfoChanged'
+          ? message.params?.targetInfo
+          : undefined;
+    const items = one ? [one] : was?.method === 'Target.getTargets' && message.result?.targetInfos;
+    if (!Array.isArray(items)) return;
+    const workers = items.filter((item) => item?.type === 'worker');
+    if (workers.length)
+      this.workerReceipts.set(message, {
+        items: new Map(workers.map(({ targetId }) => [targetId, this.workerAuthority(targetId)])),
+      });
+  }
+
+  workerMetadata(message, receipt, caller) {
+    if (message.error) return message;
+    const changed = (info) =>
+      info?.type === 'worker' && this.changedWorkerOwner(receipt.items.get(info.targetId));
+    const list = message.result?.targetInfos;
+    if (Array.isArray(list))
+      return {
+        ...message,
+        result: { ...message.result, targetInfos: list.filter((info) => !changed(info)) },
+      };
+    if (
+      !changed(message.params?.targetInfo ?? message.result?.targetInfo) &&
+      !this.revokedReceipt(caller)
+    )
+      return message;
+    return message.id === undefined
+      ? null
+      : {
+          id: message.id,
+          sessionId: message.sessionId,
+          error: { code: -32000, message: PROTECTED },
+        };
+  }
+
+  workerSlot(session, target) {
+    const bound = this.sessions.get(session)?.targetId;
+    if (typeof session !== 'string' || !session || (bound !== undefined && bound !== target))
+      return;
+    if (!this.workerSlots.has(session)) this.workerSlots.set(session, { target });
+    const slot = this.workerSlots.get(session);
+    return slot.target === target ? slot : undefined;
+  }
+
+  workerNotice(message) {
+    const {
+      sessionId: parent,
+      params: { sessionId, targetInfo: info },
+    } = message;
+    if (this.device || info.type !== 'worker') return;
+    const receipt = this.workerAuthority(info.targetId);
+    receipt.slot = this.workerSlot(sessionId, info.targetId);
+    receipt.nested = parent !== undefined;
+    if (receipt.nested) {
+      receipt.source = this.creatorEdge(parent);
+      receipt.eligible = receipt.source && this.ownerAvailable(receipt.source, info.targetId);
+      receipt.named = [...this.wireAttaches.values()].some(
+        ({ command }) => command.sessionId === parent && command.params.targetId === info.targetId
+      );
+    }
+    this.workerReceipts.set(message, receipt);
+  }
+
+  firstWorkerPlacement(message, source) {
+    const receipt = this.workerReceipts.get(source);
+    if (
+      receipt?.nested &&
+      !receipt.owner &&
+      receipt.entry &&
+      this.publishing(message.params.sessionId, receipt.target, receipt.entry)
+    )
+      this.noticeOwner(source, true);
+  }
+
+  noticeOwner(message, bind = false) {
+    const receipt = this.workerReceipts.get(message);
+    if (!receipt) return true;
+    const { target, owner, source, slot } = receipt;
+    if (
+      !slot ||
+      this.workerSlots.get(message.params.sessionId) !== slot ||
+      this.retiredTargets.has(target)
+    )
+      return false;
+    if (!receipt.nested) return !this.revokedReceipt(message);
+    if (!receipt.eligible || !this.ownerAvailable(source, target)) return false;
+    const now = this.dedicatedOwners.get(target);
+    if (now?.entry === source.entry)
+      return !now.revoked && this.ownerAvailable(now, target) && (now === owner || now === source);
+    if (
+      now !== owner ||
+      receipt.named ||
+      slot.named ||
+      (now &&
+        (!now.revoked ||
+          now.entry.targetId !== source.entry.targetId ||
+          !(source.entry.admittedAt > now.revoked)))
+    )
+      return false;
+    if (bind) this.dedicatedOwners.set(target, source);
+    return true;
+  }
+
+  ownerPublication(message, caller, source) {
+    const metadata = this.workerReceipts.get(source);
+    if (metadata?.items) return this.workerMetadata(message, metadata, caller);
+    const notice = message.method === 'Target.attachedToTarget';
+    if (!notice && !(caller?.method === 'Target.attachToTarget' && message.result?.sessionId))
+      return message;
+    const receipt = this.workerReceipts.get(notice ? source : caller);
+    if (
+      !receipt ||
+      (!notice && !receipt.owner && this.targets.get(receipt.target)?.type !== 'worker')
+    )
+      return message;
+    const session = notice ? message.params.sessionId : message.result.sessionId;
+    const current = this.sessions.get(session);
+    const placed =
+      current &&
+      current === receipt.entry &&
+      receipt.slot &&
+      this.workerSlots.get(session) === receipt.slot;
+    if (
+      placed &&
+      this.publishing(session, receipt.target, current) &&
+      (notice ? this.noticeOwner(source, true) : !this.revokedReceipt(caller))
+    ) {
+      current.workerOwner = this.dedicatedOwners.get(receipt.target);
+      return message;
+    }
+    if (placed && !current.published) this.cutUnplacedWorker(session, current.parent);
+    return notice
+      ? null
+      : {
+          id: message.id,
+          sessionId: message.sessionId,
+          error: { code: -32000, message: PROTECTED },
+        };
+  }
+
+  revokeWorkerOwner(session) {
+    const retiring = this.sessions.get(session);
+    for (const [target, edge] of this.dedicatedOwners) {
+      if (edge.revoked || edge.entry !== retiring || edge.session !== session) continue;
+      edge.revoked = ++this.clock;
+      for (const [id, entry] of this.sessions) {
+        if (
+          entry.targetId === target &&
+          (entry.workerOwner === edge || (entry.published && !entry.workerOwner))
+        )
+          this.dropWorker(id);
+      }
+    }
   }
 
   cutWorkersOf(sessionId, targetId) {
@@ -3694,7 +3949,7 @@ class Guard {
   dropWorker(worker) {
     const entry = this.sessions.get(worker);
     const creator = this.workerCreators.get(worker);
-    if (entry && this.gone.has(creator?.sessionId)) entry.parent = undefined;
+    if (entry && this.gone.has(entry.parent ?? creator?.sessionId)) entry.parent = undefined;
     this.cut(worker, entry?.parent);
   }
 
@@ -3734,9 +3989,11 @@ class Guard {
     const next = this.listedWorkers(message);
     const worker = this.workerOf(next);
     const session = next.result?.sessionId ?? next.params?.sessionId ?? next.sessionId;
-    const targetId = this.sessions.get(session)?.targetId;
+    const entry = this.sessions.get(session);
+    const targetId = entry?.targetId;
     const info = this.targets.get(targetId);
     const held =
+      (entry?.workerOwner && this.workerAliasLost(entry)) ||
       this.workerOrigins.has(targetId) ||
       (WORKER_TYPES.has(info?.type) &&
         (this.privateWorker(targetId, info) || isHeld(this.workerHosts.get(session))));
@@ -3756,7 +4013,12 @@ class Guard {
     const worker = this.workerFor(targetId);
     if (worker === undefined) {
       const info = this.targets.get(targetId);
-      return Boolean(info && !this.privateWorker(targetId, info));
+      const owner = this.dedicatedOwners.get(targetId);
+      return Boolean(
+        info &&
+          (!owner || this.ownerAvailable(owner, targetId)) &&
+          !this.privateWorker(targetId, info)
+      );
     }
     if (this.shown.has(worker) && this.workerOpen(worker)) return true;
     if (this.workerCutPermanent(worker)) this.closeWorker(worker);
@@ -3800,6 +4062,7 @@ class Guard {
     }
     const info = this.workerCreators.get(worker)?.params?.targetInfo ?? {};
     return (
+      this.workerAliasLost(this.sessions.get(worker)) ||
       this.workerCreatorHeld(info) ||
       this.privateWorker(info.targetId, this.targets.get(info.targetId) ?? info)
     );
@@ -4982,6 +5245,8 @@ class Guard {
         message,
         this.privateAttachment(info.targetId, message.params.sessionId)
       );
+    this.workerNotice(message);
+    if (this.workerReceipts.has(message) && !this.workerReceipts.get(message).slot) return;
     if (WORKER_TYPES.has(info.type))
       this.workerSubjects.set(message.params.sessionId, info.targetId);
     this.learn(info);
@@ -6521,6 +6786,8 @@ class Guard {
     }
     if (info.type === 'page' && !this.privateInfo(info, proof))
       info = { ...this.latestPublicInfo(info, message), attached: true };
+    const receipt = this.workerReceipts.get(message);
+    if (receipt) receipt.entry = entry;
     const inventory = this.inventoryNotices.get(message);
     if (inventory)
       Object.assign(inventory, {
@@ -6730,7 +6997,16 @@ class Guard {
         this.privateAttachment(info.targetId, params.sessionId))
     )
       return true;
-    if (await this.confirmHeldAncestry(info)) {
+    const held = await this.confirmHeldAncestry(info);
+    const receipt = this.workerReceipts.get(message);
+    if (
+      receipt &&
+      (!receipt.slot ||
+        this.workerSlots.get(params.sessionId) !== receipt.slot ||
+        (this.published.has(params.sessionId) && !this.noticeOwner(message)))
+    )
+      return true;
+    if (held) {
       this.sessions.set(params.sessionId, { targetId: info.targetId, parent: message.sessionId });
       this.cut(params.sessionId, message.sessionId, false);
       return true;
@@ -8135,8 +8411,19 @@ class Guard {
     return this.pendingTarget(targetId);
   }
 
+  workerAliasLost(entry) {
+    const edge = entry?.workerOwner;
+    return (
+      edge &&
+      (this.dedicatedOwners.get(entry.targetId) !== edge ||
+        !this.ownerAvailable(edge, entry.targetId))
+    );
+  }
+
   async workerSession(sessionId) {
-    const targetId = this.sessions.get(sessionId)?.targetId;
+    const entry = this.sessions.get(sessionId);
+    if (entry?.workerOwner && this.workerAliasLost(entry)) return PROTECTED;
+    const targetId = entry?.targetId;
     if (!targetId) return undefined;
     const kind = (await this.lookup(targetId))?.type;
     if (!WORKER_TYPES.has(kind)) return undefined;
@@ -8154,6 +8441,12 @@ class Guard {
       this.learn(info);
       if (params.waitingForDebugger) this.pausedSessions.add(params.sessionId);
       this.cut(params.sessionId, sessionId);
+      return true;
+    }
+    if (!this.noticeOwner(message)) {
+      this.sessions.set(params.sessionId, { targetId: info.targetId, parent: sessionId });
+      if (params.waitingForDebugger) this.pausedSessions.add(params.sessionId);
+      this.cutUnplacedWorker(params.sessionId, sessionId);
       return true;
     }
     if (!(await this.judgeWorker(params.sessionId, message))) return false;
@@ -9048,7 +9341,24 @@ class Guard {
     const { result } = message;
     const info = this.targets.get(params.targetId);
     const owner = this.attachments.get(was);
-    const ok = await this.watch(result.sessionId, params.targetId, was.sessionId, owner);
+    const receipt = this.workerReceipts.get(was);
+    if (
+      this.revokedReceipt(was) ||
+      (receipt &&
+        info?.type === 'worker' &&
+        (!receipt.slot || this.workerSlots.get(result.sessionId) !== receipt.slot))
+    ) {
+      if (
+        receipt?.freshSlot &&
+        this.workerSlots.get(result.sessionId) === receipt.slot &&
+        !this.sessions.has(result.sessionId)
+      )
+        this.cancelWireAttach(was);
+      return this.refuse(was);
+    }
+    const watch = this.watch(result.sessionId, params.targetId, was.sessionId, owner);
+    if (receipt && info?.type === 'worker') receipt.entry = this.sessions.get(result.sessionId);
+    const ok = await watch;
     if ((owner && !this.attachLive(owner)) || !ok || this.ownOrigin(params.targetId))
       return this.refuse(was);
     if (WORKER_TYPES.has(info?.type)) {
@@ -9907,7 +10217,8 @@ class Guard {
   }
 
   forgetTab(sessionId) {
-    this.cutWorkersOf(sessionId, this.sessions.get(sessionId)?.targetId);
+    const subject = this.sessions.get(sessionId)?.targetId;
+    this.cutWorkersOf(sessionId, this.dedicatedOwners.has(subject) ? undefined : subject);
     this.workerCreators.delete(sessionId);
     this.workerSubjects.delete(sessionId);
     this.workerHosts.delete(sessionId);
@@ -10103,6 +10414,13 @@ class Guard {
   sendOwned(message, outgoing) {
     if (this.finished.has(message) || !this.owns(message)) return;
     if (this.heldCommand(message)) return this.refuseHeld(message);
+    const entry = this.sessions.get(message.sessionId);
+    if (
+      (entry?.workerOwner && this.workerAliasLost(entry)) ||
+      ((message.method === 'Target.attachToTarget' || message.method === 'Target.getTargetInfo') &&
+        this.revokedReceipt(message))
+    )
+      return this.refuse(message);
     if (
       this.pendingSurface(message) ||
       this.hostLive(this.scopeTarget(message.sessionId)) ||
@@ -10736,7 +11054,9 @@ class Guard {
     }
     this.quarantined.delete(sessionId);
     this.blocked.add(sessionId);
+    this.revokeWorkerOwner(sessionId);
     void this.finishWatch(sessionId);
+    this.workerSlots.delete(sessionId);
     this.detachedSessions.add(sessionId);
     this.discardPending(sessionId);
   }
@@ -10840,7 +11160,20 @@ class Guard {
     );
   }
 
+  namedWorkerReply(was, session) {
+    const receipt = this.workerReceipts.get(was);
+    if (receipt && this.targets.get(receipt.target)?.type === 'worker') {
+      receipt.freshSlot = !this.workerSlots.has(session) && !this.sessions.has(session);
+      receipt.slot = this.workerSlot(session, receipt.target);
+      if (!receipt.slot) return;
+      receipt.slot.named = true;
+    }
+    this.workerSubjects.set(session, was.params.targetId);
+  }
+
   receivedEvidence(message, was) {
+    if ((message.method ?? was?.method)?.startsWith('Target.'))
+      this.recordWorkerMetadata(message, was);
     if (was?.method === 'Target.closeTarget') {
       const ticket = this.closingPages.get(was.params?.targetId);
       if (ticket?.command === was) {
@@ -10853,7 +11186,7 @@ class Guard {
       message.result?.sessionId &&
       WORKER_TYPES.has(this.targets.get(was.params.targetId)?.type)
     )
-      this.workerSubjects.set(message.result.sessionId, was.params.targetId);
+      this.namedWorkerReply(was, message.result.sessionId);
     const tree = this.treeReads.get(was);
     if (
       TREES.has(was?.method) &&
@@ -10870,6 +11203,11 @@ class Guard {
   }
 
   destroyed(targetId) {
+    for (const [id, entry] of this.sessions)
+      if (entry.targetId === targetId) this.revokeWorkerOwner(id);
+    for (const [id, slot] of this.workerSlots)
+      if (slot.target === targetId) this.workerSlots.delete(id);
+    this.dedicatedOwners.delete(targetId);
     const recovery = this.readiness.get(targetId);
     if (recovery) this.endReadiness(recovery, false);
     this.readiness.delete(targetId);
@@ -11509,6 +11847,8 @@ class Guard {
       this.attachments,
       this.navs,
       this.navSessions,
+      this.dedicatedOwners,
+      this.workerSlots,
       this.privateSessions,
       this.commands,
       this.asked,
@@ -11543,6 +11883,13 @@ class Guard {
       this.callerIds.set(key, message);
     }
     this.commands.set(key, message);
+    if (
+      !this.device &&
+      (message.method === 'Target.attachToTarget' ||
+        (message.method === 'Target.getTargetInfo' &&
+          this.dedicatedOwners.has(message.params?.targetId)))
+    )
+      this.workerReceipts.set(message, this.workerAuthority(message.params?.targetId));
     this.arrivals.set(message, ++this.clock);
     if (message.method === 'Page.captureScreenshot')
       for (const proof of this.pendingLocations)
