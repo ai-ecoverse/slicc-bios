@@ -7,6 +7,8 @@ import {
   BELOW_FLOOR,
   installAgent,
   judges,
+  KEEPS,
+  NO_REPLACEMENT,
   precedence,
   project,
   restartChat,
@@ -578,12 +580,15 @@ test('Restart agent admits the replacement before it imports anything: a refused
     });
   files[AGENT] = installed('8.4.1')[AGENT];
   await assert.rejects(restart(), (error) => {
-    assert.deepEqual([error.plain, error.kept], [UNCHECKED('8.4.1'), true]);
+    assert.deepEqual([error.plain, error.kept], [`${UNCHECKED('8.4.1')} ${KEEPS}`, true]);
     return true;
   });
   delete files[AGENT];
   await assert.rejects(restart(), (error) => {
-    assert.deepEqual([error.absent, error.kept], [true, true]);
+    assert.deepEqual(
+      [error.absent, error.kept, error.plain],
+      [true, true, `${NO_REPLACEMENT} ${KEEPS}`]
+    );
     return true;
   });
   assert.deepEqual([loaded, releases, starts.length, made.length], [[], 0, 0, 0]);
