@@ -7,14 +7,17 @@ import {
   installAgent,
   precedence,
   project,
+  restartChat,
   STARTS_FROM,
   startable,
   startChat,
+  UNLOCKED,
   whileStarting,
 } from '../../src/seed/agent.js';
 import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
 
 const ORIGIN = 'https://vault.example.test';
+const LOCKS = globalThis.navigator.locks;
 
 class Port {
   onmessage = null;
@@ -185,26 +188,98 @@ const RECEIPT = 'var/lib/slicc/agent/pnpm-lock.yaml';
 const LOCK = "lockfileVersion: '9.0'\n";
 const MANIFEST = JSON.stringify({ name: 'slicc-bios-agent', private: true });
 
-function opfs(files) {
+function opfs(files, real = false) {
   const held = [];
   let busy = Promise.resolve();
+  const serial = {
+    request(name, run) {
+      held.push(name);
+      const turn = busy.then(run);
+      busy = turn.catch(() => undefined);
+      return turn;
+    },
+  };
   Object.defineProperty(globalThis, 'navigator', {
     value: {
       storage: { getDirectory: async () => directory(files) },
-      locks: {
-        request(name, run) {
-          held.push(name);
-          const turn = busy.then(run);
-          busy = turn.catch(() => undefined);
-          return turn;
-        },
-      },
+      locks: real ? LOCKS : serial,
     },
     configurable: true,
     writable: true,
   });
   return held;
 }
+
+const stored = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+  value: {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, String(value)),
+    removeItem: (key) => stored.delete(key),
+  },
+  configurable: true,
+  writable: true,
+});
+
+const OTHER_LOCK = "lockfileVersion: '9.0'\n\nimporters: {}\n";
+
+const checking = (files) => ({
+  ...files,
+  'var/lib/slicc/agent/readable': '1\n',
+  'var/lib/slicc/agent/package.json': MANIFEST,
+  'opt/agent/package.json': MANIFEST,
+});
+
+const check = (lock = LOCK) =>
+  installAgent(async () => assert.fail('the install started a kernel'), {
+    read: async (name) => ({ 'pnpm-lock.yaml': lock, 'package.json': MANIFEST })[name],
+  });
+
+function agents({ before, after, failing = false } = {}) {
+  const starts = [];
+  const released = [];
+  const entering = Promise.withResolvers();
+  const startAgent = async (options) => {
+    starts.push(options.held);
+    entering.resolve();
+    await before;
+    const worker = options.worker?.();
+    await after;
+    return {
+      worker,
+      release: async () => {
+        released.push(worker);
+        worker?.terminate();
+        if (failing) throw new Error('the agent was already gone');
+      },
+    };
+  };
+  return {
+    load: async () => ({ startAgent, createAgentModel: () => ({}) }),
+    starts,
+    released,
+    entered: entering.promise,
+  };
+}
+
+const made = [];
+class FakeWorker {
+  terminated = false;
+  constructor(url) {
+    this.url = String(url);
+    made.push(this);
+  }
+  addEventListener() {}
+  postMessage() {}
+  terminate() {
+    this.terminated = true;
+  }
+}
+Object.defineProperty(globalThis, 'Worker', {
+  value: FakeWorker,
+  configurable: true,
+  writable: true,
+});
 
 async function startsAt(files) {
   opfs(files);
@@ -279,23 +354,8 @@ test('the floor compares SemVer precedence: pre-releases sort below their releas
 });
 
 test(`under the install lock, before this page's own agent install has run, startChat refuses an installed agent below ${STARTS_FROM} that changed after boot looked, without loading it; once that install has run, the agent it leaves (a rollback or deployment pin) starts`, async () => {
-  const files = {
-    ...installed(STARTS_FROM),
-    'var/lib/slicc/agent/readable': '1\n',
-    'var/lib/slicc/agent/package.json': MANIFEST,
-    'opt/agent/package.json': MANIFEST,
-  };
+  const files = checking(installed(STARTS_FROM));
   const held = opfs(files);
-  const stored = new Map();
-  Object.defineProperty(globalThis, 'localStorage', {
-    value: {
-      getItem: (key) => stored.get(key) ?? null,
-      setItem: (key, value) => stored.set(key, String(value)),
-      removeItem: (key) => stored.delete(key),
-    },
-    configurable: true,
-    writable: true,
-  });
   const loaded = [];
   const starts = [];
   const load = async (file) => {
@@ -332,15 +392,276 @@ test(`under the install lock, before this page's own agent install has run, star
   await chatWith();
   assert.equal(starts.length, 1);
   files[AGENT] = installed('8.4.2')[AGENT];
-  assert.equal(
-    await installAgent(async () => assert.fail('the install started a kernel'), {
-      read: async (name) => ({ 'pnpm-lock.yaml': LOCK, 'package.json': MANIFEST })[name],
-    }),
-    false
-  );
+  assert.equal(await check(), false);
   await chatWith();
   assert.equal(starts.length, 2);
   assert.deepEqual(held, Array(5).fill(project.lock));
+  await assert.rejects(startChat({}, { vault: null, load }), { message: UNLOCKED });
+  assert.equal(starts.length, 2);
+});
+
+test(`an update check vouches only for the agent version and the install receipt it left: another install between that check and the start brings the ${STARTS_FROM} floor back under the start lock`, async () => {
+  const files = checking(installed('8.4.2'));
+  opfs(files);
+  const { load, starts } = agents();
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  const refused = (version) => (error) => {
+    assert.equal(error.plain, BELOW_FLOOR(version));
+    return true;
+  };
+  assert.equal(await check(), false);
+  await chatWith();
+  assert.equal(starts.length, 1, "the rollback this tab's check left didn't start");
+  files[RECEIPT] = OTHER_LOCK;
+  await assert.rejects(chatWith(), refused('8.4.2'));
+  files[RECEIPT] = LOCK;
+  files['var/lib/slicc/agent/applied.json'] = '{}';
+  await assert.rejects(chatWith(), refused('8.4.2'));
+  delete files['var/lib/slicc/agent/applied.json'];
+  files[AGENT] = installed('8.4.1')[AGENT];
+  await assert.rejects(chatWith(), refused('8.4.1'));
+  delete files[RECEIPT];
+  files[AGENT] = installed('8.4.2')[AGENT];
+  await assert.rejects(chatWith(), refused('8.4.2'));
+  files[RECEIPT] = OTHER_LOCK;
+  files[AGENT] = installed(STARTS_FROM)[AGENT];
+  await chatWith();
+  assert.equal(starts.length, 2);
+  files[AGENT] = installed('8.4.2')[AGENT];
+  files[RECEIPT] = LOCK;
+  await chatWith();
+  assert.equal(starts.length, 3, "the same rollback after the other install didn't start");
+});
+
+test("with Node's own Web Locks, a start that runs past its deadline keeps no worker once the lock goes, and seven starts again from a fresh lock and a fresh version read", async (t) => {
+  const files = checking(installed(STARTS_FROM));
+  opfs(files, true);
+  files[RECEIPT] = OTHER_LOCK;
+  const ms = 100;
+  const next = (change) => {
+    const seen = {};
+    const holding = LOCKS.request(project.lock, async () => {
+      seen.workers = made.map((worker) => worker.terminated);
+      change();
+    });
+    return { seen, holding };
+  };
+  const tracked = (attempts, run) => () => {
+    const attempt = run(attempts.length);
+    attempts.push(attempt);
+    return attempt;
+  };
+  const chat = (load) => startChat({}, { vault: null, load, fresh: true });
+  t.beforeEach(() => {
+    made.length = 0;
+    files[AGENT] = installed(STARTS_FROM)[AGENT];
+  });
+
+  await t.test(
+    "the agent's modules are still loading at the deadline: that attempt never makes a worker, and the retry reads the version another install left and refuses it",
+    async () => {
+      const gate = Promise.withResolvers();
+      const loading = Promise.withResolvers();
+      let loads = 0;
+      const load = async (file) => {
+        loads += 1;
+        if (loads === 1) {
+          loading.resolve();
+          await gate.promise;
+        }
+        return agents().load(file);
+      };
+      const attempts = [];
+      const running = whileStarting(
+        tracked(attempts, () => chat(load)),
+        { ms, locks: LOCKS }
+      );
+      await loading.promise;
+      const other = next(() => {
+        files[AGENT] = installed('8.4.1')[AGENT];
+      });
+      await assert.rejects(running, (error) => {
+        assert.equal(error.plain, BELOW_FLOOR('8.4.1'));
+        return true;
+      });
+      await other.holding;
+      gate.resolve();
+      const [late, retry] = await Promise.allSettled(attempts);
+      assert.equal(late.reason?.stale, true, String(late.reason));
+      assert.equal(retry.reason?.plain, BELOW_FLOOR('8.4.1'));
+      assert.deepEqual([other.seen.workers, made.length, loads], [[], 0, 2]);
+    }
+  );
+
+  await t.test(
+    'startAgent waits past the deadline before it makes its worker: its late worker() is refused, and the retry starts one worker',
+    async () => {
+      const gate = Promise.withResolvers();
+      const first = agents({ before: gate.promise });
+      const second = agents();
+      const attempts = [];
+      const running = whileStarting(
+        tracked(attempts, (tried) => chat(tried ? second.load : first.load)),
+        { ms, locks: LOCKS }
+      );
+      await first.entered;
+      const other = next(() => {
+        files[AGENT] = installed('8.99.0')[AGENT];
+      });
+      const owner = await running;
+      await other.holding;
+      gate.resolve();
+      const [late] = await Promise.allSettled(attempts);
+      assert.equal(late.reason?.stale, true, String(late.reason));
+      assert.deepEqual(other.seen.workers, []);
+      assert.equal(owner.worker, made[0]);
+      assert.deepEqual(
+        made.map((worker) => worker.terminated),
+        [false]
+      );
+    }
+  );
+
+  await t.test(
+    'startAgent made its worker but returns after the deadline: that worker is terminated before the lock goes, the late return is released, and the retry starts a new one',
+    async () => {
+      const gate = Promise.withResolvers();
+      const first = agents({ after: gate.promise });
+      const second = agents();
+      const attempts = [];
+      const running = whileStarting(
+        tracked(attempts, (tried) => chat(tried ? second.load : first.load)),
+        { ms, locks: LOCKS }
+      );
+      await first.entered;
+      const other = next(() => undefined);
+      const owner = await running;
+      await other.holding;
+      assert.deepEqual(other.seen.workers, [true]);
+      gate.resolve();
+      const [late] = await Promise.allSettled(attempts);
+      assert.equal(late.reason?.stale, true, String(late.reason));
+      assert.deepEqual(first.released, [made[0]]);
+      assert.equal(owner.worker, made[1]);
+      assert.deepEqual(
+        made.map((worker) => worker.terminated),
+        [true, false]
+      );
+    }
+  );
+
+  await t.test(
+    "the worker connects only after the deadline: the owner made before it is released before the lock goes, and the retry's owner is the one that resolves",
+    async () => {
+      const gate = Promise.withResolvers();
+      const { load, released, entered } = agents({ failing: true });
+      const attempts = [];
+      const running = whileStarting(
+        tracked(attempts, async (tried) => {
+          const owner = await chat(load);
+          if (!tried) await gate.promise;
+          return owner;
+        }),
+        { ms, locks: LOCKS }
+      );
+      await entered;
+      const other = next(() => undefined);
+      const owner = await running;
+      await other.holding;
+      assert.deepEqual(other.seen.workers, [true]);
+      gate.resolve();
+      await Promise.allSettled(attempts);
+      assert.deepEqual(released, [made[0]]);
+      assert.equal(owner.worker, made[1]);
+      assert.deepEqual(
+        made.map((worker) => worker.terminated),
+        [true, false]
+      );
+    }
+  );
+
+  await t.test(
+    "Restart agent's start runs past its deadline while it imports the new agent: that attempt makes no worker, and the retry releases the old agent again and starts the new one",
+    async () => {
+      const gate = Promise.withResolvers();
+      const loading = Promise.withResolvers();
+      const { load: plain, starts } = agents();
+      let loads = 0;
+      const load = async (file) => {
+        loads += 1;
+        if (loads === 1) {
+          loading.resolve();
+          await gate.promise;
+        }
+        return plain(file);
+      };
+      const old = { releases: 0 };
+      old.release = async () => {
+        old.releases += 1;
+      };
+      const attempts = [];
+      const running = whileStarting(
+        tracked(attempts, () => restartChat({}, old, { vault: null, load })),
+        { ms, locks: LOCKS }
+      );
+      await loading.promise;
+      const other = next(() => undefined);
+      const owner = await running;
+      await other.holding;
+      gate.resolve();
+      const [late] = await Promise.allSettled(attempts);
+      assert.equal(late.reason?.stale, true, String(late.reason));
+      assert.equal(old.releases, 2);
+      assert.deepEqual(other.seen.workers, []);
+      assert.deepEqual([starts.length, owner.worker, made.length], [1, made[0], 1]);
+      await assert.rejects(restartChat({}, old, { vault: null, load }), { message: UNLOCKED });
+    }
+  );
+
+  await t.test(
+    'every attempt runs past its deadline: the start fails after its tries with no worker left, and a start callback that throws frees the lock at once',
+    async () => {
+      const { load } = agents({ after: new Promise(() => {}) });
+      const attached = new Set();
+      const vault = {
+        attach(worker) {
+          attached.add(worker);
+          return () => attached.delete(worker);
+        },
+      };
+      await assert.rejects(
+        whileStarting(() => startChat({}, { vault, load, fresh: true }), {
+          ms,
+          locks: LOCKS,
+          tries: 2,
+        }),
+        { message: `the agent didn't connect within ${ms / 1000} s, 2 times` }
+      );
+      assert.deepEqual([...attached], [], 'a discarded worker stayed attached to the vault');
+      assert.deepEqual(
+        made.map((worker) => worker.terminated),
+        [true, true]
+      );
+      const boom = new Error('boom');
+      await assert.rejects(
+        whileStarting(
+          () => {
+            throw boom;
+          },
+          { ms, locks: LOCKS }
+        ),
+        boom
+      );
+      assert.equal(
+        await LOCKS.request(project.lock, { ifAvailable: true }, (lock) => lock !== null),
+        true
+      );
+    }
+  );
 });
 
 test("the agent seven ships is at or above the oldest agent its boot starts, so the scrub hold's floor never holds back the pinned agent", async () => {
