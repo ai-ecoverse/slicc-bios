@@ -73,7 +73,15 @@ export function atFloor(version) {
 let checked = null;
 
 export const BELOW_FLOOR = (at) =>
-  `The installed agent ${at ?? 'of unknown version'} is older than ${STARTS_FROM}, so seven starts the agent its update check installs instead.`;
+  `The installed agent ${at} is older than ${STARTS_FROM}, so seven starts the agent its update check installs instead.`;
+
+export const UNCHECKED = (at) =>
+  `The installed agent ${at} is older than ${STARTS_FROM} and isn't what seven's update check installed, so seven didn't start it. Retry runs the check again.`;
+
+export const UNVERSIONED = (at) =>
+  `The installed agent's version ${JSON.stringify(at)} isn't one seven can check against ${STARTS_FROM}, so seven didn't start it.`;
+
+export const ABSENT = 'no agent is installed in /opt/agent';
 
 export async function version() {
   const root = await navigator.storage.getDirectory();
@@ -103,16 +111,18 @@ export function installAgent(start, { from = deployed, read, ...options } = {}) 
   });
 }
 
-async function allowed(at) {
-  if (atFloor(at)) return true;
-  if (precedence(at, STARTS_FROM) !== -1 || checked?.version !== at) return false;
+async function matches(at) {
+  if (checked.version !== at || checked.receipt === null || checked.resolved === null) return false;
   const now = await tree();
-  return (
-    checked.receipt !== null &&
-    checked.resolved !== null &&
-    now.receipt === checked.receipt &&
-    now.resolved === checked.resolved
-  );
+  return now.receipt === checked.receipt && now.resolved === checked.resolved;
+}
+
+async function refusal(at) {
+  const order = precedence(at, STARTS_FROM);
+  if (order === null) return UNVERSIONED(at);
+  if (order >= 0) return null;
+  if (checked === null) return BELOW_FLOOR(at);
+  return (await matches(at)) ? null : UNCHECKED(at);
 }
 
 let chat = null;
@@ -297,9 +307,11 @@ export function attached(owner, announcing) {
 
 async function admit(mine, fresh) {
   const at = await version();
-  if (!(await allowed(at)))
-    throw Object.assign(new Error(`agent ${at} is older than ${STARTS_FROM}`), {
-      plain: BELOW_FLOOR(at),
+  if (at === null) throw Object.assign(new Error(ABSENT), { absent: true });
+  const why = await refusal(at);
+  if (why)
+    throw Object.assign(new Error(`agent ${at} isn't started: ${why}`), {
+      plain: why,
       older: true,
     });
   await mayStart(at, { root: await navigator.storage.getDirectory() });
