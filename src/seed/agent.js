@@ -80,19 +80,39 @@ export async function version() {
   return (await versions(root, [PACKAGE], `${folder}/`))[PACKAGE];
 }
 
+async function digest(data) {
+  if (data === null) return null;
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function tree() {
+  const root = await navigator.storage.getDirectory();
+  return {
+    receipt: await recorded(),
+    resolved: await digest(await text(root, `${folder}/pnpm-lock.yaml`)),
+  };
+}
+
 export function installAgent(start, { from = deployed, read, ...options } = {}) {
   return navigator.locks.request(project.lock, async () => {
     const root = await navigator.storage.getDirectory();
     const changed = await apply(root, { ...project, from, read }, { start, ...options });
-    checked = { version: await version(), receipt: await recorded() };
+    checked = { version: await version(), ...(await tree()) };
     return changed;
   });
 }
 
 async function allowed(at) {
   if (atFloor(at)) return true;
-  if (checked === null || checked.version !== at || checked.receipt === null) return false;
-  return checked.receipt === (await recorded());
+  if (precedence(at, STARTS_FROM) !== -1 || checked?.version !== at) return false;
+  const now = await tree();
+  return (
+    checked.receipt !== null &&
+    checked.resolved !== null &&
+    now.receipt === checked.receipt &&
+    now.resolved === checked.resolved
+  );
 }
 
 let chat = null;
@@ -275,12 +295,7 @@ export function attached(owner, announcing) {
   return Promise.race([announcing, owner.failed]);
 }
 
-export async function startChat(
-  kernel,
-  { vault = chatVault, requests, attempt: claimed, ...options } = {}
-) {
-  const mine = claimed ?? claim();
-  running = null;
+async function admit(mine, fresh) {
   const at = await version();
   if (!(await allowed(at)))
     throw Object.assign(new Error(`agent ${at} is older than ${STARTS_FROM}`), {
@@ -288,8 +303,13 @@ export async function startChat(
       older: true,
     });
   await mayStart(at, { root: await navigator.storage.getDirectory() });
-  const fresh = options.fresh || mine.retry || (await outdated());
-  const { startAgent } = await loadChat({ ...options, fresh });
+  const reload = fresh || mine.retry || (await outdated());
+  if (mine.stale) throw stale();
+  return { at, reload };
+}
+
+async function launch(kernel, mine, { at, reload }, { vault = chatVault, requests, ...options }) {
+  const { startAgent } = await loadChat({ ...options, fresh: reload });
   if (mine.stale) throw stale();
   const takes = vault && takesVault(at);
   const loading = watchLoad(() => new Worker(agentWorker, { type: 'module', name: 'slicc-agent' }));
@@ -307,11 +327,23 @@ export async function startChat(
   return Object.assign(started, { failed: loading.failed });
 }
 
-export async function restartChat(kernel, running, options = {}) {
+export async function startChat(kernel, options = {}) {
   const mine = claim();
-  await loadChat({ ...options, fresh: true }).finally(() => running.release());
+  running = null;
+  return launch(kernel, mine, await admit(mine, options.fresh), options);
+}
+
+export async function restartChat(kernel, owner, options = {}) {
+  const mine = claim();
+  running = null;
+  const { at, reload } = await admit(mine, true);
+  try {
+    await loadChat({ ...options, fresh: reload });
+  } finally {
+    if (!mine.stale) await owner.release();
+  }
   if (mine.stale) throw stale();
-  return startChat(kernel, { ...options, attempt: mine });
+  return launch(kernel, mine, { at, reload: false }, options);
 }
 
 export function whenIdle(agent) {

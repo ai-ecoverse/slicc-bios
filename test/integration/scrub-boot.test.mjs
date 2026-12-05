@@ -223,11 +223,14 @@ Object.defineProperty(globalThis, 'localStorage', {
 
 const OTHER_LOCK = "lockfileVersion: '9.0'\n\nimporters: {}\n";
 
+const RESOLVED = 'opt/agent/pnpm-lock.yaml';
+
 const checking = (files) => ({
   ...files,
   'var/lib/slicc/agent/readable': '1\n',
   'var/lib/slicc/agent/package.json': MANIFEST,
   'opt/agent/package.json': MANIFEST,
+  [RESOLVED]: LOCK,
 });
 
 const check = (lock = LOCK) =>
@@ -400,7 +403,7 @@ test(`under the install lock, before this page's own agent install has run, star
   assert.equal(starts.length, 2);
 });
 
-test(`an update check vouches only for the agent version and the install receipt it left: another install between that check and the start brings the ${STARTS_FROM} floor back under the start lock`, async () => {
+test(`an update check vouches only for the agent version, install receipt and resolved lock it left: another install between that check and the start brings the ${STARTS_FROM} floor back under the start lock, and an identical reinstall doesn't`, async () => {
   const files = checking(installed('8.4.2'));
   opfs(files);
   const { load, starts } = agents();
@@ -435,6 +438,77 @@ test(`an update check vouches only for the agent version and the install receipt
   files[RECEIPT] = LOCK;
   await chatWith();
   assert.equal(starts.length, 3, "the same rollback after the other install didn't start");
+  files[RESOLVED] = `${LOCK}\npackages:\n  other@1.0.0: {}\n`;
+  await assert.rejects(chatWith(), refused('8.4.2'));
+  delete files[RESOLVED];
+  await assert.rejects(chatWith(), refused('8.4.2'));
+  files[RESOLVED] = String(LOCK);
+  await chatWith();
+  assert.equal(starts.length, 4, "the identical reinstall's rollback didn't start");
+  assert.equal(await check(), false);
+  await chatWith();
+  assert.equal(starts.length, 5, "the rollback the next check left didn't start");
+});
+
+test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update check left: a missing or malformed version after the check is refused, even when it is the one the check recorded`, async () => {
+  const { load, starts } = agents();
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  for (const manifest of [
+    {},
+    { version: null },
+    { version: 842 },
+    { version: 'v8.4.2' },
+    { version: '8.4.2.1' },
+    { version: '' },
+  ]) {
+    const files = checking({
+      [RECEIPT]: LOCK,
+      [AGENT]: JSON.stringify({ name: '@ai-ecoverse/slicc-agent', ...manifest }),
+    });
+    opfs(files);
+    assert.equal(await check(), false);
+    await assert.rejects(chatWith(), (error) => {
+      assert.equal(error.older, true, JSON.stringify(manifest));
+      assert.match(error.plain, /^The installed agent .* is older than /);
+      return true;
+    });
+  }
+  assert.equal(starts.length, 0);
+});
+
+test('Restart agent admits the replacement before it imports anything: a refused replacement loads no module and keeps the running agent, and an admitted one imports, releases the old agent once and starts', async () => {
+  const files = checking(installed('8.4.1'));
+  opfs(files);
+  files[RECEIPT] = OTHER_LOCK;
+  made.length = 0;
+  const loaded = [];
+  const { load: plain, starts } = agents();
+  const load = async (file) => {
+    loaded.push(file);
+    return plain(file);
+  };
+  const running = { releases: 0 };
+  running.release = async () => {
+    running.releases += 1;
+  };
+  const restart = () =>
+    whileStarting(() => restartChat({}, running, { vault: null, load }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  await assert.rejects(restart(), (error) => {
+    assert.equal(error.plain, BELOW_FLOOR('8.4.1'));
+    return true;
+  });
+  assert.deepEqual([loaded, running.releases, starts.length, made.length], [[], 0, 0, 0]);
+  files[AGENT] = installed('8.99.0')[AGENT];
+  await restart();
+  assert.equal(loaded.length > 0, true);
+  assert.deepEqual([running.releases, starts.length, made.length], [1, 1, 1]);
 });
 
 test("with Node's own Web Locks, a start that runs past its deadline keeps no worker once the lock goes, and seven starts again from a fresh lock and a fresh version read", async (t) => {
@@ -585,7 +659,7 @@ test("with Node's own Web Locks, a start that runs past its deadline keeps no wo
   );
 
   await t.test(
-    "Restart agent's start runs past its deadline while it imports the new agent: that attempt makes no worker, and the retry releases the old agent again and starts the new one",
+    "Restart agent's start runs past its deadline while it imports the new agent: that attempt makes no worker and leaves the old agent to the retry, which releases it once and starts the new one",
     async () => {
       const gate = Promise.withResolvers();
       const loading = Promise.withResolvers();
@@ -615,7 +689,7 @@ test("with Node's own Web Locks, a start that runs past its deadline keeps no wo
       gate.resolve();
       const [late] = await Promise.allSettled(attempts);
       assert.equal(late.reason?.stale, true, String(late.reason));
-      assert.equal(old.releases, 2);
+      assert.equal(old.releases, 1);
       assert.deepEqual(other.seen.workers, []);
       assert.deepEqual([starts.length, owner.worker, made.length], [1, made[0], 1]);
       await assert.rejects(restartChat({}, old, { vault: null, load }), { message: UNLOCKED });
