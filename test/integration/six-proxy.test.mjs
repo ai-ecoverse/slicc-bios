@@ -129,7 +129,7 @@ for (const { proxy, why, full = false } of [
   { proxy: 'hang', why: 'its downloads got no answer in 10 s' },
 ]) {
   const outcome = full
-    ? 'answers npm with its 404 is replaced and the BIOS hands off with full localStorage and future cutover vetoed'
+    ? 'answers npm with its 404 is replaced by a new one, and seven boots to its shell with full localStorage and future cutover vetoed'
     : proxy === 'old'
       ? 'answers npm with its 404 is replaced by a new one, and seven boots'
       : 'never answers is replaced by a new one, which installs the packages';
@@ -181,8 +181,9 @@ for (const { proxy, why, full = false } of [
       );
     } else {
       await handedOff(page);
+      await ready(page, undefined, { tools: false });
       assert.deepEqual(bios.states(), booted);
-      if (full) {
+      if (full)
         assert.deepEqual(
           await page.evaluate(async () => {
             let quota = null;
@@ -202,10 +203,6 @@ for (const { proxy, why, full = false } of [
           }),
           { debug: false, quota: 'QuotaExceededError', unknown: true }
         );
-        t.diagnostic(
-          'The full-store check ends at BIOS handoff; shell layout persistence: https://github.com/ai-ecoverse/slicc-spectrum/issues/1132'
-        );
-      } else await ready(page, undefined, { tools: false });
     }
     assert.deepEqual(
       bios.texts('installer').filter((text) => !/, nothing new for \d+ s$/.test(text)),

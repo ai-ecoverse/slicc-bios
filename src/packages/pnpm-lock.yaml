@@ -21,8 +21,8 @@ importers:
         specifier: 1.7.2
         version: 1.7.2
       '@ai-ecoverse/slicc-kernel':
-        specifier: 1.203.13
-        version: 1.203.13
+        specifier: 1.203.16
+        version: 1.203.16
       '@ai-ecoverse/slicc-spectrum':
         specifier: 2.22.5
         version: 2.22.5
@@ -36,8 +36,8 @@ importers:
         specifier: 5.3.0-23
         version: 5.3.0-23
       '@ai-ecoverse/wasm-coreutils':
-        specifier: 9.12.0-15
-        version: 9.12.0-15
+        specifier: 9.12.0-16
+        version: 9.12.0-16
       '@ai-ecoverse/wasm-findutils':
         specifier: 4.11.0-5
         version: 4.11.0-5
@@ -65,8 +65,8 @@ packages:
     resolution: {integrity: sha512-LatJGdZYpKIC2ZSHbFqZizsb/j8kKCDzegxoa8YA1QraMsag0SJUvigC/w/msGK+yBp6LDxqX/I2Rud/D+NmLw==}
     engines: {node: '>=24', slicc-kernel: '>=1.183.0'}
 
-  '@ai-ecoverse/slicc-kernel@1.203.13':
-    resolution: {integrity: sha512-OOASaz2+s2bszaUhoUzsWtRh0NUXOuW/Mac8wkWwZX0bKlbKRq8qcUJy6doZemF5msi40cMxahGXqzYPTClDTw==}
+  '@ai-ecoverse/slicc-kernel@1.203.16':
+    resolution: {integrity: sha512-SrTzxDpa4p9iNV+jHr7diOdHy8Qxf71iTHTqk3I4TiJwYKH11IvhZd/Hfa6mGw/I//tcfdtVA9dBDq23JVkVzA==}
     engines: {node: '>=26'}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
@@ -128,8 +128,8 @@ packages:
     resolution: {integrity: sha512-x9YvgzzebSguzCJCDG8JSG8b+q1uWMQ3jheZwG+IyAPwXH3Eo2jVbzfHQmu67QDXR2qxjjRpxwaGDKyVUyQrEQ==}
     engines: {slicc-kernel: '>=1.130.2'}
 
-  '@ai-ecoverse/wasm-coreutils@9.12.0-15':
-    resolution: {integrity: sha512-Q+0LQ6vtym8MKvBZ/02h/FvrorXLu4SNX/IvreJ+BIX3MxZHwpzcOxP38xpUd1dLdUDx7YGNwqWmXIziw+kfsw==}
+  '@ai-ecoverse/wasm-coreutils@9.12.0-16':
+    resolution: {integrity: sha512-rjprizw2pezgpzs6pmp+qkS4fkQn49lbnkOG59kuhAFSGHN41SHuO1/Qql1jXW0eWOoUAWSiVuBQlDnj1aAD6g==}
     engines: {slicc-kernel: '>=1.44.0'}
 
   '@ai-ecoverse/wasm-findutils@4.11.0-5':
@@ -272,7 +272,7 @@ snapshots:
     dependencies:
       esptool-js: 0.7.1
 
-  '@ai-ecoverse/slicc-kernel@1.203.13': {}
+  '@ai-ecoverse/slicc-kernel@1.203.16': {}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
     dependencies:
@@ -298,7 +298,7 @@ snapshots:
 
   '@ai-ecoverse/wasm-bash@5.3.0-23': {}
 
-  '@ai-ecoverse/wasm-coreutils@9.12.0-15': {}
+  '@ai-ecoverse/wasm-coreutils@9.12.0-16': {}
 
   '@ai-ecoverse/wasm-findutils@4.11.0-5': {}
 
