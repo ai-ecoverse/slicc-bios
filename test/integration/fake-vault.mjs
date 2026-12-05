@@ -342,12 +342,25 @@ const page = (port) => (event) => {
   return port.postMessage({ v: 1, id, error: { code: 'ENOTSUP', message: op + ' arrives later' } });
 };
 let egressed = null;
+let pushed = null;
 let muted = state.mute === true;
 let holding = state.hold ?? [];
+let greeting = state.greet ?? true;
+const greets = (role) => greeting === true || (Array.isArray(greeting) && greeting.includes(role));
+let ungreeted = [];
 setInterval(async () => {
   const shared = await (await fetch('/state')).json();
   muted = shared.mute === true;
   holding = shared.hold;
+  greeting = shared.greet;
+  const due = ungreeted.filter((entry) => greets(entry.role));
+  ungreeted = ungreeted.filter((entry) => !greets(entry.role));
+  for (const entry of due) entry.greet();
+  if (shared.pushed && shared.pushed.id !== pushed && pages.length) {
+    pushed = shared.pushed.id;
+    log({ role: 'page', op: 'pushed', id: pushed, scrub: shared.pushed.scrub });
+    for (const each of pages) each.postMessage({ v: 1, event: 'placeholders', placeholders: placeholders(), scrub: shared.pushed.scrub });
+  }
   if (shared.egress && shared.egress.id !== egressed && pages.length) {
     egressed = shared.egress.id;
     const channel = new MessageChannel();
@@ -369,11 +382,13 @@ addEventListener('message', (event) => {
   const port = event.ports[0];
   const role = event.data.role ?? 'page';
   log({ role, op: 'hello', origin: event.origin, sudoGid: event.data.sudoGid ?? null });
+  const opened = [];
   if (role === 'page') {
     pages.push(port);
     port.onmessage = page(port);
   } else {
     const held = [];
+    let early = [];
     const answer = (data) => {
       const reply = (fields) => port.postMessage({ v: 1, id: data.id, op: data.op, ...fields });
       const prepare = (kinds) => {
@@ -416,18 +431,38 @@ addEventListener('message', (event) => {
     agents.push(() => {
       while (!locked && held.length) answer(held.shift());
     });
-    port.onmessage = (message) => {
-      log({ role: 'agent', op: message.data.op });
+    const take = (data) => {
       if (state.agentSilent) return;
       if (!state.agentReal) {
-        port.postMessage({ v: 1, id: message.data.id, error: { code: 'ENOTSUP', message: 'later' } });
+        port.postMessage({ v: 1, id: data.id, error: { code: 'ENOTSUP', message: 'later' } });
         return;
       }
-      if (locked && !['records', 'endpoints'].includes(message.data.op)) held.push(message.data);
-      else answer(message.data);
+      if (locked && !['records', 'endpoints'].includes(data.op)) held.push(data);
+      else answer(data);
     };
+    port.onmessage = (message) => {
+      log({ role: 'agent', op: message.data.op });
+      if (early) early.push(message.data);
+      else take(message.data);
+    };
+    opened.push(() => {
+      for (const data of early.splice(0)) take(data);
+      early = null;
+    });
   }
-  port.postMessage({ v: 1, op: 'welcome', role, status: status() });
+  const greet = () => {
+    port.postMessage({ v: 1, op: 'welcome', role, status: status() });
+    for (const open of opened.splice(0)) open();
+  };
+  if (greets(role)) greet();
+  else
+    ungreeted.push({
+      role,
+      greet: () => {
+        log({ role, op: 'welcome' });
+        greet();
+      },
+    });
 });
 `;
 
@@ -528,6 +563,8 @@ export async function startFakeVault(initial = {}) {
           locked: state.locked,
           egress: state.egress ?? null,
           mute: state.mute === true,
+          greet: state.greet ?? true,
+          pushed: state.pushed ?? null,
           hold: state.hold ?? [],
           typed: state.typed ?? null,
         })

@@ -1,4 +1,4 @@
-import { edit, entries, FIELDS, readLayer } from './layer.js';
+import { edit, entries, FIELDS, readLayer, unfinished } from './layer.js';
 import { fence, makeDir, STORE, text, write } from './update.js';
 
 export const folder = 'opt/user';
@@ -60,6 +60,7 @@ export async function ensure(root) {
 }
 
 export async function adopt(root, project, { move, strict }) {
+  if (await unfinished(root, project)) return { moved: [], pins: [], adds: [] };
   const layer = readLayer(await text(root, `${project.state}/user.json`));
   const added = Object.keys(layer.add);
   const moved = move ? added : [];
