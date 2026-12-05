@@ -239,20 +239,46 @@ const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
 const MARKER = 'installing';
 
-export async function unfinished(root, { state }) {
+export const PENDING = (folder) => `An install in /${folder} is still pending. Run Retry first.`;
+
+export const UNREAD = (folder) =>
+  `Seven couldn't read the packages its install in /${folder} was for, so it left that install pending. Retry, or reload the page.`;
+
+async function handle(root, path) {
+  const names = path.split('/');
+  const name = names.pop();
   let dir = root;
-  try {
-    for (const part of state.split('/')) dir = await dir.getDirectoryHandle(part);
-    await dir.getFileHandle(MARKER);
-    return true;
-  } catch (error) {
-    return error?.name !== 'NotFoundError';
-  }
+  for (const part of names) dir = await dir.getDirectoryHandle(part);
+  return dir.getFileHandle(name);
 }
 
-async function intended(root, { state }) {
-  const found = parse(await text(root, `${state}/${MARKER}`));
-  return found?.layer ? layerOf(found.layer) : null;
+const absent = (error) => {
+  if (error?.name === 'NotFoundError') return null;
+  throw error;
+};
+
+async function strict(root, path) {
+  return (await handle(root, path).catch(absent))?.getFile().then((file) => file.text()) ?? null;
+}
+
+export async function unfinished(root, { state }) {
+  return handle(root, `${state}/${MARKER}`).then(
+    () => true,
+    (error) => error?.name !== 'NotFoundError'
+  );
+}
+
+async function intended(root, { folder, state }) {
+  const marker = parse(await strict(root, `${state}/${MARKER}`).catch(() => null));
+  if (marker?.layer) return layerOf(marker.layer);
+  const unread = () => Object.assign(new Error(UNREAD(folder)), { plain: UNREAD(folder) });
+  const saved = await strict(root, `${state}/user.json`).catch(() => {
+    throw unread();
+  });
+  if (saved === null) return layerOf({});
+  const found = parse(saved);
+  if (!found) throw unread();
+  return layerOf(found);
 }
 
 async function relaxed(kernel, root, project, report, to, lock, certs) {
@@ -285,19 +311,25 @@ async function inspect(root, project, force) {
   const current = parse(currentText);
   const recordedBase = await text(root, `${state}/package.json`);
   const baseText =
-    changed || recordedBase === null ? await source(project, 'package.json') : recordedBase;
+    changed || pending || recordedBase === null
+      ? await source(project, 'package.json')
+      : recordedBase;
   const base = JSON.parse(baseText);
   let before = parse(recordedBase);
   if (!before && receipt !== null) before = changed ? importers(receipt) : base;
-  const observed = pending
-    ? sealed((await intended(root, project)) ?? saved)
-    : sealed(before && current ? observe(before, current, saved) : saved);
+  const observed = sealed(
+    pending
+      ? await intended(root, project)
+      : before && current
+        ? observe(before, current, saved)
+        : saved
+  );
   const provided = (await baseManifest(root)).dependencies ?? {};
   const { layer, refused } = settle(observed, base, provided);
   const due = asked || (!layer.error && !same(merge(base, layer), current));
   return {
     lock,
-    changed,
+    changed: changed || pending,
     currentText,
     recordedBase,
     baseText,
@@ -384,16 +416,17 @@ export async function apply(root, project, options = {}) {
 
 export async function edit(root, project, name = null) {
   const { folder, state } = project;
+  const names = [name ?? []].flat();
+  if (await unfinished(root, project)) {
+    if (!names.length) return;
+    throw Object.assign(new Error(PENDING(folder)), { plain: PENDING(folder), pending: true });
+  }
   const layer = readLayer(await text(root, `${state}/user.json`));
   const base = parse(await text(root, `${state}/package.json`)) ?? {};
-  const kept = (await unfinished(root, project)) ? await intended(root, project) : null;
-  for (const one of [name ?? []].flat()) {
-    for (const each of [layer, kept ?? layer]) {
-      delete each.add[one];
-      delete each.pin[one];
-    }
+  for (const one of names) {
+    delete layer.add[one];
+    delete layer.pin[one];
   }
-  if (kept) await write(root, `${state}/${MARKER}`, json({ layer: kept }));
   await write(root, `${state}/user.json`, json({ ...layer, pending: true }));
   await write(root, `${folder}/package.json`, json(merge(base, layer)));
 }
@@ -406,7 +439,10 @@ export function change(project, name = null) {
 
 export async function userRows(root, project) {
   const { id, folder, state } = project;
-  const layer = readLayer(await text(root, `${state}/user.json`));
+  const held = await unfinished(root, project);
+  const saved = readLayer(await text(root, `${state}/user.json`));
+  const layer = held ? { ...saved, error: PENDING(folder) } : saved;
+  const offered = (undo) => (held ? ['retry'] : layer.error ? ['retry', undo] : [undo]);
   const base = entries(parse(await text(root, `${state}/package.json`)));
   const rows = [];
   for (const kind of ['pin', 'add']) {
@@ -430,7 +466,7 @@ export async function userRows(root, project) {
         offered: null,
         progress: null,
         error: layer.error ?? null,
-        actions: layer.error ? ['retry', undo] : [undo],
+        actions: offered(undo),
       });
     }
   }

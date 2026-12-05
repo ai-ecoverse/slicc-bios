@@ -20,7 +20,8 @@ import {
   UNVERSIONED,
   whileStarting,
 } from '../../src/seed/agent.js';
-import { edit, unfinished } from '../../src/seed/layer.js';
+import { edit, PENDING, UNREAD, unfinished, userRows } from '../../src/seed/layer.js';
+import { adopt } from '../../src/seed/user.js';
 import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
 
 const ORIGIN = 'https://vault.example.test';
@@ -200,6 +201,7 @@ function directory(files) {
               written += data;
             },
             close: async () => {
+              fault(file, 'write');
               files[file] = written;
             },
           };
@@ -634,7 +636,8 @@ test("an interrupted deployment doesn't become a user pin: when an 8.4.2 deploym
   assert.deepEqual(JSON.parse(files[USER]), { add: {}, pin: {} }, 'Retry recorded a user pin');
 });
 
-test('a first install that fails offline leaves the marker with the layer from user.json, and Retry installs it', async () => {
+test("a first install that fails offline leaves the marker with the layer from user.json, and Retry installs it, with an empty layer when there is no user.json yet, even if the marker can't be read", async (t) => {
+  t.after(() => faults.clear());
   const files = {};
   opfs(files, true);
   const network = { up: false };
@@ -647,37 +650,180 @@ test('a first install that fails offline leaves the marker with the layer from u
     [undefined, NO_LAYER, manifestAt(STARTS_FROM)]
   );
   network.up = true;
+  faults.set(INSTALLING, { read: 'NotReadableError' });
   assert.equal(await first(), true);
+  faults.clear();
   assert.deepEqual(
     [files[RECEIPT], files[INSTALLING], JSON.parse(files[USER])],
     [lockAt(STARTS_FROM), undefined, { add: {}, pin: {} }]
   );
 });
 
-test('the marker keeps the layer the interrupted install was for: Unpin or Remove while it is there changes that layer too, so Retry installs without the package the user removed', async () => {
-  const added = { 'left-pad': { spec: '1.3.0', field: 'dependencies' } };
-  const files = completed(STARTS_FROM, { add: added, pin: {} });
-  files[INSTALLING] = `${JSON.stringify({ layer: { add: added, pin: {} } })}\n`;
+const PAD = 'opt/agent/node_modules/left-pad/package.json';
+const padAt = (spec) => ({ 'left-pad': { spec, field: 'dependencies' } });
+const withPad = (version, spec) => ({
+  ...JSON.parse(manifestAt(version)),
+  dependencies: { ...JSON.parse(manifestAt(version)).dependencies, 'left-pad': spec },
+});
+
+function pendingPad() {
+  const files = completed(STARTS_FROM, { add: padAt('1.1.0'), pin: {} });
+  files[INSTALLING] = `${JSON.stringify({ layer: { add: padAt('1.3.0'), pin: {} } })}\n`;
   files['opt/agent/package.json'] = manifestAt('8.4.2');
+  files[PAD] = JSON.stringify({ name: 'left-pad', version: '1.1.0' });
   opfs(files, true);
-  await edit(await navigator.storage.getDirectory(), project, 'left-pad');
-  assert.deepEqual(JSON.parse(files[INSTALLING]), NO_LAYER);
-  assert.deepEqual(JSON.parse(files[USER]), { add: {}, pin: {}, pending: true });
+  return files;
+}
+
+const retry = (version = STARTS_FROM) =>
+  installAgent(kernel().started, { read: deployment(version), report: () => undefined });
+
+test('an interrupted receipt write is recovered from the deployment, not from the half-committed base: 8.4.7, then an 8.4.8 update cut off before its receipt, then the deployment back at 8.4.7, and Retry installs the 8.4.7 manifest with the 8.4.7 lock', async (t) => {
+  t.after(() => faults.clear());
+  const files = completed('8.4.7');
+  opfs(files, true);
+  faults.set(RECEIPT, { write: 'AbortError' });
+  await assert.rejects(retry('8.4.8'), { name: 'AbortError' });
+  faults.clear();
+  assert.deepEqual(
+    [
+      files['var/lib/slicc/agent/package.json'],
+      files[RECEIPT],
+      files['opt/agent/package.json'],
+      JSON.parse(files[INSTALLING]),
+    ],
+    [manifestAt('8.4.8'), lockAt('8.4.7'), manifestAt('8.4.8'), NO_LAYER]
+  );
+  assert.equal(await retry('8.4.7'), true);
+  assert.deepEqual(
+    [
+      files['opt/agent/package.json'],
+      files[RESOLVED],
+      files['var/lib/slicc/agent/package.json'],
+      files['var/lib/slicc/agent/applied.json'],
+      files[RECEIPT],
+      files[INSTALLING],
+    ],
+    [
+      manifestAt('8.4.7'),
+      lockAt('8.4.7'),
+      manifestAt('8.4.7'),
+      manifestAt('8.4.7'),
+      lockAt('8.4.7'),
+      undefined,
+    ]
+  );
+  assert.deepEqual(JSON.parse(files[USER]), { add: {}, pin: {} });
+});
+
+test("a pending install whose saved layer and user.json both can't be read isn't repaired with an empty layer: the check fails with Retry and leaves the marker, and once user.json reads again Retry installs its layer", async (t) => {
+  t.after(() => faults.clear());
+  const files = completed(STARTS_FROM, { add: padAt('1.1.0'), pin: {} });
+  files[INSTALLING] = `${JSON.stringify(NO_LAYER)}\n`;
+  files[RESOLVED] = lockAt('8.4.8');
+  opfs(files, true);
   const ran = kernel();
-  assert.equal(
-    await installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined }),
-    true
+  const check = () =>
+    installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined });
+  faults.set(INSTALLING, { read: 'NotReadableError' });
+  for (const [at, name] of [
+    ['read', 'NotReadableError'],
+    ['read', 'InvalidStateError'],
+    ['lookup', 'NotReadableError'],
+  ]) {
+    faults.set(USER, { [at]: name });
+    await assert.rejects(check(), (error) => {
+      assert.equal(error.plain, UNREAD('opt/agent'), `${name} on ${at}`);
+      return true;
+    });
+  }
+  faults.delete(USER);
+  const user = files[USER];
+  files[USER] = '{ "add": ';
+  await assert.rejects(check(), { message: UNREAD('opt/agent') });
+  files[USER] = user;
+  assert.deepEqual([ran.ran, files[INSTALLING]], [[], `${JSON.stringify(NO_LAYER)}\n`]);
+  assert.deepEqual(JSON.parse(files[USER]), { add: padAt('1.1.0'), pin: {} });
+  assert.equal(await check(), true);
+  assert.deepEqual(
+    [
+      JSON.parse(files['opt/agent/package.json']),
+      files[RESOLVED],
+      files[INSTALLING],
+      JSON.parse(files[USER]),
+    ],
+    [
+      withPad(STARTS_FROM, '1.1.0'),
+      lockAt(STARTS_FROM),
+      undefined,
+      { add: padAt('1.1.0'), pin: {} },
+    ]
+  );
+});
+
+test('while an install is pending, Remove and Unpin are refused with Retry first, and the rows offer only Retry, so a Remove can neither be undone by the saved layer nor report success; after Retry, Remove sticks', async () => {
+  const files = pendingPad();
+  const root = await navigator.storage.getDirectory();
+  const before = { ...files };
+  await assert.rejects(edit(root, project, 'left-pad'), (error) => {
+    assert.deepEqual([error.plain, error.pending], [PENDING('opt/agent'), true]);
+    return true;
+  });
+  await edit(root, project, null);
+  assert.deepEqual(files, before, 'a refused Remove, or the Retry row, changed a file');
+  assert.deepEqual(
+    (await userRows(root, project)).map(({ id, state, error, actions }) => ({
+      id,
+      state,
+      error,
+      actions,
+    })),
+    [
+      {
+        id: 'user:agent:left-pad',
+        state: 'failed',
+        error: PENDING('opt/agent'),
+        actions: ['retry'],
+      },
+    ]
+  );
+  assert.equal(await retry(), true);
+  assert.deepEqual(
+    [JSON.parse(files['opt/agent/package.json']), JSON.parse(files[USER]), files[INSTALLING]],
+    [withPad(STARTS_FROM, '1.3.0'), { add: padAt('1.3.0'), pin: {} }, undefined]
   );
   assert.deepEqual(
-    ran.ran
-      .filter(({ argv }) => argv.startsWith('pnpm install'))
-      .map(({ argv }) => argv.split(' ').slice(0, 3).join(' ')),
-    ['pnpm install --frozen-lockfile']
+    (await userRows(root, project)).map(({ state, actions }) => [state, actions]),
+    [['installed', ['remove']]]
   );
+  await edit(root, project, 'left-pad');
+  assert.equal(await retry(), true);
   assert.deepEqual(
-    [files['opt/agent/package.json'], files[INSTALLING], JSON.parse(files[USER])],
-    [manifestAt(STARTS_FROM), undefined, { add: {}, pin: {} }]
+    [files['opt/agent/package.json'], JSON.parse(files[USER])],
+    [manifestAt(STARTS_FROM), { add: {}, pin: {} }]
   );
+});
+
+test("while an install is pending, the /opt/user move waits: it copies nothing and changes no layer, and after Retry it moves the spec Retry installed, 1.3.0, not user.json's older 1.1.0", async () => {
+  const files = pendingPad();
+  const root = await navigator.storage.getDirectory();
+  const before = { ...files };
+  assert.deepEqual(await adopt(root, project, { move: true, strict: true }), {
+    moved: [],
+    pins: [],
+    adds: [],
+  });
+  assert.deepEqual(files, before, 'the move changed a file while the install was pending');
+  assert.equal(await retry(), true);
+  assert.deepEqual(await adopt(root, project, { move: true, strict: false }), {
+    moved: ['left-pad'],
+    pins: [],
+    adds: [],
+  });
+  assert.deepEqual(JSON.parse(files['opt/user/package.json']).dependencies, {
+    'left-pad': '1.3.0',
+  });
+  assert.deepEqual(JSON.parse(files[USER]), { add: {}, pin: {}, pending: true });
 });
 
 test("a marker seven can't read is pending, not absent: only NotFoundError means there is none, so an earlier check's rollback doesn't start, and Retry takes the layer from user.json, not from the interrupted manifest", async (t) => {
