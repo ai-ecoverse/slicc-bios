@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { env } from 'node:process';
 import { after, test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { atFloor, STARTS_FROM } from '../../src/seed/agent.js';
 import {
   actPackage,
   agentState,
@@ -701,7 +702,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     ['restart-agent'],
     false,
   ]);
-  const shipped = await page.evaluate(async (dist) => {
+  const restarted = await page.evaluate(async (dist) => {
     const manifest = JSON.parse(await window.readFile(`${dist}/package.json`));
     const owner = await window.readFile(`${dist}/dist/owner.js`);
     const port = await window.readFile(`${dist}/dist/spectrum/agent-port.js`);
@@ -714,10 +715,16 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
       `${dist}/dist/spectrum/agent-port.js`,
       `${port}\nAgentAdapter.prototype.sevenBuild = 'next';\n`
     );
-    const next = `${manifest.version}-next`;
+    const [major, minor, patch] = manifest.version.split(/[-+]/)[0].split('.').map(Number);
+    const next = `${major}.${minor}.${patch + 1}-next`;
     await window.writeFile(`${dist}/package.json`, JSON.stringify({ ...manifest, version: next }));
-    return manifest.version;
+    return next;
   }, '/opt/agent/node_modules/@ai-ecoverse/slicc-agent');
+  assert.equal(
+    atFloor(restarted),
+    true,
+    `the restart fixture's ${restarted} is below ${STARTS_FROM}`
+  );
   assert.equal(
     await page.evaluate(() => document.querySelector('slicc-app').model.agent.sevenBuild),
     undefined
@@ -733,7 +740,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
       globalThis.sevenAdapters,
       document.querySelector('slicc-app').model.agent.sevenBuild,
     ]),
-    [`${shipped}-next`, ['next'], 'next']
+    [restarted, ['next'], 'next']
   );
   await eventually(() => keyed().length === 2, UPDATE);
   assert.match(keyed()[1].body, /channel=\\?"upgrade\\?"/);
