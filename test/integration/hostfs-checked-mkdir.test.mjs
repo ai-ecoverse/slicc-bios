@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createNodeKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel/node';
 import { createExitRouter } from '../../src/seed/exits.js';
-import { answerLink, createLinks } from '../../src/seed/link.js';
+import { answerLink, createLinks, frame, OPENED } from '../../src/seed/link.js';
 import { FakePeer } from './fake-peer.mjs';
 
 const encoder = new TextEncoder();
@@ -126,19 +126,23 @@ function linkedNode({ mounts, hosts, attr = {} }) {
     if (failed) throw fail(failed, body.path);
     const result = host.ops[op](body);
     const extra = attr[op]?.(body, result);
+    const reset = attr.reset?.(op, body);
+    const end = (s) => (reset ? s.reset(reset) : s.closeWrite());
     if (op === 'list')
       return {
         async handle(s) {
           s.accepted({});
           const lines = (extra ?? result).map((entry) => `${line(entry)}\n`);
           if (lines.length) await s.write(encoder.encode(lines.join('')));
-          s.closeWrite();
+          end(s);
         },
       };
     return {
       handle(s) {
-        s.accepted(Array.isArray(extra) ? extra : { ...result, ...extra });
-        s.closeWrite();
+        if (extra instanceof Raw) s.channel.send(frame(OPENED, s.id, extra.text));
+        else if (Array.isArray(extra) || extra === null) s.accepted(extra);
+        else s.accepted({ ...result, ...extra });
+        end(s);
       },
     };
   };
@@ -666,6 +670,64 @@ test('a key kept only for a descendant goes out of use when a reply shows an anc
   );
 });
 
+test('a stat or list the CLI resets with ENOENT or ENOTDIR after it opened retires its path and every key below it, while a transient EIO keeps them (#2117)', async (t) => {
+  const resets = new Map();
+  const { node, hosts } = await checkedNode(t, ['proj'], {
+    attr: { reset: (_, { path }) => resets.get(path) },
+  });
+  const host = hosts.proj;
+  const roots = ['listed', 'notdir', 'stated', 'self', 'flaky', 'flakystat'];
+  for (const name of roots)
+    for (const path of [name, `${name}/sub`, `${name}/new`]) host.make(path);
+  const { transport } = await node.grant('node/proj');
+  const sub = {};
+  for (const name of roots)
+    sub[name] = (await transport.call('stat', { path: `${name}/sub` })).directoryKey;
+  assert.deepEqual(
+    roots.map((name) => sub[name]),
+    roots.map((name) => host.keyOf(`${name}/sub`))
+  );
+
+  const before = node.calls.length;
+  for (const [op, path, code] of [
+    ['list', 'listed', 'ENOENT'],
+    ['list', 'notdir', 'ENOTDIR'],
+    ['stat', 'stated', 'ENOENT'],
+    ['stat', 'self/sub', 'ENOENT'],
+    ['list', 'flaky', 'EIO'],
+    ['stat', 'flakystat/sub', 'EIO'],
+  ]) {
+    resets.set(path, code);
+    await assert.rejects(transport.call(op, { path }), { code }, path);
+  }
+  assert.deepEqual(
+    node.calls.slice(before).map((c) => [c.op, c.path]),
+    [
+      ['list', 'listed'],
+      ['list', 'notdir'],
+      ['stat', 'stated'],
+      ['stat', 'self/sub'],
+      ['list', 'flaky'],
+      ['stat', 'flakystat/sub'],
+    ]
+  );
+
+  for (const name of ['listed', 'notdir', 'stated', 'self'])
+    await refuses(transport, `${name}/sub/x`, sub[name]);
+  for (const name of ['listed', 'notdir', 'flaky'])
+    await refuses(transport, `${name}/new/x`, host.keyOf(`${name}/new`));
+  assert.deepEqual(node.mkdirs('proj'), []);
+  await transport.call('mkdir', { path: 'flaky/sub/x', parent: sub.flaky });
+  await transport.call('mkdir', { path: 'flakystat/sub/x', parent: sub.flakystat });
+  assert.deepEqual(
+    node.mkdirs('proj').map(({ path, parent }) => [path, parent]),
+    [
+      ['flaky/sub/x', sub.flaky],
+      ['flakystat/sub/x', sub.flakystat],
+    ]
+  );
+});
+
 test('a port body cannot reroute a call: the grant’s kind, folder, op and read-only win, and only a mkdir carries a parent, which is the one checked; mode and recursive still pass (#2117)', async (t) => {
   const { node, hosts } = await checkedNode(t, ['proj', 'other']);
   for (const host of Object.values(hosts)) host.make('shared');
@@ -706,7 +768,7 @@ test('a port body cannot reroute a call: the grant’s kind, folder, op and read
   assert.deepEqual(hosts.other.list('shared'), []);
 });
 
-test('a listing is checked whole before any of its keys is kept, so one malformed entry, attribute, name, line or a name listed twice part-way through fails it with EPROTO, keeps none of its keys and changes nothing already kept (#2117)', async (t) => {
+test('a listing is checked whole before any of its keys is kept, so one malformed entry, attribute, name, line or a name listed twice part-way through fails it with EPROTO, as a stat answer that is null, empty, no record or no JSON does, keeping no key and changing none (#2117)', async (t) => {
   const listing = { bad: null, relabel: true, stat: undefined };
   const { node, hosts } = await checkedNode(t, ['proj'], {
     attr: {
@@ -751,7 +813,7 @@ test('a listing is checked whole before any of its keys is kept, so one malforme
       await refuses(transport, `wide/${name}/x`, host.keyOf(`wide/${name}`));
     await refuses(transport, 'wide/c/x', 'relabelled');
   }
-  for (const stat of [['kind', 'directory'], []]) {
+  for (const stat of [['kind', 'directory'], [], null, new Raw('{"kind":'), new Raw('')]) {
     listing.stat = stat;
     await assert.rejects(transport.call('stat', { path: 'wide/c' }), { code: 'EPROTO' });
   }

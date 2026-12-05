@@ -87,6 +87,7 @@ function stream(streams, id, channel, own, post) {
   const waiting = new Set();
   let error = null;
   let info = null;
+  let opened = null;
   let answer;
   const answered = new Promise((resolve, reject) => {
     answer = { resolve, reject };
@@ -132,6 +133,7 @@ function stream(streams, id, channel, own, post) {
     [OPENED]: (payload) => {
       if (state.opened) return violate();
       state.opened = true;
+      opened = payload.slice();
       info = json(payload) ?? {};
       answer.resolve(api);
     },
@@ -162,6 +164,9 @@ function stream(streams, id, channel, own, post) {
     channel,
     get info() {
       return info;
+    },
+    get opened() {
+      return opened;
     },
     answered,
     settled,
@@ -1264,6 +1269,15 @@ function listing(text) {
   return entries;
 }
 
+function statOf(bytes) {
+  let attr = null;
+  try {
+    attr = JSON.parse(decoder.decode(bytes));
+  } catch {}
+  if (!record(attr)) throw failure('EPROTO: the folder sent a malformed stat');
+  return attr;
+}
+
 const ancestors = (path) => {
   const chain = [];
   for (let at = path; at !== ''; ) {
@@ -1390,14 +1404,18 @@ export function linkFs(session, { mount, readonly, token }) {
         if (!keys.parent(body.path, body.parent))
           throw failure(`ESTALE: ${body.path}: its parent was not looked up on this grant`);
       }
-      const stream = await open(op, body).catch((error) => {
+      const answered = async () => {
+        const stream = await open(op, body);
+        return { stream, extra: await finish(stream) };
+      };
+      const { stream, extra } = await answered().catch((error) => {
         if ((op === 'stat' || op === 'list') && GONE.has(error.code)) keys?.gone(body.path);
         throw error;
       });
-      const extra = await finish(stream);
-      if (op === 'stat' && !record(stream.info))
-        throw failure('EPROTO: the folder sent a malformed stat');
-      if (op === 'stat') return keys ? keys.stat(body.path, stream.info) : unkeyed(stream.info);
+      if (op === 'stat') {
+        const attr = statOf(stream.opened);
+        return keys ? keys.stat(body.path, attr) : unkeyed(attr);
+      }
       if (op !== 'list') return stream.info;
       const entries = listing(decoder.decode(extra));
       if (keys) return { entries: keys.list(body.path, entries) };
