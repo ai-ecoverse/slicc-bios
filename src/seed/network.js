@@ -56,6 +56,9 @@ function leaderActions(leaders, emit) {
   };
 }
 
+const refused = (error) =>
+  error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name);
+
 const said = (error) =>
   typeof error?.message === 'string' ? error.message : 'it failed without a message';
 
@@ -78,7 +81,13 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
   const saved = storage.getItem(EXIT_KEY);
   if (saved?.startsWith('link:') || saved === DIRECT) router.choose(saved);
   router.onAttach?.(() => {
-    const stored = storage.getItem(EXIT_KEY);
+    let stored = null;
+    try {
+      stored = storage.getItem(EXIT_KEY);
+    } catch (error) {
+      router.choose(null);
+      if (!refused(error)) throw error;
+    }
     router.choose(stored?.startsWith('link:') || stored === DIRECT ? stored : null);
   });
   return {

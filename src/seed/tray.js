@@ -18,6 +18,8 @@ const UNSAVED = 'but couldn’t save it because this browser’s storage is full
 export const ACCESS_UNSAVED = `Seven changed that device’s access in this tab, ${UNSAVED} a reload brings the old access back.`;
 export const UNLINK_UNSAVED = `Seven unlinked that device in this tab, ${UNSAVED} it can link again after a reload.`;
 export const ROTATE_UNSAVED = `Seven moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
+export const ROTATE_SUPERSEDED =
+  'Seven stopped linking devices, or made another new join URL, before this one was in use.';
 export const DENIED_KEY = 'slicc-os.revoked-seats';
 export const DENY_MS = 7 * 24 * 60 * 60 * 1000;
 export const SEAT_STOP = 'guest-seat-stop';
@@ -704,6 +706,61 @@ function keptTray(storage, devices, unlinked) {
   return read(storage, SESSION_KEY, null);
 }
 
+function deviceApi({ devices, unlinked, links, save, changed, notify }) {
+  async function setAccess(id, name, allowed) {
+    const now = permit(devices[id], name, allowed);
+    const kept = save();
+    changed();
+    const live = [...links.links.values()].filter((link) => link.id === id && link.peer);
+    await Promise.all(
+      live.map((link) => notify(link, { kind: 'permissions', ...now }, 'permissions'))
+    );
+    if (!kept.devices) throw new Error(ACCESS_UNSAVED);
+  }
+  return {
+    away: () => awayDevices(devices, links),
+    known: (id) => !unlinked.has(id) && id in devices,
+    controlAllowed: (id) => !unlinked.has(id) && devices[id]?.control === true,
+    browserAllowed: (id) => !unlinked.has(id) && devices[id]?.browser === true,
+    access: (id) => granted(unlinked.has(id) ? undefined : devices[id]),
+    setControl: (id, allowed) => setAccess(id, 'control', allowed),
+    setAccess,
+    async forget(id) {
+      delete devices[id];
+      unlinked.add(id);
+      const kept = save();
+      changed();
+      await unlinkAll(links, id, notify);
+      changed();
+      if (!kept.unlinked) throw new Error(UNLINK_UNSAVED);
+    },
+  };
+}
+
+async function rotation({ runs, lead, live, idle, tell, adopt, schedule }) {
+  runs.rotations += 1;
+  const { stops, rotations } = runs;
+  const current = () => live() && stops === runs.stops && rotations === runs.rotations;
+  const recover = (failure) => {
+    if (current() && idle()) schedule();
+    throw failure;
+  };
+  const fresh = await lead().catch(recover);
+  const told = await tell(fresh.session.joinUrl);
+  if (!current()) throw new Error(ROTATE_SUPERSEDED);
+  let kept;
+  try {
+    kept = adopt(fresh);
+  } catch (failure) {
+    recover(failure);
+  }
+  if (!kept) throw new Error(ROTATE_UNSAVED);
+  return told.filter(Boolean).length;
+}
+
+const said = (failure) =>
+  typeof failure?.message === 'string' ? failure.message : 'the tray failed without a message';
+
 function leaderSocket(Socket, url, { current, handle, closed }) {
   const next = new Socket(url);
   next.addEventListener('message', (event) => {
@@ -747,7 +804,7 @@ function leadTray(
   let retry = null;
   let attempts = 0;
   let stopped = true;
-  let claims = 0;
+  const runs = { claims: 0, stops: 0, rotations: 0, connecting: 0 };
   let state = 'idle';
   let error = null;
   const hub = trayHub(origin, fetcher);
@@ -795,11 +852,12 @@ function leadTray(
   }
 
   function adopt(claimed) {
-    claims += 1;
-    const old = socket;
+    const kept = persist(storage, SESSION_KEY, claimed.session, { drop: true });
+    runs.claims += 1;
     session = claimed.session;
-    const kept = persist(storage, SESSION_KEY, session, { drop: true });
-    socket = open(claimed);
+    const next = open(claimed);
+    const old = socket;
+    socket = next;
     old?.close();
     timers.clearInterval(ping);
     ping = timers.setInterval(() => send({ type: 'ping' }), PING_MS);
@@ -807,19 +865,29 @@ function leadTray(
     return kept;
   }
 
+  function failed(failure) {
+    state = 'failed';
+    error = said(failure);
+    changed();
+    schedule();
+  }
+
   async function connect() {
     retry = null;
-    const claim = claims;
+    const { claims, stops } = runs;
+    const stale = () => stopped || stops !== runs.stops || claims !== runs.claims;
+    runs.connecting += 1;
+    const claimed = await hub.lead(session).then(
+      (value) => ({ value }),
+      (failure) => ({ failure })
+    );
+    runs.connecting -= 1;
+    if (stale()) return;
+    if ('failure' in claimed) return failed(claimed.failure);
     try {
-      const claimed = await hub.lead(session);
-      if (stopped || claim !== claims) return;
-      adopt(claimed);
+      adopt(claimed.value);
     } catch (failure) {
-      if (stopped || claim !== claims) return;
-      state = 'failed';
-      error = failure.message;
-      changed();
-      schedule();
+      failed(failure);
     }
   }
 
@@ -830,17 +898,6 @@ function leadTray(
   }
 
   const notify = notifier(timers);
-
-  async function setAccess(id, name, allowed) {
-    const now = permit(devices[id], name, allowed);
-    const kept = save();
-    changed();
-    const live = [...links.links.values()].filter((link) => link.id === id && link.peer);
-    await Promise.all(
-      live.map((link) => notify(link, { kind: 'permissions', ...now }, 'permissions'))
-    );
-    if (!kept.devices) throw new Error(ACCESS_UNSAVED);
-  }
 
   if (!restricted) links.on(() => remember(links, devices, save));
 
@@ -860,7 +917,7 @@ function leadTray(
     },
     stop() {
       stopped = true;
-      claims += 1;
+      runs.stops += 1;
       timers.clearTimeout(retry);
       timers.clearInterval(ping);
       const old = socket;
@@ -881,36 +938,22 @@ function leadTray(
     ...signaling,
     guests: guestHub,
     status: () => described(state, error, session, page),
-    away: () => awayDevices(devices, links),
-    known: (id) => !unlinked.has(id) && id in devices,
-    controlAllowed: (id) => !unlinked.has(id) && devices[id]?.control === true,
-    browserAllowed: (id) => !unlinked.has(id) && devices[id]?.browser === true,
-    access: (id) => granted(unlinked.has(id) ? undefined : devices[id]),
-    setControl: (id, allowed) => setAccess(id, 'control', allowed),
-    setAccess,
-    async forget(id) {
-      delete devices[id];
-      unlinked.add(id);
-      const kept = save();
-      changed();
-      await unlinkAll(links, id, notify);
-      changed();
-      if (!kept.unlinked) throw new Error(UNLINK_UNSAVED);
-    },
-    async rotate() {
-      claims += 1;
-      const fresh = await hub.lead(session, true).catch((failure) => {
-        if (!stopped && !socket) schedule();
-        throw failure;
-      });
-      const told = await Promise.all(
-        [...links.links.values()]
-          .filter((link) => link.mode === 'remote')
-          .map((link) => notify(link, { kind: 'join', url: fresh.session.joinUrl }))
-      );
-      if (!adopt(fresh)) throw new Error(ROTATE_UNSAVED);
-      return told.filter(Boolean).length;
-    },
+    ...deviceApi({ devices, unlinked, links, save, changed, notify }),
+    rotate: () =>
+      rotation({
+        runs,
+        lead: () => hub.lead(session, true),
+        live: () => !stopped,
+        idle: () => !socket && !runs.connecting,
+        tell: (url) =>
+          Promise.all(
+            [...links.links.values()]
+              .filter((link) => link.mode === 'remote')
+              .map((link) => notify(link, { kind: 'join', url }))
+          ),
+        adopt,
+        schedule,
+      }),
   };
 }
 

@@ -67,6 +67,7 @@ function clock(start = 1_000) {
       for (const waiter of [...waiters]) if (waiter.ms === ms) waiter.resolve();
       return next;
     },
+    pending: () => queue.size,
     armed(ms) {
       if ([...queue.values()].some((item) => item.ms === ms)) return Promise.resolve();
       const waiter = { ms, ...Promise.withResolvers() };
@@ -437,6 +438,7 @@ function hub({ stop } = {}) {
     const path = new URL(url).pathname;
     requests.push({ path, body: init.body ? JSON.parse(init.body) : null });
     if (path === '/tray') {
+      if (refusing.create === 'odd') throw { reason: 'odd' };
       if (refusing.create) return reply(503, {});
       const id = `fresh-${made.size + 1}`;
       made.add(id);
@@ -525,10 +527,15 @@ function tray(kept, { links = new Map(), timers = clock(), stop, shared = hub({ 
   const sockets = [];
   const sent = [];
   let opened = Promise.withResolvers();
+  const faults = { open: 0 };
   class Socket {
     readyState = 1;
     listeners = {};
     constructor(url) {
+      if (faults.open > 0) {
+        faults.open -= 1;
+        throw new TypeError('the socket would not open');
+      }
       this.url = url;
       sockets.push(this);
       opened.resolve(this);
@@ -569,7 +576,7 @@ function tray(kept, { links = new Map(), timers = clock(), stop, shared = hub({ 
     socket.deliver({ type: 'leader.connected' });
     return socket;
   };
-  return { tray: created, lead, sent, requests, made, sockets, timers };
+  return { tray: created, lead, sent, requests, made, sockets, timers, faults };
 }
 
 const guestJoin = (controllerId, seat) => ({
@@ -1139,7 +1146,7 @@ test('a claim of the old tray that answers only after a rotation is dropped, so 
   );
 });
 
-test('a rotate that fails while a reconnect was in flight schedules a new reconnect, which leads the tray again', async () => {
+test('a rotate that fails while a reconnect is in flight leaves that reconnect to lead the tray, and schedules nothing more', async () => {
   const kept = storage({});
   const shared = hub();
   const first = tray(kept, { shared });
@@ -1151,15 +1158,176 @@ test('a rotate that fails while a reconnect was in flight schedules a new reconn
   await bounded(late.arrived, 'the reconnect');
   shared.refusing.create = true;
   await assert.rejects(second.tray.rotate(), { message: 'the tray hub answered 503' });
+  assert.equal(second.timers.pending(), 0);
   late.release();
   await flush();
-  assert.equal(second.sockets.length, 0);
-  await bounded(second.timers.armed(1_000), 'the retry the failed rotate scheduled');
+  assert.equal(second.sockets.length, 1);
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-1');
+  assert.equal(second.timers.pending(), 0);
+});
+
+test('a rotate that fails on a tray with no socket and no reconnect in flight schedules the next reconnect', async () => {
+  const shared = hub();
+  shared.refusing.create = true;
+  const leader = tray(storage({}), { shared });
+  leader.tray.start();
+  await bounded(leader.timers.armed(1_000), 'the retry after the first claim failed');
+  assert.equal(leader.tray.status().state, 'failed');
+  await assert.rejects(leader.tray.rotate(), { message: 'the tray hub answered 503' });
+  await bounded(leader.timers.armed(2_000), 'the retry the failed rotate scheduled');
   shared.refusing.create = false;
-  await second.timers.advance(1_000);
+  await leader.timers.advance(2_000);
+  assert.equal(leader.sockets.length, 1);
+});
+
+for (const [what, fault] of [
+  ['the session write throws', 'write'],
+  ['the socket would not open', 'open'],
+]) {
+  test(`a reconnect whose claim answers but ${what} goes failed, schedules a retry, and leads a tray on it`, async () => {
+    const failure = new TypeError('storage broke');
+    const kept = storage({}, { error: () => failure });
+    const leader = tray(kept);
+    if (fault === 'write') kept.set = [SESSION_KEY];
+    else leader.faults.open = 1;
+    leader.tray.start();
+    await bounded(leader.timers.armed(1_000), 'the retry');
+    assert.equal(leader.sockets.length, 0);
+    assert.deepEqual(
+      [leader.tray.status().state, leader.tray.status().error],
+      ['failed', fault === 'write' ? 'storage broke' : 'the socket would not open']
+    );
+    kept.set = [];
+    await leader.timers.advance(1_000);
+    assert.equal(leader.sockets.length, 1);
+    assert.equal(
+      JSON.parse(kept.getItem(SESSION_KEY)).trayId,
+      fault === 'write' ? 'fresh-2' : 'fresh-1'
+    );
+  });
+}
+
+test('a rotate whose session write throws keeps a connected tray on its old session, schedules nothing, and throws that error', async () => {
+  const failure = new TypeError('storage broke');
+  const kept = storage({}, { error: () => failure });
+  const leader = tray(kept);
+  const socket = await leader.lead();
+  kept.set = [SESSION_KEY];
+  await assert.rejects(leader.tray.rotate(), (thrown) => thrown === failure);
+  assert.equal(leader.sockets.length, 1);
+  assert.equal(leader.sockets[0], socket);
+  assert.equal(leader.tray.status().joinUrl, `${ORIGIN}/join/fresh-1`);
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-1');
+  assert.equal(leader.timers.pending(), 0);
+});
+
+test('a rotate whose session write throws while a reconnect is in flight leaves that reconnect to lead the tray', async () => {
+  const failure = new TypeError('storage broke');
+  const kept = storage({});
+  const shared = hub();
+  const first = tray(kept, { shared });
+  await first.lead();
+  first.tray.stop();
+  const late = shared.hold('fresh-1');
+  const second = tray(kept, { shared });
+  second.tray.start();
+  await bounded(late.arrived, 'the reconnect');
+  kept.set = [SESSION_KEY];
+  kept.error = () => {
+    kept.set = [];
+    return failure;
+  };
+  await assert.rejects(second.tray.rotate(), (thrown) => thrown === failure);
+  assert.equal(second.timers.pending(), 0);
+  late.release();
+  await flush();
   assert.equal(second.sockets.length, 1);
   assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-1');
 });
+
+test('a rotate whose session write throws on a tray with no socket and no reconnect in flight schedules the next reconnect', async () => {
+  const failure = new TypeError('storage broke');
+  const shared = hub();
+  shared.refusing.create = true;
+  const kept = storage({});
+  const leader = tray(kept, { shared });
+  leader.tray.start();
+  await bounded(leader.timers.armed(1_000), 'the retry after the first claim failed');
+  shared.refusing.create = false;
+  kept.set = [SESSION_KEY];
+  kept.error = () => {
+    kept.set = [];
+    return failure;
+  };
+  await assert.rejects(leader.tray.rotate(), (thrown) => thrown === failure);
+  await bounded(leader.timers.armed(2_000), 'the retry the failed rotate scheduled');
+  await leader.timers.advance(2_000);
+  assert.equal(leader.sockets.length, 1);
+});
+
+test('a linked device hears about a changed switch and a new join URL, and the rotate says how many were told', async () => {
+  const opened = [];
+  const link = {
+    id: 'aabb',
+    key: 'controller-1',
+    mode: 'remote',
+    peer: {},
+    offer: {
+      session: {
+        caps: () => ['join', 'permissions'],
+        open: async (meta) => {
+          opened.push(meta.kind);
+          return { closeWrite() {} };
+        },
+      },
+    },
+  };
+  const kept = storage({ [DEVICES_KEY]: { aabb: { name: 'Laptop', view: true, control: true } } });
+  const leader = tray(kept, { links: new Map([['controller-1', link]]) });
+  await leader.lead();
+  await leader.tray.setControl('aabb', false);
+  assert.equal(leader.tray.controlAllowed('aabb'), false);
+  assert.equal(await leader.tray.rotate(), 1);
+  assert.deepEqual(opened, ['permissions', 'join']);
+});
+
+test('a claim that fails with something other than an error shows that the tray failed without a message', async () => {
+  const shared = hub();
+  shared.refusing.create = 'odd';
+  const leader = tray(storage({}), { shared });
+  leader.tray.start();
+  await bounded(leader.timers.armed(1_000), 'the retry');
+  assert.deepEqual(
+    [leader.tray.status().state, leader.tray.status().error],
+    ['failed', 'the tray failed without a message']
+  );
+});
+
+for (const [what, supersede] of [
+  ['a stop', (made) => made.tray.stop()],
+  ['a newer rotate', (made) => made.tray.rotate()],
+]) {
+  test(`${what} during a rotation supersedes it: once its claim answers it publishes no session and opens no socket`, async () => {
+    const kept = storage({});
+    const shared = hub();
+    const leader = tray(kept, { shared });
+    await leader.lead();
+    const held = shared.hold('fresh-2');
+    const rotating = leader.tray.rotate();
+    await bounded(held.arrived, "the rotation's claim");
+    await supersede(leader);
+    const sockets = leader.sockets.length;
+    const stored = kept.getItem(SESSION_KEY);
+    held.release();
+    await assert.rejects(rotating, {
+      message:
+        'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+    });
+    assert.equal(leader.sockets.length, sockets);
+    assert.equal(kept.getItem(SESSION_KEY), stored);
+    assert.notEqual(JSON.parse(stored).trayId, 'fresh-2');
+  });
+}
 
 test('a rotate that fails on a connected tray keeps its socket and schedules nothing', async () => {
   const shared = hub();
@@ -1396,3 +1564,34 @@ test("a tab that isn't the owner gets an answer and a notice when the owner's re
     ['the tab running SLICC failed networkCall without a message']
   );
 });
+
+for (const name of REFUSALS) {
+  test(`a tab becoming the owner whose stored exit choice refuses to be read with ${name} drops the cached link choice and finishes attaching`, () => {
+    const kept = storage({ [EXIT_KEY]: 'link:aabb' }, { error: refusal(name) });
+    const tab = exitTab(kept);
+    assert.equal(tab.router.chosen(), 'link:aabb');
+    kept.get = [EXIT_KEY];
+    const kernel = {
+      synced: 0,
+      updateTransportTraits: async () => {
+        kernel.synced += 1;
+      },
+    };
+    assert.doesNotThrow(() => tab.router.attach(kernel));
+    assert.equal(tab.router.chosen(), null);
+    assert.ok(kernel.synced > 0);
+  });
+}
+
+for (const [what, error] of rethrown()) {
+  test(`a tab becoming the owner whose stored exit choice throws ${what} on reading drops the cached link choice and throws that error`, () => {
+    const kept = storage({ [EXIT_KEY]: 'link:aabb' }, { error: () => error });
+    const tab = exitTab(kept);
+    kept.get = [EXIT_KEY];
+    assert.throws(
+      () => tab.router.attach({}),
+      (thrown) => thrown === error
+    );
+    assert.equal(tab.router.chosen(), null);
+  });
+}
