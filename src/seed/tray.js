@@ -895,7 +895,7 @@ function leadTray(
   const hub = trayHub(origin, fetcher);
   const changed = () =>
     fire(listeners, (failure) => {
-      error = said(failure);
+      error ??= said(failure);
       warn(failure);
     });
   const save = saving(storage, devices, unlinked);

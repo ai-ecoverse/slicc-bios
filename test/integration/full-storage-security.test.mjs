@@ -1629,6 +1629,33 @@ test('a Network listener that throws when the tray goes reconnecting still leave
   assert.deepEqual([leader.tray.status().state, leader.tray.status().error], ['ready', null]);
 });
 
+test("a Network listener that throws when a claim fails leaves the claim's failure in the tray's status, logs the listener's error, and still schedules the retry", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const shared = hub();
+  shared.refusing.create = true;
+  const leader = tray(storage({}), { shared });
+  const network = networkOf(leader);
+  const seen = throwingOnce(
+    network,
+    (links) => links.sync === 'failed',
+    new TypeError('the panel broke')
+  );
+  leader.tray.start();
+  await bounded(leader.timers.armed(1_000), 'the retry after the claim failed');
+  assert.equal(seen.thrown, 1);
+  assert.deepEqual(
+    [leader.tray.status().state, leader.tray.status().error],
+    ['failed', 'the tray hub answered 503']
+  );
+  assert.deepEqual(
+    warned.mock.calls.map(({ arguments: [line] }) => line),
+    ['tray: the panel broke']
+  );
+  shared.refusing.create = false;
+  await leader.timers.advance(1_000);
+  assert.equal(leader.sockets.length, 1);
+});
+
 test('a Network listener that throws when a rotation publishes its new join URL leaves the tray leading the new socket, resolves the rotation, and the tray reports its error', async (t) => {
   const warned = t.mock.method(console, 'warn', () => undefined);
   const kept = storage({});
