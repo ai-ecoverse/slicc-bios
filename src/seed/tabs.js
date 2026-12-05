@@ -419,7 +419,11 @@ export function createOs(handlers) {
           if (!handler) throw new Error(`the tab running SLICC has no ${call}`);
           port1.postMessage({ id, result: await handler(...args) });
         } catch (error) {
-          port1.postMessage({ id, error: error.message });
+          const message =
+            typeof error?.message === 'string'
+              ? error.message
+              : `the tab running SLICC failed ${call} without a message`;
+          port1.postMessage({ id, error: message });
         }
       });
       port1.start();

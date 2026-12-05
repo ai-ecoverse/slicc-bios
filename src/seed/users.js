@@ -181,6 +181,22 @@ function places(dropped, paths) {
   return [...new Set(tops)].join(', ');
 }
 
+const full = (error) =>
+  error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name);
+
+export function keepMounts(storage, key, list) {
+  try {
+    storage.setItem(key, JSON.stringify(list));
+  } catch (error) {
+    if (!full(error)) throw error;
+    try {
+      storage.removeItem(key);
+    } catch (removal) {
+      if (!full(removal)) throw removal;
+    }
+  }
+}
+
 export function dropProtectedMounts({ storage, key, paths, notices }) {
   let list;
   try {
@@ -193,7 +209,11 @@ export function dropProtectedMounts({ storage, key, paths, notices }) {
     (entry) => typeof entry?.target === 'string' && underProtected(entry.target, paths)
   );
   if (!dropped.length) return [];
-  storage.setItem(key, JSON.stringify(list.filter((entry) => !dropped.includes(entry))));
+  keepMounts(
+    storage,
+    key,
+    list.filter((entry) => !dropped.includes(entry))
+  );
   const where = dropped.map(({ target }) => target).join(', ');
   const one = dropped.length === 1;
   notices.show(

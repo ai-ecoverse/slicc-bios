@@ -56,6 +56,18 @@ function leaderActions(leaders, emit) {
   };
 }
 
+const refused = (error) =>
+  error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name);
+
+const said = (error) =>
+  typeof error?.message === 'string' ? error.message : 'it failed without a message';
+
+const unforgotten = (failures) =>
+  new AggregateError(
+    failures,
+    `${said(failures[0])} Seven also couldn’t forget that device as the exit for the next load: ${said(failures[1])}`
+  );
+
 function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFolders }, emit) {
   if (!router || !links) return {};
   const remember = (id) => {
@@ -68,6 +80,16 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
   };
   const saved = storage.getItem(EXIT_KEY);
   if (saved?.startsWith('link:') || saved === DIRECT) router.choose(saved);
+  router.onAttach?.(() => {
+    let stored = null;
+    try {
+      stored = storage.getItem(EXIT_KEY);
+    } catch (error) {
+      router.choose(null);
+      if (!refused(error)) throw error;
+    }
+    router.choose(stored?.startsWith('link:') || stored === DIRECT ? stored : null);
+  });
   return {
     async setExit(exit) {
       if (exit?.kind === 'link') {
@@ -86,14 +108,25 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
       emit();
     },
     async unlink(id) {
-      if (pairing?.known(id)) await pairing.forget(id);
-      else if (tray?.known(id)) await tray.forget(id);
-      else links.drop(id, 'unlinked');
+      const failures = [];
+      try {
+        if (pairing?.known(id)) await pairing.forget(id);
+        else if (tray?.known(id)) await tray.forget(id);
+        else links.drop(id, 'unlinked');
+      } catch (error) {
+        failures.push(error);
+      }
       if (router.chosen() === `link:${id}`) {
         router.choose(null);
-        remember(null);
+        try {
+          remember(null);
+        } catch (error) {
+          failures.push(error);
+        }
       }
       emit();
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw unforgotten(failures);
     },
     ...(linkedFolders
       ? {
@@ -131,6 +164,8 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
             await tray.setAccess(id, name, allowed);
             emit();
           },
+          mintGuest: (draft) => tray.guests.mint(draft),
+          revokeGuest: (id) => tray.guests.revoke(id),
         }
       : {}),
     ...(pairing ? pairingActions(pairing, emit, tray) : {}),
