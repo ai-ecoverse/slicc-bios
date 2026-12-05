@@ -5293,6 +5293,7 @@ class Guard {
       this.workerSubjects.set(message.params.sessionId, info.targetId);
     this.learn(info);
     if (this.privateTarget(info)) this.uncertainProof(info.targetId);
+    if (message.id === undefined && info.type === 'iframe') return this.beginIframeNotice(message);
   }
 
   receiveFrame(message) {
@@ -5849,8 +5850,36 @@ class Guard {
     );
   }
 
+  iframeChange(method, params, outer) {
+    const info = params.targetInfo;
+    const target = info?.targetId ?? params.targetId;
+    if (method === 'Target.targetInfoChanged') {
+      const note = this.iframeNotices.get(target);
+      if (note && outer === note.source.sessionId) note.change = info;
+      return;
+    }
+    for (const [child, { parent, source }] of this.iframeNotices) {
+      if (
+        target === child ||
+        target === parent.targetId ||
+        params.sessionId === source.params.sessionId ||
+        params.sessionId === source.sessionId
+      )
+        this.iframeNotices.delete(child);
+    }
+  }
+
   noteTargetMove({ id, method, params = {}, sessionId }) {
     if (id !== undefined || typeof method !== 'string') return;
+    if (
+      this.iframeNotices?.size &&
+      (method === 'Target.attachedToTarget' ||
+        method === 'Target.detachedFromTarget' ||
+        method === 'Target.targetCreated' ||
+        method === 'Target.targetDestroyed' ||
+        method === 'Target.targetInfoChanged')
+    )
+      this.iframeChange(method, params, sessionId);
     const targetId = params.targetInfo?.targetId ?? params.targetId ?? this.scopeTarget(sessionId);
     if (targetId === undefined) return;
     this.targetMoves.delete(targetId);
@@ -6093,7 +6122,7 @@ class Guard {
     return null;
   }
 
-  async verify(sessionId, proof) {
+  async verify(sessionId, proof, witness) {
     const placed = this.placements.has(sessionId)
       ? { targetId: this.placements.get(sessionId) }
       : undefined;
@@ -6129,6 +6158,7 @@ class Guard {
       this.uncertainProof(entry?.targetId, false);
     for (const frame of all) this.noteError(frame, sessionId);
     this.completeProof(sessionId, entry, tree);
+    if (witness && answer.sessionId === sessionId) witness.root = tree.frame;
     return Boolean(tree?.frame) || WORKER_TYPES.has(this.targets.get(entry?.targetId)?.type);
   }
 
@@ -6203,9 +6233,12 @@ class Guard {
     return recoverable && guarded ? this.stranded(targetId, owner) : null;
   }
 
-  async createdTargetInfo(targetId) {
+  async createdTargetInfo(targetId, notice) {
     const answer = await this.answered(this.call('Target.getTargetInfo', { targetId }));
-    return { answer, raw: answer?.result?.targetInfo };
+    const raw = answer?.result?.targetInfo;
+    if (notice && answer?.sessionId === undefined)
+      Object.assign(notice, { read: raw, revision: this.revisions.get(targetId) });
+    return { answer, raw };
   }
 
   proofInfo(raw, targetId) {
@@ -6213,9 +6246,9 @@ class Guard {
     return { ...raw, url: this.frames.get(this.frameRoots.get(targetId)) || '' };
   }
 
-  async inspect(sessionId, targetId, parent, recoverable = false, owner) {
+  async inspect(sessionId, targetId, parent, recoverable = false, owner, notice) {
     if (this.privateSessions.has(sessionId) || this.retiredTargets.has(targetId)) return false;
-    const { answer, raw } = await this.createdTargetInfo(targetId);
+    const { answer, raw } = await this.createdTargetInfo(targetId, notice);
     const info = this.proofInfo(raw, targetId);
     if (
       !answer ||
@@ -6244,10 +6277,10 @@ class Guard {
       this.cut(sessionId, parent);
       return false;
     }
-    if (!(await this.verify(sessionId, proof))) return this.uncertainProof(targetId);
+    if (!(await this.verify(sessionId, proof, notice))) return this.uncertainProof(targetId);
     if (
       !WORKER_TYPES.has(info.type) &&
-      !(await this.verifyGuardian(sessionId, targetId, owner, proof))
+      !(await this.verifyGuardian(sessionId, targetId, owner, proof, notice))
     )
       return false;
     if (owner?.message && !this.attachLive(owner)) return false;
@@ -6268,7 +6301,7 @@ class Guard {
     return true;
   }
 
-  async verifyGuardian(sessionId, targetId, owner, proof) {
+  async verifyGuardian(sessionId, targetId, owner, proof, notice) {
     const previous = this.navs.get(targetId);
     if (previous?.release) await previous.release;
     else if (previous?.failed && !previous.retired) {
@@ -6281,12 +6314,16 @@ class Guard {
     this.touch(targetId, false, owner);
     const nav = this.navs.get(targetId);
     if (!nav) return this.uncertainProof(targetId);
-    if (
-      (await this.answered(nav.ready.then(() => !nav.failed))) !== true ||
-      nav.retired ||
-      !(await this.verify(nav.session, proof))
-    )
+    if ((await this.answered(nav.ready.then(() => !nav.failed))) !== true || nav.retired)
       return this.uncertainProof(targetId);
+    const guardian = nav.session;
+    const witness = notice &&
+      guardian &&
+      guardian !== sessionId &&
+      this.navs.get(targetId) === nav &&
+      this.navSessions.get(guardian) === nav && { nav, session: guardian };
+    if (!(await this.verify(guardian, proof, witness))) return this.uncertainProof(targetId);
+    if (notice) notice.childGuardian = witness;
     return true;
   }
 
@@ -6321,7 +6358,7 @@ class Guard {
     if (record) record.admitted = false;
   }
 
-  watch(sessionId, targetId, parent, owner) {
+  watch(sessionId, targetId, parent, owner, notice) {
     this.gone.delete(sessionId);
     if (!this.sessions.has(sessionId)) this.sessions.set(sessionId, { targetId, parent });
     if (this.pendingTarget(targetId)) {
@@ -6330,10 +6367,11 @@ class Guard {
     }
     if (!this.watching.has(sessionId)) {
       const watch = owner ?? this.watchOwner(sessionId);
+      if (notice) notice.entry = this.sessions.get(sessionId);
       const proof = (async () => {
         let ok;
         try {
-          ok = await this.inspect(sessionId, targetId, parent, true, watch);
+          ok = await this.inspect(sessionId, targetId, parent, true, watch, notice);
           return ok;
         } finally {
           if (!ok && this.watching.get(sessionId) === proof) {
@@ -6808,8 +6846,10 @@ class Guard {
       if (params.waitingForDebugger) void this.resumeArmed(info, params.sessionId, sessionId);
       this.learn(info);
       if (this.suppressReplacedBlankAttach(params.sessionId, info, sessionId, message)) return true;
-      if (await this.watch(params.sessionId, info.targetId, sessionId))
-        await this.showAttachment(message, info);
+      const pending = this.iframeNotices?.get(info.targetId);
+      const notice = pending?.source === message ? pending : undefined;
+      if (await this.watch(params.sessionId, info.targetId, sessionId, undefined, notice))
+        await this.showAttachment(message, info, notice);
       else void this.reprove(message);
       return true;
     }
@@ -6877,7 +6917,156 @@ class Guard {
     return hidden;
   }
 
-  async showAttachment(message, info) {
+  async dispatchIframeNotice(message, notice) {
+    try {
+      return await this.event(message);
+    } finally {
+      const id = message.params.targetInfo.targetId;
+      if (this.iframeNotices.get(id) === notice) this.iframeNotices.delete(id);
+    }
+  }
+
+  beginIframeNotice(message) {
+    const { sessionId, params } = message;
+    const info = params.targetInfo;
+    if (
+      this.route !== 'devtools' ||
+      !this.device ||
+      info.url !== '' ||
+      typeof params.sessionId !== 'string' ||
+      !params.sessionId ||
+      typeof info.targetId !== 'string' ||
+      !info.targetId ||
+      this.sessions.has(params.sessionId)
+    )
+      return false;
+    const parent = this.sessions.get(sessionId);
+    const host = this.targets.get(parent?.targetId)?.info;
+    const tabPage = this.tabPages.get(parent?.parent);
+    if (
+      !parent?.published ||
+      !parent.frameId ||
+      parent.targetId !== info.parentId ||
+      parent.frameId !== info.parentFrameId ||
+      host?.type !== 'page' ||
+      host.parentId ||
+      host.openerId ||
+      typeof info.browserContextId !== 'string' ||
+      !info.browserContextId ||
+      host.browserContextId !== info.browserContextId ||
+      !tabPage ||
+      tabPage.session !== sessionId
+    )
+      return false;
+    const doc = this.ownOrigins.get(parent.frameId);
+    if (!doc?.loader || doc.positive || doc.errorPage) return false;
+    this.iframeNotices ??= new Map();
+    if (this.iframeNotices.size >= TURNS_KEPT) return false;
+    const notice = {
+      parent,
+      doc,
+      tabPage,
+      guardian: this.navs.get(parent.targetId),
+      source: message,
+    };
+    this.iframeNotices.set(info.targetId, notice);
+    return notice;
+  }
+
+  ordinaryIframeScope(session) {
+    const id = this.sessions.get(session)?.targetId;
+    const nav = this.navs.get(id);
+    return (
+      this.armed(session) &&
+      !nav.retired &&
+      this.navSessions.get(nav.session) === nav &&
+      !this.failedTargetOrigin(id) &&
+      !this.failedScope(session) &&
+      !this.quarantined.has(session) &&
+      !this.rootSealed(session) &&
+      !this.locked(session)
+    );
+  }
+
+  placedIframeUrl(message, info, entry, note) {
+    const { read, change, root, parent, doc, childGuardian } = note;
+    if (
+      this.iframeNotices.get(info.targetId) !== note ||
+      !read ||
+      !change ||
+      typeof root?.loaderId !== 'string' ||
+      !root.loaderId ||
+      !childGuardian?.root ||
+      !entry ||
+      entry !== note.entry
+    )
+      return;
+    const outer = message.sessionId;
+    const session = message.params.sessionId;
+    const id = info.targetId;
+    const placed = (item) =>
+      item?.targetId === id &&
+      item.type === 'iframe' &&
+      item.parentId === parent.targetId &&
+      item.parentFrameId === parent.frameId &&
+      item.browserContextId === info.browserContextId &&
+      item.url === read.url;
+    const placedRoot = (frame) =>
+      frame.id === id &&
+      frame.parentId === parent.frameId &&
+      frame.loaderId === root.loaderId &&
+      documentLocation(frame) === read.url &&
+      frame.securityOrigin === new URL(read.url).origin &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined;
+    const hint = this.hints.get(id);
+    const last = hint?.params.targetInfo;
+    const host = this.targets.get(parent.targetId)?.info;
+    if (
+      !placed(read) ||
+      !placed(change) ||
+      !placed(last) ||
+      (hint.sessionId !== undefined && hint.sessionId !== outer) ||
+      !host ||
+      host.browserContextId !== info.browserContextId ||
+      host.type !== 'page' ||
+      host.parentId ||
+      host.openerId ||
+      !this.sameDocumentOrdinary(read.url) ||
+      !placedRoot(root) ||
+      !placedRoot(childGuardian.root) ||
+      childGuardian.session === session ||
+      this.navs.get(id) !== childGuardian.nav ||
+      childGuardian.nav.targetId !== id ||
+      childGuardian.nav.session !== childGuardian.session ||
+      this.navSessions.get(childGuardian.session) !== childGuardian.nav ||
+      !this.privateSessions.has(childGuardian.session) ||
+      entry.frameId !== root.id ||
+      entry.parent !== outer ||
+      this.revisions.get(id) !== note.revision ||
+      this.ownOrigins.get(parent.frameId) !== doc ||
+      !this.publishing(outer, parent.targetId, parent) ||
+      !this.sameWorldDocument(session, {
+        targetId: id,
+        frameId: root.id,
+        loaderId: root.loaderId,
+      }) ||
+      this.frames.get(root.id) !== read.url ||
+      this.parents.get(root.id) !== parent.frameId ||
+      this.tabPages.get(parent.parent) !== note.tabPage ||
+      this.navs.get(parent.targetId) !== note.guardian ||
+      !this.ordinaryIframeScope(outer) ||
+      !this.ordinaryIframeScope(session) ||
+      this.privateInfo(read) ||
+      this.privateInfo(change) ||
+      this.privateInfo(last) ||
+      this.privateInfo(host)
+    )
+      return;
+    return read.url;
+  }
+
+  async showAttachment(message, info, notice) {
     const { sessionId } = message.params;
     const entry = this.sessions.get(sessionId);
     if (entry?.announced) return;
@@ -6898,6 +7087,10 @@ class Guard {
     }
     if (info.type === 'page' && !this.privateInfo(info, proof))
       info = { ...this.latestPublicInfo(info, message), attached: true };
+    else if (notice && !proof && !this.privateInfo(info)) {
+      const url = this.placedIframeUrl(message, info, entry, notice);
+      if (url) info = { ...info, url };
+    }
     const receipt = this.workerReceipts.get(message);
     if (receipt) receipt.entry = entry;
     const inventory = this.inventoryNotices.get(message);
@@ -11374,7 +11567,7 @@ class Guard {
       !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
     )
       this.unsafe.add(message);
-    this.receiveAttachment(message, tabReceipt);
+    const notice = this.receiveAttachment(message, tabReceipt);
     this.receiveFrame(message);
     this.receiveNavigation(message);
     this.receiveContext(message);
@@ -11436,7 +11629,7 @@ class Guard {
             !(await this.debuggerEventReady(message, revision))
           )
             return;
-          return this.event(message);
+          return notice ? this.dispatchIframeNotice(message, notice) : this.event(message);
         }
         this.answering.add(was);
         try {

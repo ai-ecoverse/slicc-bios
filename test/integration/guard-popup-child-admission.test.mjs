@@ -17,8 +17,8 @@ const ERROR_TEXT = 'error-document-text';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-const EVENT = `      if (await this.watch(params.sessionId, info.targetId, sessionId))
-        await this.showAttachment(message, info);
+const EVENT = `      if (await this.watch(params.sessionId, info.targetId, sessionId, undefined, notice))
+        await this.showAttachment(message, info, notice);
       else void this.reprove(message);`;
 
 const MUTANTS = {
