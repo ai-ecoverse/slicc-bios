@@ -741,14 +741,14 @@ test("a pending install whose saved layer and user.json both can't be read isn't
   ]) {
     faults.set(USER, { [at]: name });
     await assert.rejects(check(), (error) => {
-      assert.equal(error.plain, UNREAD('opt/agent'), `${name} on ${at}`);
+      assert.equal(error.plain, UNREAD(project), `${name} on ${at}`);
       return true;
     });
   }
   faults.delete(USER);
   const user = files[USER];
   files[USER] = '{ "add": ';
-  await assert.rejects(check(), { message: UNREAD('opt/agent') });
+  await assert.rejects(check(), { message: UNREAD(project) });
   files[USER] = user;
   assert.deepEqual([ran.ran, files[INSTALLING]], [[], `${JSON.stringify(NO_LAYER)}\n`]);
   assert.deepEqual(JSON.parse(files[USER]), { add: padAt('1.1.0'), pin: {} });
@@ -769,7 +769,7 @@ test("a pending install whose saved layer and user.json both can't be read isn't
   );
 });
 
-test("a pending install trusts only a layer with a layer's shape: a marker whose layer isn't one falls back to user.json, and a user.json that is empty or isn't a layer leaves the install pending, where only a missing user.json is an empty layer", async (t) => {
+test("a pending install trusts only a layer with a layer's shape, add and pin both present: a marker whose layer isn't one, {\"unrelated\":42} or {} included, falls back to user.json, and a user.json that is empty or isn't a layer leaves the install pending, where only a missing user.json is an empty layer", async (t) => {
   t.after(() => faults.clear());
   const files = completed(STARTS_FROM, { add: padAt('1.1.0'), pin: {} });
   opfs(files, true);
@@ -777,8 +777,9 @@ test("a pending install trusts only a layer with a layer's shape: a marker whose
   const check = () =>
     installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined });
   const user = files[USER];
+  const unrelated = [true, { unrelated: 42 }, {}, { add: {} }, { pin: {} }];
   for (const layer of [
-    true,
+    ...unrelated,
     [],
     'layer',
     { add: [] },
@@ -787,28 +788,88 @@ test("a pending install trusts only a layer with a layer's shape: a marker whose
     { add: { 'left-pad': { spec: '1.3.0', field: 'peerDependencies' } } },
   ]) {
     files[INSTALLING] = `${JSON.stringify({ layer })}\n`;
-    for (const shape of ['[]', '', 'null', '"layer"', '{"add":{"left-pad":"1.3.0"}}']) {
+    for (const shape of [
+      '[]',
+      '',
+      'null',
+      '"layer"',
+      '{}',
+      '{"unrelated":42}',
+      '{"add":{}}',
+      '{"add":{"left-pad":"1.3.0"}}',
+      '{"add":{"left-pad":null},"pin":{}}',
+    ]) {
       files[USER] = shape;
       await assert.rejects(check(), (error) => {
-        assert.equal(error.plain, UNREAD('opt/agent'), `${JSON.stringify(layer)} with ${shape}`);
+        assert.equal(error.plain, UNREAD(project), `${JSON.stringify(layer)} with ${shape}`);
         return true;
       });
     }
   }
   assert.deepEqual(ran.ran, []);
-  files[INSTALLING] = `${JSON.stringify({ layer: true })}\n`;
-  files[USER] = user;
-  assert.equal(await check(), true);
-  assert.deepEqual(
-    [JSON.parse(files['opt/agent/package.json']), files[INSTALLING], JSON.parse(files[USER])],
-    [withPad(STARTS_FROM, '1.1.0'), undefined, { add: padAt('1.1.0'), pin: {} }]
-  );
+  for (const layer of unrelated) {
+    files[INSTALLING] = `${JSON.stringify({ layer })}\n`;
+    files[USER] = user;
+    files['opt/agent/package.json'] = manifestAt('8.4.2');
+    assert.equal(await check(), true, JSON.stringify(layer));
+    assert.deepEqual(
+      [JSON.parse(files['opt/agent/package.json']), files[INSTALLING], JSON.parse(files[USER])],
+      [withPad(STARTS_FROM, '1.1.0'), undefined, { add: padAt('1.1.0'), pin: {} }],
+      `the marker's ${JSON.stringify(layer)} was taken over user.json`
+    );
+  }
   files[INSTALLING] = `${JSON.stringify(NO_LAYER)}\n`;
   faults.set(INSTALLING, { read: 'NotReadableError' });
   files[USER] = '[]';
-  await assert.rejects(check(), { message: UNREAD('opt/agent') });
+  await assert.rejects(check(), { message: UNREAD(project) });
   assert.equal(files[USER], '[]');
   assert.deepEqual(JSON.parse(files[INSTALLING]), NO_LAYER);
+});
+
+test("a user.json with an entry that isn't one never stops the rows or the recovery: userRows lists only the usable entries, the check fails naming the file and the way out, and once the user moves the file aside Retry installs without it", async () => {
+  const damaged = `${JSON.stringify({
+    add: { 'left-pad': null, 'is-odd': 'x', 'is-even': { spec: '1.0.0', field: 'dependencies' } },
+    pin: { 'left-pad': { spec: 7 } },
+  })}\n`;
+  const files = completed(STARTS_FROM);
+  files[USER] = damaged;
+  opfs(files, true);
+  const root = await navigator.storage.getDirectory();
+  const shown = async () =>
+    (await userRows(root, project)).map(({ id, state, actions }) => [id, state, actions]);
+  assert.deepEqual(await shown(), [['user:agent:is-even', 'installed', ['remove']]]);
+  files[USER] = '{"add":{"left-pad":null},"pin":{}}';
+  assert.deepEqual(await shown(), []);
+  for (const value of ['{"add":"x","pin":null}', '{"add":[null],"pin":5}', '[]', '7', '"x"', '{']) {
+    files[USER] = value;
+    assert.deepEqual(await shown(), [], value);
+  }
+  files[USER] = '{"add":{"left-pad":null},"pin":{}}';
+  files[INSTALLING] = `${JSON.stringify({ layer: { unrelated: 42 } })}\n`;
+  assert.deepEqual(await shown(), []);
+  const ran = kernel();
+  const check = () =>
+    installAgent(ran.started, { read: deployment(STARTS_FROM), report: () => undefined });
+  await assert.rejects(check(), (error) => {
+    assert.equal(
+      error.plain,
+      "Seven can't read /var/lib/slicc/agent/user.json, the list of packages you added to /opt/agent, so it left the install in /opt/agent pending. Fix or move that file in the terminal, then press Retry."
+    );
+    return true;
+  });
+  assert.deepEqual([ran.ran, files[USER]], [[], '{"add":{"left-pad":null},"pin":{}}']);
+  files[`${USER}.moved`] = files[USER];
+  delete files[USER];
+  assert.equal(await check(), true);
+  assert.deepEqual(
+    [
+      files['opt/agent/package.json'],
+      files[INSTALLING],
+      JSON.parse(files[USER]),
+      files[`${USER}.moved`],
+    ],
+    [manifestAt(STARTS_FROM), undefined, { add: {}, pin: {} }, '{"add":{"left-pad":null},"pin":{}}']
+  );
 });
 
 test("a pending repair doesn't replace the deployed workspace with an empty one when it can't read it: the read error fails the check with Retry before it changes any file, so the marker and /opt/agent's workspace stay, and Retry then writes the deployed workspace", async () => {

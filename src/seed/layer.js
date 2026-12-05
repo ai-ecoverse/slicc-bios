@@ -241,8 +241,8 @@ const MARKER = 'installing';
 
 export const PENDING = (folder) => `An install in /${folder} is still pending. Run Retry first.`;
 
-export const UNREAD = (folder) =>
-  `Seven couldn't read the packages its install in /${folder} was for, so it left that install pending. Retry, or reload the page.`;
+export const UNREAD = ({ folder, state }) =>
+  `Seven can't read /${state}/user.json, the list of packages you added to /${folder}, so it left the install in /${folder} pending. Fix or move that file in the terminal, then press Retry.`;
 
 async function handle(root, path) {
   const names = path.split('/');
@@ -270,19 +270,18 @@ export async function unfinished(root, { state }) {
 
 const record = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const named = (kind) =>
-  kind === undefined ||
-  (record(kind) &&
-    Object.values(kind).every(
-      (entry) => record(entry) && typeof entry.spec === 'string' && FIELDS.includes(entry.field)
-    ));
+const usable = (entry) =>
+  record(entry) && typeof entry.spec === 'string' && FIELDS.includes(entry.field);
+
+const named = (kind) => record(kind) && Object.values(kind).every(usable);
 
 const isLayer = (value) => record(value) && named(value.add) && named(value.pin);
 
-async function intended(root, { folder, state }) {
+async function intended(root, project) {
+  const { state } = project;
   const marker = parse(await strict(root, `${state}/${MARKER}`).catch(() => null));
   if (isLayer(marker?.layer)) return layerOf(marker.layer);
-  const unread = () => Object.assign(new Error(UNREAD(folder)), { plain: UNREAD(folder) });
+  const unread = () => Object.assign(new Error(UNREAD(project)), { plain: UNREAD(project) });
   const saved = await strict(root, `${state}/user.json`).catch(() => {
     throw unread();
   });
@@ -455,8 +454,9 @@ export async function userRows(root, project) {
   const offered = (undo) => (held ? ['retry'] : layer.error ? ['retry', undo] : [undo]);
   const base = entries(parse(await text(root, `${state}/package.json`)));
   const rows = [];
+  const listed = (kind) => Object.entries(layer[kind]).filter(([, entry]) => usable(entry));
   for (const kind of ['pin', 'add']) {
-    for (const [name, { spec }] of Object.entries(layer[kind])) {
+    for (const [name, { spec }] of listed(kind)) {
       const installed = parse(await text(root, `${folder}/node_modules/${name}/package.json`));
       const undo = kind === 'pin' ? 'unpin' : 'remove';
       rows.push({
