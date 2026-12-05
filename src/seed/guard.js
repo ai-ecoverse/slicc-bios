@@ -1312,6 +1312,7 @@ class Guard {
   selectedWorlds = new WeakMap();
   treeReads = new WeakMap();
   inventoryNotices = new WeakMap();
+  closingPages = new Map();
   readiness = new Map();
   readinessReplies = new WeakMap();
   readinessEvents = new WeakMap();
@@ -3943,9 +3944,16 @@ class Guard {
     );
   }
 
-  async detachPrivate(sessionId) {
+  async detachPrivate(sessionId, retired) {
     const answer = await this.call('Target.detachFromTarget', { sessionId }).catch(() => null);
     if (answer && !answer.error) return true;
+    if (
+      answer?.error &&
+      !TIMEOUTS.has(answer) &&
+      retired &&
+      (await this.closedGuardian(retired, sessionId))
+    )
+      return true;
     this.fatalClose();
     return false;
   }
@@ -5191,9 +5199,11 @@ class Guard {
     if (session) {
       if (this.reloadCandidates.get(targetId)?.setup === nav.setup) await nav.setup;
       kept(this.gone, session);
+      const retired = this.closingPages.get(targetId);
+      const ownsSession = this.navSessions.get(session) === nav;
       this.navSessions.delete(session);
       if (!this.closed && !nav.detached && !this.detachedSessions.has(session))
-        await this.detachPrivate(session);
+        await this.detachPrivate(session, ownsSession && retired?.nav === nav && retired);
       this.refusePending(session);
       await nav.arming;
       this.privateSessions.delete(session);
@@ -5207,6 +5217,8 @@ class Guard {
       }
     }
     if (this.navs.get(targetId) === nav) this.navs.delete(targetId);
+    const ticket = this.closingPages.get(targetId);
+    if (ticket?.nav === nav) this.forgetClosingPage(ticket);
   }
 
   async checkRefusedSetup(targetId, owner, session) {
@@ -10117,6 +10129,7 @@ class Guard {
     if (method === 'Page.startScreencast') this.casts.add(sessionId);
     this.recordIssued(message);
     this.timeAttach(message);
+    if (method === 'Target.closeTarget') this.rememberClosingPage(message);
     this.rememberBindingRequest(message);
     this.asked.set(requestKey(message), message);
     if (sealable(outgoing.method)) this.pendingContent.add(message);
@@ -10757,7 +10770,84 @@ class Guard {
     if (this.wireAttaches.get(key) === wire) this.wireAttaches.delete(key);
   }
 
+  rememberClosingPage(command) {
+    const targetId = command.params?.targetId,
+      nav = this.navs.get(targetId);
+    if (
+      command.id === undefined ||
+      command.sessionId !== undefined ||
+      this.targets.get(targetId)?.type !== 'page' ||
+      !nav?.session ||
+      !nav.done ||
+      nav.failed ||
+      nav.retired ||
+      this.navSessions.get(nav.session) !== nav ||
+      !this.privateSessions.has(nav.session)
+    )
+      return;
+    const prior = this.closingPages.get(targetId);
+    if (prior) this.forgetClosingPage(prior);
+    const { promise, resolve } = Promise.withResolvers();
+    const ticket = { targetId, nav, session: nav.session, command, promise, resolve };
+    this.closingPages.set(targetId, ticket);
+    ticket.timer = setTimeout(() => this.forgetClosingPage(ticket), NAV_MS);
+    ticket.timer.unref?.();
+  }
+
+  forgetClosingPage(ticket) {
+    if (this.closingPages.get(ticket.targetId) !== ticket) return;
+    clearTimeout(ticket.timer);
+    this.closingPages.delete(ticket.targetId);
+    ticket.resolve(false);
+  }
+
+  closingPageEvent({ method, sessionId, params = {} }) {
+    if (!this.closingPages.size) return;
+    if (method === 'Target.attachedToTarget' || method === 'Target.targetCreated') {
+      for (const t of this.closingPages.values())
+        if (params.sessionId === t.session || params.targetInfo?.targetId === t.targetId)
+          this.forgetClosingPage(t);
+    }
+    if (method !== 'Target.targetDestroyed' || sessionId !== undefined) return;
+    const ticket = this.closingPages.get(params.targetId);
+    if (
+      ticket &&
+      this.navs.get(ticket.targetId) === ticket.nav &&
+      !ticket.nav.retired &&
+      this.navSessions.get(ticket.session) === ticket.nav &&
+      ticket.nav.session === ticket.session
+    )
+      ticket.destroyed = true;
+  }
+
+  async closedGuardian(ticket, session) {
+    if (
+      !ticket.destroyed ||
+      session !== ticket.session ||
+      !ticket.nav.retired ||
+      this.closingPages.get(ticket.targetId) !== ticket
+    )
+      return false;
+    const confirmed = await this.answered(ticket.promise);
+    return (
+      confirmed === true &&
+      !this.closed &&
+      this.closingPages.get(ticket.targetId) === ticket &&
+      this.retiredTargets.has(ticket.targetId) &&
+      ticket.nav.session === session &&
+      !this.navSessions.has(session) &&
+      (!this.navs.has(ticket.targetId) || this.navs.get(ticket.targetId) === ticket.nav)
+    );
+  }
+
   receivedEvidence(message, was) {
+    if (was?.method === 'Target.closeTarget') {
+      const ticket = this.closingPages.get(was.params?.targetId);
+      if (ticket?.command === was) {
+        if (message.error || message.result?.success !== true) this.forgetClosingPage(ticket);
+        else ticket.resolve(true);
+      }
+    }
     if (
       was?.method === 'Target.attachToTarget' &&
       message.result?.sessionId &&
@@ -10816,6 +10906,7 @@ class Guard {
     const frame = message.params?.frame;
     if (message.method === 'Page.frameNavigated' && this.obsoleteFrame(frame)) return;
     this.noteTurn(message);
+    this.closingPageEvent(message);
     this.noteTargetMove(message);
     this.noteDocument(message);
     this.noteListedEvent(message);
@@ -11394,6 +11485,7 @@ class Guard {
     const { connection, guarded } = this;
     if (this.disconnected) return;
     this.disconnected = this.closing = this.closed = true;
+    for (const ticket of this.closingPages.values()) this.forgetClosingPage(ticket);
     this.blankReads.clear();
     for (const entry of this.debuggerLeases.values()) clearTimeout(entry.timer);
     guarded.send = () => {};
