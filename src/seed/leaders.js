@@ -23,6 +23,9 @@ export const NO_CONTROL =
 export const DISCONNECTED =
   'EACCES: this seven disconnected from that one; reconnect it in Network to follow it again';
 export const FORGOTTEN = 'ECONNABORTED: this seven forgot that one';
+const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
+export const FORGET_UNSAVED = `Seven forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
+export const DISCONNECT_UNSAVED = `Seven disconnected that leader in this tab, ${UNSAVED} it reconnects after a reload.`;
 const AWAY = "ENOTCONN: that seven isn't on its tray right now";
 const REFUSED = {
   UNLINKED: 'that seven unlinked this one; run slicc again to link as a new device',
@@ -63,12 +66,18 @@ function writeLeaders(storage, kept) {
 const refused = (error) =>
   error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name);
 
-function keepLeaders(storage, kept) {
+const known = (self) => ({ ...readLeaders(self.storage), ...Object.fromEntries(self.local) });
+
+function keepLeaders(self, kept, key) {
   try {
-    writeLeaders(storage, kept);
+    writeLeaders(self.storage, kept);
   } catch (error) {
     if (!refused(error)) throw error;
+    self.local.set(key, kept[key]);
+    return false;
   }
+  self.local.clear();
+  return true;
 }
 
 function refusal(error) {
@@ -127,7 +136,7 @@ function row(entry) {
 
 function remember(self, entry) {
   if (self.entries.get(entry.key) !== entry) return;
-  const kept = readLeaders(self.storage);
+  const kept = known(self);
   kept[entry.key] = {
     hub: entry.hub,
     url: entry.current,
@@ -135,13 +144,13 @@ function remember(self, entry) {
     ...(entry.off ? { off: true } : {}),
     at: self.now(),
   };
-  keepLeaders(self.storage, kept);
+  return keepLeaders(self, kept, entry.key);
 }
 
 function mark(self, entry, extra = { unlinked: true }) {
-  const kept = readLeaders(self.storage);
+  const kept = known(self);
   kept[entry.key] = { hub: entry.hub, ...extra, at: self.now() };
-  keepLeaders(self.storage, kept);
+  return keepLeaders(self, kept, entry.key);
 }
 
 function make(self, key, url, kept) {
@@ -364,6 +373,7 @@ export function createLeaders({
     now,
     newId,
     entries,
+    local: new Map(),
     changed(fresh = []) {
       gone = fresh;
       for (const listener of [...listeners]) listener();
@@ -397,7 +407,7 @@ export function createLeaders({
     const key = await digest(url);
     let entry = entries.get(key);
     if (!entry) {
-      entry = make(self, key, url, readLeaders(storage)[key]);
+      entry = make(self, key, url, known(self)[key]);
       if (entry.untold) {
         mark(self, entry);
         throw refusal({ unlinked: true });
@@ -424,7 +434,7 @@ export function createLeaders({
       if (started) return;
       started = true;
       const allowed = hubs(storage);
-      for (const [key, kept] of Object.entries(readLeaders(storage))) {
+      for (const [key, kept] of Object.entries(known(self))) {
         const url = joinUrl(kept?.url, allowed);
         if (entries.has(key) || !url || !allowed.includes(hubOrigin(url))) continue;
         const entry = make(self, key, url, kept);
@@ -454,8 +464,9 @@ export function createLeaders({
       const entry = followed(id);
       entry.off = true;
       halt(entry, DISCONNECTED);
-      remember(self, entry);
+      const kept = remember(self, entry);
       self.changed();
+      if (!kept) throw new Error(DISCONNECT_UNSAVED);
     },
     async reconnect(id) {
       const entry = followed(id);
@@ -468,8 +479,9 @@ export function createLeaders({
       const entry = followed(id);
       halt(entry, FORGOTTEN);
       drop(self, entry);
-      mark(self, entry);
+      const kept = mark(self, entry);
       self.changed();
+      if (!kept) throw new Error(FORGET_UNSAVED);
     },
   };
 }

@@ -88,6 +88,8 @@ const NETWORK = [
   'pairComputer',
   'confirmPairing',
   'cancelPairing',
+  'mintGuest',
+  'revokeGuest',
 ];
 
 export function serveNetwork(port) {
@@ -193,7 +195,7 @@ export function present({
     login,
     notices: model.notices,
     ...(model.approvals ? { approvals: model.approvals } : {}),
-    ...(guests ? { guests } : {}),
+    ...(guests ? { guests: os === null ? guests : guests.through(model.network) } : {}),
     page: { tab: board.id, run: (argv, caller) => panelCommand(app, argv, caller) },
   });
 

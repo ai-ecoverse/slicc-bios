@@ -131,6 +131,8 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
             await tray.setAccess(id, name, allowed);
             emit();
           },
+          mintGuest: (draft) => tray.guests.mint(draft),
+          revokeGuest: (id) => tray.guests.revoke(id),
         }
       : {}),
     ...(pairing ? pairingActions(pairing, emit, tray) : {}),

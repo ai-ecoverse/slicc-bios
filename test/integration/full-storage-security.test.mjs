@@ -1,54 +1,115 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { createLeaders, LEADERS_KEY, readLeaders } from '../../src/seed/leaders.js';
-import { createFolders, KEY, remember } from '../../src/seed/mounts.js';
 import {
+  BACKOFF,
+  createLeaders,
+  DISCONNECT_UNSAVED,
+  FORGET_UNSAVED,
+  joinKey,
+  LEADERS_KEY,
+  readLeaders,
+} from '../../src/seed/leaders.js';
+import { createFolders, KEY, remember } from '../../src/seed/mounts.js';
+import { createNetwork } from '../../src/seed/network.js';
+import { createOs } from '../../src/seed/tabs.js';
+import {
+  ACCESS_UNSAVED,
   createTray,
   DENIED_KEY,
+  DENY_MS,
   DEVICES_KEY,
+  ROTATE_UNSAVED,
   RUNTIME,
   SESSION_KEY,
+  seatNotices,
   TRAY_HUB_KEY,
+  UNLINK_UNSAVED,
   UNLINKED_KEY,
 } from '../../src/seed/tray.js';
 import { protectInstalls } from '../../src/seed/update.js';
 import { dropProtectedMounts } from '../../src/seed/users.js';
 
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier !== '@ai-ecoverse/slicc-spectrum/ui') return next(specifier, context);
+    return {
+      url: 'data:text/javascript,export const panelCommand = () => undefined;',
+      shortCircuit: true,
+    };
+  },
+});
+const { mirrorNetwork, present, serveNetwork } = await import('../../src/seed/present.js');
+
 const REFUSALS = ['QuotaExceededError', 'SecurityError'];
 const ORIGIN = 'http://127.0.0.1:9';
 const refusal = (name) => () => new DOMException(`localStorage refused the write (${name})`, name);
+const quota = refusal('QuotaExceededError');
 const imposter = (name) => Object.assign(new Error(`a plain Error named ${name}`), { name });
 const rethrown = () => [
   ['a TypeError', new TypeError('storage broke')],
   ...REFUSALS.map((name) => [`a plain Error named ${name}`, imposter(name)]),
 ];
-const timers = {
-  setTimeout: () => 0,
-  clearTimeout() {},
-  setInterval: () => 0,
-  clearInterval() {},
-};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function storage(
-  entries = {},
-  { set = [], remove = [], error = refusal('QuotaExceededError') } = {}
-) {
+function clock(start = 1_000) {
+  let at = start;
+  let next = 0;
+  const queue = new Map();
+  const waiters = new Set();
+  return {
+    now: () => at,
+    setTimeout(callback, ms = 0) {
+      next += 1;
+      queue.set(next, { at: at + ms, ms, callback });
+      for (const waiter of [...waiters]) if (waiter.ms === ms) waiter.resolve();
+      return next;
+    },
+    armed(ms) {
+      if ([...queue.values()].some((item) => item.ms === ms)) return Promise.resolve();
+      const waiter = { ms, ...Promise.withResolvers() };
+      waiters.add(waiter);
+      return waiter.promise.finally(() => waiters.delete(waiter));
+    },
+    clearTimeout: (id) => queue.delete(id),
+    setInterval: () => 0,
+    clearInterval() {},
+    async advance(ms) {
+      const end = at + ms;
+      for (;;) {
+        const [id, due] =
+          [...queue].filter(([, item]) => item.at <= end).sort((a, b) => a[1].at - b[1].at)[0] ??
+          [];
+        if (!due) break;
+        queue.delete(id);
+        at = due.at;
+        due.callback();
+        await flush();
+      }
+      at = end;
+      await flush();
+    },
+  };
+}
+
+function storage(entries = {}, { set = [], remove = [], error = quota } = {}) {
   const kept = new Map(
     Object.entries(entries).map(([key, value]) => [
       key,
       typeof value === 'string' ? value : JSON.stringify(value),
     ])
   );
-  const refuses = (keys, key) => keys.includes('*') || keys.includes(key);
   return {
-    kept,
+    set,
+    remove,
+    error,
     getItem: (key) => kept.get(key) ?? null,
     setItem(key, value) {
-      if (refuses(set, key)) throw error();
+      if (this.set.includes(key)) throw this.error();
       kept.set(key, String(value));
     },
     removeItem(key) {
-      if (refuses(remove, key)) throw error();
+      if (this.remove.includes(key)) throw this.error();
       kept.delete(key);
     },
   };
@@ -114,11 +175,7 @@ for (const [what, error] of rethrown()) {
     let calls = 0;
     const kept = storage(
       { [KEY]: [] },
-      {
-        set: [KEY],
-        remove: [KEY],
-        error: () => (calls++ === 0 ? refusal('QuotaExceededError')() : error),
-      }
+      { set: [KEY], remove: [KEY], error: () => (calls++ === 0 ? quota() : error) }
     );
     assert.throws(
       () => remember(kept, false, [], [folder('/mnt/new')]),
@@ -136,7 +193,7 @@ for (const [what, error] of rethrown()) {
   });
 }
 
-async function attached(kept) {
+async function attached(kept, secret = false) {
   const table = [];
   const mounted = [];
   const kernel = {
@@ -155,6 +212,8 @@ async function attached(kept) {
   };
   const folders = createFolders({
     storage: kept,
+    secret,
+    persist: async () => false,
     mark() {},
     attach: async () => ({ fs }),
   });
@@ -171,10 +230,14 @@ async function attached(kept) {
   return { folders, mounted, events };
 }
 
+const enforcing = (t) => {
+  protectInstalls(true, true);
+  t.after(() => protectInstalls(false));
+};
+
 for (const name of REFUSALS) {
   test(`under enforce, with a mounts list localStorage refuses to change (${name}), a boot's restore mounts no protected folder from it, finishes, and still says what is mounted`, async (t) => {
-    protectInstalls(true, true);
-    t.after(() => protectInstalls(false));
+    enforcing(t);
     const kept = storage(
       { [KEY]: [folder('/os/x'), folder('/opt/agent'), folder('/mnt/a')] },
       { set: [KEY], remove: [KEY], error: refusal(name) }
@@ -197,69 +260,141 @@ for (const name of REFUSALS) {
   });
 }
 
+test('under enforce, a restore skips malformed remembered folders one at a time and still mounts the rest', async (t) => {
+  enforcing(t);
+  const kept = storage({
+    [KEY]: [{ type: 'hostfs', source: 'laptop/x' }, null, 'junk', 7, folder('/mnt/a')],
+  });
+  const { folders, mounted, events } = await attached(kept);
+  await bounded(folders.restore(), 'the restore');
+  assert.deepEqual(mounted, ['/mnt/a']);
+  assert.deepEqual(events, [['/mnt/a']]);
+});
+
+test('in a profile that keeps no folder handles, a restore skips the remembered fsa folders and mounts the rest', async () => {
+  const kept = storage({
+    [KEY]: [{ type: 'fsa', source: 'none', target: '/mnt/picked', options: {} }, folder('/mnt/a')],
+  });
+  const { folders, mounted } = await attached(kept, true);
+  await bounded(folders.restore(), 'the restore');
+  assert.deepEqual(mounted, ['/mnt/a']);
+});
+
 const JOIN = `${ORIGIN}/join/leader`;
 const unlinkedError = () =>
   Object.assign(new Error('EACCES: unlinked'), { code: 'EACCES', unlinked: true });
+const offline = () => Object.assign(new Error('ENOTCONN: offline'), { code: 'ENOTCONN' });
+const GONE = `${ORIGIN}/join/gone`;
+const KEPT = await joinKey(JOIN);
+const FORGOTTEN = await joinKey(GONE);
+const leaderRecord = { [KEPT]: { hub: ORIGIN, url: JOIN, name: 'SLICC on Mac', at: 1 } };
 
-function leaders(kept, post) {
-  return createLeaders({
+function leaders(kept, post, timers = clock()) {
+  const posts = [];
+  const forgets = [];
+  const forgot = Promise.withResolvers();
+  const following = createLeaders({
     storage: kept,
-    post,
+    post: (url, body) => {
+      posts.push(url);
+      return post(url, body);
+    },
     name: 'seven on test',
     timers,
+    now: timers.now,
     cert: async () => ({}),
-    forget: async () => {},
+    forget: async (hub) => {
+      forgets.push(hub);
+      forgot.resolve(hub);
+    },
     newId: () => 'node-1',
   });
+  return { following, posts, forgets, forgot: forgot.promise, timers };
 }
 
+const states = (following) => following.status().map(({ id, state }) => [id, state]);
+
 for (const name of REFUSALS) {
-  test(`a leader that unlinked this seven is dropped and not dialled again, though localStorage refuses its unlink mark with ${name}`, async () => {
+  test(`a leader that unlinked this seven is dropped and not dialled again though its unlink mark is refused with ${name}, and a later open in the tab relinks with a fresh certificate`, async () => {
     const kept = storage({ [TRAY_HUB_KEY]: ORIGIN }, { set: [LEADERS_KEY], error: refusal(name) });
-    const posts = [];
-    const following = leaders(kept, async (url) => {
-      posts.push(url);
+    const { following, posts, forgets, timers } = leaders(kept, async () => {
       throw unlinkedError();
     });
     await assert.rejects(bounded(following.open(JOIN, {}), 'the unlink'), {
       code: 'EACCES',
       message: 'that seven unlinked this one; run slicc again to link as a new device',
     });
+    await timers.advance(BACKOFF.at(-1) * 2);
     assert.deepEqual(posts, [JOIN]);
     assert.deepEqual(following.status(), []);
     assert.deepEqual(readLeaders(kept), {});
+    assert.deepEqual(forgets, []);
+    await assert.rejects(bounded(following.open(JOIN, {}), 'the second open'), { code: 'EACCES' });
+    assert.deepEqual(forgets, [ORIGIN]);
   });
 
-  test(`a followed leader disconnects though localStorage refuses to record it with ${name}`, async () => {
+  test(`a disconnect localStorage refuses with ${name} stops the leader's backoff in the tab and is reported as not saved`, async () => {
     const kept = storage(
-      {
-        [TRAY_HUB_KEY]: ORIGIN,
-        [LEADERS_KEY]: { kept: { hub: ORIGIN, url: JOIN, name: 'SLICC on Mac', at: 1 } },
-      },
+      { [TRAY_HUB_KEY]: ORIGIN, [LEADERS_KEY]: leaderRecord },
       { set: [LEADERS_KEY], error: refusal(name) }
     );
-    const following = leaders(kept, () => new Promise(() => {}));
+    const { following, posts, timers } = leaders(kept, async () => {
+      throw offline();
+    });
     following.start();
-    await bounded(following.disconnect('kept'), 'the disconnect');
-    assert.deepEqual(
-      following.status().map(({ id, state }) => ({ id, state })),
-      [{ id: 'kept', state: 'disconnected' }]
+    await bounded(timers.armed(BACKOFF[0]), 'the first backoff');
+    await timers.advance(BACKOFF[0]);
+    await bounded(timers.armed(BACKOFF[1]), 'the second backoff');
+    assert.equal(posts.length, 2);
+    await assert.rejects(following.disconnect(KEPT), { message: DISCONNECT_UNSAVED });
+    await timers.advance(BACKOFF.at(-1) * 3);
+    assert.equal(posts.length, 2);
+    assert.deepEqual(states(following), [[KEPT, 'disconnected']]);
+  });
+
+  test(`a forget localStorage refuses with ${name} is reported as not saved, and a later open in the tab relinks with a fresh certificate`, async () => {
+    const kept = storage(
+      { [TRAY_HUB_KEY]: ORIGIN, [LEADERS_KEY]: leaderRecord },
+      { set: [LEADERS_KEY], error: refusal(name) }
     );
+    const { following, forgets, forgot } = leaders(kept, () => new Promise(() => {}));
+    following.start();
+    await assert.rejects(following.forget(KEPT), { message: FORGET_UNSAVED });
+    assert.deepEqual(following.status(), []);
+    void following.open(JOIN, {});
+    assert.equal(await bounded(forgot, 'the relink that drops the old certificate'), ORIGIN);
+    assert.deepEqual(forgets, [ORIGIN]);
   });
 }
+
+test('a disconnect and a forget localStorage keeps are saved: after a reload the disconnected leader is listed but not dialled, and the forgotten one is not followed', async () => {
+  const kept = storage({
+    [TRAY_HUB_KEY]: ORIGIN,
+    [LEADERS_KEY]: {
+      ...leaderRecord,
+      [FORGOTTEN]: { hub: ORIGIN, url: GONE, name: 'SLICC on PC', at: 2 },
+    },
+  });
+  const first = leaders(kept, () => new Promise(() => {}));
+  first.following.start();
+  await first.following.disconnect(KEPT);
+  await first.following.forget(FORGOTTEN);
+  const reloaded = leaders(kept, () => new Promise(() => {}));
+  reloaded.following.start();
+  await reloaded.timers.advance(BACKOFF.at(-1));
+  assert.deepEqual(states(reloaded.following), [[KEPT, 'disconnected']]);
+  assert.deepEqual(reloaded.posts, []);
+});
 
 for (const [what, error] of rethrown()) {
   test(`a leaders write that throws ${what} is rethrown unchanged`, async () => {
     const kept = storage(
-      {
-        [TRAY_HUB_KEY]: ORIGIN,
-        [LEADERS_KEY]: { kept: { hub: ORIGIN, url: JOIN, name: 'SLICC on Mac', at: 1 } },
-      },
+      { [TRAY_HUB_KEY]: ORIGIN, [LEADERS_KEY]: leaderRecord },
       { set: [LEADERS_KEY], error: () => error }
     );
-    const following = leaders(kept, () => new Promise(() => {}));
+    const { following } = leaders(kept, () => new Promise(() => {}));
     following.start();
-    await assert.rejects(following.disconnect('kept'), (thrown) => thrown === error);
+    await assert.rejects(following.disconnect(KEPT), (thrown) => thrown === error);
   });
 }
 
@@ -272,8 +407,9 @@ const session = (id) => ({
   leaderKey: `key-${id}`,
 });
 
-function hub() {
+function hub({ stop = 200 } = {}) {
   const requests = [];
+  const made = new Set();
   const reply = (status, value) => ({
     status,
     ok: status < 400,
@@ -283,24 +419,31 @@ function hub() {
   const fetch = async (url, init = {}) => {
     const path = new URL(url).pathname;
     requests.push({ path, body: init.body ? JSON.parse(init.body) : null });
-    if (path === '/tray')
+    if (path === '/tray') {
+      const id = `fresh-${made.size + 1}`;
+      made.add(id);
       return reply(201, {
-        trayId: 'fresh',
+        trayId: id,
         capabilities: {
-          controller: { url: `${ORIGIN}/controller/fresh` },
-          join: { url: `${ORIGIN}/join/fresh` },
+          controller: { url: `${ORIGIN}/controller/${id}` },
+          join: { url: `${ORIGIN}/join/${id}` },
         },
       });
-    if (path === '/controller/fresh')
-      return reply(200, {
-        role: 'leader',
-        leaderKey: 'key-fresh',
-        websocket: { url: `${ORIGIN}/ws` },
-      });
-    if (path.startsWith('/controller/')) return reply(404, {});
-    if (path.endsWith('/biscotto'))
-      return reply(200, { id: 'minted', url: `${ORIGIN}/seat/minted` });
-    if (path.endsWith('/biscotto/stop')) return reply(200, {});
+    }
+    const controller = /^\/controller\/(.+)$/.exec(path)?.[1];
+    if (controller)
+      return made.has(controller)
+        ? reply(200, {
+            role: 'leader',
+            leaderKey: `key-${controller}`,
+            websocket: { url: `${ORIGIN}/ws` },
+          })
+        : reply(404, {});
+    if (path.endsWith('/biscotto/stop')) {
+      if (stop === 'offline') throw new TypeError('the tray hub is offline');
+      return reply(stop, {});
+    }
+    if (path.endsWith('/biscotto')) return reply(200, { id: 'minted', url: `${ORIGIN}/s/minted` });
     return reply(500, {});
   };
   return { fetch, requests };
@@ -336,16 +479,18 @@ function peers() {
   return { made, makePeer };
 }
 
-async function leading(kept, { links = new Map() } = {}) {
-  const { fetch, requests } = hub();
+function tray(kept, { links = new Map(), timers = clock(), stop } = {}) {
+  const { fetch, requests } = hub({ stop });
   const { made, makePeer } = peers();
-  const opened = Promise.withResolvers();
+  const sockets = [];
   const sent = [];
+  let opened = Promise.withResolvers();
   class Socket {
     readyState = 1;
     listeners = {};
     constructor(url) {
       this.url = url;
+      sockets.push(this);
       opened.resolve(this);
     }
     addEventListener(type, listener) {
@@ -360,7 +505,7 @@ async function leading(kept, { links = new Map() } = {}) {
         listener({ data: JSON.stringify(message) });
     }
   }
-  const tray = createTray({
+  const created = createTray({
     links: { links, on() {}, drop: (key) => links.delete(key), identify() {} },
     origin: ORIGIN,
     page: ORIGIN,
@@ -370,69 +515,16 @@ async function leading(kept, { links = new Map() } = {}) {
     timers,
     onGuest: async () => {},
     makePeer,
-    now: () => 1000,
+    now: timers.now,
   });
-  tray.start();
-  const socket = await bounded(opened.promise, "the tray hub's socket");
-  socket.deliver({ type: 'leader.connected' });
-  return { tray, socket, sent, requests, made };
-}
-
-for (const name of REFUSALS) {
-  test(`a tray session localStorage refuses with ${name} still connects, its seats are minted on the live session, and the stale stored session is removed so the next boot starts a fresh tray`, async () => {
-    const kept = storage({ [SESSION_KEY]: session('stale') }, { set: ['*'], error: refusal(name) });
-    const { tray, requests } = await leading(kept);
-    assert.equal(tray.status().state, 'ready');
-    assert.equal(tray.status().joinUrl, `${ORIGIN}/join/fresh`);
-    assert.equal(kept.getItem(SESSION_KEY), null);
-    await tray.guests.mint({ label: 'Guest' });
-    assert.equal(requests.at(-1).path, '/api/tray/fresh/biscotto');
-  });
-
-  test(`a device permission taken back while localStorage refuses it with ${name} is gone for this tab, and the stored devices are removed so no reload grants it again`, async () => {
-    const kept = storage(
-      { [DEVICES_KEY]: { aabb: { name: 'Laptop', control: true, view: true } } },
-      { set: ['*'], error: refusal(name) }
-    );
-    const { tray } = await leading(kept);
-    assert.equal(tray.controlAllowed('aabb'), true);
-    await tray.setAccess('aabb', 'control', false);
-    assert.equal(tray.controlAllowed('aabb'), false);
-    assert.equal(kept.getItem(DEVICES_KEY), null);
-  });
-
-  test(`a device permission taken back while localStorage refuses both its write and its removal with ${name} is still gone for this tab`, async () => {
-    const kept = storage(
-      { [DEVICES_KEY]: { aabb: { name: 'Laptop', control: true, view: true } } },
-      { set: [DEVICES_KEY, UNLINKED_KEY], remove: [DEVICES_KEY], error: refusal(name) }
-    );
-    const { tray } = await leading(kept);
-    await tray.setAccess('aabb', 'control', false);
-    assert.equal(tray.controlAllowed('aabb'), false);
-  });
-
-  test(`a device unlinked while localStorage refuses it with ${name} is refused for the rest of the tab, and the stored unlinks are left as they were`, async () => {
-    const links = new Map([['controller-1', { bootstrapId: 'bootstrap-1' }]]);
-    const kept = storage(
-      { [DEVICES_KEY]: { aabb: { name: 'Laptop' } }, [UNLINKED_KEY]: ['ccdd'] },
-      { set: ['*'], error: refusal(name) }
-    );
-    const { tray, socket, sent } = await leading(kept, { links });
-    await tray.forget('aabb');
-    assert.equal(tray.known('aabb'), false);
-    assert.deepEqual(JSON.parse(kept.getItem(UNLINKED_KEY)), ['ccdd']);
-    socket.deliver({
-      type: 'bootstrap.answer',
-      controllerId: 'controller-1',
-      bootstrapId: 'bootstrap-1',
-      answer: { sdp: 'a=fingerprint:sha-256 AA:BB' },
-    });
-    assert.deepEqual(
-      sent.filter(({ type }) => type === 'bootstrap.failed').map(({ code }) => code),
-      ['UNLINKED']
-    );
-    assert.equal(links.has('controller-1'), false);
-  });
+  const lead = async () => {
+    opened = Promise.withResolvers();
+    created.start();
+    const socket = await bounded(opened.promise, "the tray hub's socket");
+    socket.deliver({ type: 'leader.connected' });
+    return socket;
+  };
+  return { tray: created, lead, sent, requests, made, sockets, timers };
 }
 
 const guestJoin = (controllerId, seat) => ({
@@ -449,44 +541,210 @@ const refusedJoins = (sent) =>
     .filter(({ type }) => type === 'bootstrap.failed')
     .map(({ controllerId, message }) => [controllerId, message]);
 
+const trays = (requests) =>
+  requests.filter(({ path }) => path === '/tray' || path.startsWith('/controller/')).length;
+
 for (const name of REFUSALS) {
-  test(`with localStorage refusing revoked seats (${name}), a revoked seat's links close, the hub stops the seat, and the seat stays refused for the rest of the tab`, async () => {
-    const kept = storage({}, { set: ['*'], error: refusal(name) });
-    const { tray, socket, sent, requests, made } = await leading(kept);
+  test(`a tray session localStorage refuses with ${name} still connects, seats are minted on the live session, and the stale stored session is removed so the next boot starts a fresh tray`, async () => {
+    const kept = storage(
+      { [SESSION_KEY]: session('stale') },
+      { set: [SESSION_KEY], error: refusal(name) }
+    );
+    const leader = tray(kept);
+    await leader.lead();
+    assert.equal(leader.tray.status().state, 'ready');
+    assert.equal(leader.tray.status().joinUrl, `${ORIGIN}/join/fresh-1`);
+    assert.equal(kept.getItem(SESSION_KEY), null);
+    await leader.tray.guests.mint({ label: 'Guest' });
+    assert.equal(leader.requests.at(-1).path, '/api/tray/fresh-1/biscotto');
+  });
+
+  test(`a reconnect in the same owner keeps its live tray session though localStorage refused it with ${name}`, async () => {
+    const kept = storage({}, { set: [SESSION_KEY], error: refusal(name) });
+    const leader = tray(kept);
+    await leader.lead();
+    leader.tray.stop();
+    const before = trays(leader.requests);
+    await leader.lead();
+    assert.equal(leader.tray.status().joinUrl, `${ORIGIN}/join/fresh-1`);
+    assert.deepEqual(
+      leader.requests.slice(before).map(({ path }) => path),
+      ['/controller/fresh-1']
+    );
+  });
+
+  test(`a rotated join URL whose session localStorage refuses both to write and to remove with ${name} is used in the tab and reported as not saved`, async () => {
+    const kept = storage(
+      { [SESSION_KEY]: session('stale') },
+      { set: [SESSION_KEY], remove: [SESSION_KEY], error: refusal(name) }
+    );
+    const leader = tray(kept);
+    await leader.lead();
+    await assert.rejects(leader.tray.rotate(), { message: ROTATE_UNSAVED });
+    leader.sockets.at(-1).deliver({ type: 'leader.connected' });
+    assert.equal(leader.tray.status().joinUrl, `${ORIGIN}/join/fresh-2`);
+  });
+
+  test(`a device permission taken back while localStorage refuses it with ${name} is gone in the tab, and the stored devices are removed so a reload grants nothing`, async () => {
+    const kept = storage(
+      { [DEVICES_KEY]: { aabb: { name: 'Laptop', control: true, view: true } } },
+      { set: [DEVICES_KEY], error: refusal(name) }
+    );
+    const leader = tray(kept);
+    await leader.lead();
+    assert.equal(leader.tray.controlAllowed('aabb'), true);
+    await leader.tray.setAccess('aabb', 'control', false);
+    assert.equal(leader.tray.controlAllowed('aabb'), false);
+    assert.equal(kept.getItem(DEVICES_KEY), null);
+    const reloaded = tray(kept);
+    await reloaded.lead();
+    assert.equal(reloaded.tray.controlAllowed('aabb'), false);
+  });
+
+  test(`a device permission taken back while localStorage refuses both its write and its removal with ${name} is gone in the tab and reported as not saved`, async () => {
+    const kept = storage(
+      { [DEVICES_KEY]: { aabb: { name: 'Laptop', control: true, view: true } } },
+      { set: [DEVICES_KEY], remove: [DEVICES_KEY], error: refusal(name) }
+    );
+    const leader = tray(kept);
+    await leader.lead();
+    await assert.rejects(leader.tray.setAccess('aabb', 'control', false), {
+      message: ACCESS_UNSAVED,
+    });
+    assert.equal(leader.tray.controlAllowed('aabb'), false);
+  });
+
+  test(`a device unlinked while localStorage refuses it with ${name} is refused for the rest of the tab, the stored unlinks are left as they were, and the unlink is reported as not saved`, async () => {
+    const links = new Map([['controller-1', { bootstrapId: 'bootstrap-1' }]]);
+    const kept = storage(
+      { [DEVICES_KEY]: { aabb: { name: 'Laptop' } }, [UNLINKED_KEY]: ['ccdd'] },
+      { set: [UNLINKED_KEY], error: refusal(name) }
+    );
+    const leader = tray(kept, { links });
+    const socket = await leader.lead();
+    await assert.rejects(leader.tray.forget('aabb'), { message: UNLINK_UNSAVED });
+    assert.equal(leader.tray.known('aabb'), false);
+    assert.deepEqual(JSON.parse(kept.getItem(UNLINKED_KEY)), ['ccdd']);
+    socket.deliver({
+      type: 'bootstrap.answer',
+      controllerId: 'controller-1',
+      bootstrapId: 'bootstrap-1',
+      answer: { sdp: 'a=fingerprint:sha-256 AA:BB' },
+    });
+    assert.deepEqual(
+      leader.sent.filter(({ type }) => type === 'bootstrap.failed').map(({ code }) => code),
+      ['UNLINKED']
+    );
+    assert.equal(links.has('controller-1'), false);
+  });
+
+  test(`with localStorage refusing revoked seats (${name}), a revoked seat's links close, the hub stops it, and it stays refused for the rest of the tab, past the seat's expiry`, async () => {
+    const kept = storage({}, { set: [DENIED_KEY], error: refusal(name) });
+    const leader = tray(kept);
+    const socket = await leader.lead();
     socket.deliver(guestJoin('guest-1', 'seat-1'));
     socket.deliver(guestJoin('guest-2', 'seat-2'));
-    assert.deepEqual(
-      made.map(({ closed }) => closed),
-      [false, false]
-    );
-    await tray.guests.revoke('seat-1');
+    await leader.tray.guests.revoke('seat-1');
     socket.deliver({ type: 'biscotto.revoked', biscottoId: 'seat-2' });
     assert.deepEqual(
-      made.map(({ closed }) => closed),
+      leader.made.map(({ closed }) => closed),
       [true, true]
     );
-    assert.equal(requests.at(-1).path, '/api/tray/fresh/biscotto/stop');
-    assert.deepEqual(requests.at(-1).body, { id: 'seat-1' });
+    assert.deepEqual(leader.requests.at(-1), {
+      path: '/api/tray/fresh-1/biscotto/stop',
+      body: { id: 'seat-1' },
+    });
+    await leader.timers.advance(DENY_MS * 2);
     socket.deliver(guestJoin('guest-3', 'seat-1'));
     socket.deliver(guestJoin('guest-4', 'seat-2'));
-    assert.deepEqual(refusedJoins(sent), [
+    assert.deepEqual(refusedJoins(leader.sent), [
       ['guest-3', 'this guest seat was revoked'],
       ['guest-4', 'this guest seat was revoked'],
     ]);
     assert.equal(kept.getItem(DENIED_KEY), null);
   });
+
+  test(`a revoke whose denial localStorage refuses with ${name} and whose hub stop fails says the guest is refused only until the tab closes`, async () => {
+    const kept = storage({}, { set: [DENIED_KEY], error: refusal(name) });
+    const leader = tray(kept, { stop: 500 });
+    const socket = await leader.lead();
+    socket.deliver(guestJoin('guest-1', 'seat-1'));
+    await assert.rejects(leader.tray.guests.revoke('seat-1'), {
+      message:
+        'Seven refuses this guest until this tab closes, because this browser’s storage is full or blocked, and the tray hub didn’t revoke the link: the tray hub answered 500',
+    });
+    assert.equal(leader.made[0].closed, true);
+  });
 }
+
+test("a denial localStorage keeps is honoured by a reloaded tab until the seat's expiry, and a failed hub stop says seven refuses the guest from now on", async () => {
+  const kept = storage({});
+  const timers = clock();
+  const leader = tray(kept, { timers, stop: 500 });
+  await leader.lead();
+  await assert.rejects(leader.tray.guests.revoke('seat-1'), {
+    message:
+      'Seven refuses this guest from now on, but the tray hub didn’t revoke the link: the tray hub answered 500',
+  });
+  const reloaded = tray(kept, { timers });
+  const socket = await reloaded.lead();
+  socket.deliver(guestJoin('guest-1', 'seat-1'));
+  await timers.advance(DENY_MS + 1);
+  socket.deliver(guestJoin('guest-2', 'seat-1'));
+  assert.deepEqual(refusedJoins(reloaded.sent), [['guest-1', 'this guest seat was revoked']]);
+});
+
+test("a stored deny list that isn't a map of seats is ignored, and the next revoke replaces it", async () => {
+  const kept = storage({ [DENIED_KEY]: 7 });
+  const leader = tray(kept);
+  const socket = await leader.lead();
+  socket.deliver(guestJoin('guest-1', 'seat-1'));
+  assert.deepEqual(refusedJoins(leader.sent), []);
+  await leader.tray.guests.revoke('seat-1');
+  assert.deepEqual(Object.keys(JSON.parse(kept.getItem(DENIED_KEY))), ['seat-1']);
+});
+
+test('a tab that becomes the owner reads the tray session, device grants and unlinks the previous owner left, not what it saw when it loaded', async () => {
+  const kept = storage({
+    [SESSION_KEY]: session('stale'),
+    [DEVICES_KEY]: { aabb: { name: 'Laptop', control: true, view: true } },
+    [UNLINKED_KEY]: [],
+  });
+  const waiting = tray(kept);
+  assert.equal(waiting.tray.controlAllowed('aabb'), true);
+  kept.removeItem(SESSION_KEY);
+  kept.removeItem(DEVICES_KEY);
+  kept.setItem(UNLINKED_KEY, JSON.stringify(['ccdd']));
+  await waiting.lead();
+  assert.equal(waiting.tray.controlAllowed('aabb'), false);
+  assert.equal(waiting.tray.known('aabb'), false);
+  assert.deepEqual(
+    waiting.requests.map(({ path }) => path),
+    ['/tray', '/controller/fresh-1']
+  );
+});
 
 for (const [what, error] of rethrown()) {
   test(`a revoked seat whose write throws ${what} still closes its links and is stopped on the hub, and then that same error is thrown`, async () => {
     const kept = storage({}, { set: [DENIED_KEY], error: () => error });
-    const { tray, socket, sent, requests, made } = await leading(kept);
+    const leader = tray(kept);
+    const socket = await leader.lead();
     socket.deliver(guestJoin('guest-1', 'seat-1'));
-    await assert.rejects(tray.guests.revoke('seat-1'), (thrown) => thrown === error);
-    assert.equal(made[0].closed, true);
-    assert.equal(requests.at(-1).path, '/api/tray/fresh/biscotto/stop');
+    await assert.rejects(leader.tray.guests.revoke('seat-1'), (thrown) => thrown === error);
+    assert.equal(leader.made[0].closed, true);
+    assert.equal(leader.requests.at(-1).path, '/api/tray/fresh-1/biscotto/stop');
     socket.deliver(guestJoin('guest-2', 'seat-1'));
-    assert.deepEqual(refusedJoins(sent), [['guest-2', 'this guest seat was revoked']]);
+    assert.deepEqual(refusedJoins(leader.sent), [['guest-2', 'this guest seat was revoked']]);
+  });
+
+  test(`a revoked seat whose write throws ${what} and whose hub stop can't reach the hub still throws that same storage error`, async () => {
+    const kept = storage({}, { set: [DENIED_KEY], error: () => error });
+    const leader = tray(kept, { stop: 'offline' });
+    const socket = await leader.lead();
+    socket.deliver(guestJoin('guest-1', 'seat-1'));
+    await assert.rejects(leader.tray.guests.revoke('seat-1'), (thrown) => thrown === error);
+    assert.equal(leader.made[0].closed, true);
+    assert.equal(leader.requests.at(-1).path, '/api/tray/fresh-1/biscotto/stop');
   });
 
   test(`a refused tray device write whose removal throws ${what} rethrows that error unchanged`, async () => {
@@ -496,11 +754,15 @@ for (const [what, error] of rethrown()) {
       {
         set: [DEVICES_KEY],
         remove: [DEVICES_KEY],
-        error: () => (calls++ === 0 ? refusal('QuotaExceededError')() : error),
+        error: () => (calls++ === 0 ? quota() : error),
       }
     );
-    const { tray } = await leading(kept);
-    await assert.rejects(tray.setAccess('aabb', 'control', false), (thrown) => thrown === error);
+    const leader = tray(kept);
+    await leader.lead();
+    await assert.rejects(
+      leader.tray.setAccess('aabb', 'control', false),
+      (thrown) => thrown === error
+    );
   });
 
   test(`a tray device write that throws ${what} is rethrown unchanged`, async () => {
@@ -508,7 +770,146 @@ for (const [what, error] of rethrown()) {
       { [DEVICES_KEY]: { aabb: { name: 'Laptop', control: true, view: true } } },
       { set: [DEVICES_KEY], error: () => error }
     );
-    const { tray } = await leading(kept);
-    await assert.rejects(tray.setAccess('aabb', 'control', false), (thrown) => thrown === error);
+    const leader = tray(kept);
+    await leader.lead();
+    await assert.rejects(
+      leader.tray.setAccess('aabb', 'control', false),
+      (thrown) => thrown === error
+    );
   });
 }
+
+const networkOf = (made) =>
+  createNetwork(PAGE, {
+    tray: made.tray,
+    router: { defaultExit: () => null, choose() {}, chosen: () => null },
+    links: { devices: () => [], on() {} },
+    storage: storage(),
+  }).port;
+
+async function follower(t, owner, followingTray) {
+  const serving = createOs(serveNetwork(networkOf(owner)).handlers);
+  const local = networkOf(followingTray);
+  const opened = [];
+  t.after(() => {
+    for (const port of opened) port.close();
+  });
+  const notices = { show() {}, remove() {} };
+  const guests = Promise.withResolvers();
+  const versions = { agent: '9.0.0' };
+  const presentation = present({
+    app: {},
+    board: {
+      id: 'tab-2',
+      owner: () => ({ tab: 'tab-1', versions }),
+      on() {},
+      ports: async (wanted) => ({
+        ...(wanted.includes('os') ? { os: opened[opened.push(serving.open()) - 1] } : {}),
+        ...(wanted.includes('agent') ? { agent: {} } : {}),
+      }),
+    },
+    tabs: { set() {} },
+    base: (os) => ({ network: os ? mirrorNetwork(os, local) : local, notices }),
+    versions,
+    chat: async () => ({
+      connectAgent: async () => ({ close: async () => undefined }),
+      createAgentModel: (_joined, options) => {
+        guests.resolve(options.guests);
+        return { agent: {} };
+      },
+    }),
+    storage: followingTray.kept,
+    disk: async () => null,
+    guests: seatNotices(followingTray.tray.guests, notices),
+  });
+  void presentation.attach();
+  return bounded(guests.promise, "the follower tab's guests");
+}
+
+const PAGE = { kind: 'page', transport: { fetch: async () => new Response('') } };
+
+test('the tab running SLICC hands the agent its own guests adapter', async () => {
+  const kept = storage({});
+  const owner = { ...tray(kept), kept };
+  const local = networkOf(owner);
+  const handed = Promise.withResolvers();
+  const versions = { agent: '9.0.0' };
+  const guests = seatNotices(owner.tray.guests, { show() {}, remove() {} });
+  const presentation = present({
+    app: {},
+    board: {
+      id: 'tab-1',
+      owner: () => ({ tab: 'tab-1', versions }),
+      on() {},
+      ports: async () => ({ agent: {} }),
+    },
+    tabs: { set() {} },
+    base: () => ({ network: local, notices: {} }),
+    versions,
+    chat: async () => ({
+      connectAgent: async () => ({ close: async () => undefined }),
+      createAgentModel: (_joined, options) => {
+        handed.resolve(options.guests);
+        return { agent: {} };
+      },
+    }),
+    storage: kept,
+    disk: async () => null,
+    guests,
+  });
+  void presentation.attach();
+  assert.equal(await bounded(handed.promise, "the owner tab's guests"), guests);
+});
+
+test('without a tray hub the agent gets no guests adapter', async () => {
+  const handed = Promise.withResolvers();
+  const versions = { agent: '9.0.0' };
+  const presentation = present({
+    app: {},
+    board: {
+      id: 'tab-1',
+      owner: () => ({ tab: 'tab-1', versions }),
+      on() {},
+      ports: async () => ({ agent: {} }),
+    },
+    tabs: { set() {} },
+    base: () => ({ network: {}, notices: {} }),
+    versions,
+    chat: async () => ({
+      connectAgent: async () => ({ close: async () => undefined }),
+      createAgentModel: (_joined, options) => {
+        handed.resolve(options);
+        return { agent: {} };
+      },
+    }),
+    storage: storage({}),
+    disk: async () => null,
+    guests: null,
+  });
+  void presentation.attach();
+  assert.equal(Object.hasOwn(await bounded(handed.promise, 'the agent options'), 'guests'), false);
+});
+
+test("a tab that isn't the owner mints and revokes guest seats through the owner, on the owner's live session, and the owner closes the seat's links", async (t) => {
+  const kept = storage({ [SESSION_KEY]: session('stale') });
+  const waiting = { ...tray(kept), kept };
+  kept.set = [SESSION_KEY];
+  const owner = tray(kept);
+  const socket = await owner.lead();
+  socket.deliver(guestJoin('guest-1', 'seat-1'));
+  const guests = await follower(t, owner, waiting);
+  assert.deepEqual(await guests.mint({ label: 'Guest' }), {
+    id: 'minted',
+    url: `${ORIGIN}/#seat=${encodeURIComponent(`${ORIGIN}/s/minted`)}`,
+  });
+  assert.equal(owner.requests.at(-1).path, '/api/tray/fresh-1/biscotto');
+  await guests.revoke('seat-1');
+  assert.equal(owner.made[0].closed, true);
+  assert.deepEqual(owner.requests.at(-1), {
+    path: '/api/tray/fresh-1/biscotto/stop',
+    body: { id: 'seat-1' },
+  });
+  socket.deliver(guestJoin('guest-2', 'seat-1'));
+  assert.deepEqual(refusedJoins(owner.sent), [['guest-2', 'this guest seat was revoked']]);
+  assert.deepEqual(waiting.requests, []);
+});

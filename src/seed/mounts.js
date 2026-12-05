@@ -91,7 +91,11 @@ export function remembered(storage, secret) {
   try {
     list = JSON.parse(storage.getItem(KEY) ?? '[]');
   } catch {}
-  return Array.isArray(list) ? list.filter((entry) => !secret || entry.type !== 'fsa') : [];
+  return Array.isArray(list)
+    ? list
+        .filter((entry) => entry !== null && typeof entry === 'object')
+        .filter((entry) => !secret || entry.type !== 'fsa')
+    : [];
 }
 
 export function remember(storage, secret, previous, next) {
@@ -223,6 +227,10 @@ export async function pickFolder(scope = globalThis) {
 
 async function restoreMounts({ kernel, fs, storage, secret, owner, update, protects }) {
   for (const { type, source, target, options } of remembered(storage, secret)) {
+    if (typeof target !== 'string') {
+      console.warn('a remembered folder without a target was not mounted again');
+      continue;
+    }
     if (protects(target)) {
       console.warn(`${target} was not mounted again: it is under a protected path`);
       continue;
