@@ -575,19 +575,30 @@ async function playwright(route, endpoint) {
       }
     });
     assert.equal(await run('iframe read', () => frame.textContent('#inner')), 'inner');
-    const other = await run('newContext', () => connected.newContext());
-    const second = await run('newContext newPage', () => other.newPage());
-    await run('newContext goto', () => second.goto(`${ORDINARY}/page`));
-    assert.equal(await second.title(), 'page');
-    assert.deepEqual(
-      await run('default viewport', () => second.evaluate(() => [innerWidth, innerHeight])),
-      [1280, 720]
-    );
-    await run('grantPermissions', () =>
-      other.grantPermissions(['geolocation'], { origin: PERMISSION_ORIGIN })
-    );
-    await run('clearPermissions', () => other.clearPermissions());
-    await other.close();
+    for (const acceptDownloads of [undefined, true, false]) {
+      const other = await run(`newContext acceptDownloads:${acceptDownloads}`, () =>
+        acceptDownloads === undefined
+          ? connected.newContext()
+          : connected.newContext({ acceptDownloads })
+      );
+      try {
+        const second = await run('newContext newPage', () => other.newPage());
+        await run('newContext goto', () => second.goto(`${ORDINARY}/page`));
+        assert.equal(await second.title(), 'page');
+        if (acceptDownloads === undefined) {
+          assert.deepEqual(
+            await run('default viewport', () => second.evaluate(() => [innerWidth, innerHeight])),
+            [1280, 720]
+          );
+          await run('grantPermissions', () =>
+            other.grantPermissions(['geolocation'], { origin: PERMISSION_ORIGIN })
+          );
+          await run('clearPermissions', () => other.clearPermissions());
+        }
+      } finally {
+        await run('newContext close', () => other.close());
+      }
+    }
     for (const url of [SEVEN, VAULT])
       await assert.rejects(
         run(`goto ${url}`, () => page.goto(url)),

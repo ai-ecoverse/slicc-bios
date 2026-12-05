@@ -18,12 +18,14 @@ import {
   signalSurvivors,
   startNotice,
   validPgid,
+  withoutArgv,
 } from './approvals-run.js';
 
 export {
   DEFAULT_MAX_AGE,
   endNotice,
   kernelGate,
+  NOTICE_NO_ARGV,
   quietUndelivered,
   RUN_ERRORS,
   RUN_REASONS,
@@ -588,6 +590,8 @@ export function hostApprovals({
     let result;
     try {
       result = await deliver(notice);
+      const older = withoutArgv(notice, result);
+      if (older) result = await deliver(older);
     } catch (error) {
       answers.push({
         id: notice?.id,

@@ -24,6 +24,7 @@ export const HOLD_MS = 1000;
 const TYPE = 'slicc-vault';
 const SCRUBBING = new Set(['put', 'seal', 'import']);
 const REFUSED = new Set(['QuotaExceededError', 'SecurityError']);
+const refused = (error) => error instanceof DOMException && REFUSED.has(error.name);
 
 export function vaultOrigin({
   origin = globalThis.location?.origin,
@@ -80,7 +81,7 @@ function keepScrub(storage, pair, forward) {
   try {
     storage?.setItem(SCRUB_KEY, JSON.stringify(pair));
   } catch (error) {
-    if (!(error instanceof DOMException && REFUSED.has(error.name))) throw error;
+    if (!refused(error)) throw error;
   } finally {
     forward();
   }
@@ -797,6 +798,20 @@ async function vaultListing(call, view, state) {
   } catch {}
 }
 
+function helloGids(stored) {
+  let live = null;
+  return {
+    name(gid) {
+      live = { gid };
+    },
+    async read() {
+      const read = live ? undefined : await stored().catch(() => undefined);
+      const kept = Number.isInteger(read) ? read : undefined;
+      return () => (live ? live.gid : kept);
+    },
+  };
+}
+
 function scrubBarrier(view, pair, take, placeholders, forward, workers) {
   return ({ placeholders: listed, scrub: next }, options) => {
     if (!view.welcomed || next.version < (pair()?.version ?? 0))
@@ -837,6 +852,7 @@ export function createVault({
   let page = null;
   let scrub = stored(storage);
   let sentGid;
+  const gids = helloGids(sudoGid);
 
   const pair = () => (scrub ? { ...scrub } : null);
   const placeholders = (list) => listedPlaceholders(view, state, list);
@@ -913,9 +929,9 @@ export function createVault({
     state.emit('status', null);
     state.refresh();
     const load = timings.loads;
-    const gid = await sudoGid().catch(() => undefined);
+    const chosen = await gids.read();
     if (load !== timings.loads || generation !== epoch || !frame.contentWindow) return;
-    sentGid = Number.isInteger(gid) ? gid : undefined;
+    sentGid = chosen();
     const { port1, port2 } = new MessageChannel();
     page?.close();
     dropSent(pending, asks);
@@ -926,7 +942,7 @@ export function createVault({
     port1.onmessage = ({ data: message, ports }) =>
       receive(port1, message, ports ?? [], generation);
     port1.start?.();
-    const sudo = Number.isInteger(gid) ? { sudoGid: gid } : {};
+    const sudo = Number.isInteger(sentGid) ? { sudoGid: sentGid } : {};
     frame.contentWindow.postMessage(
       { type: TYPE, v: 1, op: 'hello', role: 'page', ...sudo },
       origin,
@@ -973,6 +989,7 @@ export function createVault({
     reconnect: () => (timings.loads ? hello() : Promise.resolve()),
     sudoGid(gid) {
       const wanted = Number.isInteger(gid) ? gid : undefined;
+      gids.name(wanted);
       return timings.loads && wanted !== sentGid ? hello() : Promise.resolve();
     },
     close() {
@@ -998,9 +1015,25 @@ export function storedSudoGid(storage) {
 
 export function keepSudoGid(storage, gid) {
   if (storedSudoGid(storage) === gid) return false;
-  if (Number.isInteger(gid)) storage.setItem(SUDO_KEY, String(gid));
-  else storage.removeItem(SUDO_KEY);
+  if (!Number.isInteger(gid)) {
+    dropSudoGid(storage);
+    return true;
+  }
+  try {
+    storage.setItem(SUDO_KEY, String(gid));
+  } catch (error) {
+    if (!refused(error)) throw error;
+    dropSudoGid(storage);
+  }
   return true;
+}
+
+function dropSudoGid(storage) {
+  try {
+    storage.removeItem(SUDO_KEY);
+  } catch (error) {
+    if (!refused(error)) throw error;
+  }
 }
 
 export function takesSealed(version) {

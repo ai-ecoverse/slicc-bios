@@ -52,15 +52,15 @@
     "format": "biome check --write ."
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc": "1.78.1",
+    "@ai-ecoverse/slicc": "1.79.0",
     "@ai-ecoverse/slicc-browsers": "1.46.0",
     "@ai-ecoverse/slicc-browsers-engine": "npm:@ai-ecoverse/slicc-browsers@1.52.0",
     "@ai-ecoverse/slicc-cdp": "2.15.5",
-    "@ai-ecoverse/slicc-kernel": "1.198.1",
+    "@ai-ecoverse/slicc-kernel": "1.203.13",
     "@ai-ecoverse/slicc-serve-bridge": "1.5.3",
     "@ai-ecoverse/slicc-shared-web": "3.6.0",
     "@ai-ecoverse/slicc-spectrum": "2.22.5",
-    "@ai-ecoverse/slicc-vault": "1.30.9",
+    "@ai-ecoverse/slicc-vault": "1.30.11",
     "@biomejs/biome": "2.6.9",
     "aws4fetch": "1.0.20",
     "es-module-lexer": "3.0.5",
@@ -71,6 +71,6 @@
     "playwright-core": "1.65.1",
     "puppeteer-core": "25.19.0",
     "semantic-release": "26.0.1",
-    "ws": "8.23.0"
+    "ws": "8.23.1"
   }
 }

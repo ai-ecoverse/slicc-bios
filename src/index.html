@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <script type="module">
+    await import('./sw/six.js').then(({ sixGate }) => sixGate()).catch(() => false);
     const home = await import('./sw/home.js')
       .then(({ returnHome }) => returnHome())
       .catch(() => false);

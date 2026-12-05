@@ -342,6 +342,9 @@ const UNSAFE = new Set([
   'Browser.getHistogram',
   'Browser.setDockTile',
   'Browser.setContentsSize',
+  'Browser.cancelDownload',
+  'Page.setDownloadBehavior',
+  'Network.clearBrowserCache',
   'Network.clearBrowserCookies',
   'Storage.clearCookies',
   'ServiceWorker.stopAllWorkers',
@@ -7164,7 +7167,29 @@ class Guard {
     return !entry || this.unsafeUrl(entry.url) || this.hides(entry);
   }
 
+  heldInfo(info) {
+    const id = info?.targetId;
+    if (typeof id !== 'string' || !id) return true;
+    const page = this.tabPages.get(this.tabTargets.get(id))?.targetId;
+    const lineage = new Set([id, info.openerId, info.parentId, page].filter(Boolean));
+    for (const ancestor of lineage) {
+      if (isHeld(ancestor)) return true;
+      const known = this.targets.get(ancestor);
+      if (known?.openerId) lineage.add(known.openerId);
+      if (known?.parentId) lineage.add(known.parentId);
+    }
+    return false;
+  }
+
   shownTarget(message, info, source = message, proof) {
+    if (this.heldInfo(info)) {
+      if (message.method === 'Target.attachedToTarget') {
+        const session = message.params.sessionId;
+        if (!this.sessions.get(session)?.published) this.shown.delete(session);
+        this.cut(session, message.sessionId);
+      }
+      return;
+    }
     if (message.method === 'Target.attachedToTarget') this.attachmentShown(message, info);
     if (this.unsafe.has(source) || this.eventError(source)) {
       this.deliver(this.metadataEvent(message, proof), true, source, proof);
@@ -7409,15 +7434,18 @@ class Guard {
       }
     });
     await Promise.all(workers);
-    const targetInfos = [];
+    const candidates = [];
     for (let index = 0; index < infos.length; index++) {
       const info = infos[index];
       this.learn(info);
       const guarded =
         (await this.current(info.targetId, ANSWER_MS, early[index])) || this.is.url(info.url);
       const proof = guarded ? await this.stranded(info.targetId) : null;
-      if (!guarded || this.fresh(proof)) targetInfos.push(this.masked(info, Boolean(proof)));
+      if (!guarded || proof) candidates.push({ info, proof });
     }
+    const targetInfos = candidates
+      .filter(({ info, proof }) => !this.heldInfo(info) && (!proof || this.fresh(proof)))
+      .map(({ info, proof }) => this.masked(info, Boolean(proof)));
     return this.deliver({ ...message, result: { ...result, targetInfos } });
   }
 
@@ -7659,7 +7687,16 @@ class Guard {
 
   targetAnswer(message, was) {
     const proof = this.recoveries.get(was);
-    if (proof && !this.fresh(proof)) return this.refuse(was);
+    const info = message.result.targetInfo;
+    const requested = was.params?.targetId ?? this.sessionTarget(was.sessionId) ?? info.targetId;
+    if (requested !== info.targetId || this.heldInfo(info)) return this.refuse(was);
+    const known = this.targets.get(info.targetId);
+    if (
+      proof
+        ? !this.fresh(proof)
+        : this.is.target(info) || known?.guarded || (known && this.is.target(known))
+    )
+      return this.refuse(was);
     this.deliver({
       ...message,
       result: {
@@ -7944,7 +7981,8 @@ class Guard {
     return true;
   }
 
-  clearing(method, params, sessionId) {
+  unsafeException(method, params, sessionId) {
+    if (method === 'Browser.cancelDownload') return sessionId === undefined;
     if (!CLEARS.has(method)) return false;
     if (sessionId === undefined) {
       return method === 'Storage.clearCookies' && this.contexts.has(params.browserContextId);
@@ -7965,8 +8003,8 @@ class Guard {
       if (method === 'Page.captureScreenshot' && this.blocked.has(sessionId)) return false;
       return !(this.blocked.has(sessionId) && OBSERVED.has(method));
     }
+    if (UNSAFE.has(method) && !this.unsafeException(method, params, sessionId)) return true;
     return (
-      (UNSAFE.has(method) && !this.clearing(method, params, sessionId)) ||
       this.valued(params) ||
       this.planted(method, params) ||
       (REQUESTS.has(method) &&
