@@ -10,21 +10,26 @@ function observe(t, guard) {
   const taint = guard.taintContent.bind(guard);
   const error = guard.errorDocument.bind(guard);
   const mixed = guard.mixedRead.bind(guard);
+  const root = guard.mixedRoot.bind(guard);
+  t.mock.method(guard, 'mixedRoot', (s) => {
+    if (pass) pass.roots.push(s);
+    return root(s);
+  });
   const add = guard.unsafe.add.bind(guard.unsafe);
   t.mock.method(guard, 'errorDocument', (s, m) => {
     if (pass) pass.checks.push([s, m]);
     return error(s, m);
   });
-  t.mock.method(guard, 'mixedRead', (command) => {
+  t.mock.method(guard, 'mixedRead', (command, ...args) => {
     if (pass) pass.mixed.push(command.id);
-    return mixed(command);
+    return mixed(command, ...args);
   });
   t.mock.method(guard.unsafe, 'add', (command) => {
     if (pass) pass.marked.push(command.id);
     return add(command);
   });
   t.mock.method(guard, 'taintContent', () => {
-    const current = { checks: [], mixed: [], marked: [] };
+    const current = { checks: [], roots: [], mixed: [], marked: [] };
     const pending = [...guard.pendingContent];
     const expected = pending
       .filter((m) => error(m.sessionId, m.method) || mixed(m))
@@ -80,6 +85,7 @@ test('interleaved sessions check each error predicate once per pass and still st
   const guard = wire.inner(),
     passes = observe(t, guard);
   guard.taintContent();
+  assert.deepEqual(passes.at(-1).roots, [a, b], 'compute the mixed root once per session per pass');
   assert.deepEqual(passes.at(-1).checks, [
     [a, methods[0]],
     [b, methods[0]],
@@ -138,12 +144,26 @@ test('pending receipts with the same session and method still check their indivi
     passes.at(-1).mixed,
     receipts.map((m) => m.id)
   );
+  assert.deepEqual(passes.at(-1).roots, [sessionId]);
   assert.deepEqual(passes.at(-1).marked, [901, 903]);
   assert.deepEqual(
     receipts.map((m) => guard.unsafe.has(m)),
     [false, true, false, true]
   );
   for (const receipt of receipts) guard.pendingContent.delete(receipt);
+  page.tree.childFrames = [];
+  wire.emit({
+    method: 'Page.frameDetached',
+    sessionId: 'guard-editor',
+    params: { frameId: 'child', reason: 'remove' },
+  });
+  await flush();
+  const fresh = { ...receipts[1], id: 904 };
+  guard.pendingContent.add(fresh);
+  guard.taintContent();
+  assert.equal(guard.unsafe.has(fresh), false, 'the next pass rechecks the mixed-frame root');
+  assert.equal(guard.unsafe.has(receipts[1]), true, 'the original child receipt stays marked');
+  guard.pendingContent.delete(fresh);
 });
 
 async function replacement(t, protect) {

@@ -7094,8 +7094,7 @@ class Guard {
     return false;
   }
 
-  mixedRead({ method, sessionId, params = {} }) {
-    const root = this.mixedRoot(sessionId);
+  mixedRead({ method, sessionId, params = {} }, root = this.mixedRoot(sessionId)) {
     if (!root || typeof method !== 'string') return false;
     if (!sealable(method) || TREES.has(method) || method === 'Browser.getVersion') return false;
     if (
@@ -7289,6 +7288,7 @@ class Guard {
   taintContent() {
     if (!this.pendingContent.size) return;
     const errors = new Map();
+    const roots = new Map();
     for (const command of this.pendingContent) {
       const { sessionId, method } = command;
       if (!sealable(method)) continue;
@@ -7298,7 +7298,12 @@ class Guard {
         errors.set(sessionId, methods);
       }
       if (!methods.has(method)) methods.set(method, this.errorDocument(sessionId, method));
-      if (methods.get(method) || this.mixedRead(command)) this.unsafe.add(command);
+      if (methods.get(method)) {
+        this.unsafe.add(command);
+        continue;
+      }
+      if (!roots.has(sessionId)) roots.set(sessionId, this.mixedRoot(sessionId) ?? null);
+      if (this.mixedRead(command, roots.get(sessionId))) this.unsafe.add(command);
     }
   }
 
