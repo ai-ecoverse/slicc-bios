@@ -10,36 +10,23 @@ import {
 } from './guard-ordering-fixture.mjs';
 
 const childUrl = 'https://child.invalid/ordinary';
+const aggregate = ['Page.captureSnapshot', { format: 'mhtml' }];
 const crossing = [
-  ['DOMSnapshot.captureSnapshot', { computedStyles: [] }],
-  ['DOMSnapshot.getSnapshot', { computedStyleWhitelist: [] }],
-  ['Page.captureSnapshot', { format: 'mhtml' }],
+  aggregate,
   ['Page.captureScreenshot', {}],
   ['Page.startScreencast', {}],
   ['Page.printToPDF', {}],
-  ['HeadlessExperimental.beginFrame', {}],
-  ...[
-    'DOM.getDocument',
-    'DOM.getFlattenedDocument',
-    'DOM.describeNode',
-    'DOM.requestChildNodes',
-  ].flatMap((method) =>
-    [
-      { depth: -1 },
-      { depth: 3 },
-      { depth: 1, pierce: true },
-      { depth: null },
-      { pierce: 'invalid' },
-    ].map((params) => [
-      method,
-      method === 'DOM.describeNode' || method === 'DOM.requestChildNodes'
-        ? { nodeId: 1, ...params }
-        : params,
-    ])
-  ),
-  ['DOM.getDocument', { pierce: true }],
-  ['DOM.describeNode', { nodeId: 1, depth: 0 }],
-  ['DOM.requestChildNodes', { nodeId: 1 }],
+  ['HeadlessExperimental.beginFrame', { screenshot: { format: 'png' } }],
+  ['LayerTree.makeSnapshot', { layerId: 'layer' }],
+  ...['replaySnapshot', 'profileSnapshot', 'snapshotCommandLog'].map((name) => [
+    'LayerTree.' + name,
+    { snapshotId: 'snapshot' },
+  ]),
+];
+const rendererReads = [
+  ['DOMSnapshot.captureSnapshot', { computedStyles: [] }],
+  ['DOMSnapshot.getSnapshot', { computedStyleWhitelist: [] }],
+  ['DOM.getDocument', { depth: -1, pierce: true }],
   ['DOM.getFlattenedDocument', {}],
   ['DOM.getNodesForSubtreeByStyle', { nodeId: 1, computedStyles: [], pierce: true }],
   ['DOM.performSearch', { query: 'main' }],
@@ -47,28 +34,16 @@ const crossing = [
   ['DOM.getNodeForLocation', { x: 1, y: 1 }],
   ['DOM.getDetachedDomNodes', {}],
   ['Accessibility.getFullAXTree', {}],
-  ['Accessibility.getFullAXTree', { frameId: 'root', depth: 1 }],
   ['Accessibility.getPartialAXTree', { nodeId: 1 }],
   ['Accessibility.queryAXTree', { nodeId: 1 }],
   ['Accessibility.getAXNodeAndAncestors', { nodeId: 1 }],
   ['Accessibility.getChildAXNodes', { id: '1' }],
   ...[
-    'CSS.getMediaQueries',
-    'CSS.stopRuleUsageTracking',
-    'CSS.takeCoverageDelta',
-    'CSS.takeComputedStyleUpdates',
-    'LayerTree.makeSnapshot',
-    'LayerTree.profileSnapshot',
-    'LayerTree.replaySnapshot',
-    'LayerTree.snapshotCommandLog',
-  ].map((method) => [
-    method,
-    method === 'LayerTree.makeSnapshot'
-      ? { layerId: 'layer' }
-      : method.startsWith('LayerTree.')
-        ? { snapshotId: 'snapshot' }
-        : {},
-  ]),
+    'getMediaQueries',
+    'stopRuleUsageTracking',
+    'takeCoverageDelta',
+    'takeComputedStyleUpdates',
+  ].map((name) => ['CSS.' + name, {}]),
 ];
 
 function ordinaryReply(method) {
@@ -84,7 +59,8 @@ function ordinaryReply(method) {
   if (method === 'DOM.getFlattenedDocument') return { nodes: [node] };
   if (method === 'Page.captureSnapshot') return { data: 'ordinary fixture' };
   if (method === 'Page.captureScreenshot' || method === 'Page.printToPDF') return { data: 'b2s=' };
-  if (method === 'HeadlessExperimental.beginFrame') return { hasDamage: false };
+  if (method === 'HeadlessExperimental.beginFrame')
+    return { hasDamage: true, screenshotData: 'b2s=' };
   if (method.startsWith('Accessibility.') || method === 'DOM.getDetachedDomNodes')
     return { nodes: [] };
   if (method === 'DOM.performSearch') return { searchId: 'selection', resultCount: 0 };
@@ -299,9 +275,9 @@ test('a failed child identity read supersedes the attaching cause without granti
   };
   generic();
   await contextRead();
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, otherFrame, true);
+  await check(...aggregate, otherFrame, true);
   await check('Page.getResourceContent', { frameId: 'root', url: ordinary }, session, true);
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, sibling, true);
+  await check(...aggregate, sibling, true);
   for (const [m, p] of crossing) await check(m, p, session, false);
   for (const [m, p] of [
     ['DOM.getDocument', { depth: 1, pierce: false }],
@@ -336,7 +312,7 @@ test('a failed child identity read supersedes the attaching cause without granti
     false,
     'this control did not observe a guardian commit'
   );
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+  await check(...aggregate, session, false);
 });
 
 test('aggregate admission tracks the issued child, not the parent world or another page', {
@@ -345,7 +321,7 @@ test('aggregate admission tracks the issued child, not the parent world or anoth
   const fixture = await setup(t);
   const { w, session, sibling, check, contextRead, finish } = fixture;
   const { child, cause, epoch, guard } = await attributedAcquisition(fixture);
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+  await check(...aggregate, session, false);
   assert.strictEqual(
     guard.failedProof.get('kid'),
     cause,
@@ -377,8 +353,7 @@ test('aggregate admission tracks the issued child, not the parent world or anoth
     ),
     'the particular ordinary child was published'
   );
-  for (const [m, p] of crossing.filter(([, p]) => p.depth !== null && p.pierce !== 'invalid'))
-    await check(m, p, session, true);
+  for (const [m, p] of crossing) await check(m, p, session, true);
   child.info.url = protectedOrigin;
   child.tree.frame = {
     ...child.tree.frame,
@@ -482,7 +457,7 @@ async function afterGenericFailure(fixture, earlierAlias, inFlight) {
       edge.required &&
       !edge.placed
   );
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+  await check(...aggregate, session, false);
   assert.equal(doc.parentId, edge.parentFrame);
   assert.ok(
     doc.loaderId && doc.url === childUrl && doc.securityOrigin === new URL(childUrl).origin
@@ -519,7 +494,7 @@ async function afterGenericFailure(fixture, earlierAlias, inFlight) {
   assert.strictEqual(guard.proofCommits.get(id), commit);
   assert.ok(!guard.failedProof.has(id) && !guard.proofNeeded.has(id));
   current();
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, !earlierAlias);
+  await check(...aggregate, session, !earlierAlias);
 }
 
 test('a later matching guardian commit and fresh verification of the published child restore the parent snapshot', {
@@ -576,7 +551,7 @@ test('a same-key replacement during issued child re-verification stays restricte
     w.release(read);
     await flush();
     assert.ok(newer.group.edges.get(newer.key) === newer && !newer.placed);
-    await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+    await check(...aggregate, session, false);
     w.hold(() => false);
     for (const m of [...w.held])
       w.release(m, { error: { code: -32000, message: 'child identity unavailable' } });
@@ -610,8 +585,7 @@ test('suspended physical remote placement does not need an invented child Target
     assert.equal(reply.result?.root?.nodeName, '#document');
   }
   for (const [m, p] of crossing) await check(m, p, session, false);
-  for (const params of [{ depth: '2' }, { depth: -2 }, { pierce: null }, []])
-    await check('DOM.getDocument', params, session, false);
+  for (const [method, params] of rendererReads) await check(method, params, session, true);
   assert.equal(scope.privatePlaced, false, 'a bounded root read does not place the remote owner');
   await check('DOM.getDocument', {}, sibling, true);
   await check('DOM.describeNode', { nodeId: 1, depth: 0 }, sibling, true);
@@ -625,10 +599,131 @@ test('suspended physical remote placement does not need an invented child Target
       .slice(mark)
       .filter((m) => m.method === 'DOM.setChildNodes')
       .map((m) => m.sessionId),
-    [sibling],
-    'deferred children still require aggregate authority on their own session'
+    [session, sibling],
+    'renderer-local notifications are not withheld solely for a remote owner'
   );
 });
+
+for (const route of ['devtools', 'extension']) {
+  test('the ordinary renderer can describe its document and remote owner on ' + route, {
+    timeout: 6000,
+  }, async (t) => {
+    const { w, session, begin, check } = await setup(t, undefined, route, { remoteOwner: true });
+    const page = w.targets.get('page');
+    const child = await begin();
+    const issued = new Map();
+    const document = {
+      nodeId: 0,
+      backendNodeId: 1,
+      nodeType: 9,
+      nodeName: page.dom.nodeName,
+      localName: '',
+      nodeValue: '',
+      childNodeCount: page.dom.children.length,
+      documentURL: page.tree.frame.url,
+    };
+    const owner = {
+      nodeId: 0,
+      nodeType: 1,
+      localName: 'iframe',
+      nodeValue: '',
+      ...page.dom.children[0],
+    };
+    const selections = new Map([
+      ['document', { node: document, objectId: '12.7.1' }],
+      ['document.querySelector("#owner")', { node: owner, objectId: '12.7.2' }],
+    ]);
+    const describe = 'DOM.describeNode';
+    const unavailable = { code: -32000, message: 'No such fixture object' };
+    let defer = false;
+    w.hold((m) => {
+      if (m.id >= 2 ** 30)
+        return m.method === 'Target.getTargetInfo' && m.params.targetId === child.info.targetId;
+      if (m.sessionId !== session) return false;
+      if (
+        m.method === 'Runtime.evaluate' &&
+        m.params.contextId === 7 &&
+        selections.has(m.params.expression)
+      ) {
+        const { node, objectId } = selections.get(m.params.expression);
+        issued.set(objectId, node);
+        queueMicrotask(() =>
+          w.release(m, { result: { result: { type: 'object', subtype: 'node', objectId } } })
+        );
+        return true;
+      }
+      if (m.method !== describe) return false;
+      const node = issued.get(m.params.objectId);
+      if (!defer)
+        queueMicrotask(() => w.release(m, node ? { result: { node } } : { error: unavailable }));
+      return true;
+    });
+    for (const [expression, expected] of selections) {
+      const handle = await w.send('Runtime.evaluate', { expression, contextId: 7 }, session);
+      assert.equal(handle.result?.result?.objectId, expected.objectId);
+      const mark = w.sent.length,
+        params = { objectId: handle.result.result.objectId };
+      const reply = await w.send(describe, params, session);
+      assert.deepEqual(w.clients(mark), [
+        { id: reply.id, method: describe, sessionId: session, params },
+      ]);
+      assert.deepEqual(reply.result, { node: expected.node });
+      if (expected.node.nodeName === 'IFRAME') {
+        assert.equal(reply.result.node.frameId, child.info.targetId);
+        assert.equal(reply.result.node.backendNodeId, 17);
+        assert.equal(reply.result.node.contentDocument, undefined);
+      }
+    }
+    assert.equal(w.inner().published.has('original-child'), false);
+    await check(...aggregate, session, false);
+    const missing = await w.send(describe, { objectId: '12.7.3' }, session);
+    assert.deepEqual(
+      missing.error,
+      unavailable,
+      'a live renderer rejects an unknown object in its own world'
+    );
+    w.emit({
+      method: 'Runtime.executionContextCreated',
+      sessionId: session,
+      params: {
+        context: {
+          id: 8,
+          uniqueId: 'foreign-world',
+          name: 'slicc-extension-frames',
+          origin: 'chrome-extension://foreign',
+          auxData: { frameId: 'root', type: 'isolated', isDefault: false },
+        },
+      },
+    });
+    await flush();
+    const refused = async (objectId) => {
+      const start = w.sent.length;
+      const answer = await w.send(describe, { objectId }, session);
+      assert.match(answer.error?.message ?? '', /^slicc: refused:/);
+      assert.deepEqual(w.clients(start), []);
+    };
+    await refused('12.8.1');
+    await refused('12.999.1');
+    defer = true;
+    const prior = w.request(describe, { objectId: '12.7.2' }, session);
+    await flush();
+    const sent = w.held.find((m) => m.id === prior.id);
+    assert.equal(sent?.sessionId, session);
+    w.emit({
+      method: 'Runtime.executionContextDestroyed',
+      sessionId: session,
+      params: { executionContextId: 7, executionContextUniqueId: 'issued-parent-realm' },
+    });
+    await flush();
+    w.release(sent, { result: { node: owner } });
+    const late = await prior.answer;
+    assert.match(late.error?.message ?? '', /^slicc: refused:/);
+    assert.equal(late.result, undefined);
+    await refused('12.7.2');
+    w.hold(() => false);
+    for (const m of [...w.held]) w.release(m, { error: unavailable });
+  });
+}
 
 test('a pending aggregate reply and active cast cannot publish across the new child acquisition', {
   timeout: 6000,
@@ -646,7 +741,7 @@ test('a pending aggregate reply and active cast cannot publish across the new ch
   await flush();
   assert.equal(frames().length, 1);
   let held;
-  const method = 'DOMSnapshot.captureSnapshot';
+  const [method, shape] = aggregate;
   gate({
     method,
     session,
@@ -654,7 +749,7 @@ test('a pending aggregate reply and active cast cannot publish across the new ch
       held = m;
     },
   });
-  const read = w.request(method, { computedStyles: [] }, session);
+  const read = w.request(method, shape, session);
   await flush();
   assert.equal(held?.id, read.id, 'already sent before the transition');
   gate(undefined);
@@ -678,8 +773,6 @@ test('a pending aggregate reply and active cast cannot publish across the new ch
   await flush();
   assert.equal(frames().length, 1, 'stopped cast was not silently restarted');
 });
-
-const aggregate = ['DOMSnapshot.captureSnapshot', { computedStyles: [] }];
 
 function detach(w, outer) {
   w.emit({
@@ -876,7 +969,7 @@ async function ordinaryChurn(t, count) {
     assert.ok(g.aggregateParents.get('page') === mid.group && mid.group.edges.has(mid.edge.key));
     await retire(mid);
     states.push({ nestedReleased, counts: aggregateCounts(g) });
-    await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, true);
+    await check(...aggregate, session, true);
   }
   return { initial, states, bound };
 }
@@ -911,10 +1004,17 @@ async function lastPhysicalOwner(t) {
   const pending = w.held.find((m) => m.params?.targetId === 'kid');
   assert.ok(pending && g.internal.has(pending.id));
   const event = (n) =>
-    w.emit({ method: 'DOM.setChildNodes', sessionId: session, params: { parentId: n, nodes: [] } });
+    w.emit({
+      method: 'LayerTree.layerPainted',
+      sessionId: session,
+      params: { layerId: String(n), clip: { x: 0, y: 0, width: 1, height: 1 } },
+    });
   const delivered = (n) =>
     w.delivered.some(
-      (m) => m.method === 'DOM.setChildNodes' && m.sessionId === session && m.params?.parentId === n
+      (m) =>
+        m.method === 'LayerTree.layerPainted' &&
+        m.sessionId === session &&
+        m.params?.layerId === String(n)
     );
   event(31);
   w.emit({
@@ -962,7 +1062,7 @@ async function lastPhysicalOwner(t) {
     'an event received under restriction is not released after the owner is verified'
   );
   assert.ok(delivered(32), 'a new ordinary event in the same parent session is delivered');
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, true);
+  await check(...aggregate, session, true);
   return { empty, released, different: group !== replacement };
 }
 
@@ -1014,8 +1114,8 @@ test('releasing a nested ordinary group preserves a different group restricting 
   assert.strictEqual(g.aggregateParents.get('page'), blocker);
   assert.ok(!g.aggregateParents.has('middle') && !g.aggregateBranches.has('middle'));
   assert.deepEqual([...g.aggregateBranches.get('page')], [blocker]);
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, sibling, true);
+  await check(...aggregate, session, false);
+  await check(...aggregate, sibling, true);
 });
 
 test('destruction of an inactive acquisition clears its receipt even if the session entry remains', {
@@ -1087,7 +1187,7 @@ async function placedForRemoval(t, route, missingPageReceipt) {
   );
   const edge = entry.publishedAggregate;
   assert.ok(edge?.required && !edge.placed && edge.parent === parent && edge.guardian === host);
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+  await check(...aggregate, session, false);
   w.emit({
     method: 'Page.frameNavigated',
     sessionId: nav.session,
@@ -1133,7 +1233,7 @@ async function placedForRemoval(t, route, missingPageReceipt) {
     route === 'devtools' && !missingPageReceipt,
     'a removal witness must already belong to this live placement'
   );
-  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, true);
+  await check(...aggregate, session, true);
   return {
     ...fixture,
     guard,
@@ -1345,13 +1445,13 @@ for (const [label, route] of [
       assert.equal(frames(), 1);
       let sent;
       gate({
-        method: 'DOMSnapshot.captureSnapshot',
+        method: aggregate[0],
         session,
         stop: (m) => {
           sent = m;
         },
       });
-      pending = w.request('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session);
+      pending = w.request(...aggregate, session);
       await flush();
       assert.equal(sent?.id, pending.id);
       gate(undefined);
@@ -1379,7 +1479,7 @@ for (const [label, route] of [
       assert.ok(
         edge.retired && group.edges.get(edge.key) === edge && page.dom.children.includes(owner)
       );
-      await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+      await check(...aggregate, session, false);
       if (label === 'replacement') {
         child.info.url = '';
         w.hold((m) => m.method === 'Target.getTargetInfo' && m.params.targetId === id);
@@ -1444,7 +1544,7 @@ for (const [label, route] of [
       w.emit({
         id: pending.id,
         sessionId: session,
-        result: ordinaryReply('DOMSnapshot.captureSnapshot'),
+        result: ordinaryReply(aggregate[0]),
       });
       const answer = await pending.answer;
       await flush();
@@ -1456,7 +1556,7 @@ for (const [label, route] of [
     }
     await check('Page.captureScreenshot', {}, session, label === 'guardian first' || !!pending);
     await contextRead();
-    await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, sibling, true);
+    await check(...aggregate, sibling, true);
     w.hold(() => false);
     for (const m of [...w.held])
       w.release(m, { error: { code: -32000, message: 'child unavailable' } });

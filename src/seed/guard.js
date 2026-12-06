@@ -660,20 +660,8 @@ const placeholder = (frame) => ({
 const AGGREGATE_EDGE = Symbol();
 const aggregateMethods = new Set([
   ...RENDERED,
-  ...PENDING_STYLE_HOLDS,
   'Page.captureSnapshot',
   'Page.captureScreenshot',
-  'DOMSnapshot.captureSnapshot',
-  'DOMSnapshot.getSnapshot',
-  'DOM.performSearch',
-  'DOM.getSearchResults',
-  'DOM.getNodeForLocation',
-  'DOM.getDetachedDomNodes',
-  'Accessibility.getFullAXTree',
-  'Accessibility.queryAXTree',
-  'Accessibility.getChildAXNodes',
-  'Accessibility.getAXNodeAndAncestors',
-  'CSS.getMediaQueries',
   'LayerTree.makeSnapshot',
   'LayerTree.replaySnapshot',
   'LayerTree.profileSnapshot',
@@ -681,33 +669,9 @@ const aggregateMethods = new Set([
 ]);
 const aggregateEvents = new Set([
   'Page.screencastFrame',
-  'DOM.setChildNodes',
-  'DOM.childNodeInserted',
-  'DOM.shadowRootPushed',
-  'DOM.pseudoElementAdded',
-  'DOM.distributedNodesUpdated',
-  'Accessibility.loadComplete',
-  'Accessibility.nodesUpdated',
   'LayerTree.layerTreeDidChange',
   'LayerTree.layerPainted',
 ]);
-function aggregateRead({ method, params }) {
-  if (aggregateMethods.has(method)) return true;
-  if (method === 'Accessibility.getPartialAXTree')
-    return (
-      params?.fetchRelatives !== false ||
-      !(params?.nodeId || params?.backendNodeId || params?.objectId)
-    );
-  if (method === 'DOM.getNodesForSubtreeByStyle')
-    return params?.pierce !== undefined && params.pierce !== false;
-  if (method === 'DOM.describeNode' || method === 'DOM.requestChildNodes') return true;
-  if (method !== 'DOM.getDocument' && method !== 'DOM.getFlattenedDocument') return false;
-  if (Array.isArray(params) || (params?.pierce !== undefined && params.pierce !== false))
-    return true;
-  const depth = params?.depth;
-  if (method === 'DOM.getDocument' && (depth === undefined || depth === 2)) return false;
-  return depth !== 0 && depth !== 1;
-}
 
 const painted = (method = '') =>
   RENDERED.has(method) ||
@@ -3632,7 +3596,7 @@ class Guard {
     return (
       this.aggregateTaint.has(message) ||
       ((this.aggregateBranches.size || typeof this.privateFrames === 'function') &&
-        aggregateRead(message) &&
+        aggregateMethods.has(message.method) &&
         this.aggregateBlocked(message.sessionId))
     );
   }
@@ -11682,7 +11646,7 @@ class Guard {
     if (
       this.aggregateDenied(message) ||
       (typeof this.privateFrames === 'function' &&
-        aggregateRead(message) &&
+        aggregateMethods.has(message.method) &&
         this.scopes.get(this.scopeTarget(message.sessionId))?.remoteBackendOwners?.size &&
         this.unplacedRemoteOwner(message.sessionId)) ||
       this.pendingSurface(message) ||

@@ -316,7 +316,7 @@ test('the confirmed parent world remains readable while its unissued child and p
         assert.equal(answer.error?.code, -32000);
         assert.match(answer.error.message, /^slicc: refused:/);
         assert.equal(answer.result, undefined);
-        if (method === 'DOMSnapshot.captureSnapshot') assert.equal(answer.error.message, PROTECTED);
+        if (method === 'Page.captureSnapshot') assert.equal(answer.error.message, PROTECTED);
       } else assert.deepEqual(answer, { id: packet.id, sessionId: which, result });
       t.diagnostic(
         JSON.stringify({
@@ -337,8 +337,8 @@ test('the confirmed parent world remains readable while its unissued child and p
     }
   };
   const math = (value) => ({ result: { type: 'number', value } });
-  const snapshot = 'DOMSnapshot.captureSnapshot',
-    shape = { computedStyles: [] };
+  const snapshot = 'Page.captureSnapshot',
+    shape = { format: 'mhtml' };
   await call(
     'parent world before placement',
     'Runtime.evaluate',
@@ -489,7 +489,7 @@ test('the confirmed parent world remains readable while its unissued child and p
     snapshot,
     shape,
     session,
-    { documents: [], strings: ['ordinary fixture'] },
+    { data: 'ordinary fixture' },
     placed
   );
 });
