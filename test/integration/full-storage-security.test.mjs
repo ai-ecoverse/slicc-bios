@@ -30,17 +30,44 @@ import { protectInstalls } from '../../src/seed/update.js';
 import { createUpdates } from '../../src/seed/updates.js';
 import { dropProtectedMounts } from '../../src/seed/users.js';
 
+const STUBS = {
+  '@ai-ecoverse/slicc-spectrum/ui':
+    'export const panelCommand = () => undefined; export const confirm = () => undefined; export const surfaces = {};',
+  '@ai-ecoverse/slicc-spectrum/kernel': 'export const createKernelModel = () => ({});',
+};
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier !== '@ai-ecoverse/slicc-spectrum/ui') return next(specifier, context);
+    if (!Object.hasOwn(STUBS, specifier)) return next(specifier, context);
     return {
-      url: 'data:text/javascript,export const panelCommand = () => undefined;',
+      url: `data:text/javascript,${encodeURIComponent(STUBS[specifier])}`,
       shortCircuit: true,
     };
   },
 });
 const { joinTray, mirrorNetwork, mirrorUpdates, present, serveNetwork, serveUpdates } =
   await import('../../src/seed/present.js');
+
+async function followPage() {
+  const page = {
+    location: new URL('http://127.0.0.1:9/os/follow.html'),
+    localStorage: storage({}),
+    history: { state: null, replaceState() {} },
+  };
+  const kept = Object.keys(page).map((key) => [
+    key,
+    Object.getOwnPropertyDescriptor(globalThis, key),
+  ]);
+  for (const [key, value] of Object.entries(page))
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  try {
+    return await import('../../src/seed/follower.js');
+  } finally {
+    for (const [key, descriptor] of kept) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+}
 
 const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
 const FORGET_UNSAVED = `Seven forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
@@ -1902,6 +1929,54 @@ test('a follow subscriber that throws, registered before a healthy one, leaves t
   const status = await bounded(heard.promise, 'the healthy follow subscriber');
   assert.deepEqual([status.link, status.error], ['connecting', 'the tray hub is down']);
   assert.deepEqual(warnings(warned), ['follow: the follow panel broke']);
+});
+
+test("a Follow subscriber that throws on the follow page's refusal of another agent version, registered before a healthy one, still leaves the healthy one the refusal, sync() resolved and the notice shown", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const { agentFollower, followPort, OTHER_VERSION, refusals } = await followPage();
+  const session = {};
+  const heard = new Set();
+  const follow = {
+    session: () => session,
+    status: () => ({ owner: 'SLICC on Mac', link: 'connected', access: { view: true } }),
+    on(listener) {
+      heard.add(listener);
+      return () => heard.delete(listener);
+    },
+    open: async () => ({}),
+  };
+  const refusal = refusals();
+  const shown = [];
+  const version = Object.assign(
+    new Error('SLICC on Mac runs agent 9.0.0, and this tab runs 8.4.0.'),
+    {
+      code: 'EVERSION',
+    }
+  );
+  const follower = agentFollower({
+    follow,
+    show() {},
+    connect: async () => {
+      throw version;
+    },
+    notices: { show: (notice) => shown.push(notice.id), remove() {} },
+    refusal,
+    timers: clock(),
+  });
+  const port = followPort(follow, { refusal });
+  port.on('follow', (current) => {
+    if (current.refused) throw new TypeError('the follow panel broke');
+  });
+  const states = [];
+  port.on('follow', (current) => states.push(current.refused ?? null));
+  await follower.sync();
+  assert.deepEqual(states, [version.message]);
+  assert.equal(refusal.text(), version.message);
+  assert.deepEqual(shown, [OTHER_VERSION]);
+  assert.deepEqual(
+    warned.mock.calls.map(({ arguments: [line] }) => line),
+    [`following the agent: ${version.message}`, 'follow: the follow panel broke']
+  );
 });
 
 test('an unlink localStorage refuses still says it was not saved when a Network subscriber throws on every update, and later subscribers still hear it', async (t) => {
