@@ -788,8 +788,13 @@ async function announce({ tell, stage, led, report }, fresh, current, recover) {
   return told.filter(Boolean).length;
 }
 
-const said = (failure) =>
-  typeof failure?.message === 'string' ? failure.message : 'the tray failed without a message';
+const said = (failure) => {
+  try {
+    const message = failure?.message;
+    if (typeof message === 'string') return message;
+  } catch {}
+  return 'the tray failed without a message';
+};
 
 const telling = (links, notify, url) =>
   Promise.all(
@@ -808,14 +813,18 @@ const saving = (storage, devices, unlinked) => () => ({
   unlinked: persist(storage, UNLINKED_KEY, [...unlinked]),
 });
 
-const warn = (failure) => console.warn(`tray: ${said(failure)}`);
+const warn = (message) => {
+  try {
+    console.warn(`tray: ${message}`);
+  } catch {}
+};
 
 const fire = (listeners, report) => {
   for (const listener of [...listeners]) {
     try {
       listener();
     } catch (failure) {
-      report(failure);
+      report(said(failure));
     }
   }
 };
@@ -894,9 +903,9 @@ function leadTray(
   let error = null;
   const hub = trayHub(origin, fetcher);
   const changed = () =>
-    fire(listeners, (failure) => {
-      error ??= said(failure);
-      warn(failure);
+    fire(listeners, (message) => {
+      error ??= message;
+      warn(message);
     });
   const save = saving(storage, devices, unlinked);
   const send = (message) => {
@@ -1050,8 +1059,9 @@ function leadTray(
         led: () => session,
         schedule,
         report(errors) {
-          error = said(errors[0]);
-          for (const each of errors) warn(each);
+          const messages = errors.map(said);
+          error = messages[0];
+          for (const message of messages) warn(message);
           changed();
         },
       }),

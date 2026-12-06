@@ -1,3 +1,5 @@
+import { told } from './tabs.js';
+
 export const ID = 'storage';
 export const TITLE = 'Seven’s files may be cleared';
 const WARNING = 'Chrome may clear seven’s files and chats when disk space runs low.';
@@ -14,11 +16,11 @@ export function installPrompts(events = globalThis) {
   events.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
     prompt = event;
-    for (const listener of [...listeners]) listener('prompt');
+    for (const listener of [...listeners]) told('install', listener, 'prompt');
   });
   events.addEventListener('appinstalled', () => {
     prompt = null;
-    for (const listener of [...listeners]) listener('installed');
+    for (const listener of [...listeners]) told('install', listener, 'installed');
   });
   return {
     take() {
