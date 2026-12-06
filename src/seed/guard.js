@@ -657,6 +657,58 @@ const placeholder = (frame) => ({
   securityOrigin: '://',
 });
 
+const AGGREGATE_EDGE = Symbol();
+const aggregateMethods = new Set([
+  ...RENDERED,
+  ...PENDING_STYLE_HOLDS,
+  'Page.captureSnapshot',
+  'Page.captureScreenshot',
+  'DOMSnapshot.captureSnapshot',
+  'DOMSnapshot.getSnapshot',
+  'DOM.performSearch',
+  'DOM.getSearchResults',
+  'DOM.getNodeForLocation',
+  'DOM.getDetachedDomNodes',
+  'Accessibility.getFullAXTree',
+  'Accessibility.queryAXTree',
+  'Accessibility.getChildAXNodes',
+  'Accessibility.getAXNodeAndAncestors',
+  'CSS.getMediaQueries',
+  'LayerTree.makeSnapshot',
+  'LayerTree.replaySnapshot',
+  'LayerTree.profileSnapshot',
+  'LayerTree.snapshotCommandLog',
+]);
+const aggregateEvents = new Set([
+  'Page.screencastFrame',
+  'DOM.setChildNodes',
+  'DOM.childNodeInserted',
+  'DOM.shadowRootPushed',
+  'DOM.pseudoElementAdded',
+  'DOM.distributedNodesUpdated',
+  'Accessibility.loadComplete',
+  'Accessibility.nodesUpdated',
+  'LayerTree.layerTreeDidChange',
+  'LayerTree.layerPainted',
+]);
+function aggregateRead({ method, params }) {
+  if (aggregateMethods.has(method)) return true;
+  if (method === 'Accessibility.getPartialAXTree')
+    return (
+      params?.fetchRelatives !== false ||
+      !(params?.nodeId || params?.backendNodeId || params?.objectId)
+    );
+  if (method === 'DOM.getNodesForSubtreeByStyle')
+    return params?.pierce !== undefined && params.pierce !== false;
+  if (method === 'DOM.describeNode' || method === 'DOM.requestChildNodes') return true;
+  if (method !== 'DOM.getDocument' && method !== 'DOM.getFlattenedDocument') return false;
+  if (Array.isArray(params) || (params?.pierce !== undefined && params.pierce !== false))
+    return true;
+  const depth = params?.depth;
+  if (method === 'DOM.getDocument' && (depth === undefined || depth === 2)) return false;
+  return depth !== 0 && depth !== 1;
+}
+
 const painted = (method = '') =>
   RENDERED.has(method) ||
   method.startsWith('Input.') ||
@@ -1340,17 +1392,7 @@ class Guard {
     this.issuedDocuments = new WeakMap();
     this.closing = false;
     this.closed = false;
-    try {
-      this.is = protection(own, {
-        cut: this.route === 'link',
-        documentRevision: (facts) => this.classificationRevision(facts),
-        onError: () => this.disconnect(ENGINE_FAILURE, true),
-      });
-    } catch (cause) {
-      connection.close();
-      throw new Error(ENGINE_FAILURE, { cause });
-    }
-    this.redact = redacting(this.is);
+    this.initProtection(connection, own);
     this.cookieUrls = new Set();
     this.redirected = new Set();
     this.continued = new Set();
@@ -1368,7 +1410,12 @@ class Guard {
     this.refusedSetups = new Map();
     this.privateSessions = new Set();
     this.retiredTargets = new Set();
-    this.failedProof = new Set();
+    this.aggregateParents = new Map();
+    this.aggregateBranches = new Map();
+    this.aggregateByChild = new Map();
+    this.aggregateTaint = new WeakSet();
+    this.aggregateArrivals = new WeakMap();
+    this.failedProof = new Map();
     this.proofNeeded = new Set();
     this.dropLogSeen = new Set();
     this.dropLogAt = 0;
@@ -1481,6 +1528,20 @@ class Guard {
     this.guarded = { onmessage: null, onclose: null };
     this.turnFlights = new Map();
     this.documentHolds = new Map();
+  }
+
+  initProtection(connection, own) {
+    try {
+      this.is = protection(own, {
+        cut: this.route === 'link',
+        documentRevision: (facts) => this.classificationRevision(facts),
+        onError: () => this.disconnect(ENGINE_FAILURE, true),
+      });
+    } catch (cause) {
+      connection.close();
+      throw new Error(ENGINE_FAILURE, { cause });
+    }
+    this.redact = redacting(this.is);
   }
 
   redacted(message, source = message) {
@@ -1708,6 +1769,7 @@ class Guard {
     if (recovery && !this.readyToPublish(recovery)) return true;
     return (
       this.heldCommand(caller) ||
+      this.aggregateDenied(caller) ||
       this.pendingSurface(caller) ||
       (caller.method === 'Page.captureScreenshot' && this.lostShotLocation(caller)) ||
       this.issuedProtected(caller) ||
@@ -1733,7 +1795,12 @@ class Guard {
         return;
       }
     }
-    if (!this.guarded.onmessage || this.withheldCast(message)) return;
+    if (
+      !this.guarded.onmessage ||
+      this.withheldCast(message) ||
+      this.aggregateEventLost(message, source)
+    )
+      return;
     if (
       (message.method ?? caller?.method)?.startsWith('Target.') &&
       (this.workerReceipts.has(caller) || this.workerReceipts.has(source))
@@ -1773,29 +1840,42 @@ class Guard {
         delete owner.location;
         return;
       }
-      if (!owner || this.contextOwner(source)?.entry !== owner.entry) return;
+      if (
+        !owner ||
+        this.contextOwner(source)?.entry !== owner.entry ||
+        (owner.current && !owner.current())
+      )
+        return;
     }
     const notification = message.method === 'Target.attachedToTarget';
-    if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId)) {
-      const entry = this.sessions.get(
-        notification ? message.params.sessionId : message.result.sessionId
-      );
-      const targetId = notification ? message.params.targetInfo?.targetId : caller.params.targetId;
-      if (entry && entry.targetId === targetId) {
-        if (!notification) {
-          entry.blankContextLoader = entry.provedBlankLoader;
-          this.rememberOrdinaryAdmission(entry);
-        } else this.bindSyntheticPage(entry, message.params.targetInfo, source);
-        if (!entry.published) entry.admittedAt = ++this.clock;
-        entry.published = true;
-        entry.onPublished?.(true);
-      }
-    }
+    if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId))
+      this.notePublishedAttachment(message, caller, source, notification);
     try {
       this.guarded.onmessage(JSON.stringify(message));
     } catch (error) {
       console.warn(`a CDP client failed on a message: ${error.message}`);
     }
+  }
+
+  notePublishedAttachment(message, caller, source, notification) {
+    const entry = this.sessions.get(
+      notification ? message.params.sessionId : message.result.sessionId
+    );
+    const targetId = notification ? message.params.targetInfo?.targetId : caller.params.targetId;
+    if (!entry || entry.targetId !== targetId) return;
+    if (!notification) {
+      entry.blankContextLoader = entry.provedBlankLoader;
+      this.rememberOrdinaryAdmission(entry);
+    } else {
+      this.bindSyntheticPage(entry, message.params.targetInfo, source);
+      const edge = source?.[AGGREGATE_EDGE];
+      if (!entry.published && edge && !edge.retired && entry.acceptedAggregate === edge)
+        entry.publishedAggregate = edge;
+    }
+    if (entry.acceptedAggregate) delete entry.acceptedAggregate;
+    if (!entry.published) entry.admittedAt = ++this.clock;
+    entry.published = true;
+    entry.onPublished?.(true);
   }
 
   bindSyntheticPage(entry, info, source) {
@@ -2697,6 +2777,26 @@ class Guard {
     scope.privatePlaced = false;
     const revision = this.revisions.get(targetId);
     const loader = scope.loader;
+    const owners = [...(scope.remoteBackendOwners?.keys() ?? [])];
+    const placement = scope.sessionId;
+    const groupAtRead = this.aggregateParents.get(targetId);
+    const round = {};
+    scope.aggregatePlacement = round;
+    const retain = () => {
+      if (
+        this.scopes.get(targetId) !== scope ||
+        scope.aggregatePlacement !== round ||
+        scope.loader !== loader ||
+        scope.sessionId !== placement
+      )
+        return;
+      const group = this.aggregateGroup(targetId, placement);
+      for (const id of owners) {
+        if (group.owners.size >= REMEMBERED) group.full = true;
+        else group.owners.add(id);
+      }
+      this.invalidateAggregate(group);
+    };
     let list;
     let timer;
     try {
@@ -2715,6 +2815,7 @@ class Guard {
       scope.loader !== loader ||
       Date.now() >= deadline
     ) {
+      retain();
       scope.privatePlacement = {
         outcome: 'suspended',
         framesRevision: list?.revision,
@@ -2730,6 +2831,7 @@ class Guard {
           frame?.kind === 'protected' || (frame?.kind === 'error' && frame.errorProtected === true)
       )
     ) {
+      retain();
       scope.privateProtected = true;
       scope.privatePlaced = false;
       scope.privatePlacement = {
@@ -2741,6 +2843,7 @@ class Guard {
       return;
     }
     if (!Array.isArray(frames) || !frames.every(ordinaryFrame)) {
+      retain();
       scope.privatePlacement = {
         outcome: 'suspended',
         framesRevision: list?.revision,
@@ -2749,6 +2852,27 @@ class Guard {
       this.replaceDebuggerLease(targetId, 'suspended');
       return;
     }
+    const rooted = this.privateFrameListRooted(list, frames, scope, loader);
+    if (rooted) {
+      scope.privateProtected = false;
+      for (const owner of list.remoteOwners)
+        this.recordOwner(scope, {
+          ...scope.remoteBackendOwners.get(owner.backendNodeId),
+          frameId: owner.frameId,
+        });
+    }
+    if (!rooted) retain();
+    else this.releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list);
+    scope.privatePlaced = rooted;
+    scope.privatePlacement = {
+      outcome: rooted ? 'rooted' : 'suspended',
+      framesRevision: list.revision,
+      tabRevision: revision,
+    };
+    this.replaceDebuggerLease(targetId, rooted ? 'placed' : 'suspended');
+  }
+
+  privateFrameListRooted(list, frames, scope, loader) {
     const root = Array.isArray(frames) && frames.find((frame) => frame?.frameId === 0);
     const ids = new Set(Array.isArray(frames) ? frames.map((frame) => frame?.frameId) : []);
     const complete =
@@ -2779,22 +2903,28 @@ class Guard {
       list.localFrames.length + list.remoteOwners.length === frames.length &&
       this.relatedFrames(scope.frames).size <= frames.length &&
       frames.every((frame) => Number.isSafeInteger(frame.frameId) && ordinaryFrame(frame));
-    const rooted = Boolean(complete && this.rootedPrivateFrames(frames));
-    if (rooted) {
-      scope.privateProtected = false;
-      for (const owner of list.remoteOwners)
-        this.recordOwner(scope, {
-          ...scope.remoteBackendOwners.get(owner.backendNodeId),
-          frameId: owner.frameId,
-        });
+    return Boolean(complete && this.rootedPrivateFrames(frames));
+  }
+
+  releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list) {
+    if (
+      this.scopes.get(targetId) === scope &&
+      scope.sessionId === placement &&
+      scope.loader === loader
+    ) {
+      const group = this.aggregateParents.get(targetId);
+      if (
+        group &&
+        group === groupAtRead &&
+        scope.aggregatePlacement === round &&
+        group.frame === scope.root &&
+        group.loader === loader
+      ) {
+        for (const owner of list.remoteOwners)
+          if (group.owners.delete(owner.backendNodeId) && !group.owners.size)
+            this.releaseEmptyAggregate(group);
+      }
     }
-    scope.privatePlaced = rooted;
-    scope.privatePlacement = {
-      outcome: rooted ? 'rooted' : 'suspended',
-      framesRevision: list.revision,
-      tabRevision: revision,
-    };
-    this.replaceDebuggerLease(targetId, rooted ? 'placed' : 'suspended');
   }
 
   rootedPrivateFrames(frames) {
@@ -2915,6 +3045,413 @@ class Guard {
     return !scopes || [...scopes.keys()].some((id) => this.placementsPending.has(id));
   }
 
+  aggregateDocument(target) {
+    const scope = this.scopes.get(target);
+    const frame = this.frameRoots.get(target) ?? scope?.root;
+    return {
+      frame,
+      loader:
+        this.ownOrigins.get(frame)?.loader ??
+        this.frameLoaders.get(frame) ??
+        scope?.bindingLoaders?.get(frame),
+    };
+  }
+
+  aggregateGroup(target, outer) {
+    let group = this.aggregateParents.get(target);
+    if (group) return group;
+    group = {
+      ...this.aggregateDocument(target),
+      target,
+      edges: new Map(),
+      owners: new Set(),
+      ancestry: new Map(),
+    };
+    this.aggregateParents.set(target, group);
+    let id = target;
+    while (id && !group.ancestry.has(id)) {
+      group.ancestry.set(id, { ...this.aggregateDocument(id), guardian: this.navs.get(id) });
+      const groups = this.aggregateBranches.get(id) ?? new Set();
+      this.aggregateBranches.set(id, groups.add(group));
+      outer = this.sessions.get(outer)?.parent;
+      id = this.scopeTarget(outer) ?? this.scopes.get(id)?.parent;
+    }
+    return group;
+  }
+
+  unindexAggregate(group, id) {
+    const branch = this.aggregateBranches.get(id);
+    if (branch?.delete(group) && !branch.size) this.aggregateBranches.delete(id);
+    group.ancestry.delete(id);
+  }
+
+  releaseEmptyAggregate(group) {
+    if (
+      !group ||
+      group.full ||
+      group.edges.size ||
+      group.owners.size ||
+      this.aggregateParents.get(group.target) !== group
+    )
+      return;
+    this.aggregateParents.delete(group.target);
+    for (const id of group.ancestry.keys()) this.unindexAggregate(group, id);
+  }
+
+  endAggregateDocument(session, frame) {
+    const nav = this.navSessions.get(session);
+    if (
+      !nav ||
+      nav.session !== session ||
+      nav.retired ||
+      nav.failed ||
+      this.navs.get(nav.targetId) !== nav ||
+      !frame?.id ||
+      !frame.loaderId ||
+      this.gone.has(session)
+    )
+      return;
+    const groups = this.aggregateBranches.get(nav.targetId);
+    if (!groups) return;
+    for (const group of groups) {
+      const old = group.ancestry.get(nav.targetId);
+      if (
+        old.guardian !== nav ||
+        !old.frame ||
+        old.frame !== frame.id ||
+        !old.loader ||
+        old.loader === frame.loaderId
+      )
+        continue;
+      let expired = false;
+      for (const id of group.ancestry.keys()) {
+        expired ||= id === nav.targetId;
+        if (!expired) continue;
+        this.unindexAggregate(group, id);
+      }
+      if (group.target !== nav.targetId || this.aggregateParents.get(group.target) !== group)
+        continue;
+      this.aggregateParents.delete(group.target);
+      for (const edge of group.edges.values()) this.unlinkAggregateEdge(edge);
+    }
+  }
+
+  acquireAggregate(message, parent, info, transient, cause) {
+    const outer = message.sessionId,
+      session = message.params.sessionId;
+    if (!session || info.type !== 'iframe' || message.id !== undefined) return;
+    const target = info.targetId,
+      owner = this.scopeTarget(outer);
+    const privateParent =
+      this.placements.get(outer) === owner && this.scopes.get(owner)?.sessionId === outer;
+    if (
+      !owner ||
+      (!privateParent && (!parent?.published || !this.publishing(outer, owner, parent))) ||
+      (info.parentId && info.parentId !== owner)
+    )
+      return;
+    const scope = this.scopes.get(owner);
+    if (scope?.extensionOwners?.has(target)) return;
+    const previous = this.aggregateParents.get(owner);
+    const key = JSON.stringify([outer, session, target]);
+    const old = previous?.edges.get(key);
+    const edge = {
+      parent,
+      outer,
+      session,
+      target,
+      owner,
+      key,
+      ...this.aggregateDocument(owner),
+      parentFrame: info.parentFrameId ?? parent?.frameId ?? scope?.root,
+      guardian: this.navs.get(owner),
+      transient,
+      required:
+        !!old?.required ||
+        !!cause ||
+        !info.url ||
+        this.failedProof.has(target) ||
+        this.proofNeeded.has(target),
+    };
+    edge.parentLoader =
+      edge.parentFrame === edge.frame ? edge.loader : this.frameLoaders.get(edge.parentFrame);
+    message[AGGREGATE_EDGE] = edge;
+    this.requireAggregate(edge, !!cause && !this.retiredTargets.has(target));
+    return edge;
+  }
+
+  requireAggregate(edge, followedByProofScan) {
+    const group = this.aggregateGroup(edge.owner, edge.outer);
+    const old = group.edges.get(edge.key);
+    if (old !== edge) {
+      if (edge.group) return;
+      edge.group = group;
+      if (!old && group.edges.size >= REMEMBERED) {
+        group.full = true;
+        this.invalidateAggregate(group);
+        return;
+      }
+      const peers = this.aggregateByChild.get(edge.target) ?? new Set();
+      if (old) {
+        edge.replaced = true;
+        edge.formerGuardian = this.navs.get(edge.target);
+        edge.formerEntry = this.sessions.get(edge.session);
+        this.unlinkAggregateEdge(old);
+      }
+      this.aggregateByChild.set(edge.target, peers.add(edge));
+      group.edges.set(edge.key, edge);
+    }
+    edge.placed = undefined;
+    if (edge.required) this.invalidateAggregate(group, !followedByProofScan);
+  }
+
+  invalidateAggregate(group, scan = true) {
+    for (const id of group.ancestry.keys()) {
+      const scope = this.scopes.get(id);
+      if (scope) scope.aggregateVersion = {};
+    }
+    if (scan) this.stopCasts();
+  }
+
+  aggregateEventLost(message, source) {
+    if (!aggregateEvents.has(message.method)) return false;
+    const scope = this.scopes.get(this.scopeTarget(message.sessionId));
+    return (
+      this.aggregateTaint.has(source) ||
+      this.aggregateArrivals.get(source) !== scope?.aggregateVersion ||
+      this.aggregateBlocked(message.sessionId)
+    );
+  }
+
+  unlinkAggregateEdge(edge) {
+    const group = edge.group;
+    if (group?.edges.get(edge.key) !== edge) return;
+    edge.retired = true;
+    group.edges.delete(edge.key);
+    const peers = this.aggregateByChild.get(edge.target);
+    if (peers?.delete(edge) && !peers.size) this.aggregateByChild.delete(edge.target);
+    const entry = this.sessions.get(edge.session);
+    if (entry?.acceptedAggregate === edge) delete entry.acceptedAggregate;
+    if (entry?.publishedAggregate === edge) delete entry.publishedAggregate;
+    delete edge.group;
+    return group;
+  }
+
+  endAggregateEdge(edge) {
+    edge.retired = true;
+    if (!edge.required) this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
+  }
+
+  aggregateParentFrame(edge) {
+    return (
+      !!edge.parentLoader &&
+      (edge.parentFrame === edge.frame ||
+        (this.scopes.get(edge.owner)?.treeFrames?.has(edge.parentFrame) &&
+          this.frameLoaders.get(edge.parentFrame) === edge.parentLoader))
+    );
+  }
+
+  currentAggregate(edge) {
+    const p = edge.placed,
+      doc = this.aggregateDocument(edge.owner);
+    return (
+      !!p &&
+      !edge.retired &&
+      edge.frame === doc.frame &&
+      edge.loader === doc.loader &&
+      this.aggregateParentFrame(edge) &&
+      !edge.guardian.failed &&
+      !edge.guardian.retired &&
+      this.navSessions.get(edge.guardian.session) === edge.guardian &&
+      this.navs.get(edge.owner) === edge.guardian &&
+      this.publishing(edge.outer, edge.owner, edge.parent) &&
+      p.entry.published &&
+      this.published.has(edge.session) &&
+      this.sessions.get(edge.session) === p.entry &&
+      this.publishing(edge.session, edge.target, p.entry) &&
+      this.navs.get(edge.target) === p.nav &&
+      !p.nav.failed &&
+      !p.nav.retired &&
+      !this.gone.has(p.guardian) &&
+      p.nav.session === p.guardian &&
+      this.navSessions.get(p.guardian) === p.nav &&
+      this.proofEpoch.get(edge.target) === p.epoch &&
+      !this.failedProof.has(edge.target) &&
+      !this.ownOrigin(edge.target) &&
+      !this.relatedHeld(edge.target) &&
+      !this.targets.get(edge.target)?.guarded &&
+      this.sameWorldDocument(edge.session, p.doc) &&
+      this.frames.get(p.doc.frameId) === p.url &&
+      !this.pageLocked(edge.target)
+    );
+  }
+
+  aggregateParentCurrent(edge) {
+    const parent = this.aggregateDocument(edge.owner);
+    return Boolean(
+      edge.loader &&
+        edge.loader === parent.loader &&
+        edge.frame === parent.frame &&
+        this.aggregateParentFrame(edge) &&
+        edge.guardian &&
+        this.navs.get(edge.owner) === edge.guardian &&
+        !edge.guardian.retired &&
+        !edge.guardian.failed &&
+        this.navSessions.get(edge.guardian.session) === edge.guardian &&
+        this.publishing(edge.outer, edge.owner, edge.parent)
+    );
+  }
+
+  publishedChildProof(session, target, entry) {
+    const edge = entry.publishedAggregate;
+    if (!edge?.required || edge.placed || edge.session !== session || edge.target !== target)
+      return;
+    const commit = this.proofCommits.get(target);
+    const nav = commit?.guardian;
+    if (!nav || !commit.loader) return;
+    const guardian = nav.session;
+    const outerGuardian = edge.guardian?.session;
+    const parentRevision = this.revisions.get(edge.owner);
+    const parentEpoch = this.proofEpoch.get(edge.owner);
+    const revision = this.revisions.get(target);
+    const doc = { targetId: target, frameId: commit.id, loaderId: commit.loader };
+    const current = () =>
+      entry.publishedAggregate === edge &&
+      !edge.retired &&
+      this.aggregateParents.get(edge.owner) === edge.group &&
+      edge.group.edges.get(edge.key) === edge &&
+      entry.published &&
+      this.published.has(session) &&
+      entry.parent === edge.outer &&
+      this.publishing(session, target, entry) &&
+      !this.quarantined.has(session) &&
+      !this.retiredTargets.has(target) &&
+      this.aggregateParentCurrent(edge) &&
+      edge.parent.published &&
+      this.published.has(edge.outer) &&
+      edge.guardian.session === outerGuardian &&
+      !this.gone.has(outerGuardian) &&
+      !this.detachedSessions.has(outerGuardian) &&
+      this.revisions.get(edge.owner) === parentRevision &&
+      this.proofEpoch.get(edge.owner) === parentEpoch &&
+      this.revisions.get(target) === revision &&
+      this.proofCommits.get(target) === commit &&
+      commit.epoch === this.proofEpoch.get(target) &&
+      this.navs.get(target) === nav &&
+      nav.admitted &&
+      !nav.failed &&
+      !nav.retired &&
+      nav.session === guardian &&
+      guardian !== session &&
+      this.navSessions.get(guardian) === nav &&
+      this.privateSessions.has(guardian) &&
+      !this.gone.has(guardian) &&
+      !this.detachedSessions.has(guardian) &&
+      entry.frameId === doc.frameId &&
+      this.sameWorldDocument(session, doc);
+    if (current()) return { aggregate: edge, entry, commit, guardianSession: guardian, current };
+  }
+
+  placeAggregate(edge, witness, entry, epoch) {
+    if (
+      !edge?.parent ||
+      !edge.required ||
+      !edge.group ||
+      edge.group.edges.get(edge.key) !== edge ||
+      edge.retired ||
+      this.sessions.get(edge.session) !== entry ||
+      entry?.parent !== edge.outer ||
+      this.proofEpoch.get(edge.target) !== epoch
+    )
+      return;
+    const { read, root, childGuardian: g } = witness;
+    if (edge.replaced && (g?.nav === edge.formerGuardian || entry === edge.formerEntry)) return;
+    if (
+      (witness.commit
+        ? !witness.current() || g?.session !== witness.guardianSession
+        : !this.aggregateParentCurrent(edge)) ||
+      read?.targetId !== edge.target ||
+      read.type !== 'iframe' ||
+      read.parentId !== edge.owner ||
+      (read.parentFrameId && read.parentFrameId !== edge.parentFrame) ||
+      this.revisions.get(edge.target) !== witness.revision ||
+      !root?.loaderId ||
+      !root.id ||
+      !g?.root ||
+      g.session === edge.session ||
+      !this.privateSessions.has(g.session) ||
+      this.navs.get(edge.target) !== g.nav ||
+      this.navSessions.get(g.session) !== g.nav ||
+      g.nav.retired ||
+      g.nav.failed ||
+      !this.sameDocumentOrdinary(root.url) ||
+      (read.url && read.url !== root.url) ||
+      this.privateInfo(read) ||
+      ![root, g.root].every(
+        (f) =>
+          f.id === entry.frameId &&
+          f.id === root.id &&
+          f.parentId === edge.parentFrame &&
+          f.loaderId === root.loaderId &&
+          f.url === root.url &&
+          f.securityOrigin === URL.parse(root.url)?.origin &&
+          f.unreachableUrl === undefined &&
+          f.unreachableURL === undefined &&
+          !this.protectedFrame(f)
+      )
+    )
+      return;
+    const commit = this.proofCommits.get(edge.target);
+    if (
+      (witness.commit || edge.replaced || !edge.transient || epoch !== edge.transientEpoch) &&
+      !(
+        commit &&
+        commit.guardian === g.nav &&
+        commit.epoch === epoch &&
+        commit.id === root.id &&
+        commit.loader === root.loaderId &&
+        commit.url === this.framed(root)
+      )
+    )
+      return;
+    edge.placed = {
+      entry,
+      nav: g.nav,
+      guardian: g.session,
+      epoch,
+      url: root.url,
+      doc: { targetId: edge.target, frameId: root.id, loaderId: root.loaderId },
+    };
+  }
+
+  aggregateBlocked(session) {
+    const target = this.scopeTarget(session),
+      branch = this.aggregateBranches.get(target);
+    const scope = this.scopes.get(target);
+    if (
+      typeof this.privateFrames === 'function' &&
+      scope?.remoteBackendOwners?.size &&
+      !scope.privatePlaced
+    )
+      return true;
+    if (!branch) return false;
+    for (const group of branch) {
+      if (group.full || group.owners.size) return true;
+      for (const edge of group.edges.values())
+        if (edge.required && !this.currentAggregate(edge)) return true;
+    }
+    return false;
+  }
+
+  aggregateDenied(message) {
+    return (
+      this.aggregateTaint.has(message) ||
+      ((this.aggregateBranches.size || typeof this.privateFrames === 'function') &&
+        aggregateRead(message) &&
+        this.aggregateBlocked(message.sessionId))
+    );
+  }
+
   needsSurfacePlacement(method) {
     return (
       method === 'Page.captureScreenshot' ||
@@ -2942,6 +3479,7 @@ class Guard {
   shouldStopCast(sessionId) {
     const targetId = this.scopeTarget(sessionId);
     return (
+      this.aggregateBlocked(sessionId) ||
       this.paintPlacementPending(sessionId) ||
       this.unplacedRemoteOwner(sessionId) ||
       this.locked(sessionId) ||
@@ -2970,8 +3508,13 @@ class Guard {
   }
 
   stopCasts() {
+    if (this.aggregateBranches.size)
+      for (const command of this.pendingContent) {
+        if (this.aggregateDenied(command)) this.aggregateTaint.add(command);
+      }
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
+        this.aggregateDenied(message) ||
         this.pendingSurface(message) ||
         (this.scopedRead(message.method, message.sessionId) &&
           (this.locked(message.sessionId) || this.debuggerReplyLocked(message)) &&
@@ -4478,13 +5021,19 @@ class Guard {
     );
   }
 
-  uncertainProof(targetId, uncertain = true) {
+  uncertainProof(targetId, uncertain = true, cause = 'unverified') {
     if (!targetId || this.retiredTargets.has(targetId)) return false;
     if (uncertain) {
-      this.failedProof.add(targetId);
+      if (!this.failedProof.has(targetId) || cause === 'unverified')
+        this.failedProof.set(targetId, cause);
       this.proofNeeded.add(targetId);
       this.proofEpoch.set(targetId, (this.proofEpoch.get(targetId) ?? 0) + 1);
       this.proofCommits.delete(targetId);
+      for (const edge of this.aggregateByChild.get(targetId) ?? []) {
+        edge.placed = undefined;
+        edge.required = true;
+      }
+      if (this.aggregateByChild.has(targetId)) this.stopCasts();
     }
     for (const command of this.pendingContent)
       if (this.pageProof(this.sessions.get(command.sessionId)?.targetId, targetId))
@@ -4524,7 +5073,14 @@ class Guard {
       if (
         this.sessions.get(session) === entry &&
         (await (this.shown.has(session)
-          ? this.inspect(session, id, entry.parent)
+          ? this.inspect(
+              session,
+              id,
+              entry.parent,
+              false,
+              undefined,
+              this.publishedChildProof(session, id, entry)
+            )
           : this.watch(session, id, entry.parent)))
       )
         return true;
@@ -4545,7 +5101,7 @@ class Guard {
 
   failedScope(sessionId) {
     const owner = this.sessions.get(sessionId)?.targetId;
-    return [...this.failedProof].some((id) => this.pageProof(owner, id));
+    return [...this.failedProof.keys()].some((id) => this.pageProof(owner, id));
   }
 
   contextOwner({ method, sessionId, params = {} }, arriving = false) {
@@ -5293,8 +5849,26 @@ class Guard {
     if (this.workerReceipts.has(message) && !this.workerReceipts.get(message).slot) return;
     if (WORKER_TYPES.has(info.type))
       this.workerSubjects.set(message.params.sessionId, info.targetId);
+    const parent = this.sessions.get(message.sessionId);
+    const attaching =
+      this.route === 'extension' &&
+      info.type === 'iframe' &&
+      info.url === '' &&
+      parent?.published &&
+      this.live(message.sessionId, parent.targetId) &&
+      this.targets.get(parent.targetId)?.type === 'page' &&
+      (!info.parentId || info.parentId === parent.targetId);
     this.learn(info);
-    if (this.privateTarget(info)) this.uncertainProof(info.targetId);
+    const restricted =
+      this.privateTarget(info) ||
+      (attaching && (this.ownOrigin(info.targetId) || this.relatedHeld(info.targetId)));
+    const cause = restricted ? 'unverified' : attaching && { parent, session: message.sessionId };
+    const edge = this.acquireAggregate(message, parent, info, attaching, cause);
+    if (cause) {
+      this.uncertainProof(info.targetId, true, cause);
+      if (!restricted && edge && this.failedProof.get(info.targetId) === cause)
+        edge.transientEpoch = this.proofEpoch.get(info.targetId);
+    }
     if (message.id === undefined && info.type === 'iframe') return this.beginIframeNotice(message);
   }
 
@@ -5308,6 +5882,7 @@ class Guard {
       this.proofCommits.delete(targetId);
     if (method !== 'Page.frameNavigated' || !params.frame) return;
     const frame = params.frame;
+    if (this.aggregateParents.size) this.endAggregateDocument(sessionId, frame);
     this.inventoryCommit(sessionId, frame);
     this.forgetBindings(frame.id, frame.parentId ? undefined : targetId);
     this.dropFrameWorlds(targetId, frame.id, frame.loaderId);
@@ -5347,6 +5922,14 @@ class Guard {
         commit.url !== this.framed(frame))
     )
       this.proofCommits.delete(targetId);
+    this.noteGuardianCommit(targetId, nav, root, frame);
+    this.noteError(frame, sessionId, confirmed);
+    if (publishedIframe) this.cutCommittedRoot(sessionId, publishedIframe, frame);
+    if (tabRoot && this.shown.has(sessionId) && this.published.has(sessionId))
+      this.cutCommittedRoot(sessionId, page, frame);
+  }
+
+  noteGuardianCommit(targetId, nav, root, frame) {
     if (
       nav &&
       (root === frame.id || !frame.parentId) &&
@@ -5356,15 +5939,12 @@ class Guard {
       !this.protectedFrame(frame)
     )
       this.proofCommits.set(targetId, {
+        guardian: nav,
         id: frame.id,
         loader: frame.loaderId,
         url: this.framed(frame),
         epoch: this.proofEpoch.get(targetId),
       });
-    this.noteError(frame, sessionId, confirmed);
-    if (publishedIframe) this.cutCommittedRoot(sessionId, publishedIframe, frame);
-    if (tabRoot && this.shown.has(sessionId) && this.published.has(sessionId))
-      this.cutCommittedRoot(sessionId, page, frame);
   }
 
   cutCommittedRoot(sessionId, entry, frame) {
@@ -5896,6 +6476,7 @@ class Guard {
       const observed = await this.replacementTree(message.sessionId, Date.now() + ANSWER_MS);
       if (!this.confirmReplacement(subject, observed)) return this.refuse(message);
     }
+    if (this.aggregateDenied(message)) return this.refuse(message);
     await this.retryFailedOrigin(message.sessionId, message.method);
     if (await this.refuseUnsafeContent(message)) return;
     if (!(await this.proveContent(message))) return this.refuse(message);
@@ -6254,6 +6835,9 @@ class Guard {
 
   async inspect(sessionId, targetId, parent, recoverable = false, owner, notice) {
     if (this.privateSessions.has(sessionId) || this.retiredTargets.has(targetId)) return false;
+    const edge = notice?.aggregate;
+    const issued = notice?.entry;
+    const epoch = edge && this.proofEpoch.get(targetId);
     const { answer, raw } = await this.createdTargetInfo(targetId, notice);
     const info = this.proofInfo(raw, targetId);
     if (
@@ -6294,6 +6878,32 @@ class Guard {
     if (info.type === 'iframe' && this.relatedHeld(targetId)) {
       this.cut(sessionId, parent, false);
       return false;
+    }
+    return this.finishInspection(sessionId, targetId, edge, notice, issued, proof, epoch);
+  }
+
+  finishInspection(sessionId, targetId, edge, notice, issued, proof, epoch) {
+    if (
+      edge &&
+      !proof &&
+      !edge.retired &&
+      edge.session === sessionId &&
+      edge.target === targetId &&
+      notice.aggregate === edge &&
+      issued &&
+      notice.entry === issued &&
+      this.sessions.get(sessionId) === issued &&
+      issued.parent === edge.outer &&
+      edge.group?.edges.get(edge.key) === edge
+    ) {
+      if (
+        !notice.commit &&
+        !issued.published &&
+        edge.parent?.published &&
+        this.aggregateParents.get(edge.owner) === edge.group
+      )
+        issued.acceptedAggregate = edge;
+      this.placeAggregate(edge, notice, issued, epoch);
     }
     this.failedProof.delete(targetId);
     this.blocked.delete(sessionId);
@@ -6853,7 +7463,9 @@ class Guard {
       this.learn(info);
       if (this.suppressReplacedBlankAttach(params.sessionId, info, sessionId, message)) return true;
       const pending = this.iframeNotices?.get(info.targetId);
-      const notice = pending?.source === message ? pending : undefined;
+      const edge = message[AGGREGATE_EDGE];
+      const notice = pending?.source === message ? pending : edge && {};
+      if (edge) notice.aggregate = edge;
       if (await this.watch(params.sessionId, info.targetId, sessionId, undefined, notice))
         await this.showAttachment(message, info, notice);
       else void this.reprove(message);
@@ -7093,7 +7705,7 @@ class Guard {
     }
     if (info.type === 'page' && !this.privateInfo(info, proof))
       info = { ...this.latestPublicInfo(info, message), attached: true };
-    else if (notice && !proof && !this.privateInfo(info)) {
+    else if (notice?.tabPage && !proof && !this.privateInfo(info)) {
       const url = this.placedIframeUrl(message, info, entry, notice);
       if (url) info = { ...info, url };
     }
@@ -7275,7 +7887,8 @@ class Guard {
       if (!signalled && !(await this.readable(targetId))) continue;
       if (!this.undecided(sessionId, targetId)) return;
       if (this.retiredTargets.has(targetId)) continue;
-      if (await this.watch(sessionId, targetId, parent))
+      const edge = message[AGGREGATE_EDGE];
+      if (await this.watch(sessionId, targetId, parent, undefined, edge && { aggregate: edge }))
         return this.reproved(message, sessionId, targetId, parent);
       failures += 1;
       poll = failures < PROBE_TRIES;
@@ -9141,6 +9754,102 @@ class Guard {
     return true;
   }
 
+  extensionWorldFaults(targetId) {
+    if (this.route !== 'extension' || !this.failedProof.size) return [];
+    return [...this.failedProof].filter(
+      ([id, cause]) => this.relatedProof(targetId, id) || cause.parent?.targetId === targetId
+    );
+  }
+
+  async confirmedPageWorld(message, faults) {
+    const {
+      sessionId,
+      params: { context },
+    } = message;
+    const arrival = this.contextOwners.get(message);
+    const owner = arrival?.entry;
+    const targetId = owner?.targetId;
+    const frame = context.auxData?.frameId;
+    const url = this.frames.get(frame);
+    const doc = this.worldDocuments.get(context);
+    const epoch = this.proofEpoch.get(targetId);
+    const nav = this.navs.get(targetId);
+    const guardian = nav?.session;
+    const revision = this.revisions.get(targetId);
+    const epochs = new Map(faults.map(([id]) => [id, this.proofEpoch.get(id)]));
+    const attributed = (entries) =>
+      entries.length === faults.length &&
+      entries.every(
+        ([id, cause]) =>
+          id !== targetId &&
+          cause.parent === owner &&
+          cause.session === sessionId &&
+          epochs.has(id) &&
+          epochs.get(id) === this.proofEpoch.get(id)
+      );
+    const token = () =>
+      context.auxData?.isDefault === true
+        ? this.contextChecks.get(sessionId)?.get(context.id)
+        : context.auxData?.type === 'isolated' && owner?.bindings?.get(context.id);
+    const world = token();
+    if (
+      !owner ||
+      this.targets.get(targetId)?.type !== 'page' ||
+      !attributed(faults) ||
+      !frame ||
+      !doc?.loaderId ||
+      doc.targetId !== targetId ||
+      doc.frameId !== frame ||
+      !world ||
+      (world.message && world.message !== message) ||
+      !context.uniqueId ||
+      typeof context.uniqueId !== 'string' ||
+      !/^https?:/.test(url) ||
+      !this.sameDocumentOrdinary(url) ||
+      URL.parse(url)?.origin !== context.origin ||
+      !guardian
+    )
+      return false;
+    const current = () =>
+      this.contextOwner(message)?.entry === owner &&
+      this.frameRoots.get(targetId) === frame &&
+      this.frameLoaders.get(frame) === doc.loaderId &&
+      this.frameLocation(targetId, frame) === url &&
+      this.targets.get(targetId)?.url === url &&
+      this.navs.get(targetId) === nav &&
+      this.navSessions.get(guardian) === nav &&
+      nav.session === guardian &&
+      nav.admitted &&
+      !nav.failed &&
+      !nav.retired &&
+      !this.gone.has(guardian) &&
+      this.revisions.get(targetId) === revision &&
+      this.proofEpoch.get(targetId) === epoch &&
+      token() === world &&
+      this.worldStatus(sessionId, doc) === false &&
+      this.worlds.get(sessionId)?.ids.get(context.id) === doc &&
+      this.worlds.get(sessionId)?.uniques.get(context.uniqueId) === doc &&
+      attributed(this.extensionWorldFaults(targetId));
+    if (!current()) return false;
+    const [answer, fresh] = await Promise.all([
+      this.contextAnswer({ message, targetId }, { uniqueContextId: context.uniqueId }),
+      this.currentInfo(targetId),
+    ]);
+    if (
+      fresh?.type !== 'page' ||
+      fresh.url !== url ||
+      this.privateInfo(fresh) ||
+      answer?.sessionId !== sessionId ||
+      answer.error ||
+      answer.result?.exceptionDetails ||
+      answer.result?.result?.value !== url ||
+      !current()
+    )
+      return false;
+    arrival.current = current;
+    return true;
+  }
+
   async contentEvent(message) {
     if (message.method === 'Page.screencastFrame') {
       if (this.shouldStopCast(message.sessionId)) this.forgetCast(message.sessionId);
@@ -9164,10 +9873,23 @@ class Guard {
         return true;
       }
     }
+    if (
+      message.method === 'Runtime.executionContextCreated' &&
+      this.route === 'extension' &&
+      this.failedProof.size
+    ) {
+      const targetId = this.sessionTarget(message.sessionId);
+      const faults = this.extensionWorldFaults(targetId);
+      if (faults.length) return !(await this.confirmedPageWorld(message, faults));
+    }
+    return this.unprovedContentEvent(message);
+  }
+
+  unprovedContentEvent(message) {
     const dropped = this.failedScope(message.sessionId) && contentRead(message.method);
     if (dropped && message.method.startsWith('Runtime.')) {
       const owner = this.sessions.get(message.sessionId)?.targetId;
-      const failed = [...this.failedProof].find((id) => this.pageProof(owner, id));
+      const failed = [...this.failedProof.keys()].find((id) => this.pageProof(owner, id));
       this.droppedContext(message, `failed proof of ${failed}`);
     }
     return dropped;
@@ -10706,14 +11428,7 @@ class Guard {
     const turn = this.turnRefusal(message);
     if (turn) return this.refuse(message, turn);
     if (method === 'Page.stopScreencast') this.casts.delete(sessionId);
-    if (sessionId && method === 'Runtime.enable') this.runtimes.add(sessionId);
-    if (sessionId && method === 'Runtime.disable') {
-      const session = this.sessions.get(sessionId);
-      if (session) delete session.bindings;
-      this.runtimes.delete(sessionId);
-      this.worlds.delete(sessionId);
-      this.forgetProbeSession(sessionId);
-    }
+    this.noteRuntimeSubscription(method, sessionId);
     if (sessionId && method === 'Page.enable') this.pages.add(sessionId);
     if (sessionId && method === 'Page.disable' && this.shown.has(sessionId)) {
       this.pages.delete(sessionId);
@@ -10722,6 +11437,17 @@ class Guard {
     this.rememberFetchPattern(message, outgoing);
     if (TREES.has(method)) this.treeVersions.set(message, this.documentVersion);
     this.sendOwned(message, outgoing);
+  }
+
+  noteRuntimeSubscription(method, sessionId) {
+    if (sessionId && method === 'Runtime.enable') this.runtimes.add(sessionId);
+    if (sessionId && method === 'Runtime.disable') {
+      const session = this.sessions.get(sessionId);
+      if (session) delete session.bindings;
+      this.runtimes.delete(sessionId);
+      this.worlds.delete(sessionId);
+      this.forgetProbeSession(sessionId);
+    }
   }
 
   sendOwned(message, outgoing) {
@@ -10735,6 +11461,11 @@ class Guard {
     )
       return this.refuse(message);
     if (
+      this.aggregateDenied(message) ||
+      (typeof this.privateFrames === 'function' &&
+        aggregateRead(message) &&
+        this.scopes.get(this.scopeTarget(message.sessionId))?.remoteBackendOwners?.size &&
+        this.unplacedRemoteOwner(message.sessionId)) ||
       this.pendingSurface(message) ||
       this.hostLive(this.scopeTarget(message.sessionId)) ||
       this.sealedErrorContent(message.sessionId, message.method) ||
@@ -11543,6 +12274,54 @@ class Guard {
       if (entry.targetId === targetId && this.quarantined.has(id)) this.cut(id);
   }
 
+  receiveAggregateLifetime(message) {
+    if (aggregateEvents.has(message.method)) {
+      this.aggregateArrivals.set(
+        message,
+        this.scopes.get(this.scopeTarget(message.sessionId))?.aggregateVersion
+      );
+      if (this.aggregateBlocked(message.sessionId)) this.aggregateTaint.add(message);
+    }
+    if (message.method === 'Target.targetDestroyed') {
+      for (const edge of this.aggregateByChild.get(message.params?.targetId) ?? [])
+        this.endAggregateEdge(edge);
+    }
+    if (message.method === 'Target.detachedFromTarget') {
+      const group = this.aggregateParents.get(this.scopeTarget(message.sessionId));
+      if (group)
+        for (const edge of group.edges.values()) {
+          if (edge.outer === message.sessionId && edge.session === message.params?.sessionId)
+            this.endAggregateEdge(edge);
+        }
+    }
+  }
+
+  updateFrameLinks(message) {
+    if (
+      message.method === 'Page.frameAttached' &&
+      message.params?.frameId &&
+      message.params.parentFrameId
+    ) {
+      this.parents.set(message.params.frameId, message.params.parentFrameId);
+      this.taintContent();
+    }
+    if (message.method === 'Page.frameDetached' && message.params?.reason === 'remove') {
+      this.documentVersion++;
+      this.forgetDocument(this.scopeTarget(message.sessionId), message.params.frameId);
+      this.ownOrigins.delete(message.params.frameId);
+      this.contentErrors.delete(message.params.frameId);
+      this.failedOriginReads.delete(message.params.frameId);
+      this.retireProof(message.params.frameId);
+      this.rememberUnsafe(message);
+      this.blankErrors.delete(message.params.frameId);
+      this.errorFrames.delete(message.params.frameId);
+      this.errorUrls.delete(message.params.frameId);
+      this.errorUrlLoaders.delete(message.params.frameId);
+      this.replacedLoaders.delete(message.params.frameId);
+      this.parents.delete(message.params.frameId);
+    }
+  }
+
   received(text, eligible, tabReceipt) {
     const message = parse(text);
     if (
@@ -11556,6 +12335,7 @@ class Guard {
     }
     const frame = message.params?.frame;
     if (message.method === 'Page.frameNavigated' && this.obsoleteFrame(frame)) return;
+    this.receiveAggregateLifetime(message);
     this.noteTurn(message);
     this.closingPageEvent(message);
     this.noteTargetMove(message);
@@ -11581,32 +12361,14 @@ class Guard {
     if (message.method === 'Target.targetCreated' || message.method === 'Target.targetInfoChanged')
       this.receiveHint(message);
     if (message.method === 'Target.targetDestroyed') this.destroyed(message.params?.targetId);
-    if (
-      message.method === 'Page.frameAttached' &&
-      message.params?.frameId &&
-      message.params.parentFrameId
-    ) {
-      this.parents.set(message.params.frameId, message.params.parentFrameId);
-      this.taintContent();
-    }
-    if (message.method === 'Page.frameDetached' && message.params?.reason === 'remove') {
-      this.documentVersion++;
-      this.forgetDocument(this.scopeTarget(message.sessionId), message.params.frameId);
-      this.ownOrigins.delete(message.params.frameId);
-      this.contentErrors.delete(message.params.frameId);
-      this.failedOriginReads.delete(message.params.frameId);
-      this.retireProof(message.params.frameId);
-      this.rememberUnsafe(message);
-      this.blankErrors.delete(message.params.frameId);
-      this.errorFrames.delete(message.params.frameId);
-      this.errorUrls.delete(message.params.frameId);
-      this.errorUrlLoaders.delete(message.params.frameId);
-      this.replacedLoaders.delete(message.params.frameId);
-      this.parents.delete(message.params.frameId);
-    }
+    this.updateFrameLinks(message);
     this.rememberUnsafe(message);
     if (STRUCTURE.has(message.method)) this.scopeEvent(message);
     this.rememberMixedEvent(message);
+    return this.dispatchReceived(message, notice);
+  }
+
+  dispatchReceived(message, notice) {
     if (this.releasePendingDocument(message)) return;
     if (this.debuggerEventHeld(message)) return;
     if (this.internal.has(message.id)) {
@@ -12175,6 +12937,9 @@ class Guard {
     for (const [id, answer] of this.internal)
       void answer({ id, error: { code: -32000, message: UNGUARDED } });
     for (const map of [
+      this.aggregateBranches,
+      this.aggregateByChild,
+      this.aggregateParents,
       this.internal,
       this.pendingAttachments,
       this.attachments,
@@ -12245,6 +13010,7 @@ class Guard {
       const held = this.heldCommand(message);
       const flight = this.commandFlight(message);
       if (held && !flight) return this.refuseHeld(message);
+      if (this.aggregateDenied(message)) return this.refuse(message);
       if (this.unsafeAtReceipt(message)) this.unsafe.add(message);
       if (sealable(message.method)) this.pendingContent.add(message);
       if (

@@ -8,6 +8,7 @@ import { createNotices } from './notices.js';
 import { joinTray } from './present.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { BIOS, home } from './site.js';
+import { told } from './tabs.js';
 import { remoteTerminal } from './terminal.js';
 import { createUpdates } from './updates.js';
 import { writers } from './writers.js';
@@ -29,7 +30,7 @@ export function refusals() {
     set(next) {
       if (next === text) return;
       text = next;
-      for (const listener of [...listeners]) listener();
+      for (const listener of [...listeners]) told('follow', listener);
     },
     on(listener) {
       listeners.add(listener);

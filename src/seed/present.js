@@ -1,5 +1,5 @@
 import { panelCommand } from '@ai-ecoverse/slicc-spectrum/ui';
-import { osClient, skew } from './tabs.js';
+import { osClient, skew, told } from './tabs.js';
 import { OWNER_ACTIONS } from './updates.js';
 
 export function mirrorUpdates(os) {
@@ -10,11 +10,11 @@ export function mirrorUpdates(os) {
   const take = (snapshot) => {
     items = snapshot.items;
     ready = snapshot.ready;
-    for (const listener of [...listeners.items]) listener(items);
+    for (const listener of [...listeners.items]) told('updates', listener, items);
   };
   const listed = (list) => {
     packages = list;
-    for (const listener of [...listeners.packages]) listener(packages);
+    for (const listener of [...listeners.packages]) told('packages', listener, packages);
   };
   os.on('updates', take);
   os.on('packages', listed);
@@ -88,6 +88,8 @@ const NETWORK = [
   'pairComputer',
   'confirmPairing',
   'cancelPairing',
+  'mintGuest',
+  'revokeGuest',
 ];
 
 export function serveNetwork(port) {
@@ -111,8 +113,8 @@ export function joinTray(agent, own) {
     status,
     on(type, listener) {
       const offs = [
-        agent?.on?.(type, () => listener(status())),
-        own.on(type, () => listener(status())),
+        agent?.on?.(type, () => told('tray', listener, status())),
+        own.on(type, () => told('tray', listener, status())),
       ];
       return () => {
         for (const off of offs) off?.();
@@ -126,7 +128,7 @@ export function mirrorNetwork(os, local) {
   let current = local.status();
   const take = (status) => {
     current = status;
-    for (const listener of [...listeners]) listener(current);
+    for (const listener of [...listeners]) told('network', listener, current);
   };
   os.on('network', take);
   void os.call('network').then(take, () => undefined);
@@ -193,7 +195,7 @@ export function present({
     login,
     notices: model.notices,
     ...(model.approvals ? { approvals: model.approvals } : {}),
-    ...(guests ? { guests } : {}),
+    ...(guests ? { guests: os === null ? guests : guests.through(model.network) } : {}),
     page: { tab: board.id, run: (argv, caller) => panelCommand(app, argv, caller) },
   });
 

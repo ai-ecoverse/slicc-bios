@@ -14,6 +14,12 @@ export const PING_MS = 30_000;
 export const JOIN_MS = 5_000;
 export const SEAT_LINKS = 4;
 export const NOT_LEADING = 'Seven isn’t connected to the tray hub yet.';
+const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
+export const ACCESS_UNSAVED = `Seven changed that device’s access in this tab, ${UNSAVED} a reload brings the old access back.`;
+export const UNLINK_UNSAVED = `Seven unlinked that device in this tab, ${UNSAVED} it can link again after a reload.`;
+export const ROTATE_UNSAVED = `Seven moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
+export const ROTATE_SUPERSEDED =
+  'Seven stopped linking devices, or made another new join URL, before this one was in use.';
 export const DENIED_KEY = 'slicc-os.revoked-seats';
 export const DENY_MS = 7 * 24 * 60 * 60 * 1000;
 export const SEAT_STOP = 'guest-seat-stop';
@@ -70,6 +76,26 @@ function read(storage, key, fallback) {
     return JSON.parse(storage.getItem(key)) ?? fallback;
   } catch {
     return fallback;
+  }
+}
+
+const refused = (error) =>
+  error instanceof DOMException && ['QuotaExceededError', 'SecurityError'].includes(error.name);
+
+function persist(storage, key, value, { drop = false } = {}) {
+  try {
+    storage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (error) {
+    if (!refused(error)) throw error;
+  }
+  if (!drop) return false;
+  try {
+    storage.removeItem(key);
+    return true;
+  } catch (removal) {
+    if (!refused(removal)) throw removal;
+    return false;
   }
 }
 
@@ -255,6 +281,7 @@ function followers({ links, send, devices, unlinked, pinned }) {
 }
 
 export function seatDenials(storage, now = Date.now) {
+  const held = new Set();
   const load = () => {
     const kept = read(storage, DENIED_KEY, {});
     const at = now();
@@ -265,12 +292,13 @@ export function seatDenials(storage, now = Date.now) {
     );
   };
   return {
-    has: (id) => Object.hasOwn(load(), id),
+    has: (id) => held.has(id) || Object.hasOwn(load(), id),
     add(id, until) {
+      held.add(id);
       const all = load();
       const end = Number.isFinite(until) && until > now() ? until : now() + DENY_MS;
       all[id] = Math.max(all[id] ?? 0, end);
-      storage.setItem(DENIED_KEY, JSON.stringify(all));
+      return persist(storage, DENIED_KEY, all);
     },
   };
 }
@@ -350,8 +378,11 @@ function guests({ send, makePeer, serve, timers, denials, expiries }) {
       void mine(message)?.offer.receive({ t: 'candidate', candidate: message.candidate });
     },
     revoked(id) {
-      denials.add(id, expiries.get(id));
-      for (const item of [...live.values()]) if (item.seat.id === id) close(item, 'revoked');
+      try {
+        denials.add(id, expiries.get(id));
+      } finally {
+        for (const item of [...live.values()]) if (item.seat.id === id) close(item, 'revoked');
+      }
     },
   };
 }
@@ -469,32 +500,73 @@ const webhookHandler = (onWebhook) => (message) => {
 const failed = (answered) =>
   new Error(answered.value.error ?? `the tray hub answered ${answered.status}`);
 
-const unrevoked = (reason) =>
+const UNREAD =
+  'couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.';
+const unread = (kept) =>
   new Error(
-    `Seven refuses this guest from now on, but the tray hub didn’t revoke the link: ${reason}`
+    `Seven refuses this guest ${kept ? 'from now on' : 'until this tab closes'}, but ${UNREAD}`
   );
 
-function seatHub({ hub, storage, page, now, seats, denials, expiries }) {
+const unrevoked = (reason, kept) =>
+  new Error(
+    kept
+      ? `Seven refuses this guest from now on, but the tray hub didn’t revoke the link: ${reason}`
+      : `Seven refuses this guest until this tab closes, because this browser’s storage is full or blocked, and the tray hub didn’t revoke the link: ${reason}`
+  );
+
+function seatHub({ hub, session, stored, page, now, seats, denials, expiries }) {
+  const issuers = new Map();
+  const trays = (id) => {
+    if (issuers.has(id)) return { from: [issuers.get(id)], known: true };
+    const current = session();
+    const kept = stored();
+    if (!kept.read) return { from: [current], known: false };
+    const other = kept.session?.trayId && kept.session.trayId !== current?.trayId;
+    return { from: other ? [current, kept.session] : [current], known: true };
+  };
   return {
     async mint({ label, expiresAt, agentId }) {
       const ttl = expiresAt == null ? {} : { ttlMs: Math.max(1, Math.round(expiresAt - now())) };
-      const minted = await hub.seat(read(storage, SESSION_KEY, null), 'biscotto', {
+      const from = session();
+      const minted = await hub.seat(from, 'biscotto', {
         label,
         unitJid: agentId,
         ...ttl,
       });
       const url = typeof minted.value.url === 'string' ? minted.value.url : null;
       if (!minted.ok || typeof minted.value.id !== 'string' || !url) throw failed(minted);
+      issuers.set(minted.value.id, from);
       if (Number.isFinite(expiresAt)) expiries.set(minted.value.id, expiresAt);
       return { id: minted.value.id, url: seatUrl(page, url) };
     },
     async revoke(id) {
-      denials.add(id, expiries.get(id));
-      seats?.revoked(id);
-      const stopped = await hub
-        .seat(read(storage, SESSION_KEY, null), 'biscotto/stop', { id })
-        .catch((error) => Promise.reject(unrevoked(error.message)));
-      if (!stopped.ok && stopped.status !== 404) throw unrevoked(failed(stopped).message);
+      let caught = false;
+      let thrown;
+      let kept = false;
+      try {
+        kept = denials.add(id, expiries.get(id));
+      } catch (error) {
+        caught = true;
+        thrown = error;
+      }
+      try {
+        seats?.revoked(id);
+      } catch (error) {
+        if (!caught) thrown = error;
+        caught = true;
+      }
+      const asked = trays(id);
+      const answers = await Promise.all(
+        asked.from.map((from) =>
+          hub
+            .seat(from, 'biscotto/stop', { id })
+            .catch((error) => ({ ok: false, reason: error?.message ?? String(error) }))
+        )
+      );
+      if (caught) throw thrown;
+      const missed = answers.find((answer) => !answer.ok && answer.status !== 404);
+      if (missed) throw unrevoked(missed.reason ?? failed(missed).message, kept);
+      if (!asked.known && answers.some((answer) => !answer.ok)) throw unread(kept);
     },
   };
 }
@@ -511,13 +583,29 @@ const notifier =
     return Boolean(stream);
   };
 
-function guestSide({ storage, now, send, makePeer, onGuest, timers, hub, page }) {
+function guestSide({ storage, session, now, send, makePeer, onGuest, timers, hub, page }) {
   const denials = seatDenials(storage, now);
   const expiries = new Map();
   const seats = onGuest
     ? guests({ send, makePeer, serve: onGuest, timers, denials, expiries })
     : null;
-  return { seats, guestHub: seatHub({ hub, storage, page, now, seats, denials, expiries }) };
+  const stored = () => {
+    let text;
+    try {
+      text = storage.getItem(SESSION_KEY);
+    } catch {
+      return { read: false };
+    }
+    try {
+      return { read: true, session: JSON.parse(text) };
+    } catch {
+      return { read: true, session: null };
+    }
+  };
+  return {
+    seats,
+    guestHub: seatHub({ hub, session, stored, page, now, seats, denials, expiries }),
+  };
 }
 
 export function seatNotices(guests, notices) {
@@ -532,7 +620,10 @@ export function seatNotices(guests, notices) {
           id: notice,
           tone: 'warning',
           title: 'A revoked guest’s link is still on the tray hub',
-          body: error.message,
+          body:
+            typeof error?.message === 'string'
+              ? error.message
+              : 'Seven couldn’t confirm that the tray hub revoked the link.',
           actions: [{ id: 'retry', label: 'Try again' }],
         },
         () => revoke(id).catch(() => undefined)
@@ -540,7 +631,15 @@ export function seatNotices(guests, notices) {
       throw error;
     }
   };
-  return { mint: (draft) => guests.mint(draft), revoke };
+  return {
+    mint: (draft) => guests.mint(draft),
+    revoke,
+    through: (network) =>
+      seatNotices(
+        { mint: (draft) => network.mintGuest(draft), revoke: (id) => network.revokeGuest(id) },
+        notices
+      ),
+  };
 }
 
 export function createTray(options) {
@@ -598,6 +697,172 @@ function trayPeers(lease, members, guest) {
   return { follower, ...guestSide(guest) };
 }
 
+function keptTray(storage, devices, unlinked) {
+  for (const id of Object.keys(devices)) delete devices[id];
+  Object.assign(devices, read(storage, DEVICES_KEY, {}));
+  unlinked.clear();
+  for (const id of read(storage, UNLINKED_KEY, [])) unlinked.add(id);
+  for (const id of unlinked) delete devices[id];
+  return read(storage, SESSION_KEY, null);
+}
+
+function deviceApi({ devices, unlinked, links, save, changed, notify }) {
+  async function setAccess(id, name, allowed) {
+    const now = permit(devices[id], name, allowed);
+    const kept = save();
+    changed();
+    const live = [...links.links.values()].filter((link) => link.id === id && link.peer);
+    await Promise.all(
+      live.map((link) => notify(link, { kind: 'permissions', ...now }, 'permissions'))
+    );
+    if (!kept.devices) throw new Error(ACCESS_UNSAVED);
+  }
+  return {
+    away: () => awayDevices(devices, links),
+    known: (id) => !unlinked.has(id) && id in devices,
+    controlAllowed: (id) => !unlinked.has(id) && devices[id]?.control === true,
+    browserAllowed: (id) => !unlinked.has(id) && devices[id]?.browser === true,
+    access: (id) => granted(unlinked.has(id) ? undefined : devices[id]),
+    setControl: (id, allowed) => setAccess(id, 'control', allowed),
+    setAccess,
+    async forget(id) {
+      delete devices[id];
+      unlinked.add(id);
+      const kept = save();
+      changed();
+      await unlinkAll(links, id, notify);
+      changed();
+      if (!kept.unlinked) throw new Error(UNLINK_UNSAVED);
+    },
+  };
+}
+
+async function rotation(tray) {
+  const { runs, lead } = tray;
+  runs.rotations += 1;
+  const { stops, rotations } = runs;
+  const current = () => tray.live() && stops === runs.stops && rotations === runs.rotations;
+  const recover = (failure) => {
+    if (current() && tray.idle()) tray.schedule();
+    throw failure;
+  };
+  const fresh = await lead().catch(recover);
+  const turn = runs.announcing.then(() => announce(tray, fresh, current, recover));
+  runs.announcing = turn.catch(() => undefined);
+  return turn;
+}
+
+async function announce({ tell, stage, led, report }, fresh, current, recover) {
+  if (!current()) throw new Error(ROTATE_SUPERSEDED);
+  let staged;
+  try {
+    staged = stage(fresh);
+  } catch (failure) {
+    recover(failure);
+  }
+  const back = async () => {
+    staged.abort();
+    const url = led()?.joinUrl;
+    if (url) await tell(url).catch(() => undefined);
+  };
+  let told;
+  try {
+    told = await tell(fresh.session.joinUrl);
+  } catch (failure) {
+    await back();
+    throw failure;
+  }
+  if (!current()) {
+    await back();
+    throw new Error(ROTATE_SUPERSEDED);
+  }
+  let committed;
+  try {
+    committed = staged.commit();
+  } catch (failure) {
+    await back();
+    recover(failure);
+  }
+  if (committed.errors.length) report(committed.errors);
+  if (!committed.kept) throw new Error(ROTATE_UNSAVED);
+  return told.filter(Boolean).length;
+}
+
+const said = (failure) =>
+  typeof failure?.message === 'string' ? failure.message : 'the tray failed without a message';
+
+const telling = (links, notify, url) =>
+  Promise.all(
+    [...links.links.values()]
+      .filter((link) => link.mode === 'remote')
+      .map((link) => notify(link, { kind: 'join', url }))
+  );
+
+const pinging = (timers, ping, send) => {
+  timers.clearInterval(ping);
+  return timers.setInterval(() => send({ type: 'ping' }), PING_MS);
+};
+
+const saving = (storage, devices, unlinked) => () => ({
+  devices: persist(storage, DEVICES_KEY, devices, { drop: true }),
+  unlinked: persist(storage, UNLINKED_KEY, [...unlinked]),
+});
+
+const warn = (failure) => console.warn(`tray: ${said(failure)}`);
+
+const fire = (listeners, report) => {
+  for (const listener of [...listeners]) {
+    try {
+      listener();
+    } catch (failure) {
+      report(failure);
+    }
+  }
+};
+
+function leaderSocket(Socket, url, { current, handle, closed }) {
+  const next = new Socket(url);
+  let staged = true;
+  let dropped = false;
+  const early = [];
+  next.addEventListener('message', (event) => {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (staged) early.push(message);
+    else if (current(next)) handle(message);
+  });
+  next.addEventListener('close', () => {
+    if (staged) dropped = true;
+    else if (current(next)) closed();
+  });
+  return {
+    socket: next,
+    live() {
+      staged = false;
+      const errors = [];
+      const run = (step) => {
+        try {
+          step();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+      for (const message of early.splice(0)) run(() => current(next) && handle(message));
+      if (dropped) run(() => current(next) && closed());
+      return errors;
+    },
+    abort() {
+      staged = false;
+      early.length = 0;
+      next.close();
+    },
+  };
+}
+
 function leadTray(
   {
     links,
@@ -615,24 +880,25 @@ function leadTray(
   lease
 ) {
   const listeners = new Set();
-  let session = read(storage, SESSION_KEY, null);
-  const devices = read(storage, DEVICES_KEY, {});
-  const unlinked = new Set(read(storage, UNLINKED_KEY, []));
+  const devices = {};
+  const unlinked = new Set();
+  let session = keptTray(storage, devices, unlinked);
+  let acquired = false;
   let socket = null;
   let ping = null;
   let retry = null;
   let attempts = 0;
   let stopped = true;
+  const runs = { claims: 0, stops: 0, rotations: 0, connecting: 0, announcing: Promise.resolve() };
   let state = 'idle';
   let error = null;
   const hub = trayHub(origin, fetcher);
-  const changed = () => {
-    for (const listener of [...listeners]) listener();
-  };
-  const save = () => {
-    storage.setItem(DEVICES_KEY, JSON.stringify(devices));
-    storage.setItem(UNLINKED_KEY, JSON.stringify([...unlinked]));
-  };
+  const changed = () =>
+    fire(listeners, (failure) => {
+      error ??= said(failure);
+      warn(failure);
+    });
+  const save = saving(storage, devices, unlinked);
   const send = (message) => {
     if (socket?.readyState !== 1) return false;
     socket.send(JSON.stringify(message));
@@ -642,7 +908,7 @@ function leadTray(
   const { restricted, follower, seats, guestHub } = trayPeers(
     lease,
     { links, devices, unlinked, save },
-    { storage, now, send, makePeer, onGuest, timers, hub, page }
+    { storage, session: () => session, now, send, makePeer, onGuest, timers, hub, page }
   );
   const handlers = {
     'leader.connected': () => {
@@ -656,50 +922,72 @@ function leadTray(
   };
 
   function open(claimed) {
-    const next = new Socket(claimed.url);
-    next.addEventListener('message', (event) => {
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (next === socket) handlers[message.type]?.(message);
+    return leaderSocket(Socket, claimed.url, {
+      current: (next) => next === socket,
+      handle: (message) => handlers[message.type]?.(message),
+      closed() {
+        socket = null;
+        timers.clearInterval(ping);
+        state = 'reconnecting';
+        schedule();
+        changed();
+      },
     });
-    next.addEventListener('close', () => {
-      if (next !== socket) return;
-      socket = null;
-      timers.clearInterval(ping);
-      state = 'reconnecting';
-      changed();
-      schedule();
-    });
-    return next;
+  }
+
+  function stage(claimed) {
+    const next = open(claimed);
+    return {
+      abort: next.abort,
+      commit() {
+        const kept = persist(storage, SESSION_KEY, claimed.session, { drop: true });
+        runs.claims += 1;
+        session = claimed.session;
+        const old = socket;
+        socket = next.socket;
+        old?.close();
+        timers.clearTimeout(retry);
+        retry = null;
+        ping = pinging(timers, ping, send);
+        changed();
+        return { kept, errors: next.live() };
+      },
+    };
   }
 
   function adopt(claimed) {
-    const old = socket;
-    session = claimed.session;
-    storage.setItem(SESSION_KEY, JSON.stringify(session));
-    socket = open(claimed);
-    old?.close();
-    timers.clearInterval(ping);
-    ping = timers.setInterval(() => send({ type: 'ping' }), PING_MS);
+    const staged = stage(claimed);
+    try {
+      return staged.commit().kept;
+    } catch (failure) {
+      staged.abort();
+      throw failure;
+    }
+  }
+
+  function failed(failure) {
+    state = 'failed';
+    error = said(failure);
+    schedule();
     changed();
   }
 
   async function connect() {
     retry = null;
+    const { claims, stops } = runs;
+    const stale = () => stopped || stops !== runs.stops || claims !== runs.claims;
+    runs.connecting += 1;
+    const claimed = await hub.lead(session).then(
+      (value) => ({ value }),
+      (failure) => ({ failure })
+    );
+    runs.connecting -= 1;
+    if (stale()) return;
+    if ('failure' in claimed) return failed(claimed.failure);
     try {
-      const claimed = await hub.lead(session);
-      if (stopped) return;
-      adopt(claimed);
+      adopt(claimed.value);
     } catch (failure) {
-      if (stopped) return;
-      state = 'failed';
-      error = failure.message;
-      changed();
-      schedule();
+      failed(failure);
     }
   }
 
@@ -711,16 +999,6 @@ function leadTray(
 
   const notify = notifier(timers);
 
-  async function setAccess(id, name, allowed) {
-    const now = permit(devices[id], name, allowed);
-    save();
-    changed();
-    const live = [...links.links.values()].filter((link) => link.id === id && link.peer);
-    await Promise.all(
-      live.map((link) => notify(link, { kind: 'permissions', ...now }, 'permissions'))
-    );
-  }
-
   if (!restricted) links.on(() => remember(links, devices, save));
 
   const signaling = {
@@ -730,6 +1008,8 @@ function leadTray(
     },
     start() {
       if (!stopped) return;
+      if (!acquired) session = keptTray(storage, devices, unlinked);
+      acquired = true;
       stopped = false;
       state = 'connecting';
       changed();
@@ -737,6 +1017,7 @@ function leadTray(
     },
     stop() {
       stopped = true;
+      runs.stops += 1;
       timers.clearTimeout(retry);
       timers.clearInterval(ping);
       const old = socket;
@@ -757,31 +1038,23 @@ function leadTray(
     ...signaling,
     guests: guestHub,
     status: () => described(state, error, session, page),
-    away: () => awayDevices(devices, links),
-    known: (id) => id in devices,
-    controlAllowed: (id) => devices[id]?.control === true,
-    browserAllowed: (id) => devices[id]?.browser === true,
-    access: (id) => granted(devices[id]),
-    setControl: (id, allowed) => setAccess(id, 'control', allowed),
-    setAccess,
-    async forget(id) {
-      delete devices[id];
-      unlinked.add(id);
-      save();
-      changed();
-      await unlinkAll(links, id, notify);
-      changed();
-    },
-    async rotate() {
-      const fresh = await hub.lead(session, true);
-      const told = await Promise.all(
-        [...links.links.values()]
-          .filter((link) => link.mode === 'remote')
-          .map((link) => notify(link, { kind: 'join', url: fresh.session.joinUrl }))
-      );
-      adopt(fresh);
-      return told.filter(Boolean).length;
-    },
+    ...deviceApi({ devices, unlinked, links, save, changed, notify }),
+    rotate: () =>
+      rotation({
+        runs,
+        lead: () => hub.lead(session, true),
+        live: () => !stopped,
+        idle: () => !socket && !runs.connecting,
+        tell: (url) => telling(links, notify, url),
+        stage,
+        led: () => session,
+        schedule,
+        report(errors) {
+          error = said(errors[0]);
+          for (const each of errors) warn(each);
+          changed();
+        },
+      }),
   };
 }
 

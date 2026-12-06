@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
-import { after, test } from 'node:test';
+import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import puppeteer from 'puppeteer-core';
@@ -591,6 +591,10 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       await run('click after group 2', () => again.click('#go'));
       assert.equal(await again.textContent('#out'), 'clicked');
       assert.equal(await run('evaluate after group 2', () => page.evaluate(() => 6 * 7)), 42);
+      assert.equal(
+        await run('evaluate fresh page after group 2', () => again.evaluate(() => location.href)),
+        `${rig.ordinary}/page`
+      );
       for (const open of [page, popup, again]) await open.close().catch(() => {});
       await grouped.close().catch(() => {});
     } finally {
@@ -672,6 +676,10 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       await run('click after group 2', () => again.click('#go'));
       assert.equal(await again.$eval('#out', (node) => node.textContent), 'clicked');
       assert.equal(await run('evaluate after group 2', () => page.evaluate(() => 6 * 7)), 42);
+      assert.equal(
+        await run('evaluate fresh page after group 2', () => again.evaluate(() => location.href)),
+        `${rig.ordinary}/page`
+      );
       for (const open of [page, popup, late, again]) await open.close().catch(() => {});
     } finally {
       await connected.disconnect();
@@ -944,14 +952,14 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     unreachable(seen, 'the sign-in tab');
   }
 
-  async function signIns(t, base, page) {
-    await t.test('seven’s own sign-in tab (its client id and callback) stays out of reach', (t) =>
+  async function signIns(row, base, page) {
+    await row('seven’s own sign-in tab (its client id and callback) stays out of reach', (t) =>
       signInTab(t, base, page, rig.signIn)
     );
-    await t.test('a sign-in tab that names only seven’s callback stays out of reach', (t) =>
+    await row('a sign-in tab that names only seven’s callback stays out of reach', (t) =>
       signInTab(t, base, page, rig.callbackOnly)
     );
-    await t.test('a held sign-in tab moved to an ordinary page stays out of reach', async (t) => {
+    await row('a held sign-in tab moved to an ordinary page stays out of reach', async (t) => {
       const plain = await unguarded(rig.browserUrl);
       const marker = `stock${Math.random().toString(36).slice(2)}`;
       const held = await page.evaluate(async (marker) => {
@@ -1058,7 +1066,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     });
   }
 
-  async function overTray(t) {
+  async function overTray(t, row) {
     t.diagnostic(`@ai-ecoverse/slicc pin ${PIN}`);
     await start();
     report(t);
@@ -1109,15 +1117,15 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     await routeHint(base);
 
-    await t.test('Playwright', () => playwrightFlow(base));
-    await t.test('Puppeteer', () => puppeteerFlow(base));
-    await t.test(
+    await row('Playwright', () => playwrightFlow(base));
+    await row('Puppeteer', () => puppeteerFlow(base));
+    await row(
       'Puppeteer connects again beside an ordinary page with a same-origin iframe that its first connection left open',
       (t) => puppeteerAgain(t, base)
     );
-    await signIns(t, base, page);
+    await signIns(row, base, page);
 
-    await t.test('the switch closes live Playwright and Puppeteer sessions', async () => {
+    await row('the switch closes live Playwright and Puppeteer sessions', async () => {
       const sessions = await live(base);
       await chip(page);
       await setSwitch(page, false);
@@ -1134,7 +1142,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       await setSwitch(page, true);
     });
 
-    await t.test('Stop on the chip closes live Playwright and Puppeteer sessions', async () => {
+    await row('Stop on the chip closes live Playwright and Puppeteer sessions', async () => {
       const sessions = await live(base);
       const shown = await chip(page);
       await stopChip(page, shown.id);
@@ -1147,7 +1155,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     });
   }
 
-  async function overStdio(t) {
+  async function overStdio(t, row) {
     t.diagnostic(`@ai-ecoverse/slicc pin ${PIN}`);
     await start();
     report(t);
@@ -1167,14 +1175,14 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     const base = await waitListening(run);
     assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
     await routeHint(base);
-    await t.test('Playwright', () => playwrightFlow(base));
-    await t.test('Puppeteer', () => puppeteerFlow(base));
-    await t.test(
+    await row('Playwright', () => playwrightFlow(base));
+    await row('Puppeteer', () => puppeteerFlow(base));
+    await row(
       'Puppeteer connects again beside an ordinary page with a same-origin iframe that its first connection left open',
       (t) => puppeteerAgain(t, base)
     );
-    await signIns(t, base, page);
-    await t.test('the chip shows while a live session is connected', async () => {
+    await signIns(row, base, page);
+    await row('the chip shows while a live session is connected', async () => {
       const sessions = await live(base);
       await chip(page);
       await sessions.playwright.close();
@@ -1186,7 +1194,9 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     chain === 'stdio'
       ? `stock Playwright and Puppeteer through released slicc cdp --signal stdio on the ${route} route drive an ordinary page and stay out of seven, the vault and a held sign-in`
       : `stock Playwright and Puppeteer through released slicc <join-url> cdp and the fake tray on the ${route} route need Browser, drive an ordinary page, stay out of seven, the vault and a held sign-in, and close on the switch and Stop`;
-  test(title, { skip: !CLI, timeout: 25 * 60 * 1000 }, (t) =>
-    chain === 'stdio' ? overStdio(t) : overTray(t)
-  );
+  return {
+    title,
+    options: { skip: !CLI, timeout: 25 * 60 * 1000 },
+    run: chain === 'stdio' ? overStdio : overTray,
+  };
 }
