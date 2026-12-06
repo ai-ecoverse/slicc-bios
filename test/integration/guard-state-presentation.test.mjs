@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PROTECTED } from '../../src/seed/guard.js';
 import { errorFrame, failed, flush, plainFrame, protocol } from './guard-state-fixture.mjs';
 
-for (const [kind, value] of [
-  ['empty', ''],
-  ['invalid', '://'],
-  ['null', null],
-  ['token', 'synthetic-unknown-state'],
+for (const [kind, value, kept] of [
+  ['empty', '', true],
+  ['invalid', '://', true],
+  ['null', null, true],
+  ['token', 'synthetic-unknown-state', false],
 ]) {
   for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
     test(`state presentation ${kind} ${method}`, async (t) => {
@@ -23,11 +24,16 @@ for (const [kind, value] of [
       const read = wire.request(method, {}, session);
       await flush();
       const held = wire.held.find((message) => message.id === read.id);
+      if (!kept) {
+        assert.equal(held, undefined);
+        assert.equal((await read.answer).error?.message, PROTECTED);
+        return;
+      }
       assert.ok(held);
       wire.release(held, { result: { frameTree: entry.tree } });
       const answer = await read.answer;
       assert.equal(answer.error, undefined);
-      assert.equal(Object.hasOwn(answer.result.frameTree.frame, 'unreachableUrl'), false);
+      assert.equal(answer.result.frameTree.frame.unreachableUrl, value);
       assert.equal(answer.result.frameTree.frame.url, 'chrome-error://chromewebdata/');
     });
   }
@@ -63,13 +69,15 @@ for (const [kind, value] of [
         (message) =>
           message.method === 'Page.frameNavigated' && message.params?.frame?.id === frame.id
       );
-    assert.ok(navigation);
-    assert.equal(navigation.params.frame.unreachableUrl, 'chrome-error://chromewebdata/');
-    assert.equal(navigation.params.frame.url, 'chrome-error://chromewebdata/');
-    assert.equal(
-      JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-unsafe-log'),
-      false
-    );
+    if (kept) {
+      assert.ok(navigation);
+      assert.equal(navigation.params.frame.unreachableUrl, value);
+      assert.equal(navigation.params.frame.url, 'chrome-error://chromewebdata/');
+    } else {
+      assert.equal(navigation, undefined, 'sealed child notifications are not published');
+      assert.ok(!JSON.stringify(wire.delivered.slice(mark)).includes(value));
+    }
+    assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-unsafe-log'), kept);
   });
 }
 

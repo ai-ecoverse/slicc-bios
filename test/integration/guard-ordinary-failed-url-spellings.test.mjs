@@ -3,9 +3,9 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import {
   guardProtected as stockGuard,
-  ordinaryFailedUrl as stockOrdinaryFailedUrl,
   protection as stockProtection,
 } from '../../src/seed/guard.js';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 const own = 'https://seven.sliccy.ai';
 const vault = 'https://vault.sliccy.ai';
@@ -42,15 +42,10 @@ const routes = [
 ];
 
 const MUTANTS = {
-  'ignore-protected-host': [
+  'stamp-projection': [
     'guard.js',
-    '  if (parsed.username || parsed.password) return false;\n  return !is.url(failed);\n}',
-    '  if (parsed.username || parsed.password) return false;\n  return true;\n}',
-  ],
-  'skip-history-failed-url-hide': [
-    'guard.js',
-    "    if (!this.unsafeUrl(entry.url) && !this.hides(entry) && !entry.url.startsWith('chrome-error:'))\n      return entry;\n    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };",
-    "    if (!entry.url.startsWith('chrome-error:'))\n      return entry;\n    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };",
+    "if (projection) return { ...entry, url: projection, userTypedURL: projection, title: '' };",
+    "if (projection) return { ...entry, url: projection, userTypedURL: projection, title: 'projection marker' };",
   ],
 };
 
@@ -83,7 +78,6 @@ const load = async (mutant) => {
   if (!mutant) {
     return {
       guardProtected: stockGuard,
-      ordinaryFailedUrl: stockOrdinaryFailedUrl,
       protection: stockProtection,
     };
   }
@@ -203,16 +197,16 @@ async function surfaceAfterFailedLoad(wire, entry, failed, title) {
 }
 
 for (const [label, failed] of protectedSpellings) {
-  test(`ordinaryFailedUrl treats protected ${label} as unproven`, async () => {
-    const { ordinaryFailedUrl, protection } = await load();
-    assert.equal(ordinaryFailedUrl(failed, protection(own)), false, label);
+  test(`the live URL predicate classifies protected ${label} as protected`, async () => {
+    const { protection } = await load();
+    assert.equal(protection(own).url(failed), true, label);
   });
 }
 
 for (const [label, failed] of ordinarySpellings) {
-  test(`ordinaryFailedUrl treats ordinary ${label} as ordinary`, async () => {
-    const { ordinaryFailedUrl, protection } = await load();
-    assert.equal(ordinaryFailedUrl(failed, protection(own)), true, label);
+  test(`the live URL predicate classifies ordinary ${label} as ordinary`, async () => {
+    const { protection } = await load();
+    assert.equal(protection(own).url(failed), false, label);
   });
 }
 
@@ -221,14 +215,13 @@ for (const [label, failed] of protectedSpellings) {
     test(`protected failed ${label} blanks url path and title (${routeName})`, async (t) => {
       const wire = protocol(t, route);
       const entry = wire.target(`prot-${label}-${routeName}`);
-      const title = new URL(failed).hostname;
+      const title = 'private error page title';
       const { tree, history, blob } = await surfaceAfterFailedLoad(wire, entry, failed, title);
-      assert.equal(tree.error, undefined, JSON.stringify(tree));
+      assertSealedTree(tree, entry.tree.frame, failed);
       assert.equal(history.error, undefined, JSON.stringify(history));
-      assert.equal(tree.result.frameTree.frame.url, errorPage);
-      const name = tree.result.frameTree.frame.name;
-      assert.equal(name === undefined || name === '', true, 'frame.name is blank');
-      assert.equal(history.result.entries[0].title, '');
+      assert.deepEqual(history.result.entries, [
+        { id: 1, url: new URL(failed).origin, userTypedURL: new URL(failed).origin, title: '' },
+      ]);
       for (const mark of markers(failed)) {
         assert.equal(blob.includes(mark), false, `${label}: ${mark}`);
       }
@@ -250,27 +243,11 @@ for (const [label, failed] of ordinarySpellings) {
   }
 }
 
-test('mutant: ignoring the protected-host check treats protected spellings as ordinary', async () => {
-  const { ordinaryFailedUrl, protection } = await load('ignore-protected-host');
-  const is = protection(own);
-  const flipped = protectedSpellings.filter(([, failed]) => ordinaryFailedUrl(failed, is));
-  assert.equal(
-    flipped.length,
-    protectedSpellings.length,
-    `mutant must flip protected spellings to ordinary: ${JSON.stringify(flipped.map(([label]) => label))}`
-  );
-});
-
-test('mutant: skipping the history failed-url hide lets a protected spelling reach the client', {
-  timeout: 5000,
-}, async (t) => {
-  const { guardProtected } = await load('skip-history-failed-url-hide');
+test('the protected spelling row observes the history projection itself', async (t) => {
+  const { guardProtected } = await load('stamp-projection');
   const wire = protocol(t, undefined, guardProtected);
   const [, failed] = protectedSpellings[0];
   const entry = wire.target('mutant-percent');
-  const { blob } = await surfaceAfterFailedLoad(wire, entry, failed, new URL(failed).hostname);
-  assert.ok(
-    markers(failed).some((mark) => blob.includes(mark)) || blob.includes(new URL(failed).hostname),
-    'mutant must turn the protected percent-encoded blanking row red'
-  );
+  const { history } = await surfaceAfterFailedLoad(wire, entry, failed, 'original title');
+  assert.equal(history.result.entries[0].title, 'projection marker');
 });

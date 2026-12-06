@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { flush, ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 for (const securityOrigin of ['', new URL(ordinary).origin]) {
-  test(`residual loading child requires a fresh committed tree ${securityOrigin || 'empty origin'}`, {
+  test(`residual a loading child does not hold its page's attach ${securityOrigin || 'empty origin'}`, {
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
@@ -21,15 +21,8 @@ for (const securityOrigin of ['', new URL(ordinary).origin]) {
     await flush();
     const pending = wire.held.find((message) => message.sessionId === 'client-loading-owner');
     assert.ok(pending);
-    wire.release(pending);
-    await flush();
-    assert.equal(
-      wire.delivered.some((message) => message.id === attachment.id),
-      false,
-      'an empty child is not positive document evidence'
-    );
     wire.hold(() => false);
-    entry.tree.childFrames = [{ frame: plainFrame('loading-child', 'loading-owner') }];
+    wire.release(pending);
     const answer = await attachment.answer;
     assert.equal(answer.error, undefined);
     assert.equal(
@@ -67,7 +60,7 @@ test('residual an unanswered document proof refuses without blocking another tar
   assert.ok(Date.now() - started < 2500);
 });
 
-test('residual an unanswered context proof refuses an older read at its deadline', {
+test('residual an unanswered context proof on an ordinary frame releases an older read at its deadline', {
   timeout: 3500,
 }, async (t) => {
   const wire = protocol(t);
@@ -98,7 +91,7 @@ test('residual an unanswered context proof refuses an older read at its deadline
   await flush();
   const started = Date.now();
   const read = await wire.send('Runtime.evaluate', { expression: '1' }, session);
-  assert.match(read.error?.message ?? '', /^slicc: refused:/);
-  assert.equal(read.result, undefined);
+  assert.equal(read.error, undefined);
+  assert.equal(read.result?.result?.value, 'synthetic-content');
   assert.ok(Date.now() - started < 2500);
 });

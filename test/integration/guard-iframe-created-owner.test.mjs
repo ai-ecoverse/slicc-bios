@@ -7,7 +7,6 @@ const { guardProtected } = await import(process.env.GUARD_SOURCE ?? '../../src/s
 
 const CROSS = 'https://cross.invalid/inner';
 const SECRET = 'iframe-secret-body';
-const REFUSED = /slicc: refused/;
 
 const frameOf = (id, url, parentId) => ({
   id,
@@ -84,6 +83,7 @@ function world(t, transport) {
           };
         });
       }
+      if (method === 'Page.getFrameTree' && target === 'steady') await state.gate;
       if (method === 'Page.getFrameTree') return { frameTree: frameTree(target) };
       if (method === 'Page.getNavigationHistory') {
         const url = infos()[target]?.url ?? ordinary;
@@ -146,31 +146,26 @@ async function pendingOwner(t, transport) {
   return Object.assign(w, { created });
 }
 
-const leaks = (delivered, ...values) =>
-  values.filter((value) => JSON.stringify(delivered).includes(value));
-
 for (const transport of ['direct', 'link', 'extension']) {
-  test(`over ${transport}, an iframe of a createTarget page that has not committed is unlisted, undescribed and unattachable`, {
+  test(`over ${transport}, an iframe of a createTarget page that has not committed is ordinary: listed, described and attachable`, {
     timeout: 60000,
   }, async (t) => {
     const w = await pendingOwner(t, transport);
     const listed = await w.send('Target.getTargets');
     assert.ok(
-      !(listed.result?.targetInfos ?? []).some((info) => info.targetId === 'kid'),
-      'the iframe is not listed'
+      (listed.result?.targetInfos ?? []).some((info) => info.targetId === 'kid'),
+      'the iframe is listed'
     );
-    assert.match(
-      (await w.send('Target.getTargetInfo', { targetId: 'kid' })).error?.message,
-      REFUSED
-    );
+    const described = await w.send('Target.getTargetInfo', { targetId: 'kid' });
+    assert.equal(described.error, undefined, JSON.stringify(described.error));
+    assert.equal(described.result.targetInfo.url, CROSS);
     const attached = await w.send('Target.attachToTarget', { targetId: 'kid', flatten: true });
-    assert.match(attached.error?.message ?? '', REFUSED);
-    assert.deepEqual(leaks(w.delivered, CROSS, SECRET), []);
+    assert.equal(attached.error, undefined, JSON.stringify(attached.error));
     w.commit();
     await w.created;
   });
 
-  test(`over ${transport}, an iframe session refuses commands while its owner is a createTarget page that has not committed`, {
+  test(`over ${transport}, an iframe session keeps answering while its owner is a createTarget page that has not committed`, {
     timeout: 60000,
   }, async (t) => {
     const w = world(t, transport);
@@ -183,19 +178,40 @@ for (const transport of ['direct', 'link', 'extension']) {
     w.state.kidParent = 'owner';
     const created = w.send('Target.createTarget', { url: ordinary });
     await w.navigating;
-    const refused = await read();
-    assert.match(refused.error?.message ?? '', REFUSED);
+    const again = await read();
+    assert.equal(again.error, undefined, JSON.stringify(again.error));
     assert.equal(
       w.sent.filter((call) => call.method === 'Runtime.evaluate' && call.sessionId === session)
         .length,
-      1,
-      'the second evaluate never reaches Chrome'
+      2,
+      'the second evaluate reaches Chrome'
     );
     w.commit();
     await created;
   });
 
-  test(`over ${transport}, an attachment of an iframe under a createTarget page that has not committed is never shown`, {
+  test(`over ${transport}, an iframe of a createTarget page is admitted before and after the page's first commit lands`, {
+    timeout: 60000,
+  }, async (t) => {
+    const w = await pendingOwner(t, transport);
+    const early = await w.send('Target.attachToTarget', { targetId: 'kid', flatten: true });
+    assert.equal(early.error, undefined, JSON.stringify(early.error));
+    w.commit();
+    await w.created;
+    const attached = await w.send('Target.attachToTarget', { targetId: 'kid', flatten: true });
+    assert.equal(attached.error, undefined, JSON.stringify(attached.error));
+    const read = await w.send(
+      'Runtime.evaluate',
+      { expression: 'document.body.innerText' },
+      attached.result.sessionId
+    );
+    assert.equal(read.error, undefined);
+    assert.equal(read.result?.result?.value ?? read.result?.value, SECRET);
+  });
+}
+
+for (const transport of ['direct', 'link']) {
+  test(`over ${transport}, an attachment under an unpublished outer session is withheld but the iframe remains attachable`, {
     timeout: 60000,
   }, async (t) => {
     const w = await pendingOwner(t, transport);
@@ -209,39 +225,12 @@ for (const transport of ['direct', 'link', 'extension']) {
       },
     });
     for (let i = 0; i < 40; i += 1) await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-    assert.ok(
-      !w.delivered.some(
-        (m) => m.method === 'Target.attachedToTarget' && m.params?.sessionId === 'kid~98'
-      ),
-      'the attachment is not published'
-    );
-    assert.deepEqual(leaks(w.delivered, CROSS), []);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.doesNotMatch(JSON.stringify(w.delivered), /owner~99|kid~98/);
+    const own = await w.send('Target.attachToTarget', { targetId: 'kid', flatten: true });
+    assert.ok(own.result?.sessionId);
     w.commit();
     await w.created;
-  });
-
-  test(`over ${transport}, an iframe of a createTarget page is admitted once the page's first commit lands, and an iframe of an ordinary committed page keeps working`, {
-    timeout: 60000,
-  }, async (t) => {
-    const w = await pendingOwner(t, transport);
-    assert.match(
-      (await w.send('Target.attachToTarget', { targetId: 'kid', flatten: true })).error?.message ??
-        '',
-      REFUSED
-    );
-    w.commit();
-    await w.created;
-    w.state.kidParent = 'owner';
-    const attached = await w.send('Target.attachToTarget', { targetId: 'kid', flatten: true });
-    assert.equal(attached.error, undefined, JSON.stringify(attached.error));
-    const read = await w.send(
-      'Runtime.evaluate',
-      { expression: 'document.body.innerText' },
-      attached.result.sessionId
-    );
-    assert.equal(read.error, undefined);
-    assert.equal(read.result?.result?.value ?? read.result?.value, SECRET);
   });
 }
 
@@ -258,5 +247,50 @@ for (const transport of ['direct', 'link']) {
     assert.equal(attached.error, undefined, JSON.stringify(attached.error));
     w.commit();
     await created;
+  });
+}
+
+for (const transport of ['direct', 'link']) {
+  test(`over ${transport}, an iframe attached under an ordinary page whose own attachment is still being verified is published once the page is`, {
+    timeout: 60000,
+  }, async (t) => {
+    const w = world(t, transport);
+    let open;
+    w.state.gate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const settle = async () => {
+      for (let i = 0; i < 40; i += 1) await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    };
+    w.emit({
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId: 'steady~90',
+        targetInfo: { targetId: 'steady', type: 'page', url: ordinary },
+        waitingForDebugger: false,
+      },
+    });
+    await settle();
+    w.emit({
+      method: 'Target.attachedToTarget',
+      sessionId: 'steady~90',
+      params: {
+        sessionId: 'kid~91',
+        targetInfo: { targetId: 'kid', type: 'iframe', url: CROSS, parentId: 'steady' },
+        waitingForDebugger: false,
+      },
+    });
+    await settle();
+    open();
+    await settle();
+    const published = (id) =>
+      w.delivered.some((m) => m.method === 'Target.attachedToTarget' && m.params?.sessionId === id);
+    assert.ok(published('steady~90'), 'the page attachment is published');
+    assert.ok(published('kid~91'), 'the iframe attachment is published');
+    const order = w.delivered
+      .filter((m) => m.method === 'Target.attachedToTarget')
+      .map((m) => m.params.sessionId);
+    assert.ok(order.indexOf('steady~90') < order.indexOf('kid~91'), 'the outer id is public first');
   });
 }

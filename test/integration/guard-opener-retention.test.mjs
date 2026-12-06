@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTECTED } from '../../src/seed/guard.js';
+import { PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { FLIGHT_KEY, hold, isHeld, KEY } from '../../src/seed/held.js';
 import { flush, plainFrame, protocol } from './guard-state-fixture.mjs';
 
@@ -35,13 +35,14 @@ function move(entry, url) {
   entry.tree.frame = { ...entry.tree.frame, url, securityOrigin: URL.parse(url)?.origin ?? '://' };
 }
 const attach = (wire, targetId) => wire.send('Target.attachToTarget', { targetId, flatten: true });
-function denied(answer) {
-  assert.equal(answer.error?.message, PROTECTED);
+function denied(answer, reason = SIGNIN_HELD) {
+  assert.equal(answer.error?.message, reason);
   assert.equal(answer.result, undefined);
 }
 async function heldChild(t, prefix, access) {
   const wire = protocol(t);
   const root = page(wire, `${prefix}-seven`, seven);
+  hold(root.info.targetId);
   const child = page(wire, `${prefix}-child`, 'about:blank', root.info.targetId, access);
   denied(await attach(wire, child.info.targetId));
   move(child, idp);
@@ -130,13 +131,13 @@ for (const flushFirst of [false, true]) {
     storage(t);
     const wire = protocol(t);
     const root = page(wire, `noopener-root-${flushFirst}`, seven);
-    denied(await attach(wire, root.info.targetId));
+    denied(await attach(wire, root.info.targetId), PROTECTED);
     assert.equal(isHeld(root.info.targetId), false);
     const child = page(wire, `noopener-child-${flushFirst}`, '', root.info.targetId, false);
     wire.emit({ method: 'Target.targetCreated', params: { targetInfo: child.info } });
     if (flushFirst) {
       await flush();
-      denied(await attach(wire, child.info.targetId));
+      assert.equal((await attach(wire, child.info.targetId)).error, undefined);
     }
     assert.equal(isHeld(child.info.targetId), false);
     move(child, idp);
@@ -151,15 +152,19 @@ for (const flushFirst of [false, true]) {
   });
 }
 
-test('an empty page with opener access keeps its hold while the opener is live', async (t) => {
-  storage(t);
-  const wire = protocol(t);
-  const root = page(wire, 'empty-access-root', seven);
-  denied(await attach(wire, root.info.targetId));
-  const child = page(wire, 'empty-access-child', '', root.info.targetId, true);
-  wire.emit({ method: 'Target.targetCreated', params: { targetInfo: child.info } });
-  assert.equal(isHeld(child.info.targetId), true);
-  move(child, idp);
-  await flush();
-  denied(await attach(wire, child.info.targetId));
-});
+for (const reserved of [false, true])
+  test(`an empty page with opener access inherits an actual reservation only: ${reserved}`, async (t) => {
+    storage(t);
+    const wire = protocol(t);
+    const root = page(wire, 'empty-access-root-' + reserved, seven);
+    if (reserved) hold(root.info.targetId);
+    denied(await attach(wire, root.info.targetId), reserved ? SIGNIN_HELD : PROTECTED);
+    const child = page(wire, 'empty-access-child-' + reserved, '', root.info.targetId, true);
+    wire.emit({ method: 'Target.targetCreated', params: { targetInfo: child.info } });
+    assert.equal(isHeld(child.info.targetId), reserved);
+    move(child, idp);
+    await flush();
+    const attached = await attach(wire, child.info.targetId);
+    if (reserved) denied(attached);
+    else assert.equal(attached.error, undefined);
+  });

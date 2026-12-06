@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTECTED } from '../../src/seed/guard.js';
+import { PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 import {
   flush,
@@ -304,7 +304,7 @@ for (const outcome of ['ordinary', 'protected', 'held sign-in', 'timeout']) {
       assert.deepEqual(reply.result, {});
       assert.equal(w.sent.filter((m) => m.method === setBounds).length, 1);
     } else {
-      assert.equal(reply.error?.message, PROTECTED);
+      assert.equal(reply.error?.message, outcome === 'held sign-in' ? SIGNIN_HELD : PROTECTED);
       assert.ok(!w.sent.some((m) => m.method === lookup || m.method === setBounds));
     }
   });

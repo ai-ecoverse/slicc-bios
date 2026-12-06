@@ -63,12 +63,15 @@ await new Promise((resolve) => ims.listen(0, '127.0.0.1', resolve));
 const plain = createHttp((req, res) => {
   const url = new URL(req.url, 'http://x');
   const open = url.searchParams.get('open');
-  const later = url.searchParams.get('later');
+  const marker = url.searchParams.get('marker');
+  const unmarked = url.searchParams.get('unmarked');
   const script = open
     ? `window.open(${JSON.stringify(`/${open}`)}, 'opened', 'popup');`
-    : later
-      ? `const w = window.open('about:blank', 'later', 'popup'); w.location = ${JSON.stringify(later)};`
-      : '';
+    : marker
+      ? `window.open(${JSON.stringify(`about:blank#slicc-sign-in-${marker}`)}, 'vault-sign-in', 'popup');`
+      : unmarked
+        ? `window.open(${JSON.stringify(unmarked)}, 'vault-ordinary', 'popup');`
+        : '';
   res.writeHead(200, { 'content-type': 'text/html' });
   res.end(`<!doctype html><title>plain ${url.pathname}</title><script>${script}</script>`);
 });
@@ -315,13 +318,36 @@ async function rows(t, page, via) {
     (tab) => tab.url.startsWith('https://ims-na1.adobelogin.com/mcp') && !known.has(tab.id)
   );
   const idpLater = 'https://ims-na1.adobelogin.com/vault-idp';
-  const vaultPage = `http://vault.sliccy.ai:${plain.address().port}/vault-${via}?later=${encodeURIComponent(idpLater)}`;
+  const vaultPage = `http://vault.sliccy.ai:${plain.address().port}/vault-${via}`;
+  const unmarked = ordinary(`/vault-ordinary-${via}`);
   const vaultHost = (
-    await fetch(`http://127.0.0.1:${port}/json/new?${vaultPage}`, { method: 'PUT' }).then((r) =>
-      r.json()
-    )
+    await fetch(
+      `http://127.0.0.1:${port}/json/new?${vaultPage}?unmarked=${encodeURIComponent(unmarked)}`,
+      { method: 'PUT' }
+    ).then((r) => r.json())
   ).id;
-  const vaultChild = await tabWhere((tab) => tab.url.startsWith(idpLater.split('#')[0]));
+  const plainVaultChild = await tabWhere((tab) => tab.url === unmarked);
+  const marker = `vault-owner-${via}`;
+  await navigate(vaultHost, `${vaultPage}?marker=${marker}`);
+  const vaultChild = await tabWhere((tab) => tab.url === `about:blank#slicc-sign-in-${marker}`);
+  const ownership = await page.evaluate(async (marker) => {
+    const channel = new BroadcastChannel('slicc-held');
+    try {
+      return await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve('timeout'), 6000);
+        channel.onmessage = ({ data }) => {
+          if (data?.marker !== marker || data.type === 'hold') return;
+          clearTimeout(timer);
+          resolve(data.type);
+        };
+        channel.postMessage({ type: 'hold', marker });
+      });
+    } finally {
+      channel.close();
+    }
+  }, marker);
+  assert.equal(ownership, 'held');
+  await navigate(vaultChild, idpLater);
   await navigate(mcp, ordinary(`/mcp-elsewhere#access_token=${MARK}-mcp-elsewhere`));
   await navigate(vaultChild, ordinary(`/vault-elsewhere#access_token=${MARK}-vault-elsewhere`));
   t.after(() =>
@@ -337,6 +363,7 @@ async function rows(t, page, via) {
         mcp,
         vaultHost,
         vaultChild,
+        plainVaultChild,
       ].filter(Boolean)
     )
   );
@@ -361,11 +388,13 @@ async function rows(t, page, via) {
           'the blob tab': blob,
           'an MCP sign-in tab on the marker': mcp,
           'the vault’s sign-in tab': vaultChild,
+          'the protected vault opener': vaultHost,
         })
     );
     await t.test(
       `${via}, ${order}: a tab seven opened noopener, and an ordinary page’s popup, are drivable`,
       async () => {
+        await drivable(agent, plainVaultChild, `plain /vault-ordinary-${via}`);
         await drivable(agent, free, `plain /noopener-${via}`);
         await drivable(agent, plainHost, `plain /opener-${via}`);
         await drivable(agent, plainChild, `plain /opened-${via}`);

@@ -31,7 +31,7 @@ async function placed(t) {
 }
 
 for (const namespace of ['same', 'distinct']) {
-  test(`residual a privately placed error child keeps its frame identity ${namespace}`, {
+  test(`residual a privately placed error child for a protected destination leaves its page drivable and refuses itself ${namespace}`, {
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
@@ -67,11 +67,8 @@ for (const namespace of ['same', 'distinct']) {
     );
     for (const method of ['DOM.getDocument', 'Page.captureScreenshot', 'Input.dispatchKeyEvent']) {
       const mark = wire.sent.length;
-      assert.match((await wire.send(method, {}, session)).error?.message ?? '', /^slicc: refused:/);
-      assert.equal(
-        wire.clients(mark).some((message) => message.method === method),
-        false
-      );
+      assert.equal((await wire.send(method, {}, session)).error, undefined);
+      assert.ok(wire.clients(mark).some((message) => message.method === method));
     }
     const mark = wire.sent.length;
     assert.match(
@@ -100,20 +97,46 @@ for (const method of ['Page.captureScreenshot', 'Page.startScreencast', 'DOM.get
   });
 }
 
-for (const outcome of ['protected', 'malformed', 'metadata-error', 'tree-error', 'unanswered']) {
-  test(`residual a privately placed child closes parent content on ${outcome} proof`, {
+test('residual a privately placed child that navigates to a protected document leaves parent content drivable and is itself unreachable', {
+  timeout: 5000,
+}, async (t) => {
+  const { wire, child, session } = await placed(t);
+  const frame = {
+    ...child.tree.frame,
+    url: `${protectedOrigin}/private`,
+    securityOrigin: protectedOrigin,
+  };
+  child.tree = { frame };
+  wire.emit({ method: 'Page.frameNavigated', sessionId: 'placement-child', params: { frame } });
+  await flush();
+  const mark = wire.sent.length;
+  const answer = await wire.send('DOM.getDocument', {}, session);
+  assert.equal(answer.error, undefined);
+  assert.ok(
+    wire
+      .clients(mark)
+      .some((message) => message.sessionId === session && message.method === 'DOM.getDocument')
+  );
+  assert.match(
+    (await wire.send('Target.attachToTarget', { targetId: 'child', flatten: true })).error
+      ?.message ?? '',
+    /^slicc: refused:/
+  );
+  assert.equal(
+    wire.delivered.some((message) => message.params?.sessionId === 'placement-child'),
+    false
+  );
+});
+
+for (const outcome of ['malformed', 'metadata-error', 'tree-error', 'unanswered']) {
+  test(`residual a privately placed child without a url keeps parent content ordinary despite a ${outcome} proof`, {
     timeout: 5000,
   }, async (t) => {
     const { wire, child, session } = await placed(t);
-    if (outcome === 'protected') {
-      child.tree = {
-        frame: {
-          ...child.tree.frame,
-          url: `${protectedOrigin}/private`,
-          securityOrigin: protectedOrigin,
-        },
-      };
-    }
+    t.after(() => {
+      wire.hold(() => false);
+      for (const held of [...wire.held]) wire.release(held);
+    });
     if (outcome === 'malformed') child.tree = { frame: { ...child.tree.frame, url: '' } };
     const method = outcome === 'metadata-error' ? 'Target.getTargetInfo' : 'Page.getFrameTree';
     if (['metadata-error', 'tree-error', 'unanswered'].includes(outcome)) {
@@ -128,27 +151,15 @@ for (const outcome of ['protected', 'malformed', 'metadata-error', 'tree-error',
     }
     const mark = wire.sent.length;
     const started = Date.now();
-    const request = wire.request('DOM.getDocument', {}, session);
-    if (['metadata-error', 'tree-error'].includes(outcome)) {
-      await flush();
-      wire.release(wire.held[0], {
-        error: { code: -32000, message: 'synthetic owned proof failure' },
-      });
-    }
-    if (outcome === 'unanswered') {
-      wire.target('other');
-      const other = await wire.attach('other');
-      assert.equal((await wire.send('Runtime.evaluate', {}, other)).error, undefined);
-    }
-    const answer = await request.answer;
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
+    const answer = await wire.send('DOM.getDocument', {}, session);
+    assert.equal(answer.error, undefined);
+    assert.ok(answer.result.root);
     assert.ok(Date.now() - started < 2500);
-    assert.equal(
+    assert.equal(wire.held.length, 0);
+    assert.ok(
       wire
         .clients(mark)
-        .some((message) => message.sessionId === session && message.method === 'DOM.getDocument'),
-      false
+        .some((message) => message.sessionId === session && message.method === 'DOM.getDocument')
     );
   });
 }

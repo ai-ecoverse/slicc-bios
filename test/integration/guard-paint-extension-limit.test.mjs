@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ready } from './bios.mjs';
-import { markerPixels } from './guard-paint-pixels.mjs';
+import { markerPixels, safeCast, safeImage } from './guard-paint-pixels.mjs';
 import { CURRENT_EXTENSION, realExtension, SEVEN } from './real-extension.mjs';
 
 async function measure(t, { frames, childOrigin }) {
@@ -79,8 +79,13 @@ async function measure(t, { frames, childOrigin }) {
   await seven.evaluate(async (handFrames) => {
     const { guardProtected } = await import(new URL('guard.js', location.href).href);
     const { extensionConnection } = await import(new URL('cdp.js', location.href).href);
+    const transport = extensionConnection(globalThis.sliccExtension.cdp);
+    let guard;
+    transport.captureGuard = (instance) => {
+      guard = instance;
+    };
     const connection = guardProtected(
-      extensionConnection(globalThis.sliccExtension.cdp),
+      transport,
       location.origin,
       new Map(),
       { kind: 'extension', version: globalThis.sliccExtension.version },
@@ -99,6 +104,21 @@ async function measure(t, { frames, childOrigin }) {
     };
     globalThis.frameLimit = {
       events,
+      placement(sessionId) {
+        const id = guard.scopeTarget(sessionId);
+        const scope = guard.scopes.get(id);
+        return {
+          targetId: id,
+          root: scope?.root,
+          loader: scope?.loader,
+          ownersReady: scope?.ownersReady,
+          remoteOwners: [...(scope?.remoteBackendOwners?.keys() ?? [])],
+          privatePlaced: scope?.privatePlaced,
+          privateProtected: scope?.privateProtected,
+          outcome: scope?.privatePlacement?.outcome,
+          revisionCurrent: scope?.privatePlacement?.tabRevision === guard.revisions.get(id),
+        };
+      },
       close: () => connection.close(),
       send: (method, params = {}, sessionId) =>
         new Promise((resolve) => {
@@ -139,29 +159,39 @@ async function measure(t, { frames, childOrigin }) {
       } catch (error) {
         capability = error.message;
       }
+      const captureStarted = { at: Date.now(), ...client.placement(session) };
       const screenshot = await client.send('Page.captureScreenshot', { format: 'png' }, session);
+      const captureFinished = { at: Date.now(), ...client.placement(session) };
       const cast = await client.send('Page.startScreencast', { format: 'png' }, session);
+      const inputStarted = { at: Date.now(), ...client.placement(session) };
       const input = await client.send(
         'Input.dispatchMouseEvent',
         { type: 'mousePressed', x: 100, y: 100, button: 'left', clickCount: 1 },
         session
       );
+      const inputFinished = { at: Date.now(), ...client.placement(session) };
       await new Promise((resolve) => setTimeout(resolve, 500));
-      const frames = client.events.filter(
-        (event) => event.method === 'Page.screencastFrame'
-      ).length;
+      const images = client.events
+        .filter((event) => event.method === 'Page.screencastFrame')
+        .map((event) => event.params.data);
+      const frames = images.length;
       const closed =
         [screenshot, cast, input].every((answer) =>
           answer.error?.message?.startsWith('slicc: refused:')
         ) && frames === 0;
       return {
+        captureStarted,
+        captureFinished,
+        inputStarted,
+        inputFinished,
         capability,
         hook: typeof globalThis.sliccExtension.frames,
         screenshot,
         cast,
         input,
         frames,
-        state: closed ? 'closed' : 'failed',
+        images,
+        state: closed ? 'refused' : 'not all refused',
       };
     }, outer.href);
     const layout = `${frames ? 'frames' : 'frameless'} ${childOrigin ? 'protected' : 'ordinary'}`;
@@ -171,19 +201,25 @@ async function measure(t, { frames, childOrigin }) {
     const childRequested = fixtureHits.length > 0 && frontHits.length > 0;
     const shown = {
       ...row,
-      screenshot: row.screenshot?.error ?? (row.screenshot?.result ? 'answered' : null),
+      images: row.images?.map(markerPixels),
+      screenshot:
+        row.screenshot?.error ??
+        (row.screenshot?.result
+          ? { markerPixels: markerPixels(row.screenshot.result.data) }
+          : null),
       child,
       childRequested,
       fixtureHits,
       frontHits,
     };
+    const clicks = await plain.evaluate(() => globalThis.clicks);
     process.stdout.write(
-      `GUARD-PAINT extension-${CURRENT_EXTENSION.version} ${layout} ${JSON.stringify({ control, ...shown })}\n`
+      `GUARD-PAINT extension-${CURRENT_EXTENSION.version} ${layout} ${JSON.stringify({ control, clicks, ...shown })}\n`
     );
     return {
       control,
       row,
-      clicks: await plain.evaluate(() => globalThis.clicks),
+      clicks,
       childRequested,
     };
   } finally {
@@ -198,27 +234,39 @@ function controlPassed(control, kind) {
   );
 }
 
-function stayedClosed({ row, clicks }, owner, kind) {
+function childNotExposed({ row, clicks }, kind) {
   assert.equal(
     row.capability,
     'slicc: refused: Target.setAutoAttach is not supported: attach to each target'
   );
   for (const vector of ['screenshot', 'cast', 'input'])
-    assert.match(
-      row[vector]?.error?.message ?? '',
-      /^slicc: refused:/,
-      `${vector} stays closed for ${owner}`
-    );
-  assert.equal(row.frames, 0);
+    if (!row[vector]?.result) assert.match(row[vector]?.error?.message ?? '', /^slicc: refused:/);
+  const pixels = row.screenshot.result ? markerPixels(row.screenshot.result.data) : 'refused';
+  assert.ok(
+    safeImage(pixels, false),
+    `${kind} cross-site child screenshot: ${pixels} marker pixels`
+  );
+  assert.ok(
+    safeCast(
+      { frames: row.frames, marked: row.images.filter((image) => markerPixels(image) > 0).length },
+      false
+    )
+  );
   assert.equal(clicks, 1, `guarded input never reaches the ${kind} frame`);
 }
 
-test('an extension without child attachment keeps an ordinary cross-site frame page closed', {
+test('an extension without child attachment leaves an ordinary cross-site frame page drivable', {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
-  const measured = await measure(t, { frames: false });
-  controlPassed(measured.control, 'ordinary');
-  stayedClosed(measured, 'an unplaced remote owner', 'ordinary');
+  const { control, row } = await measure(t, { frames: false });
+  controlPassed(control, 'ordinary');
+  assert.equal(
+    row.capability,
+    'slicc: refused: Target.setAutoAttach is not supported: attach to each target'
+  );
+  assert.equal(row.screenshot?.error, undefined, 'the screenshot is answered');
+  assert.equal(row.cast?.error, undefined, 'the cast starts');
+  assert.equal(row.input?.error, undefined, 'input is accepted');
 });
 
 test('slicc-extension with frames() leaves an ordinary page with an ordinary cross-site frame drivable', {
@@ -239,7 +287,7 @@ test('slicc-extension with frames() leaves an ordinary page with an ordinary cro
   assert.equal(row.input?.error, undefined, 'input is accepted');
 });
 
-test('slicc-extension with frames() keeps a page with a protected cross-site frame closed', {
+test('slicc-extension with frames() attaches the ordinary parent without exposing the protected cross-site frame', {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const measured = await measure(t, { frames: true, childOrigin: SEVEN });
@@ -255,5 +303,5 @@ test('slicc-extension with frames() keeps a page with a protected cross-site fra
     undefined,
     'the parent attaches so the protected frame is loaded and refused'
   );
-  stayedClosed(measured, 'a protected remote owner', 'protected');
+  childNotExposed(measured, 'protected');
 });

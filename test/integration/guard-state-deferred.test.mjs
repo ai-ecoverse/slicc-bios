@@ -49,7 +49,7 @@ const wipes = (wire) =>
     (message) => message.method === 'Page.navigate' && message.params.url === BLANKED
   );
 
-test('deferred wipe leaves the error document sealed for the entire five-second interval', async (t) => {
+test('a sealed top stays in place after five seconds and only a fresh command can read its ordinary replacement', async (t) => {
   const { wire, entry, session } = await blocked(t);
   assert.equal(wipes(wire).length, 0);
   for (const method of ['Runtime.evaluate', 'DOM.getDocument', 'Page.captureScreenshot'])
@@ -79,48 +79,29 @@ test('deferred wipe leaves the error document sealed for the entire five-second 
   assert.equal(wipes(wire).length, 0);
   t.mock.timers.tick(1);
   await flush();
-  assert.equal(wipes(wire).length, 1);
-  const wipeMark = wire.sent.length;
-  const pending = wire.request('Runtime.evaluate', {}, session);
-  let answered = false;
-  pending.answer.then(() => {
-    answered = true;
-  });
-  await flush();
-  assert.equal(answered, false);
+  assert.equal(wipes(wire).length, 0);
+  const markRead = wire.sent.length;
   assert.equal(
-    wire.clients(wipeMark).some((message) => message.method === 'Runtime.evaluate'),
-    false
+    (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error?.message,
+    PROTECTED
   );
-  entry.tree.frame = {
-    ...plainFrame('deferred'),
-    url: BLANKED,
-    securityOrigin: 'null',
-    loaderId: 'deferred-blank-loader',
-  };
-  entry.info.url = BLANKED;
-  entry.info.title = 'blocked';
-  wire.emit({
-    method: 'Page.frameNavigated',
-    sessionId: 'guard-deferred',
-    params: { frame: entry.tree.frame },
-  });
+  assert.ok(!wire.clients(markRead).some((m) => m.method === 'Runtime.evaluate'));
+  const destination = ordinary + '?explicit-recovery';
+  const frame = { ...plainFrame('deferred'), url: destination, loaderId: 'ordinary-loader' };
+  assert.equal((await wire.navigate(session, frame, 'recovered')).error, undefined);
+  assert.equal(entry.tree.frame.loaderId, frame.loaderId);
   await flush();
-  for (let left = 500; left > 0; left -= 100) {
-    t.mock.timers.tick(Math.min(100, left));
-    await flush();
-  }
-  const answer = await pending.answer;
-  assert.equal(answer.error, undefined);
-  assert.equal(answered, true);
   assert.equal(
-    wire.clients(wipeMark).some((message) => message.method === 'Runtime.evaluate'),
-    true
+    (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error,
+    undefined
   );
-  assert.equal(entry.info.title, 'blocked');
-  assert.equal(entry.tree.frame.securityOrigin, 'null');
-  assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].url, BLANKED);
-  assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].title, 'blocked');
+  assert.equal(
+    wire.clients(markRead).filter((m) => m.method === 'Runtime.evaluate').length,
+    1,
+    'only the new ordinary read forwards'
+  );
+  assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].url, destination);
+  assert.equal(wipes(wire).length, 0);
 });
 
 for (const cancel of [
@@ -130,7 +111,7 @@ for (const cancel of [
   'Page.reload',
   'Target.closeTarget',
 ]) {
-  test(`deferred wipe is cancelled by ${cancel} and cannot replace a client page`, async (t) => {
+  test(`a retained error is not wiped after ${cancel}`, async (t) => {
     const { wire, entry, session } = await blocked(t);
     if (cancel.includes('commit')) {
       const frame =
@@ -145,11 +126,16 @@ for (const cancel of [
       entry.info.url = frame.url;
       wire.emit({ method: 'Page.frameNavigated', sessionId: 'guard-deferred', params: { frame } });
     } else {
-      const answer = await wire.send(
-        cancel,
-        cancel.startsWith('Target.') ? { targetId: 'deferred', flatten: true } : { url: ordinary },
-        cancel.startsWith('Target.') ? undefined : session
-      );
+      const answer =
+        cancel === 'Page.navigate'
+          ? await wire.navigate(session, { ...plainFrame('deferred'), loaderId: 'ordinary' })
+          : await wire.send(
+              cancel,
+              cancel.startsWith('Target.')
+                ? { targetId: 'deferred', flatten: true }
+                : { url: ordinary },
+              cancel.startsWith('Target.') ? undefined : session
+            );
       assert.equal(answer.error, undefined);
       entry.tree.frame = plainFrame('deferred');
       entry.info.url = ordinary;
@@ -175,7 +161,7 @@ for (const action of [
   'Target.attachToTarget',
   'Target.activateTarget',
 ]) {
-  test(`deferred wipe survives ${action} while the main error document remains`, async (t) => {
+  test(`the seal survives ${action} without a private wipe while the main error document remains`, async (t) => {
     const { wire, entry, session } = await blocked(t);
     if (action.includes('duplicate') || action === 'child commit') {
       const frame =
@@ -202,18 +188,14 @@ for (const action of [
     await flush();
     t.mock.timers.tick(5000);
     await flush();
-    assert.equal(wipes(wire).length, 1);
-    const pending = wire.request('Runtime.evaluate', {}, session);
-    await flush();
-    for (let left = 5000; left > 0; left -= 100) {
-      t.mock.timers.tick(Math.min(100, left));
-      await flush();
-    }
-    assert.equal((await pending.answer).error?.message, PROTECTED);
+    assert.equal(wipes(wire).length, 0);
+    const mark = wire.sent.length;
+    assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
+    assert.ok(!wire.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
   });
 }
 
-test('deferred wipe is cancelled only by a successful stop of an active main load away', async (t) => {
+test('stopping an active navigation does not wipe or unseal the top-level error', async (t) => {
   const { wire, session } = await blocked(t);
   wire.emit({
     method: 'Page.frameStartedNavigating',
@@ -232,7 +214,7 @@ test('deferred wipe is cancelled only by a successful stop of an active main loa
   assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
 });
 
-test('deferred wipe survives a failed stop of a main load away', async (t) => {
+test('a failed stop does not wipe or unseal the current error', async (t) => {
   const { wire, session } = await blocked(t);
   wire.emit({
     method: 'Page.frameStartedNavigating',
@@ -257,28 +239,37 @@ test('deferred wipe survives a failed stop of a main load away', async (t) => {
   );
   t.mock.timers.tick(5000);
   await flush();
-  assert.equal(wipes(wire).length, 1);
+  assert.equal(wipes(wire).length, 0);
+  assert.equal((await wire.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
 });
 
-test('deferred expiry cannot wipe after an exit cancels its in-flight private tree answer', async (t) => {
+test('a delayed private metadata recheck cannot wipe or re-seal a newer ordinary document', async (t) => {
   const { wire, entry, session } = await blocked(t);
   wire.hold(
     (message) => message.method === 'Page.getFrameTree' && message.sessionId === 'guard-deferred'
   );
-  t.mock.timers.tick(5000);
+  entry.info.url = failed;
+  const checking = wire.request('Target.getTargetInfo', { targetId: 'deferred' });
   await flush();
   const expiry = wire.held[0];
   assert.ok(expiry);
   wire.hold(() => false);
-  assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
-  entry.tree.frame = plainFrame('deferred');
-  entry.info.url = ordinary;
-  wire.release(expiry, { result: { frameTree: { frame: errorFrame('deferred') } } });
+  assert.equal(
+    (await wire.navigate(session, { ...plainFrame('deferred'), loaderId: 'ordinary-again' })).error,
+    undefined
+  );
+  wire.release(expiry, {
+    result: {
+      frameTree: { frame: { ...errorFrame('deferred'), loaderId: 'deferred-error-loader' } },
+    },
+  });
+  await checking.answer;
   await flush();
   assert.equal(wipes(wire).length, 0);
+  assert.equal((await wire.send('DOM.getDocument', {}, session)).error, undefined);
 });
 
-test('deferred scrub on client close sends one proved private blank immediately and disarms its deadline', async (t) => {
+test('closing a sealed top-level session neither starts a private wipe nor schedules one after close', async (t) => {
   let connection;
   let closed = 0;
   const { wire } = await blocked(t, (raw, own) => {
@@ -292,11 +283,11 @@ test('deferred scrub on client close sends one proved private blank immediately 
   connection.close();
   connection.close();
   await flush();
-  assert.equal(wipes(wire).length, 1);
+  assert.equal(wipes(wire).length, 0);
   assert.equal(closed, 1);
   assert.equal(wire.delivered.length, before);
   t.mock.timers.tick(10000);
   await flush();
-  assert.equal(wipes(wire).length, 1);
+  assert.equal(wipes(wire).length, 0);
   assert.equal(closed, 1);
 });

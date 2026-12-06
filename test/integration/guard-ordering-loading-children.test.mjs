@@ -20,7 +20,7 @@ const setup = (t, id) => {
 };
 
 for (const delay of [200, 1200]) {
-  test(`residual a settled ordinary parent's editor children commit after ${delay} ms`, {
+  test(`residual a settled ordinary parent's editor children committing after ${delay} ms do not hold its attach`, {
     timeout: 6000,
   }, async (t) => {
     const { wire, entry } = setup(t, 'loading-editor-parent');
@@ -37,7 +37,8 @@ for (const delay of [200, 1200]) {
       flatten: true,
     });
     assert.equal(answer.error, undefined);
-    assert.ok(Date.now() - started >= delay);
+    assert.ok(Date.now() - started < delay);
+    await new Promise((resolve) => setTimeout(resolve, delay + 50));
     const tree = await wire.send('Page.getFrameTree', {}, answer.result.sessionId);
     assert.equal(tree.error, undefined);
     assert.deepEqual(
@@ -57,64 +58,54 @@ for (const delay of [200, 1200]) {
   });
 }
 
-for (const variant of ['parent without loader', 'protected child']) {
-  test(`residual editor children fail closed when ${variant}`, {
-    timeout: variant === 'still loading' ? 9000 : 6000,
-  }, async (t) => {
-    const { wire, entry } = setup(t, `editor-${variant}`);
-    if (variant === 'parent without loader') delete entry.tree.frame.loaderId;
-    if (variant === 'protected child')
-      entry.tree.childFrames[0].frame.securityOrigin = protectedOrigin;
-    const started = Date.now();
-    const answer = await wire.send('Target.attachToTarget', {
-      targetId: entry.info.targetId,
-      flatten: true,
-    });
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
-    assert.ok(Date.now() - started < (variant === 'still loading' ? 4500 : 2500));
-    const attempts = wire.sent.filter(
-      (message) =>
-        message.method === 'Page.getFrameTree' &&
-        message.sessionId === `client-${entry.info.targetId}`
-    ).length;
-    assert.ok(attempts >= 1 && attempts <= (variant === 'still loading' ? 75 : 25));
-    const before = wire.sent.length;
-    const readStarted = Date.now();
-    assert.match(
-      (
-        await wire.send(
-          'Runtime.evaluate',
-          { expression: 'document.title' },
-          `client-${entry.info.targetId}`
-        )
-      ).error?.message ?? '',
-      /^slicc: refused:/
-    );
-    assert.ok(Date.now() - readStarted < (variant === 'still loading' ? 4500 : 2500));
-    assert.deepEqual(wire.clients(before), []);
+test('residual editor children of a parent without loader are ordinary once the tree settles', {
+  timeout: 15000,
+}, async (t) => {
+  const { wire, entry } = setup(t, 'editor-parent without loader');
+  delete entry.tree.frame.loaderId;
+  const answer = await wire.send('Target.attachToTarget', {
+    targetId: entry.info.targetId,
+    flatten: true,
   });
-}
+  assert.equal(answer.error, undefined, JSON.stringify(answer));
+  for (const method of ['Runtime.evaluate', 'DOM.getDocument', 'Page.captureScreenshot'])
+    assert.equal(
+      (await wire.send(method, { expression: 'document.title' }, answer.result.sessionId)).error,
+      undefined
+    );
+});
+
+test('editor children with a protected default origin deny that world but not the settled root', async (t) => {
+  const { wire, entry } = setup(t, 'editor protected child');
+  const child = entry.tree.childFrames[0].frame;
+  child.securityOrigin = protectedOrigin;
+  const session = await wire.attach(entry.info.targetId);
+  assert.equal(
+    (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error,
+    undefined
+  );
+  assert.match(
+    (await wire.send('Page.createIsolatedWorld', { frameId: child.id }, session)).error?.message ??
+      '',
+    /^slicc: refused:/
+  );
+});
 
 for (const origin of [new URL(ordinary).origin, '://']) {
-  test(`residual unresolved editor children gate the page but not root Runtime ${origin}`, {
+  test(`residual unresolved editor children gate neither the page nor root Runtime ${origin}`, {
     timeout: 10000,
   }, async (t) => {
     const { wire, entry } = setup(t, 'editor-root-gating');
     for (const child of entry.tree.childFrames) child.frame.securityOrigin = origin;
     const started = Date.now();
     const session = await wire.attach(entry.info.targetId);
-    assert.ok(Date.now() - started >= 2800);
-    assert.ok(Date.now() - started < 7500);
+    assert.ok(Date.now() - started < 1000);
     assert.equal(
       (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error,
       undefined
     );
-    for (const method of ['DOM.getDocument', 'Page.captureScreenshot']) {
-      const mark = wire.sent.length;
-      assert.match((await wire.send(method, {}, session)).error?.message ?? '', /^slicc: refused:/);
-      assert.deepEqual(wire.clients(mark), []);
-    }
+    for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
+      assert.equal((await wire.send(method, {}, session)).error, undefined);
     for (const [index, child] of entry.tree.childFrames.entries()) {
       child.frame.url = index === 0 ? 'about:blank' : 'about:srcdoc';
       child.frame.securityOrigin = new URL(ordinary).origin;
@@ -141,18 +132,29 @@ for (const commit of ['ordinary', 'protected', 'error']) {
     entry.tree.frame.loaderId = 'ordinary-context-root';
     const session = await wire.attach(id);
     await wire.send('Runtime.enable', {}, session);
-    const child = { ...plainFrame('context-editor', id), url: '', securityOrigin: '://' };
+    const child = {
+      ...plainFrame('context-editor', id),
+      url: 'about:blank',
+      loaderId: 'initial-editor-loader',
+      securityOrigin: '://',
+    };
     entry.tree.childFrames = [{ frame: child }];
     wire.emit({
       method: 'Page.frameAttached',
       sessionId: `guard-${id}`,
       params: { frameId: child.id, parentFrameId: id },
     });
+    wire.emit({
+      method: 'Page.frameNavigated',
+      sessionId: `guard-${id}`,
+      params: { frame: child },
+    });
     wire.hold(
       (message) =>
         message.id >= 2 ** 30 &&
         message.method === 'Runtime.evaluate' &&
-        message.params.expression === 'location.href'
+        message.params.expression === 'self.origin' &&
+        message.params.uniqueContextId === 'initial-editor-context'
     );
     wire.emit({
       method: 'Runtime.executionContextCreated',
@@ -170,7 +172,7 @@ for (const commit of ['ordinary', 'protected', 'error']) {
     const pending = wire.held.find((message) => message.method === 'Runtime.evaluate');
     assert.ok(pending);
     wire.hold(() => false);
-    wire.release(pending, { result: { result: { type: 'string', value: 'about:blank' } } });
+    wire.release(pending, { result: { result: { type: 'string', value: 'null' } } });
     const read = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
     assert.equal(read.error, undefined);
     const forwarded = wire.clients().filter((message) => message.method === 'Runtime.evaluate');
@@ -179,22 +181,20 @@ for (const commit of ['ordinary', 'protected', 'error']) {
       wire.delivered.some(
         (message) => message.params?.context?.uniqueId === 'initial-editor-context'
       ),
-      false
+      true,
+      'the successful opaque-origin read does not seal the editor'
     );
-    const mark = wire.sent.length;
-    assert.match(
-      (
-        await wire.send(
-          'Runtime.evaluate',
-          { expression: 'document.title', contextId: 401 },
-          session
-        )
-      ).error?.message ?? '',
-      /^slicc: refused:/
-    );
-    assert.deepEqual(wire.clients(mark), []);
+    const selectors = [{ contextId: 401 }, { uniqueContextId: 'initial-editor-context' }];
+    const evaluate = (selector) =>
+      wire.send('Runtime.evaluate', { expression: '1', ...selector }, session);
+    for (const selector of selectors) {
+      const mark = wire.sent.length;
+      const read = await evaluate(selector);
+      assert.equal(read.error, undefined, JSON.stringify(read));
+      assert.ok(wire.clients(mark).some((m) => m.id === read.id && m.sessionId === session));
+    }
     for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
-      assert.match((await wire.send(method, {}, session)).error?.message ?? '', /^slicc: refused:/);
+      assert.equal((await wire.send(method, {}, session)).error, undefined);
     entry.tree.childFrames[0].frame =
       commit === 'error'
         ? errorFrame(child.id, id)
@@ -216,31 +216,69 @@ for (const commit of ['ordinary', 'protected', 'error']) {
       if (commit === 'ordinary') assert.equal(answer.error, undefined);
       else assert.match(answer.error?.message ?? '', /^slicc: refused:/);
     }
-    if (commit === 'protected')
-      assert.match(
-        (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
-          ?.message ?? '',
-        /^slicc: refused:/
+    if (commit === 'protected') {
+      const root = await wire.send('Runtime.evaluate', { expression: 'document.title' }, session);
+      assert.equal(root.error, undefined, JSON.stringify(root));
+    }
+    const mark = wire.sent.length;
+    for (const selector of selectors) {
+      const answer = await evaluate(selector);
+      assert.match(answer.error?.message ?? '', /^slicc: refused:/, JSON.stringify(answer));
+      assert.equal(
+        wire.clients(mark).some((m) => m.id === answer.id),
+        false
       );
+    }
+    if (commit === 'ordinary') {
+      wire.emit({
+        method: 'Runtime.executionContextCreated',
+        sessionId: session,
+        params: {
+          context: {
+            id: 401,
+            uniqueId: 'new-editor-context',
+            origin: new URL(ordinary).origin,
+            auxData: { frameId: child.id, isDefault: true, type: 'default' },
+          },
+        },
+      });
+      await flush();
+      for (const selector of [{ contextId: 401 }, { uniqueContextId: 'new-editor-context' }])
+        assert.equal((await evaluate(selector)).error, undefined);
+      assert.match((await evaluate(selectors[1])).error?.message ?? '', /^slicc: refused:/);
+    }
   });
 }
 
-test('residual a loading editor loses its longer wait when its origin becomes protected', {
+test('residual a loading editor is not waited on, and its later protected commit locks the page', {
   timeout: 6000,
 }, async (t) => {
   const { wire, entry } = setup(t, 'editor-changed-origin');
-  const timer = setTimeout(() => {
-    entry.tree.childFrames[0].frame.securityOrigin = protectedOrigin;
-  }, 200);
-  t.after(() => clearTimeout(timer));
   const started = Date.now();
   const answer = await wire.send('Target.attachToTarget', {
     targetId: entry.info.targetId,
     flatten: true,
   });
-  assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-  assert.equal(answer.result, undefined);
-  assert.ok(Date.now() - started < 2500);
+  assert.equal(answer.error, undefined);
+  assert.ok(Date.now() - started < 1000);
+  const frame = {
+    ...entry.tree.childFrames[0].frame,
+    url: `${protectedOrigin}/page`,
+    securityOrigin: protectedOrigin,
+    loaderId: 'editor-protected',
+  };
+  entry.tree.childFrames[0].frame = frame;
+  wire.emit({
+    method: 'Page.frameNavigated',
+    sessionId: 'guard-editor-changed-origin',
+    params: { frame },
+  });
+  await flush();
+  for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
+    assert.match(
+      (await wire.send(method, {}, answer.result.sessionId)).error?.message ?? '',
+      /^slicc: refused:/
+    );
   assert.equal(
     wire.sent.some((message) => message.method === 'Target.closeTarget'),
     false

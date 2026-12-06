@@ -3,11 +3,12 @@ import { PREVIEW_ROUTE } from './bridge-cdp.js';
 import { EXTENSION_UPDATE, extensionAutomationSupported } from './extension.js';
 import {
   admits,
+  forgetHostTarget,
   guardProtected,
-  NO_AUTO_ATTACH,
   PROTECTED,
   TAB_ONLY,
   TAB_PREFIX,
+  TRANSPORT_NO_AUTO_ATTACH,
 } from './guard.js';
 import { isHeld, LINKED, MARK } from './held.js';
 
@@ -106,9 +107,14 @@ function nestedDetached(event, { parents, tabs, attached, ended, deliver, pages 
   const sessionId = event.params?.sessionId;
   if (event.method !== 'Target.detachedFromTarget' || !parents.has(sessionId)) return event;
   const parent = parents.get(sessionId);
-  parents.delete(sessionId);
   const tab = tabs.get(parent);
-  if (tab?.page === sessionId) tab.page = undefined;
+  if (tab && event.params.targetId !== undefined && event.params.targetId !== tab.pageId)
+    return null;
+  parents.delete(sessionId);
+  if (tab?.page === sessionId) {
+    tab.page = undefined;
+    tab.detach = undefined;
+  }
   attached(sessionId, -1);
   ended(sessionId);
   if (pages.abandon(sessionId)) return null;
@@ -170,11 +176,24 @@ function noteDeath(event, pending) {
     if (!targetId || attempt.targetId === targetId) attempt.dead.add(sessionId);
 }
 
-function pageAttacher({ cdp, deliver, attached, closed, tabs, parents, pages, pending }) {
+function pageAttacher({
+  cdp,
+  deliver,
+  attached,
+  closed,
+  tabs,
+  parents,
+  pages,
+  pending,
+  inventory,
+}) {
   const quiet = (sessionId) => cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
   return async (info, parent) => {
     const tab = parent ? tabs.get(parent) : undefined;
+    const enumerated = parent === undefined ? inventory() : undefined;
     const owned = () => !parent || tabs.get(parent) === tab;
+    const receipt = tab && (() => !closed() && owned() && tab.acquisition === receipt);
+    if (tab) tab.acquisition = receipt;
     const attempt = { targetId: info.targetId, dead: new Set() };
     pending.add(attempt);
     const { sessionId } = await cdp
@@ -198,7 +217,8 @@ function pageAttacher({ cdp, deliver, attached, closed, tabs, parents, pages, pe
     if (!pages.announced(sessionId, read)) return undefined;
     if (!owned()) return undefined;
     if (tab) tab.page = sessionId;
-    deliver({
+    if (tab) tab.pageGeneration = receipt;
+    const notice = {
       method: 'Target.attachedToTarget',
       ...(parent ? { sessionId: parent } : {}),
       params: {
@@ -206,8 +226,70 @@ function pageAttacher({ cdp, deliver, attached, closed, tabs, parents, pages, pe
         targetInfo: { ...(read ?? info), attached: true },
         waitingForDebugger: false,
       },
-    });
+    };
+    deliver(notice, enumerated, receipt);
     return sessionId;
+  };
+}
+
+function detachPage(cdp, tab, explicit = false) {
+  if (
+    !explicit &&
+    tab.page === tab.detach?.session &&
+    tab.pageGeneration === tab.detach?.generation
+  )
+    return tab.detach.reply;
+  const session = tab.page;
+  const attempt = Promise.withResolvers();
+  tab.detach = { session, generation: tab.pageGeneration, reply: attempt.promise };
+  try {
+    attempt.resolve(cdp.send('Target.detachFromTarget', { sessionId: session }));
+  } catch (error) {
+    attempt.reject(error);
+  }
+  return attempt.promise;
+}
+
+function detachRoutes(tabs, parents) {
+  const find = (sessionId, params) => tabs.get(sessionId ?? params?.sessionId);
+  return {
+    owner({ sessionId, params }, retirement) {
+      const tab = find(sessionId, params);
+      if (retirement) return { retirement };
+      return tab && { tab, acquisition: tab.acquisition, generation: tab.pageGeneration };
+    },
+    matches(sessionId, params, owner) {
+      const tab = find(sessionId, params);
+      if (owner?.retirement) return tab?.acquisition === owner.retirement;
+      return (
+        tab === owner?.tab &&
+        tab?.acquisition === owner?.acquisition &&
+        tab?.pageGeneration === owner?.generation
+      );
+    },
+    attempted(sessionId) {
+      const tab = tabs.get(parents.get(sessionId));
+      return (
+        !!tab?.detach && tab.page === sessionId && tab.detach.generation === tab.pageGeneration
+      );
+    },
+  };
+}
+
+function routeCommand(tabs, tabCommand, ownsBrowserCommand, browserCommand, refuse, routes) {
+  return (envelope, method, params, sessionId, owner) => {
+    if (method === 'Target.detachFromTarget' && !routes.matches(sessionId, params, owner)) {
+      refuse(envelope, TAB_ONLY);
+      return true;
+    }
+    const run = tabs.has(sessionId)
+      ? () => tabCommand(envelope, sessionId, method, params, owner?.retirement)
+      : sessionId === undefined && ownsBrowserCommand(method, params)
+        ? () => browserCommand(envelope, method, params)
+        : null;
+    if (!run) return false;
+    void run().catch((error) => refuse(envelope, error.message));
+    return true;
   };
 }
 
@@ -239,6 +321,7 @@ export function syntheticAutoAttach(
     parents,
     pages,
     pending,
+    inventory: () => state.pages,
   });
   const adopt = async (info) => {
     seen.add(info.targetId);
@@ -267,7 +350,7 @@ export function syntheticAutoAttach(
       parents.delete(child);
       attached(child, -1);
       ended(child);
-      if (child !== tab.closing)
+      if (child !== tab.closing && child !== tab.detach?.session)
         detaches.push(cdp.send('Target.detachFromTarget', { sessionId: child }).catch(() => {}));
     }
     deliver({
@@ -319,6 +402,8 @@ export function syntheticAutoAttach(
   const browserAuto = async (envelope, params) => {
     state.on = params?.autoAttach === true;
     state.tabs = admits(params?.filter, 'tab');
+    const eligible = () => state.pages === eligible && !closed();
+    state.pages = state.on && !state.tabs && admits(params?.filter, 'page') ? eligible : undefined;
     if (state.on && (state.tabs || admits(params?.filter, 'page'))) {
       if (timer === undefined) {
         timer = setInterval(sync, every);
@@ -329,16 +414,17 @@ export function syntheticAutoAttach(
       const refused = state.on;
       state.on = false;
       stop();
-      if (refused) return refuse(envelope, NO_AUTO_ATTACH);
+      if (refused) return refuse(envelope, TRANSPORT_NO_AUTO_ATTACH);
     }
     answer(envelope, {});
   };
-  const tabCommand = async (envelope, sessionId, method, params) => {
+  const tabCommand = async (envelope, sessionId, method, params, retirement) => {
     const tab = tabs.get(sessionId);
     if (method === 'Runtime.runIfWaitingForDebugger') return answer(envelope, {});
     if (method === 'Target.getTargetInfo') return answer(envelope, { targetInfo: tabInfo(tab) });
     if (method === 'Target.setAutoAttach') {
       if (params?.autoAttach === true && !tab.page && admits(params.filter, 'page')) {
+        if (tab.closing !== undefined) return refuse(envelope, TAB_ONLY);
         tab.attaching ??= attachPage(tab.info, sessionId).finally(() => {
           tab.attaching = undefined;
         });
@@ -346,8 +432,8 @@ export function syntheticAutoAttach(
       }
       return answer(envelope, {});
     }
-    if (method === 'Target.detachFromTarget' && params?.sessionId === tab.page) {
-      await cdp.send('Target.detachFromTarget', { sessionId: tab.page });
+    if (method === 'Target.detachFromTarget' && tab.page && params?.sessionId === tab.page) {
+      await detachPage(cdp, tab, !retirement);
       return answer(envelope, {});
     }
     refuse(envelope, TAB_ONLY);
@@ -359,7 +445,7 @@ export function syntheticAutoAttach(
     const tab = tabs.get(params.sessionId);
     if (tab.page) {
       tab.closing = tab.page;
-      await cdp.send('Target.detachFromTarget', { sessionId: tab.closing }).catch(() => {});
+      await detachPage(cdp, tab).catch(() => {});
     }
     if (tabs.get(params.sessionId) === tab) {
       refused.set(tab.pageId, tab.info.url ?? '');
@@ -367,21 +453,15 @@ export function syntheticAutoAttach(
     }
     return answer(envelope, {});
   };
+  const routes = detachRoutes(tabs, parents);
   const ownsBrowserCommand = (method, params) =>
     method === 'Target.setAutoAttach' ||
     (method === 'Target.detachFromTarget' && tabs.has(params?.sessionId)) ||
     (method === 'Target.getTargetInfo' && Boolean(tabOf(params?.targetId, 'tabId')));
   return {
-    command(envelope, method, params, sessionId) {
-      const run = tabs.has(sessionId)
-        ? () => tabCommand(envelope, sessionId, method, params)
-        : sessionId === undefined && ownsBrowserCommand(method, params)
-          ? () => browserCommand(envelope, method, params)
-          : null;
-      if (!run) return false;
-      void run().catch((error) => refuse(envelope, error.message));
-      return true;
-    },
+    detachOwner: routes.owner,
+    attemptedChildDetach: routes.attempted,
+    command: routeCommand(tabs, tabCommand, ownsBrowserCommand, browserCommand, refuse, routes),
     nudge() {
       if (state.on) void sync();
     },
@@ -418,8 +498,8 @@ export function extensionConnection(cdp, every) {
   const sessions = new Map();
   const attaching = new Set();
   let closed = false;
-  const deliver = (message) => {
-    if (!closed) connection.onmessage?.(JSON.stringify(message));
+  const deliver = (message, inventory, retirement) => {
+    if (!closed) connection.onmessage?.(JSON.stringify(message), inventory, retirement);
   };
   const attached = (sessionId, by) => {
     const count = (sessions.get(sessionId) ?? 0) + by;
@@ -463,18 +543,19 @@ export function extensionConnection(cdp, every) {
     }
     deliver(event);
   });
+  const receipt = Symbol();
   const connection = {
     onmessage: null,
     onclose: null,
-    send(text) {
+    send(message) {
+      const { id, method, params, sessionId } = message;
       if (closed) return;
-      const { id, method, params, sessionId } = command(text);
       const envelope = { id, ...(sessionId !== undefined ? { sessionId } : {}) };
       if (typeof method !== 'string') {
         deliver({ ...envelope, error: { code: -32600, message: 'a command needs a method' } });
         return;
       }
-      if (synthetic.command(envelope, method, params, sessionId)) return;
+      if (synthetic.command(envelope, method, params, sessionId, message[receipt])) return;
       const attachment =
         method === 'Target.attachToTarget'
           ? { targetId: params?.targetId, events: new Map(), dead: new Set() }
@@ -514,6 +595,7 @@ export function extensionConnection(cdp, every) {
       attaching.clear();
       off();
       for (const [sessionId, count] of sessions) {
+        if (synthetic.attemptedChildDetach(sessionId)) continue;
         for (let n = 0; n < count; n++) {
           cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
         }
@@ -521,7 +603,13 @@ export function extensionConnection(cdp, every) {
       sessions.clear();
     },
   };
-  connection.send = ordered(connection.send.bind(connection));
+  const enqueue = ordered(connection.send.bind(connection));
+  connection.send = (text, retirement) => {
+    const message = command(text);
+    if (message.method === 'Target.detachFromTarget')
+      message[receipt] = synthetic.detachOwner(message, retirement);
+    return enqueue(message);
+  };
   return connection;
 }
 
@@ -572,7 +660,10 @@ export function devtoolsConnection(
         const refused = attaching.delete(message.id) && message.error?.code === NOT_FOUND;
         connection.onmessage?.(
           refused
-            ? JSON.stringify({ ...message, error: { ...message.error, message: NO_AUTO_ATTACH } })
+            ? JSON.stringify({
+                ...message,
+                error: { ...message.error, message: TRANSPORT_NO_AUTO_ATTACH },
+              })
             : data
         );
       };
@@ -594,11 +685,22 @@ export function browserHosts(
   const url = devtools?.webSocketDebuggerUrl;
   const hosts = {
     extension: cdp && (() => extensionConnection(cdp)),
-    devtools: url && (() => devtoolsConnection(url)),
+    devtools: url && identifiedOpen(devtoolsEndpoints, url, () => devtoolsConnection(url)),
   };
   for (const browser of linkedBrowsers(links))
     if (browser.seven && browser.local) hosts[`${LINKED}${browser.runtime}`] = browser.open;
   return hosts;
+}
+
+const documentHostKeys = new WeakMap();
+const devtoolsEndpoints = {};
+const openerHosts = new WeakMap();
+function identifiedOpen(owner, id, open) {
+  const keys = documentHostKeys.get(owner) ?? new Map();
+  if (!keys.has(id)) keys.set(id, {});
+  documentHostKeys.set(owner, keys);
+  openerHosts.set(open, keys.get(id));
+  return open;
 }
 
 export function linkedBrowsers(links) {
@@ -608,7 +710,7 @@ export function linkedBrowsers(links) {
       seven: browser.seven,
       local: link.mode === 'local',
       route: { kind: 'link', version: link.peer?.version },
-      open: () => link.exit.cdp(browser.id),
+      open: identifiedOpen(link.exit, browser.id, () => link.exit.cdp(browser.id)),
     }))
   );
 }
@@ -637,7 +739,7 @@ export function pickBrowserOpen(
       throw new Error(`unknown runtime "${runtime}" (${known.join(', ')})`);
     }
     return {
-      open: () => found.open(),
+      open: found.open,
       route: found.route,
       host: undefined,
       frames: undefined,
@@ -687,7 +789,10 @@ export function browserHook(
     if (browser && !tabs.has(browser)) {
       const records = new Map();
       browser.on((event) => {
-        if (event.method === 'Target.targetDestroyed') records.delete(event.params?.targetId);
+        if (event.method === 'Target.targetDestroyed') {
+          records.delete(event.params?.targetId);
+          forgetHostTarget(browser, event.params?.targetId);
+        }
       });
       tabs.set(browser, records);
     }
@@ -697,7 +802,8 @@ export function browserHook(
       browser ? tabs.get(browser) : undefined,
       route,
       privateFrames,
-      caller
+      caller,
+      browser ?? openerHosts.get(open)
     );
   };
   const visitors = (bridge, caller) =>

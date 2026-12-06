@@ -41,12 +41,6 @@ const MUTANTS = {
     return fresh === false ? null : PROTECTED;`,
     '    return null;',
   ],
-  'unbounded-fresh-read': [
-    `      this.current(tab).catch(() => true),
-      ANSWER_MS`,
-    `      this.current(tab).catch(() => true),
-      1e9`,
-  ],
   'gate-admits-dialogs': [
     `      method === 'Page.handleJavaScriptDialog' &&
       !this.pendingCommit.has(sessionId) &&
@@ -632,7 +626,7 @@ const LAYERS = {
   'moved onto seven': [P, P, P, P],
   'moved onto the vault': [P, P, P, P],
   'loading the vault': [P, P, G, P],
-  'a held sign-in tab': [P, G, P, P],
+  'a held sign-in tab': Array(4).fill(stock.SIGNIN_HELD),
 };
 
 const DIALOG_STATES = {
@@ -661,7 +655,7 @@ for (const tabState of Object.keys(PROTECTED_TABS))
   for (const dialogState of Object.keys(DIALOG_STATES)) {
     test(`a tab ${tabState} with ${dialogState} gets PROTECTED, never a dialog text`, async (t) => {
       assert.deepEqual(await protectedRow(t, stock, tabState, dialogState, `p${++keys}`), {
-        answer: stock.PROTECTED,
+        answer: tabState === 'a held sign-in tab' ? stock.SIGNIN_HELD : stock.PROTECTED,
         forwarded: 0,
       });
     });
@@ -731,7 +725,7 @@ test('the unguarded refusal the guard gives a tab it couldn’t set up never rea
     for (const dialogState of Object.keys(DIALOG_STATES))
       assert.equal(
         (await protectedRow(t, mutant, tabState, dialogState, `u${++keys}`)).answer,
-        stock.PROTECTED,
+        tabState === 'a held sign-in tab' ? stock.SIGNIN_HELD : stock.PROTECTED,
         `${tabState}, ${dialogState}`
       );
 });
@@ -756,8 +750,8 @@ async function silentRow(t, guard, kind) {
 
 const SILENT = {
   vault: { answer: stock.PROTECTED, forwarded: 0, open: true },
-  'read errors': { answer: stock.PROTECTED, forwarded: 0, open: true },
-  'read times out': { answer: stock.PROTECTED, forwarded: 0, open: true },
+  'read errors': { answer: 'answered', forwarded: 1, open: false },
+  'read times out': { answer: 'answered', forwarded: 1, open: false },
   ordinary: { answer: 'answered', forwarded: 1, open: false },
 };
 
@@ -792,15 +786,8 @@ async function emptyRow(t, guard) {
   };
 }
 
-test('an answer on an empty-URL tab whose guard session is being set up again gets PROTECTED within about a second', {
+test('an answer on an empty-URL tab whose guard session is being set up again is answered as ordinary without waiting', {
   timeout: 30000,
 }, async (t) => {
-  assert.deepEqual(await emptyRow(t, stock), { answer: stock.PROTECTED, fast: true, open: true });
-});
-
-test('mutant: without the bound on the fresh read, that answer waits far longer', {
-  timeout: 30000,
-}, async (t) => {
-  const row = await emptyRow(t, await load('unbounded-fresh-read'));
-  assert.equal(row.fast, false);
+  assert.deepEqual(await emptyRow(t, stock), { answer: 'answered', fast: true, open: false });
 });

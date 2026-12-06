@@ -4,6 +4,7 @@ import {
   errorFrame,
   failed,
   flush,
+  guardProtected,
   ordinary,
   plainFrame,
   protocol,
@@ -41,7 +42,7 @@ for (const path of ['a', 'b']) {
 }
 
 for (const unreachableUrl of [undefined, '', '://', null, {}]) {
-  test(`state uncertain ${JSON.stringify(unreachableUrl)}`, async (t) => {
+  test(`state unknown failed url is ordinary ${JSON.stringify(unreachableUrl)}`, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('uncertain');
     const session = await wire.attach('uncertain');
@@ -52,8 +53,8 @@ for (const unreachableUrl of [undefined, '', '://', null, {}]) {
       params: { frame: entry.tree.frame },
     });
     const answer = await wire.send('Runtime.evaluate', { expression: '1' }, session);
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
+    assert.equal(answer.error, undefined);
+    assert.equal(answer.result.result.value, 'synthetic-content');
   });
 }
 
@@ -62,7 +63,10 @@ test('state events and metadata', async (t) => {
   const entry = wire.target('events');
   const session = await wire.attach('events');
   await wire.send('Runtime.enable', {}, session);
-  entry.tree = { frame: errorFrame('events') };
+  const failedUrl = failed + '?query-marker=synthetic-query#synthetic-fragment';
+  entry.tree = {
+    frame: { ...errorFrame('events'), unreachableUrl: failedUrl, loaderId: 'error-loader' },
+  };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-events',
@@ -87,7 +91,7 @@ test('state events and metadata', async (t) => {
   });
   await flush();
   assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-withheld'), false);
-  entry.info.url = `${failed}?query-marker=synthetic-query#synthetic-fragment`;
+  entry.info.url = failedUrl;
   entry.info.title = 'synthetic-protected-title';
   const listing = await wire.send('Target.getTargets');
   assert.equal(listing.error, undefined);
@@ -103,11 +107,19 @@ test('state events and metadata', async (t) => {
     assert.equal(JSON.stringify(listing).includes(marker), false);
 });
 
-test('state ordinary recovery', async (t) => {
-  const wire = protocol(t);
+test('ordinary recovery refuses the pre-proof receipt and admits a fresh read of the same loader', {
+  timeout: 5000,
+}, async (t) => {
+  let guard;
+  const wire = protocol(t, (raw, own) => {
+    raw.captureGuard = (instance) => {
+      guard = instance;
+    };
+    return guardProtected(raw, own);
+  });
   const entry = wire.target('recovery');
   const session = await wire.attach('recovery');
-  entry.tree = { frame: errorFrame('recovery') };
+  entry.tree = { frame: { ...errorFrame('recovery'), loaderId: 'error-loader' } };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-recovery',
@@ -117,24 +129,45 @@ test('state ordinary recovery', async (t) => {
     (await wire.send('Runtime.evaluate', { expression: '1' }, session)).error?.message ?? '',
     /^slicc: refused:/
   );
-  entry.tree = { frame: plainFrame('recovery') };
+  entry.tree = { frame: { ...plainFrame('recovery'), loaderId: 'ordinary-loader' } };
+  const probe = Promise.withResolvers();
+  wire.hold((message) => {
+    if (message.method !== 'Page.getFrameTree' || message.sessionId !== session) return false;
+    probe.resolve(message);
+    return true;
+  });
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-recovery',
     params: { frame: entry.tree.frame },
   });
+  const held = await probe.promise;
+  const ticket = guard.quarantined.get(session);
+  assert.equal(ticket.commit.loaderId, 'ordinary-loader');
+  const early = wire.request('Runtime.evaluate', { expression: '1' }, session);
+  wire.hold(() => false);
+  wire.release(held);
+  await ticket.checking;
+  assert.equal(guard.quarantined.has(session), false);
+  assert.match((await early.answer).error?.message ?? '', /^slicc: refused:/);
   assert.equal(
-    (await wire.send('Runtime.evaluate', { expression: '1' }, session)).error,
-    undefined
+    wire.sent.some((m) => m.sessionId === session && m.id === early.id),
+    false
   );
+  const fresh = await wire.send('Runtime.evaluate', { expression: '1' }, session);
+  assert.equal(fresh.error, undefined);
+  assert.equal(fresh.result.result.value, 'synthetic-content');
 });
 
-test('state existing document', async (t) => {
+test('a fresh session can attach to an existing sealed top but cannot read it', async (t) => {
   const wire = protocol(t);
   wire.target('existing', 'page', errorFrame('existing'));
   const answer = await wire.send('Target.attachToTarget', { targetId: 'existing', flatten: true });
-  assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-  assert.equal(answer.result, undefined);
+  assert.equal(answer.error, undefined);
+  assert.ok(answer.result?.sessionId);
+  const read = await wire.send('DOM.getDocument', {}, answer.result.sessionId);
+  assert.match(read.error?.message ?? '', /^slicc: refused:/);
+  assert.equal(read.result, undefined);
 });
 
 test('state initial metadata', async (t) => {
@@ -143,7 +176,8 @@ test('state initial metadata', async (t) => {
   entry.info.title = failed;
   const answer = await wire.send('Target.getTargetInfo', { targetId: 'initial-metadata' });
   assert.equal(answer.error, undefined);
-  assert.equal(answer.result.targetInfo.title, '');
+  assert.equal(answer.result.targetInfo.url, new URL(failed).origin);
+  assert.equal(answer.result.targetInfo.title, answer.result.targetInfo.url);
   assert.equal(JSON.stringify(answer).includes(failed), false);
 });
 

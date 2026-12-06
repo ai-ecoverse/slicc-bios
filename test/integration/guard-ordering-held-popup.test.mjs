@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { SIGNIN_HELD } from '../../src/seed/guard.js';
+import { hold } from '../../src/seed/held.js';
 import { plainFrame, protectedOrigin, protocol } from './guard-state-fixture.mjs';
 
 for (const method of ['Target.getTargets', 'Target.attachToTarget']) {
@@ -10,6 +12,7 @@ for (const method of ['Target.getTargets', 'Target.attachToTarget']) {
       url: `${protectedOrigin}/private`,
       securityOrigin: protectedOrigin,
     });
+    hold('held-opener');
     const popup = wire.target('held-popup');
     popup.info.url = '';
     popup.info.openerId = 'held-opener';
@@ -19,7 +22,7 @@ for (const method of ['Target.getTargets', 'Target.attachToTarget']) {
       method === 'Target.attachToTarget' ? { targetId: 'held-popup', flatten: true } : {}
     );
     if (method === 'Target.attachToTarget') {
-      assert.match(answer.error?.message ?? '', /^slicc: refused:/);
+      assert.equal(answer.error?.message, SIGNIN_HELD);
       assert.equal(answer.result, undefined);
     } else {
       assert.equal(answer.error, undefined);

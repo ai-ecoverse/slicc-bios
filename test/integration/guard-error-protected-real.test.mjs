@@ -173,7 +173,7 @@ test(`over the real extension ${CURRENT_EXTENSION.version}, a page whose ordinar
   assert.equal(mark.result?.result?.value, 'host', JSON.stringify(mark));
 });
 
-test(`over the real extension ${CURRENT_EXTENSION.version}, a page whose iframe failed to load a protected sign-in callback stays locked for DOM and paint`, {
+test(`over the real extension ${CURRENT_EXTENSION.version}, a page whose iframe failed to load a sign-in callback on an ordinary host stays drivable without the callback's secret`, {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const { seven, sessionId } = await opened(t, PROTECTED_FAILED);
@@ -183,11 +183,7 @@ test(`over the real extension ${CURRENT_EXTENSION.version}, a page whose iframe 
       ['Page.captureScreenshot', {}],
     ]) {
       const answer = await guarded(seven, method, params, sessionId);
-      assert.match(
-        answer.error?.message ?? '',
-        /^slicc: refused: /,
-        `${method}: ${JSON.stringify(answer)}`
-      );
+      assert.equal(answer.error, undefined, `${method}: ${JSON.stringify(answer)}`);
       assert.doesNotMatch(JSON.stringify(answer), /error-protected-secret/);
     }
     await new Promise((resolve) => setTimeout(resolve, 500));

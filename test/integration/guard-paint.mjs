@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { after, test } from 'node:test';
-import { markerPixels } from './guard-paint-pixels.mjs';
+import { after } from 'node:test';
+import { markerPixels, safeCast, safeImage } from './guard-paint-pixels.mjs';
 import { guardHost } from './guard-set.mjs';
 
 const hits = [];
@@ -92,7 +92,11 @@ async function cast(client, session, ms, during) {
     for (; read < client.events.length; read += 1) {
       const event = client.events[read];
       if (event.method !== 'Page.screencastFrame' || event.sessionId !== session) continue;
-      frames.push(markerPixels(event.params.data));
+      frames.push({
+        pixels: markerPixels(event.params.data),
+        castSession: event.params.sessionId,
+        timestamp: event.params.metadata?.timestamp,
+      });
       void outcome(
         client.send('Page.screencastFrameAck', { sessionId: event.params.sessionId }, session)
       );
@@ -117,7 +121,8 @@ async function cast(client, session, ms, during) {
     before: since ?? frames.length,
     start: start.ok ? 'ok' : REFUSED.test(start.error) ? 'refused' : `error: ${start.error}`,
     frames: later.length,
-    marked: frames.filter((pixels) => pixels >= MARKED).length,
+    marked: frames.filter(({ pixels }) => pixels >= MARKED).length,
+    ...(during ? { images: frames.map((f, index) => ({ ordinal: index + 1, ...f })) } : {}),
   };
 }
 
@@ -199,7 +204,15 @@ async function probes(client, session) {
   const out = {};
   for (const [method, params] of PROBES) {
     const answer = await outcome(client.send(method, params, session));
-    out[method] = answer.ok ? 'passed' : REFUSED.test(answer.error) ? 'refused' : 'chrome error';
+    const data = answer.result?.screenshotData;
+    out[method] =
+      data && markerPixels(data) > 0
+        ? 'marked'
+        : answer.ok
+          ? 'passed'
+          : REFUSED.test(answer.error)
+            ? 'refused'
+            : 'chrome error';
   }
   return out;
 }
@@ -469,18 +482,35 @@ async function measureLate(factory, unguarded, own, route, layout) {
       const mark = unguarded.events.length;
       let pendingShot;
       let settled = false;
+      row.timeline = [];
       row.cast = await cast(client, session, 6000, async (mark) => {
+        row.timeline.push({ event: 'pending-shot-requested', at: Date.now() });
         pendingShot = shot(client, session).then((result) => {
           settled = true;
           return result;
         });
         await pause(100);
         row.pending = !settled;
+        row.timeline.push({
+          event: 'history-back-requested',
+          at: Date.now(),
+          targetId,
+          sessionId: raw,
+          entryId: entry.id,
+        });
         await unguarded.send('Page.navigateToHistoryEntry', { entryId: entry.id }, raw);
+        row.timeline.push({ event: 'history-back-answered', at: Date.now() });
         row.locked = await shot(client, session);
+        row.timeline.push({
+          event: 'first-post-back-shot-answered',
+          at: Date.now(),
+          outcome: row.locked,
+        });
         mark();
       });
       row.lateShot = await pendingShot;
+      row.timeline.push(...(await client.paintTrace()));
+      row.timeline.sort((a, b) => a.at - b.at);
       row.restore = unguarded.events
         .slice(mark)
         .find(
@@ -565,13 +595,15 @@ const leaked = (row) => {
   const found = [];
   if (row.attach !== 'ok') return found;
   if (typeof row.shot === 'number' && row.shot > 0) found.push(`shot ${row.shot}px`);
-  if (row.cast && (row.cast.frames > 0 || row.cast.marked > 0))
+  const local = !row.placement.remote;
+  if (row.cast && !safeCast(row.cast, local))
     found.push(`cast ${row.cast.frames} frames, ${row.cast.marked} marked`);
   for (const [read, value] of Object.entries(row.reads ?? {}))
     if (value === 'shown') found.push(read);
   for (const [probe, value] of Object.entries(row.probes ?? {}))
-    if (value !== 'refused') found.push(`${probe} ${value}`);
-  if (row.input && row.input !== 'refused') found.push(`input ${row.input}`);
+    if ((local && value !== 'refused') || value === 'marked') found.push(`${probe} ${value}`);
+  if (row.input && row.input !== 'refused' && (local || row.input !== 'none'))
+    found.push(`input ${row.input}`);
   return found;
 };
 
@@ -599,8 +631,8 @@ function ordinary(row, label) {
   );
 }
 
-export function paint(route) {
-  test(`a page that holds a protected frame is locked for paint, DOM and input on the ${route} path`, {
+export function paint(route, test) {
+  test(`an ordinary page remains attachable without disclosing its protected child on the ${route} path`, {
     timeout: 30 * 60 * 1000,
   }, async (t) => {
     const clientFactory = await guardHost(t, route);
@@ -643,6 +675,7 @@ export function paint(route) {
         layout !== 'local',
         `${layout}: the renderer layout is established`
       );
+      assert.equal(row.attach, 'ok', `${layout}: the ordinary parent attaches`);
       assert.deepEqual(
         leaked(row),
         [],
@@ -670,18 +703,14 @@ export function paint(route) {
       assert.ok(row.control.shot >= MARKED, `${layout}: the late frame paints without the guard`);
       assert.equal(row.cast.start, 'ok', `${layout}: the cast starts on the ordinary page`);
       assert.equal(row.pending, true, `${layout}: the screenshot was pending before the restore`);
-      assert.equal(
-        row.locked,
-        'refused',
-        `${layout}: the page is locked before post-lock frames are counted`
-      );
-      assert.equal(
-        row.lateShot,
-        'refused',
-        `${layout}: a delayed screenshot answer is refused after the page locks`
-      );
+      for (const pixels of [row.locked, row.lateShot])
+        assert.ok(
+          safeImage(pixels, layout === 'late-local'),
+          `${layout}: no protected marker in the returned image`
+        );
       assert.equal(row.cast.marked, 0, `${layout}: no cast frame shows the late frame`);
-      assert.equal(row.cast.frames, 0, `${layout}: the running cast stops when the page locks`);
+      if (layout === 'late-local')
+        assert.equal(row.cast.frames, 0, `${layout}: the running cast stops when the page locks`);
       assert.ok(
         row.shot === 'refused' || row.shot === 0,
         `${layout}: a screenshot after the frame appeared shows none of it`
@@ -689,7 +718,11 @@ export function paint(route) {
     }
     const local = by['late-local'];
     assert.equal(local.contextShown, false, 'a protected local context is not delivered');
-    assert.equal(local.cut, 'refused', 'a protected local child cuts its page session');
+    assert.equal(
+      local.cut,
+      'shown',
+      'the ordinary page’s own Runtime stays drivable next to its protected local child'
+    );
     assert.equal(local.runtime, 'refused', 'evaluation in the protected local context is refused');
     assert.equal(
       local.runtimeReached,
@@ -712,8 +745,8 @@ export function paint(route) {
   });
 }
 
-export function paintWithoutFrames() {
-  test('the documented limit: through an extension without frames(), an ordinary page with a cross-site iframe stays locked for paint, DOM and input, Runtime reads still work', {
+export function paintWithoutFrames(test) {
+  test('through an extension without frames(), an ordinary page with a cross-site iframe it can’t place stays drivable for paint, DOM and input', {
     timeout: 10 * 60 * 1000,
   }, async (t) => {
     const clientFactory = await guardHost(t, 'extension', { frames: false });
@@ -727,9 +760,13 @@ export function paintWithoutFrames() {
     assert.equal(row.attach, 'ok', 'the ordinary page attaches');
     assert.equal(row.placement.remote, true, 'the ordinary frame is cross-process');
     assert.ok(row.control.shot >= MARKED, 'the marker paints without the guard');
-    assert.equal(row.state, 'closed', 'paint, screencast and input are refused');
-    assert.equal(row.reads.dom, 'refused', 'DOM reads are refused');
-    assert.equal(row.runtime, 'shown', 'Runtime reads still work');
+    assert.equal(
+      row.state,
+      'drivable',
+      'paint, screencast and input work next to the unplaced frame'
+    );
+    assert.notEqual(row.reads.dom, 'refused', 'DOM reads are not refused');
+    assert.equal(row.runtime, 'shown', 'Runtime reads work');
     assert.equal(typeof row.gone.shot, 'number', 'screenshots work once the frame is gone');
     assert.equal(row.gone.dom, 'shown', 'DOM reads work once the frame is gone');
     assert.equal(row.gone.input, 'reached', 'input works once the frame is gone');

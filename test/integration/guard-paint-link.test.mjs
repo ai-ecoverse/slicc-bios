@@ -1,3 +1,4 @@
+import { test } from 'node:test';
 import { paint } from './guard-paint.mjs';
 
-paint('link');
+paint('link', (...row) => test(...row));

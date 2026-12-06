@@ -10,9 +10,6 @@ export async function leaseFixturePage(web) {
     web.overrides.set(path, await readFile(new URL(import.meta.resolve(specifier))));
     imports[specifier] = path;
   }
-  const engine = '@ai-ecoverse/slicc-browsers-engine/protected.mjs';
-  imports[engine] = '/policy/browser-engine.mjs';
-  web.overrides.set(imports[engine], await readFile(new URL(import.meta.resolve(engine))));
   web.overrides.set(
     '/blank.html',
     `<!doctype html><title>Lease fixture</title><script type="importmap">${JSON.stringify({ imports })}</script>`

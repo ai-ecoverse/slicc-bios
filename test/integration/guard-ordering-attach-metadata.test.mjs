@@ -63,7 +63,7 @@ for (const changed of [false, true]) {
   });
 }
 
-test('a driven new tab with no metadata or fallback proof still refuses within the bounded windows', async (t) => {
+test('a driven new tab with no metadata is attached as ordinary within the bounded windows', async (t) => {
   const wire = protocol(t);
   const id = 'missing-newtab';
   wire.target(id, 'page', newTab(id));
@@ -80,9 +80,15 @@ test('a driven new tab with no metadata or fallback proof still refuses within t
   await flush();
   t.mock.timers.tick(1000);
   await flush();
-  assert.equal((await pending.answer).error?.message, PROTECTED);
+  const answer = await pending.answer;
+  assert.equal(answer.error, undefined);
+  assert.ok(answer.result.sessionId);
   wire.hold(() => false);
   for (const message of wire.held.slice()) wire.release(message);
   await flush();
+  assert.equal(
+    (await wire.send('Runtime.evaluate', { expression: '1' }, answer.result.sessionId)).error,
+    undefined
+  );
   assert.equal(wire.delivered.filter((message) => message.id === pending.id).length, 1);
 });

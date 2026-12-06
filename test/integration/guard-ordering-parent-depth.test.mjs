@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTECTED } from '../../src/seed/guard.js';
+import { PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
 import { hold, isHeld, KEY } from '../../src/seed/held.js';
 import { ordinary, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
 
@@ -19,6 +19,13 @@ const chain = (wire, prefix, rootUrl = ordinary, length = 12) => {
       ...(i ? { parentId: ids[i - 1] } : {}),
     });
   }
+  wire.hold((m) => {
+    if (m.method !== 'Target.getTargets') return false;
+    queueMicrotask(() =>
+      wire.release(m, { result: { targetInfos: [...wire.targets.values()].map((e) => e.info) } })
+    );
+    return true;
+  });
   return ids;
 };
 
@@ -41,12 +48,12 @@ for (const order of ['leaf first', 'ancestors first']) {
     hold(ids[0]);
     if (order === 'leaf first') {
       const answer = await attach(wire, ids[11]);
-      assert.equal(answer.error?.message, PROTECTED);
+      assert.equal(answer.error?.message, SIGNIN_HELD);
       assert.equal(isHeld(ids[11]), true);
     } else {
       for (let i = 1; i <= 11; i++) {
         const answer = await attach(wire, ids[i]);
-        assert.equal(answer.error?.message, PROTECTED);
+        assert.equal(answer.error?.message, SIGNIN_HELD);
         assert.equal(isHeld(ids[i]), true);
       }
     }
@@ -55,20 +62,21 @@ for (const order of ['leaf first', 'ancestors first']) {
 }
 
 for (const order of ['leaf first', 'ancestors first']) {
-  test(`ordering parent depth protected root refuses its children and stays unheld: ${order}`, async (t) => {
+  test(`ordering parent depth unheld protected root does not reserve ordinary children: ${order}`, async (t) => {
     const wire = protocol(t);
     const ids = chain(wire, `own-${order}`, `${protectedOrigin}/root`);
     if (order === 'leaf first') {
       const answer = await attach(wire, ids[11]);
-      assert.equal(answer.error?.message, PROTECTED, JSON.stringify(answer));
+      assert.equal(answer.error, undefined, JSON.stringify(answer));
       assert.equal(isHeld(ids[11]), false);
     } else {
       for (let i = 1; i <= 11; i++) {
         const answer = await attach(wire, ids[i]);
-        assert.equal(answer.error?.message, PROTECTED, JSON.stringify(answer));
+        assert.equal(answer.error, undefined, JSON.stringify(answer));
         assert.equal(isHeld(ids[i]), false);
       }
     }
+    assert.equal((await attach(wire, ids[0])).error?.message, PROTECTED);
     assert.equal(isHeld(ids[0]), false);
     assert.deepEqual(held(ids), []);
   });
@@ -93,7 +101,7 @@ for (const order of ['leaf first', 'ancestors first']) {
   });
 }
 
-test('ordering parent depth missing parent refuses without a hold', async (t) => {
+test('ordering parent depth a missing parent leaves the child ordinary without a hold', async (t) => {
   const wire = protocol(t);
   const parent = 'depth-missing-parent';
   wire.target(parent, 'page', {
@@ -110,12 +118,12 @@ test('ordering parent depth missing parent refuses without a hold', async (t) =>
   Object.assign(child.info, { canAccessOpener: false, parentId: parent });
   failLookup(wire, parent);
   const answer = await attach(wire, child.info.targetId);
-  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.error, undefined, JSON.stringify(answer));
   assert.equal(isHeld(child.info.targetId), false);
   assert.equal(isHeld(parent), false);
 });
 
-test('ordering parent depth cycle refuses without a hold', async (t) => {
+test('a cycle does not create a reservation but propagates an explicit hold', async (t) => {
   const wire = protocol(t);
   const a = wire.target('depth-cycle-a', 'page', {
     id: 'depth-cycle-a',
@@ -131,10 +139,18 @@ test('ordering parent depth cycle refuses without a hold', async (t) => {
   });
   Object.assign(a.info, { canAccessOpener: false, parentId: 'depth-cycle-b' });
   Object.assign(b.info, { canAccessOpener: false, parentId: 'depth-cycle-a' });
+  wire.hold((m) => {
+    if (m.method !== 'Target.getTargets') return false;
+    queueMicrotask(() => wire.release(m, { result: { targetInfos: [a.info, b.info] } }));
+    return true;
+  });
   const answer = await attach(wire, a.info.targetId);
-  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.error, undefined);
   assert.equal(isHeld(a.info.targetId), false);
   assert.equal(isHeld(b.info.targetId), false);
+  hold(b.info.targetId);
+  assert.equal((await attach(wire, a.info.targetId)).error?.message, SIGNIN_HELD);
+  assert.ok(isHeld(a.info.targetId));
 });
 
 test('ordering parent depth failing parents do not evict a sign-in hold', async (t) => {
@@ -179,7 +195,7 @@ test('ordering parent depth failing parents do not evict a sign-in hold', async 
     });
     Object.assign(entry.info, { canAccessOpener: false, parentId: parent });
     const answer = await attach(wire, child);
-    assert.equal(answer.error?.message, PROTECTED);
+    assert.equal(answer.error, undefined, JSON.stringify(answer));
     assert.equal(isHeld(child), false);
     assert.equal(isHeld(parent), false);
   }
@@ -187,16 +203,18 @@ test('ordering parent depth failing parents do not evict a sign-in hold', async 
   assert.equal(isHeld(signIn), true);
 });
 
-test('ordering parent depth past the bound refuses without a hold', async (t) => {
+test('a deep ordinary leaf can attach until a real owner reserves its ancestor', async (t) => {
   const wire = protocol(t);
   const ids = chain(wire, 'depth-bound', ordinary, 66);
-  const answer = await attach(wire, ids[65]);
-  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal((await attach(wire, ids[65])).error, undefined);
   assert.deepEqual(held(ids), []);
+  hold(ids[0]);
+  assert.equal((await attach(wire, ids[65])).error?.message, SIGNIN_HELD);
+  assert.ok(isHeld(ids[65]));
 });
 
 for (const parent of ['protected', 'protected and opener']) {
-  test(`ordering parent depth a lent page under a ${parent} parent keeps its opener hold`, async (t) => {
+  test(`ordering parent depth a lent page under a ${parent} parent is protected by its own URL, not a sign-in hold`, async (t) => {
     const wire = protocol(t);
     const root = `lent-root-${parent}`;
     const child = `lent-child-${parent}`;
@@ -214,7 +232,7 @@ for (const parent of ['protected', 'protected and opener']) {
     });
     const answer = await attach(wire, child);
     assert.equal(answer.error?.message, PROTECTED);
-    assert.equal(isHeld(child), true);
+    assert.equal(isHeld(child), false);
     assert.equal(isHeld(root), false);
   });
 }

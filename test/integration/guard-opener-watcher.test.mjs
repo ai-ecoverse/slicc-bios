@@ -13,17 +13,36 @@ function storage() {
     setItem: (key, value) => values.set(key, value),
   };
 }
-function host(infos) {
-  let connection;
+function host(
+  infos,
+  document = (info) => ({
+    id: info.targetId,
+    url: info.url,
+    loaderId: 'document-' + info.targetId,
+    securityOrigin: URL.parse(info.url)?.origin ?? '://',
+  })
+) {
+  let listener;
   const open = async () => {
-    connection = {
+    let target;
+    const connection = {
       close() {},
       send(text) {
-        const { id, method } = JSON.parse(text);
-        if (method === 'Target.getTargets')
-          queueMicrotask(() =>
-            connection.onmessage(JSON.stringify({ id, result: { targetInfos: infos() } }))
-          );
+        const { id, method, params = {} } = JSON.parse(text);
+        if (method === 'Target.setDiscoverTargets') listener = connection;
+        const info = infos().find((i) => i.targetId === params.targetId);
+        if (method === 'Target.attachToTarget') target = info;
+        const result =
+          method === 'Target.getTargets'
+            ? { targetInfos: infos() }
+            : method === 'Target.getTargetInfo'
+              ? { targetInfo: info }
+              : method === 'Target.attachToTarget' && info
+                ? { sessionId: 'probe-' + id }
+                : method === 'Page.getFrameTree' && target
+                  ? { frameTree: { frame: document(target) } }
+                  : {};
+        queueMicrotask(() => connection.onmessage(JSON.stringify({ id, result })));
       },
     };
     return connection;
@@ -31,7 +50,7 @@ function host(infos) {
   return {
     hosts: () => ({ fixture: open }),
     emit: (info) =>
-      connection.onmessage(
+      listener.onmessage(
         JSON.stringify({ method: 'Target.targetCreated', params: { targetInfo: info } })
       ),
   };
@@ -164,7 +183,7 @@ for (const flight of [false, true]) {
 }
 
 for (const url of ['about:blank', 'about:srcdoc']) {
-  test(`opener watcher remembers an earlier protected opener for a standalone ${url} event`, async (t) => {
+  test(`opener watcher does not reserve an unmarked, out-of-flight ${url} event`, async (t) => {
     const store = storage();
     const parent = {
       targetId: `retained-watch-parent-${url}`,
@@ -196,20 +215,23 @@ for (const url of ['about:blank', 'about:srcdoc']) {
     watcher.poke();
     await flush();
     wire.emit(child);
-    assert.equal(isHeld(child.targetId, store), true);
+    await flush();
+    assert.equal(isHeld(child.targetId, store), false);
     infos = [parent, { ...child, url: other }];
     tick();
     await flush();
-    assert.equal(isHeld(child.targetId, store), true);
+    assert.equal(isHeld(child.targetId, store), false);
   });
 }
 
 for (const [url, access, flight, expected] of [
   [other, false, false, false],
   [other, false, true, true],
-  [other, true, false, true],
-  ['about:blank', false, false, true],
-  ['about:srcdoc', false, false, true],
+  [other, true, false, false],
+  ['about:blank', false, false, false],
+  ['about:srcdoc', false, false, false],
+  ['about:blank', false, true, true],
+  ['about:srcdoc', true, true, true],
 ]) {
   test(`opener watcher standalone child ${url}, access ${access}, flight ${flight}`, async (t) => {
     const store = storage();
@@ -245,6 +267,7 @@ for (const [url, access, flight, expected] of [
     watcher.poke();
     await flush();
     wire.emit(child);
+    await flush();
     assert.equal(isHeld(child.targetId, store), expected);
     infos = [parent, { ...child, url: other }];
     tick();

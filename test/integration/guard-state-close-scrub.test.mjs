@@ -119,16 +119,41 @@ for (const change of [
   });
 }
 
-test('state a close scrub has a hard deadline and a late proof cannot send a private blank', async (t) => {
+test('state closing a client leaves the sealed error document in place, including when a later tree omits the failed URL', async (t) => {
+  const state = await closingPage(t, 'matching-error-document');
+  delete state.entry.tree.frame.unreachableUrl;
+  state.connection.close();
+  await flush();
+  assert.equal(state.wipes().length, 0);
+  assert.equal(state.closed(), 1);
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(state.wipes().length, 0);
+});
+
+test('state a running scrub does not wipe an explicitly ordinary failure either', async (t) => {
+  const state = await closingPage(t, 'ordinary-failed-document');
+  state.entry.tree.frame = { ...state.entry.tree.frame, unreachableUrl: ordinary };
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(state.wipes().length, 0);
+  state.connection.close();
+  await flush();
+  assert.equal(state.wipes().length, 0);
+});
+
+test('state close drains an already pending check within its deadline and never wipes the tab', async (t) => {
   const id = 'close-proof-deadline';
   const state = await closingPage(t, id);
   state.wire.hold(
     (message) => message.method === 'Page.getFrameTree' && message.sessionId === `guard-${id}`
   );
-  state.connection.close();
+  state.wire.request('Target.getTargetInfo', { targetId: id });
   await flush();
   const check = state.wire.held.find((message) => message.method === 'Page.getFrameTree');
-  assert.ok(check);
+  assert.ok(check, 'a private recheck is already pending');
+  state.connection.close();
+  await flush();
   t.mock.timers.tick(5000);
   await flush();
   assert.equal(state.closed(), 1);

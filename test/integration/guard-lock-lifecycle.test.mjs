@@ -51,8 +51,11 @@ for (const method of ['Page.enable', 'Runtime.evaluate']) {
   });
 }
 
-for (const classification of ['protected', 'unresolved']) {
-  test(`root replacement retains a ${classification} child until authoritative recovery`, {
+for (const [classification, title] of [
+  ['protected', 'root replacement retains a protected child until authoritative recovery'],
+  ['unresolved', 'root replacement with an unresolved child leaves the page drivable throughout'],
+]) {
+  test(title, {
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
@@ -78,11 +81,14 @@ for (const classification of ['protected', 'unresolved']) {
       });
       await flush();
       const mark = wire.sent.length;
-      assert.equal(
-        (await wire.send('Page.captureScreenshot', {}, session)).error?.message,
-        PROTECTED
-      );
-      assert.deepEqual(wire.clients(mark), []);
+      const shot = await wire.send('Page.captureScreenshot', {}, session);
+      if (classification === 'protected') {
+        assert.equal(shot.error?.message, PROTECTED);
+        assert.deepEqual(wire.clients(mark), []);
+      } else {
+        assert.equal(shot.error, undefined);
+        assert.ok(shot.result.data);
+      }
       assert.equal(
         (await wire.send('Runtime.evaluate', { expression: '1' }, session)).error,
         undefined

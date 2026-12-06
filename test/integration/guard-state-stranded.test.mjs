@@ -10,13 +10,18 @@ import {
   protectedOrigin,
   protocol,
 } from './guard-state-fixture.mjs';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 async function stranded(t, type = 'page', root = 'stranded') {
   const wire = protocol(t);
   const entry = wire.target('stranded', type, plainFrame(root));
   const session = await wire.attach('stranded');
-  entry.tree.frame = errorFrame(root);
   entry.info.url = `${failed}?private=query#fragment`;
+  entry.tree.frame = {
+    ...errorFrame(root),
+    loaderId: 'failed-loader',
+    unreachableUrl: entry.info.url,
+  };
   entry.info.title = 'private error title';
   wire.emit({
     method: 'Page.frameNavigated',
@@ -29,6 +34,7 @@ async function stranded(t, type = 'page', root = 'stranded') {
 }
 
 function commit(wire, entry, frame) {
+  frame = { ...frame, loaderId: frame.loaderId ?? 'new-loader' };
   entry.tree.frame = frame;
   entry.info.url = frame.url;
   wire.emit({ method: 'Page.frameNavigated', sessionId: 'guard-stranded', params: { frame } });
@@ -47,11 +53,12 @@ const sessionExits = [
   'Page.stopLoading',
   'Page.enable',
   'Page.disable',
+  'Network.enable',
   'Page.getNavigationHistory',
 ];
 
 for (const method of [...browserExits, ...sessionExits]) {
-  test(`stranded error document admits only the exit ${method} with a fresh private proof`, async (t) => {
+  test(`a verified sealed top-level document admits the control ${method} without exposing the failed address`, async (t) => {
     const { wire, session, entry } = await stranded(t);
     entry.history = {
       currentIndex: 1,
@@ -60,22 +67,27 @@ for (const method of [...browserExits, ...sessionExits]) {
         { id: 2, url: failed, userTypedURL: failed, title: 'private history title' },
       ],
     };
+    assert.equal((await wire.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
     const mark = wire.sent.length;
-    const answer = await wire.send(
-      method,
-      browserExits.includes(method) ? { targetId: 'stranded', flatten: true } : { url: ordinary },
-      browserExits.includes(method) ? undefined : session
-    );
+    const answer =
+      method === 'Page.navigate'
+        ? await wire.navigate(session, { ...plainFrame('stranded'), loaderId: 'recovered' })
+        : await wire.send(
+            method,
+            browserExits.includes(method)
+              ? { targetId: 'stranded', flatten: true }
+              : { url: ordinary },
+            browserExits.includes(method) ? undefined : session
+          );
     assert.equal(answer.error, undefined);
-    assert.ok(
-      wire.sent
-        .slice(mark)
-        .some(
-          (message) =>
-            message.method === 'Page.getFrameTree' && message.sessionId === 'guard-stranded'
-        ),
-      'every exit uses the guard navigation session, not a client tree'
-    );
+    if (browserExits.includes(method))
+      assert.ok(
+        wire.sent
+          .slice(mark)
+          .some((message) => message.id >= 2 ** 30 && message.method === 'Page.getFrameTree'),
+        'a failed target URL is checked against its document'
+      );
+    assert.ok(!JSON.stringify(answer).includes('private=query'));
     if (method === 'Target.getTargetInfo') {
       assert.equal(answer.result.targetInfo.url, protectedOrigin);
       assert.equal(answer.result.targetInfo.title, protectedOrigin);
@@ -83,14 +95,27 @@ for (const method of [...browserExits, ...sessionExits]) {
     if (method === 'Target.attachToTarget') assert.ok(answer.result.sessionId);
     if (method === 'Page.getNavigationHistory') {
       assert.equal(answer.result.entries[0].url, ordinary);
-      assert.equal(answer.result.entries[1].url, 'chrome-error://chromewebdata/');
+      assert.equal(answer.result.entries[1].url, protectedOrigin);
       assert.equal(answer.result.entries[1].title, '');
     }
   });
 }
 
+test('a failed-URL target spelling with a different query is not proof of the protected target being a recoverable error', async (t) => {
+  const { wire, entry } = await stranded(t);
+  entry.info = { ...entry.info, url: failed + '?different-document' };
+  wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
+  await flush();
+  for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
+    assert.equal(
+      (await wire.send(method, { targetId: 'stranded', flatten: true })).error?.message,
+      PROTECTED
+    );
+  }
+});
+
 for (const root of ['stranded', 'separate-root']) {
-  test(`stranded explicit metadata is origin-only while discovery remains sealed: ${root}`, async (t) => {
+  test(`a sealed top-level document publishes at most its failed origin on every metadata path: ${root}`, async (t) => {
     const { wire, entry } = await stranded(t, 'page', root);
     wire.emit({ method: 'Target.targetCreated', params: { targetInfo: entry.info } });
     await flush();
@@ -102,10 +127,11 @@ for (const root of ['stranded', 'separate-root']) {
       ['Target.targetInfoChanged', 'Target.targetCreated'].includes(message.method)
     );
     for (const event of discovery) {
-      assert.equal(event.params.targetInfo.url, 'chrome-error://chromewebdata/');
-      assert.equal(event.params.targetInfo.title, 'chrome-error://chromewebdata/');
+      assert.ok(
+        [protectedOrigin, 'chrome-error://chromewebdata/'].includes(event.params.targetInfo.url)
+      );
+      assert.equal(event.params.targetInfo.title, event.params.targetInfo.url);
     }
-    assert.equal(JSON.stringify(discovery).includes(protectedOrigin), false);
     for (const marker of [
       new URL(failed).pathname,
       'private=query',
@@ -117,13 +143,15 @@ for (const root of ['stranded', 'separate-root']) {
 }
 
 test('stranded recovery clears the reported-URL latch but never admits inherited navigation', async (t) => {
-  const { wire, entry, session } = await stranded(t);
+  const { wire, session } = await stranded(t);
   assert.equal(
     (await wire.send('Page.navigate', { url: 'about:blank' }, session)).error?.message,
     INHERITED
   );
-  assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
-  commit(wire, entry, plainFrame('stranded'));
+  assert.equal(
+    (await wire.navigate(session, { ...plainFrame('stranded'), loaderId: 'new-loader' })).error,
+    undefined
+  );
   await flush();
   assert.equal(
     (await wire.send('Runtime.evaluate', {}, session)).result.result.value,
@@ -139,15 +167,22 @@ for (const method of [
   'Runtime.evaluate',
   'DOM.getDocument',
   'Page.captureScreenshot',
-  'Page.getFrameTree',
   'Input.dispatchKeyEvent',
-  'Network.enable',
 ]) {
   test(`stranded non-exit ${method} remains sealed`, async (t) => {
     const { wire, session } = await stranded(t);
     assert.equal((await wire.send(method, {}, session)).error?.message, PROTECTED);
   });
 }
+
+test('stranded sealed top permits only origin-level frame tree metadata', async (t) => {
+  const { wire, entry, session } = await stranded(t);
+  assertSealedTree(
+    await wire.send('Page.getFrameTree', {}, session),
+    entry.tree.frame,
+    entry.tree.frame.unreachableUrl
+  );
+});
 
 for (const state of [
   'protected child',
@@ -193,9 +228,21 @@ for (const state of [
       await flush();
     }
     const answer = await wire.send('Target.getTargetInfo', { targetId: 'stranded' });
-    assert.equal(answer.error?.message, state === 'ordinary root' ? undefined : PROTECTED);
-    if (state !== 'ordinary root')
-      assert.equal((await wire.send('Page.reload', {}, session)).error?.message, PROTECTED);
+    const withheld = state === 'pending' || state === 'iframe';
+    assert.equal(answer.error?.message, withheld ? PROTECTED : undefined);
+    if (!withheld)
+      assert.equal(
+        answer.result.targetInfo.url,
+        state === 'ordinary root' ? ordinary : protectedOrigin
+      );
+    assert.equal(
+      (await wire.send('Runtime.evaluate', {}, session)).error?.message,
+      state === 'ordinary root' ? undefined : PROTECTED
+    );
+    assert.equal(
+      (await wire.send('Page.reload', {}, session)).error?.message,
+      state === 'iframe' ? PROTECTED : undefined
+    );
   });
 }
 
@@ -208,8 +255,7 @@ for (const payload of [
   test(`stranded exit refuses invalid private evidence ${JSON.stringify(payload)}`, async (t) => {
     const { wire, session } = await stranded(t);
     wire.hold((message) => {
-      if (message.method !== 'Page.getFrameTree' || message.sessionId !== 'guard-stranded')
-        return false;
+      if (message.method !== 'Page.getFrameTree' || message.id < 2 ** 30) return false;
       queueMicrotask(() => wire.release(message, payload));
       return true;
     });
@@ -218,11 +264,11 @@ for (const payload of [
 }
 
 test('stranded proof cannot clear the latch when a protected load starts during its answer', async (t) => {
-  const { wire, entry, session } = await stranded(t);
+  const { wire, entry } = await stranded(t);
   wire.hold(
     (message) => message.method === 'Page.getFrameTree' && message.sessionId === 'guard-stranded'
   );
-  const exit = wire.request('Page.reload', {}, session);
+  const exit = wire.request('Target.getTargetInfo', { targetId: 'stranded' });
   await flush();
   const proof = wire.held.find((message) => message.sessionId === 'guard-stranded');
   assert.ok(proof);

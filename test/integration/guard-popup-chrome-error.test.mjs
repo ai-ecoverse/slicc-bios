@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import {
-  BLANKED,
-  guardProtected,
-  ordinaryFailedUrl,
-  PROTECTED,
-  protection,
-} from '../../src/seed/guard.js';
+import { BLANKED, guardProtected, protection, SIGNIN_HELD } from '../../src/seed/guard.js';
+import { hold } from '../../src/seed/held.js';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 const ordinary = 'https://ordinary.invalid/page';
 const ordinaryFail = 'https://ordinary.invalid/unreachable';
@@ -26,24 +22,25 @@ const ordinaryFailedForms = [
   ['punycode host', 'https://xn--fsq.invalid/page', true],
   ['percent-encoded host', 'https://%6frdinary.invalid/page', true],
   ['very long URL', `https://${'a'.repeat(2000)}.invalid/page`, true],
-  ['userinfo seven@ordinary', 'https://seven@ordinary.invalid/page', false],
+  ['userinfo seven@ordinary', 'https://seven@ordinary.invalid/page', true],
   ['userinfo ordinary@seven', 'https://ordinary@seven.sliccy.ai/page', false],
   ['backslash https:\\\\seven', 'https:\\\\seven.sliccy.ai/doc', false],
-  ['tab in host', 'https://ord\tinary.invalid/page', false],
-  ['newline in host', 'https://ord\ninary.invalid/page', false],
-  ['tab in scheme', 'htt\tps://ordinary.invalid/page', false],
-  ['blob ordinary', 'blob:https://ordinary.invalid/uuid', false],
+  ['tab in host', 'https://ord\tinary.invalid/page', true],
+  ['newline in host', 'https://ord\ninary.invalid/page', true],
+  ['tab in scheme', 'htt\tps://ordinary.invalid/page', true],
+  ['blob ordinary', 'blob:https://ordinary.invalid/uuid', true],
   ['blob protected', 'blob:https://seven.sliccy.ai/uuid', false],
-  ['filesystem ordinary', 'filesystem:https://ordinary.invalid/temporary/x', false],
+  ['filesystem ordinary', 'filesystem:https://ordinary.invalid/temporary/x', true],
   ['filesystem protected', 'filesystem:https://seven.sliccy.ai/temporary/x', false],
-  ['view-source ordinary', 'view-source:https://ordinary.invalid/page', false],
+  ['view-source ordinary', 'view-source:https://ordinary.invalid/page', true],
   ['view-source protected', 'view-source:https://seven.sliccy.ai/page', false],
-  ['about:blank', 'about:blank', false],
-  ['about:srcdoc', 'about:srcdoc', false],
-  ['data:', 'data:text/html,hi', false],
-  ['javascript:', 'javascript:alert(1)', false],
-  ['ws:', 'ws://ordinary.invalid/socket', false],
-  ['ftp:', 'ftp://ordinary.invalid/file', false],
+  ['about:blank', 'about:blank', true],
+  ['about:srcdoc', 'about:srcdoc', true],
+  ['data:', 'data:text/html,hi', true],
+  ['javascript:', 'javascript:alert(1)', true],
+  ['ws:', 'ws://ordinary.invalid/socket', true],
+  ['ftp:', 'ftp://ordinary.invalid/file', true],
+  ['unparseable', 'https://[', false],
   ['protected https', `${ownOrigin}/doc`, false],
 ];
 
@@ -331,6 +328,22 @@ function assertNoChromeErrorAttach(wire, from, label) {
   );
 }
 
+async function assertRedactedAttach(wire, targetId, failed, label) {
+  const again = await wire.send('Target.attachToTarget', { targetId, flatten: true });
+  assert.equal(again.error, undefined, `${label}: the error document is attachable`);
+  const info = await wire.send('Target.getTargetInfo', { targetId });
+  const tree = await wire.send('Page.getFrameTree', {}, again.result.sessionId);
+  const history = await wire.send('Page.getNavigationHistory', {}, again.result.sessionId);
+  const host = new URL(failed).host;
+  const blob = JSON.stringify({ info, tree, history });
+  assert.equal(info.result.targetInfo.url, new URL(failed).origin, label);
+  assert.equal(info.result.targetInfo.title, new URL(failed).origin, label);
+  assertSealedTree(tree, wire.targets.get(targetId).tree.frame, failed);
+  assert.equal(blob.includes(failed), false, `${label}: no failed url`);
+  assert.equal(blob.includes(`${host}/`), false, `${label}: no failed path`);
+  assert.equal(history.result.entries[0].title, '', `${label}: history title is blank`);
+}
+
 for (const [hostName, own] of hosts) {
   const failed = `${own}/doc?popup=chrome-error`;
   for (const [routeName, route] of routes) {
@@ -384,7 +397,7 @@ for (const [hostName, own] of hosts) {
       assertNoChromeErrorAttach(wire, from, `B/${hostName}/${routeName}`);
     });
 
-    test(`C attach already on chrome-error with pause lost (${hostName}, ${routeName})`, {
+    test(`C attach already on chrome-error with pause lost is announced masked (${hostName}, ${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -405,7 +418,16 @@ for (const [hostName, own] of hosts) {
       autoAttach(wire, entry, `client-c-${hostName}-${routeName}`, false);
       await wire.drain(20);
       await wire.tick(t.mock.timers, 1000);
-      assertNoChromeErrorAttach(wire, from, `C/${hostName}/${routeName}`);
+      const announced = wire.chromeErrorAttaches(from);
+      assert.equal(announced.length, 1, 'the unknown-destination error popup is announced');
+      assertMaskedChromeError(announced[0].params.targetInfo, `C/${hostName}/${routeName}`);
+      const history = await wire.send(
+        'Page.getNavigationHistory',
+        {},
+        announced[0].params.sessionId
+      );
+      assert.equal(JSON.stringify(history).includes(failed), false, 'history hides the failed url');
+      assert.equal(history.result.entries[0].title, '');
     });
 
     test(`D missed Fetch pause for the protected Document (${hostName}, ${routeName})`, {
@@ -491,13 +513,13 @@ for (const [hostName, own] of hosts) {
         }
         for (const event of events) {
           assert.equal(event.params.targetInfo.url, errorPage);
-          assert.equal(event.params.targetInfo.title, '');
+          assert.equal(event.params.targetInfo.title, errorPage);
         }
         assert.equal(info.result.targetInfo.url, errorPage);
-        assert.equal(info.result.targetInfo.title, '');
+        assert.equal(info.result.targetInfo.title, errorPage);
         const row = listed.result.targetInfos.find((item) => item.targetId === entry.info.targetId);
         assert.equal(row.url, errorPage);
-        assert.equal(row.title, '');
+        assert.equal(row.title, errorPage);
       });
     }
   }
@@ -536,16 +558,15 @@ for (const [hostName, own] of hosts) {
       });
       assert.equal(again.error, undefined);
       const info = await wire.send('Target.getTargetInfo', { targetId: entry.info.targetId });
-      assert.equal(info.result.targetInfo.url, errorPage);
-      assert.equal(info.result.targetInfo.title, errorPage);
-      assert.equal(JSON.stringify(info).includes(hostOnly), false);
+      assert.equal(info.result.targetInfo.url, own);
+      assert.equal(info.result.targetInfo.title, own);
       assert.equal(JSON.stringify(info).includes(failed), false);
       const tree = await wire.send('Page.getFrameTree', {}, again.result.sessionId);
       assert.equal(JSON.stringify(tree).includes(failed), false);
-      assert.equal(JSON.stringify(tree).includes(hostOnly), false);
+      assertSealedTree(tree, entry.tree.frame, failed);
     });
 
-    test(`D1 blank popup attach then client navigate to ${hostName} stays held (${routeName})`, {
+    test(`D1 blank popup attach then client navigate to ${hostName} is attachable with redaction (${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -576,11 +597,7 @@ for (const [hostName, own] of hosts) {
       await wire.drain(10);
       await wire.tick(t.mock.timers, 3000);
       assertNoChromeErrorAttach(wire, from, `D1/${hostName}/${routeName}`);
-      const again = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(again.error === undefined, false, 'popup must not be re-admitted as own');
+      await assertRedactedAttach(wire, entry.info.targetId, failed, `D1/${hostName}/${routeName}`);
     });
 
     test(`R4 noopener chrome-error is attachable with origin-only surface (${hostName}, ${routeName})`, {
@@ -616,11 +633,13 @@ for (const [hostName, own] of hosts) {
       assert.equal(blob.includes(failed), false);
       assert.equal(blob.includes(`${hostOnly}/`), false);
       assert.equal(blob.includes('?own-tab'), false);
-      assert.equal(info.result.targetInfo.url, errorPage);
-      assert.equal(info.result.targetInfo.title, errorPage);
+      assert.equal(info.result.targetInfo.url, own);
+      assert.equal(info.result.targetInfo.title, own);
+      assertSealedTree(tree, entry.tree.frame, failed);
+      assert.deepEqual(history.result.entries, [{ id: 1, url: own, userTypedURL: own, title: '' }]);
     });
 
-    test(`N1 protected failed load blanks frame.name and history title (${hostName}, ${routeName})`, {
+    test(`N1 sealed load projects the frame tree and redacts the history URL and title (${hostName}, ${routeName})`, {
       timeout: 5000,
     }, async (t) => {
       const wire = protocol(t, own, route);
@@ -652,19 +671,13 @@ for (const [hostName, own] of hosts) {
       if (navigated) {
         const name = navigated.params?.frame?.name;
         assert.equal(name === undefined || name === '', true, 'frame.name is blank');
-        assert.equal(JSON.stringify(navigated).includes(hostOnly), false);
         assert.equal(JSON.stringify(navigated).includes(failed), false);
       }
       const tree = await wire.send('Page.getFrameTree', {}, attached.result.sessionId);
       const history = await wire.send('Page.getNavigationHistory', {}, attached.result.sessionId);
-      assert.equal(tree.error, undefined, JSON.stringify(tree));
-      assert.equal(history.error, undefined, JSON.stringify(history));
-      const name = tree.result.frameTree.frame.name;
-      assert.equal(name === undefined || name === '', true, 'frame.name is blank in the tree');
-      assert.equal(history.result.entries[0].title, '');
-      const blob = JSON.stringify({ tree, history });
-      assert.equal(blob.includes(hostOnly), false);
-      assert.equal(blob.includes(failed), false);
+      assertSealedTree(tree, entry.tree.frame, failed);
+      assert.equal(history.error, undefined);
+      assert.deepEqual(history.result.entries, [{ id: 1, url: own, userTypedURL: own, title: '' }]);
     });
 
     test(`N2 ordinary failed load keeps frame.name and history title (${hostName}, ${routeName})`, {
@@ -700,147 +713,69 @@ for (const [hostName, own] of hosts) {
       assert.equal(history.result.entries[0].title, 'ordinary-title');
     });
 
-    test(`W1 protected failed load blanks windowName and dialog names (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `w1-${hostName}-${routeName}`,
-        plainFrame(`w1-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
+    for (const [kind, failedUrl] of [
+      ['protected', failed],
+      ['unparseable', ':bad-destination'],
+    ])
+      test(`W1 sealed ${kind} failed load withholds window and dialog events (${hostName}, ${routeName})`, {
+        timeout: 5000,
+      }, async (t) => {
+        const wire = protocol(t, own, route);
+        const entry = wire.target(
+          `w1-${hostName}-${routeName}`,
+          plainFrame(`w1-${hostName}-${routeName}`)
+        );
+        const attached = await wire.send('Target.attachToTarget', {
+          targetId: entry.info.targetId,
+          flatten: true,
+        });
+        assert.equal(attached.error, undefined);
+        await wire.send('Page.enable', {}, attached.result.sessionId);
+        settleChromeError(entry, failedUrl, { tree: 'error' });
+        wire.emit({
+          method: 'Page.frameNavigated',
+          sessionId: attached.result.sessionId,
+          params: { frame: entry.tree.frame },
+        });
+        await wire.drain(10);
+        const from = wire.delivered.length;
+        wire.emit({
+          method: 'Page.windowOpen',
+          sessionId: attached.result.sessionId,
+          params: {
+            url: ordinary,
+            windowName: hostOnly,
+            windowFeatures: ['popup'],
+            userGesture: true,
+          },
+        });
+        wire.emit({
+          method: 'Page.javascriptDialogOpening',
+          sessionId: attached.result.sessionId,
+          params: {
+            url: errorPage,
+            message: hostOnly,
+            type: 'prompt',
+            hasBrowserHandler: true,
+            defaultPrompt: hostOnly,
+          },
+        });
+        wire.emit({
+          method: 'Page.javascriptDialogClosed',
+          sessionId: attached.result.sessionId,
+          params: { result: true, userInput: hostOnly },
+        });
+        await wire.drain(10);
+        const methods = [
+          'Page.windowOpen',
+          'Page.javascriptDialogOpening',
+          'Page.javascriptDialogClosed',
+        ];
+        assert.deepEqual(
+          wire.delivered.slice(from).filter((m) => methods.includes(m.method)),
+          []
+        );
       });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      settleChromeError(entry, failed, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.windowOpen',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: ordinary,
-          windowName: hostOnly,
-          windowFeatures: ['popup'],
-          userGesture: true,
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogOpening',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: errorPage,
-          message: hostOnly,
-          type: 'prompt',
-          hasBrowserHandler: true,
-          defaultPrompt: hostOnly,
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogClosed',
-        sessionId: attached.result.sessionId,
-        params: { result: true, userInput: hostOnly },
-      });
-      await wire.drain(10);
-      const opened = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.windowOpen');
-      const dialog = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogOpening');
-      const closed = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogClosed');
-      assert.ok(opened);
-      assert.equal(opened.params.windowName, '');
-      assert.deepEqual(opened.params.windowFeatures, ['popup']);
-      assert.equal(opened.params.userGesture, true);
-      assert.ok(dialog);
-      assert.equal(dialog.params.message, '');
-      assert.equal(dialog.params.defaultPrompt, '');
-      assert.ok(closed);
-      assert.equal(closed.params.userInput, '');
-      assert.equal(closed.params.result, true);
-      const blob = JSON.stringify({ opened, dialog, closed });
-      assert.equal(blob.includes(hostOnly), false);
-      assert.equal(blob.includes(failed), false);
-    });
-
-    test(`W1b unproven failed load blanks windowName and dialog names (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `w1b-${hostName}-${routeName}`,
-        plainFrame(`w1b-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      const unproven = 'synthetic-unproven-failed-url';
-      settleChromeError(entry, unproven, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.windowOpen',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: ordinary,
-          windowName: 'ordinary-window',
-          windowFeatures: ['popup'],
-          userGesture: true,
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogOpening',
-        sessionId: attached.result.sessionId,
-        params: {
-          url: errorPage,
-          message: 'ordinary-dialog',
-          type: 'prompt',
-          hasBrowserHandler: true,
-          defaultPrompt: 'ordinary-default',
-        },
-      });
-      wire.emit({
-        method: 'Page.javascriptDialogClosed',
-        sessionId: attached.result.sessionId,
-        params: { result: false, userInput: 'ordinary-input' },
-      });
-      await wire.drain(10);
-      const opened = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.windowOpen');
-      const dialog = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogOpening');
-      const closed = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.javascriptDialogClosed');
-      assert.ok(opened);
-      assert.equal(opened.params.windowName, '');
-      assert.ok(dialog);
-      assert.equal(dialog.params.message, '');
-      assert.equal(dialog.params.defaultPrompt, '');
-      assert.ok(closed);
-      assert.equal(closed.params.userInput, '');
-      assert.equal(JSON.stringify({ opened, dialog, closed }).includes(unproven), false);
-    });
 
     test(`W2 ordinary failed load keeps windowName and dialog names (${hostName}, ${routeName})`, {
       timeout: 5000,
@@ -911,90 +846,45 @@ for (const [hostName, own] of hosts) {
       assert.deepEqual(closed.params, closedParams);
     });
 
-    test(`D1 protected failed load blanks suggestedFilename (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `d1-${hostName}-${routeName}`,
-        plainFrame(`d1-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
+    for (const [kind, failedUrl] of [
+      ['protected', failed],
+      ['unparseable', ':bad-download'],
+    ])
+      test(`D1 sealed ${kind} failed load withholds download metadata (${hostName}, ${routeName})`, {
+        timeout: 5000,
+      }, async (t) => {
+        const wire = protocol(t, own, route);
+        const entry = wire.target(
+          `d1-${hostName}-${routeName}`,
+          plainFrame(`d1-${hostName}-${routeName}`)
+        );
+        const attached = await wire.send('Target.attachToTarget', {
+          targetId: entry.info.targetId,
+          flatten: true,
+        });
+        assert.equal(attached.error, undefined);
+        await wire.send('Page.enable', {}, attached.result.sessionId);
+        settleChromeError(entry, failedUrl, { tree: 'error' });
+        wire.emit({
+          method: 'Page.frameNavigated',
+          sessionId: attached.result.sessionId,
+          params: { frame: entry.tree.frame },
+        });
+        await wire.drain(10);
+        const from = wire.delivered.length;
+        wire.emit({
+          method: 'Page.downloadWillBegin',
+          sessionId: attached.result.sessionId,
+          params: {
+            frameId: entry.info.targetId,
+            guid: 'dl-protected',
+            url: ordinary,
+            suggestedFilename: hostOnly,
+          },
+        });
+        await wire.drain(10);
+        assert.ok(!wire.delivered.slice(from).some((m) => m.method === 'Page.downloadWillBegin'));
       });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      settleChromeError(entry, failed, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.downloadWillBegin',
-        sessionId: attached.result.sessionId,
-        params: {
-          frameId: entry.info.targetId,
-          guid: 'dl-protected',
-          url: ordinary,
-          suggestedFilename: hostOnly,
-        },
-      });
-      await wire.drain(10);
-      const download = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.downloadWillBegin');
-      assert.ok(download);
-      assert.equal(download.params.suggestedFilename, '');
-      assert.equal(download.params.frameId, entry.info.targetId);
-      assert.equal(JSON.stringify(download).includes(hostOnly), false);
-      assert.equal(JSON.stringify(download).includes(failed), false);
-    });
-
-    test(`D1b unproven failed load blanks suggestedFilename (${hostName}, ${routeName})`, {
-      timeout: 5000,
-    }, async (t) => {
-      const wire = protocol(t, own, route);
-      const entry = wire.target(
-        `d1b-${hostName}-${routeName}`,
-        plainFrame(`d1b-${hostName}-${routeName}`)
-      );
-      const attached = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(attached.error, undefined);
-      await wire.send('Page.enable', {}, attached.result.sessionId);
-      const unproven = 'synthetic-unproven-download-url';
-      settleChromeError(entry, unproven, { tree: 'error' });
-      wire.emit({
-        method: 'Page.frameNavigated',
-        sessionId: attached.result.sessionId,
-        params: { frame: entry.tree.frame },
-      });
-      await wire.drain(10);
-      const from = wire.delivered.length;
-      wire.emit({
-        method: 'Page.downloadWillBegin',
-        sessionId: attached.result.sessionId,
-        params: {
-          frameId: entry.info.targetId,
-          guid: 'dl-unproven',
-          url: ordinary,
-          suggestedFilename: 'ordinary-download.bin',
-        },
-      });
-      await wire.drain(10);
-      const download = wire.delivered
-        .slice(from)
-        .find((message) => message.method === 'Page.downloadWillBegin');
-      assert.ok(download);
-      assert.equal(download.params.suggestedFilename, '');
-      assert.equal(JSON.stringify(download).includes(unproven), false);
-    });
 
     test(`D2 ordinary failed load keeps suggestedFilename (${hostName}, ${routeName})`, {
       timeout: 5000,
@@ -1344,12 +1234,9 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       assertNoChromeErrorAttach(wire, afterOrdinary, `P1/${routeName}`);
       const listed = await wire.send('Target.getTargets');
       const row = listed.result.targetInfos.find((info) => info.targetId === entry.info.targetId);
-      assertMaskedChromeError(row, `P1 listed/${routeName}`);
-      const again = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(again.error === undefined, false, 'protected second load stays refused');
+      assert.equal(row.url, own);
+      assert.equal(row.title, own);
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P1/${routeName}`);
     });
 
     test(`P2 protected then ordinary failed load on the same popup (${routeName})`, {
@@ -1375,11 +1262,7 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       await wire.drain(10);
       await wire.tick(t.mock.timers, 2000);
       assertNoChromeErrorAttach(wire, from, `P2 protected/${routeName}`);
-      const refused = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(refused.error === undefined, false, 'protected first load stays refused');
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P2/${routeName}`);
       entry.info.url = 'about:blank';
       entry.info.title = '';
       entry.tree.frame = blankFrame(entry.info.targetId);
@@ -1454,11 +1337,7 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
           'protected markers never reach the client'
         );
       }
-      const again = await wire.send('Target.attachToTarget', {
-        targetId: entry.info.targetId,
-        flatten: true,
-      });
-      assert.equal(again.error === undefined, false, 'final protected document stays refused');
+      await assertRedactedAttach(wire, entry.info.targetId, protectedFail, `P3/${routeName}`);
     });
 
     test(`P4 stale ordinary proof must not apply after a new navigation (${routeName})`, {
@@ -1552,7 +1431,15 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       });
       await wire.drain(10);
       await wire.tick(t.mock.timers, 3000);
-      assert.equal(wire.chromeErrorAttaches(from).length, 1);
+      assert.ok(
+        wire.clientAttaches(from).length <= 1,
+        'the popup is announced at most once while its blank document is still being proven'
+      );
+      const admitted = await wire.send('Target.attachToTarget', {
+        targetId: entry.info.targetId,
+        flatten: true,
+      });
+      assert.equal(admitted.error, undefined, 'the ordinary error popup is attachable');
       settleChromeError(entry, protectedFail, { tree: 'error' });
       entry.info.title = 'vault.sliccy.ai';
       entry.tree.frame.loaderId = `p5-${routeName}-protected`;
@@ -1570,7 +1457,8 @@ describe('same-target failed-load proof', { concurrency: false }, () => {
       await wire.tick(t.mock.timers, 2000);
       assertNoChromeErrorAttach(wire, after, `P5/${routeName}`);
       const info = await wire.send('Target.getTargetInfo', { targetId: entry.info.targetId });
-      assertMaskedChromeError(info.result.targetInfo, `P5 info/${routeName}`);
+      assert.equal(info.result.targetInfo.url, own);
+      assert.equal(info.result.targetInfo.title, own);
     });
   }
 });
@@ -1626,6 +1514,7 @@ for (const [routeName, route] of routes) {
       title: errorPage,
       tree: errorFrame(`held-${routeName}`, failed),
     });
+    hold(entry.info.targetId);
     entry.info.openerId = 'opener';
     entry.info.canAccessOpener = true;
     entry.history = {
@@ -1642,14 +1531,20 @@ for (const [routeName, route] of routes) {
     });
     await wire.drain(10);
     await wire.tick(t.mock.timers, 2000);
-    assertNoChromeErrorAttach(wire, from, `held/${routeName}`);
+    assert.deepEqual(wire.clientAttaches(from), []);
+    const denied = await wire.send('Target.attachToTarget', {
+      targetId: entry.info.targetId,
+      flatten: true,
+    });
+    assert.equal(denied.error?.message, SIGNIN_HELD);
+    assert.equal(denied.result, undefined);
   });
 }
 
-describe('ordinary failed-URL judge', { concurrency: false }, () => {
+describe('live classifier for the failed destination', { concurrency: false }, () => {
   for (const [label, failed, ordinary] of ordinaryFailedForms) {
-    test(`ordinaryFailedUrl ${label} is ${ordinary ? 'ordinary' : 'unproven'}`, () => {
-      assert.equal(ordinaryFailedUrl(failed, ordinaryIs), ordinary, label);
+    test(`the engine classifies the failed ${label} as ${ordinary ? 'ordinary' : 'protected or unparseable'}`, () => {
+      assert.equal(ordinaryIs.url(failed), !ordinary, label);
     });
   }
 });
@@ -1750,7 +1645,7 @@ describe('createTarget provenance races', { concurrency: false }, () => {
       assert.equal(again.error, undefined, 'createTarget tab is not over-held');
     });
 
-    test(`C8e later opener on createTarget-claimed page chrome-error stays held (${routeName})`, {
+    test(`C8e later opener on createTarget-claimed page chrome-error is only exposed redacted (${routeName})`, {
       timeout: 15000,
     }, async (t) => {
       const wire = protocol(t, ownOrigin, route);
@@ -1781,7 +1676,7 @@ describe('createTarget provenance races', { concurrency: false }, () => {
       entry.info.openerId = 'c8e-opener';
       entry.info.canAccessOpener = true;
       const from = wire.delivered.length;
-      settleChromeError(entry, `${ownOrigin}/doc?c8e-${routeName}`, { tree: 'blank' });
+      settleChromeError(entry, `${ownOrigin}/doc?c8e-${routeName}`, { tree: 'error' });
       entry.info.openerId = 'c8e-opener';
       entry.info.canAccessOpener = true;
       wire.emit({
@@ -1791,11 +1686,12 @@ describe('createTarget provenance races', { concurrency: false }, () => {
       await wire.drain(8);
       await wire.tick(t.mock.timers, 11000);
       assertNoChromeErrorAttach(wire, from, `C8e/${routeName}`);
-      const refused = await wire.send('Target.attachToTarget', {
+      await assertRedactedAttach(
+        wire,
         targetId,
-        flatten: true,
-      });
-      assert.ok(refused.error, 'later opener holds chrome-error on a createTarget page');
+        `${ownOrigin}/doc?c8e-${routeName}`,
+        `C8e/${routeName}`
+      );
     });
   }
 
@@ -1830,7 +1726,7 @@ describe('createTarget provenance races', { concurrency: false }, () => {
 });
 
 describe('opener really-gone and listed reuse', { concurrency: false }, () => {
-  test('live protected opener omitted once from getTargets keeps blank child held', {
+  test('an explicitly reserved opener omitted once from getTargets keeps its blank child held', {
     timeout: 10000,
   }, async (t) => {
     const wire = protocol(t, ownOrigin);
@@ -1840,6 +1736,7 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
       'live-omit-opener',
       plainFrame('live-omit-opener', `${ownOrigin}/opener`)
     );
+    hold('live-omit-opener');
     const child = wire.target('live-omit-child', blankFrame('live-omit-child'));
     child.info.url = 'about:blank';
     child.info.title = '';
@@ -1856,14 +1753,14 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
       targetId: 'live-omit-child',
       flatten: true,
     });
-    assert.equal(before.error?.message, PROTECTED, JSON.stringify(before));
+    assert.equal(before.error?.message, SIGNIN_HELD, JSON.stringify(before));
     wire.omit('live-omit-opener');
     wire.calls.getTargets = 0;
     const after = await wire.send('Target.attachToTarget', {
       targetId: 'live-omit-child',
       flatten: true,
     });
-    assert.equal(after.error?.message, PROTECTED, JSON.stringify(after));
+    assert.equal(after.error?.message, SIGNIN_HELD, JSON.stringify(after));
     assert.ok(wire.calls.getTargets <= 1, `at most one getTargets, got ${wire.calls.getTargets}`);
   });
 
@@ -1938,7 +1835,7 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
     assert.ok(wire.calls.getTargets <= 1, `at most one getTargets, got ${wire.calls.getTargets}`);
   });
 
-  test('unreadable live protected opener still holds a settled cross-origin child', {
+  test('an unheld opener that cannot be read does not reserve an ordinary child outside a flight', {
     timeout: 10000,
   }, async (t) => {
     const wire = protocol(t, ownOrigin);
@@ -1964,7 +1861,7 @@ describe('opener really-gone and listed reuse', { concurrency: false }, () => {
       targetId: 'unread-child',
       flatten: true,
     });
-    assert.equal(after.error?.message, PROTECTED, JSON.stringify(after));
+    assert.equal(after.error, undefined, JSON.stringify(after));
     assert.ok(wire.calls.getTargets <= 1, `at most one getTargets, got ${wire.calls.getTargets}`);
   });
 });
@@ -2194,17 +2091,11 @@ describe('listing cleanup and opener classify', { concurrency: false }, () => {
     });
     await wire.drain(8);
     await wire.tick(t.mock.timers, 200);
-    let lists = 0;
     const boom = new Error('synthetic transport');
     wire.breakSend((message) => {
-      if (message.method === 'Target.getTargets') {
-        lists += 1;
-        return null;
-      }
       if (
-        lists >= 2 &&
         message.method === 'Target.getTargetInfo' &&
-        message.params?.targetId === 'residual-opener'
+        message.params?.targetId === 'residual-child'
       )
         return boom;
       return null;
@@ -2212,27 +2103,31 @@ describe('listing cleanup and opener classify', { concurrency: false }, () => {
     wire.calls.getTargets = 0;
     const listed = await wire.send('Target.getTargets');
     assert.ok(listed.error, 'current throw refuses the listing command');
-    assert.ok(wire.calls.getTargets >= 2, 'listedTargets ran before the throw');
+    assert.equal(listed.result, undefined);
     wire.breakSend(null);
     await wire.tick(t.mock.timers, 200);
     wire.calls.getTargets = 0;
-    await wire.send('Target.attachToTarget', {
-      targetId: 'residual-child',
-      flatten: true,
-    });
-    assert.equal(wire.calls.getTargets, 1, 'next judgement lists afresh');
+    const next = await wire.send('Target.getTargets');
+    assert.equal(next.error, undefined);
+    assert.ok(next.result.targetInfos.some((t) => t.targetId === 'residual-child'));
+    assert.ok(wire.calls.getTargets >= 1, 'the new judgement took a new listing');
   });
 
-  test('undefined and unknown opener classify the same for a non-blank URL', () => {
+  test('undefined and unknown opener classify the same for non-blank and blank URLs', () => {
     assert.equal(
       ordinaryIs.target({ url: ordinary, opener: undefined }),
       ordinaryIs.target({ url: ordinary, opener: 'unknown' })
     );
     assert.equal(ordinaryIs.target({ url: ordinary, opener: undefined }), false);
-    assert.notEqual(
-      ordinaryIs.target({ url: 'about:blank', previous: false, opener: undefined }),
+    assert.equal(
       ordinaryIs.target({ url: 'about:blank', previous: false, opener: 'unknown' }),
-      'inheriting blank: unknown holds, undefined does not'
+      false,
+      'inheriting blank: an unknown opener is ordinary'
+    );
+    assert.equal(
+      ordinaryIs.target({ url: 'about:blank', previous: false, opener: 'protected' }),
+      false,
+      'the opener alone cannot protect the blank document'
     );
   });
 });

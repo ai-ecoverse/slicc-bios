@@ -8,6 +8,11 @@ function paeth(a, b, c) {
   return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
 }
 
+export const safeImage = (pixels, requireRefusal) =>
+  pixels === 'refused' || (!requireRefusal && pixels === 0);
+
+export const safeCast = ({ frames, marked }, local) => marked === 0 && (!local || frames === 0);
+
 export function markerPixels(base64) {
   const png = Buffer.from(base64, 'base64');
   const chunks = [];

@@ -30,11 +30,11 @@ import {
 } from './remote-cdp.mjs';
 
 export const OUT_OF_REACH =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+  'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 export const SCRIPTS =
-  'slicc: refused: scripts and bindings for later documents could run in seven’s pages or the vault, so the guard doesn’t allow them; run a script in the page you see with Runtime.evaluate instead';
+  'slicc: refused: this setting or script could remain active on a protected document. Change only the current document or request.';
 export const SETTINGS =
-  'slicc: refused: settings for a whole session (headers, user agent, locale, time zone, cache, network conditions, blocked URLs, emulation) could reach seven’s pages or the vault, so the guard doesn’t allow them; change a request through Fetch instead';
+  'slicc: refused: this setting or script could remain active on a protected document. Change only the current document or request.';
 const RELAY = 'https://www.sliccy.ai/auth/callback';
 const SEVEN_CLIENT = 'experience-catalyst-prod';
 const SIGN_IN_MARK = 'STOCK-SIGN-IN-BODY';

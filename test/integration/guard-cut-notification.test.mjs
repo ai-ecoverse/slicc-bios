@@ -33,16 +33,25 @@ for (const acknowledgement of ['held', 'error', 'silent success']) {
     wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
     await flush();
     assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
-    assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
-    wire.hold(
-      (message) =>
-        (message.method === 'Page.getFrameTree' && message.sessionId === session) ||
-        (message.method === 'Target.detachFromTarget' && message.params.sessionId === session)
-    );
-    entry.tree.frame = { ...plainFrame('recover-cut'), loaderId: 'recovered-loader' };
-    for (const sessionId of ['guard-recover-cut', session])
-      wire.emit({ method: 'Page.frameNavigated', sessionId, params: { frame: entry.tree.frame } });
+    let forwarded;
+    wire.hold((message) => {
+      if (message.method === 'Page.navigate' && message.sessionId === session) forwarded = message;
+      return (
+        Boolean(forwarded) &&
+        ((message.method === 'Page.getFrameTree' && message.sessionId === session) ||
+          (message.method === 'Target.detachFromTarget' && message.params.sessionId === session))
+      );
+    });
+    const navigation = wire.navigate(session, {
+      ...plainFrame('recover-cut'),
+      loaderId: 'recovered-loader',
+    });
     await flush();
+    assert.ok(forwarded, 'the native ordinary navigation was sent');
+    assert.equal(
+      wire.delivered.some((m) => m.id === forwarded.id && m.sessionId === session),
+      false
+    );
     const proofs = wire.held.filter((message) => message.method === 'Page.getFrameTree');
     assert.ok(proofs.length > 0);
     for (const message of proofs)
@@ -52,6 +61,7 @@ for (const acknowledgement of ['held', 'error', 'silent success']) {
     await flush();
     const notice = { method: 'Target.detachedFromTarget', params: { sessionId: session } };
     assert.deepEqual(detached(wire, session), [notice]);
+    assert.equal((await navigation).error?.message, PROTECTED);
     const release = wire.held.find((message) => message.method === 'Target.detachFromTarget');
     assert.ok(release);
     if (acknowledgement !== 'held')

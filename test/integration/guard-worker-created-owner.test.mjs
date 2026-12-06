@@ -174,6 +174,29 @@ async function pendingOwner(t, transport, workerParent) {
 const leaks = (delivered, ...values) =>
   values.filter((value) => JSON.stringify(delivered).includes(value));
 const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const SEVEN = `${protectedOrigin}/app`;
+
+async function sevenOwner(t, transport) {
+  const w = await pendingOwner(t, transport, 'owner');
+  w.state.ownerUrl = SEVEN;
+  w.state.ownerFrame = frameOf('owner-frame', SEVEN);
+  w.emit({
+    method: 'Page.frameNavigated',
+    sessionId: 'owner~1',
+    params: { frame: w.state.ownerFrame },
+  });
+  w.emit({
+    method: 'Target.targetInfoChanged',
+    params: { targetInfo: { ...w.infos().owner, attached: true } },
+  });
+  await later(50);
+  return w;
+}
+
+async function shownWithin(w, session, ms) {
+  for (let waited = 0; waited < ms && !w.shown(session); waited += 10) await later(10);
+  return w.shown(session);
+}
 
 for (const transport of ['direct', 'link', 'extension']) {
   for (const [label, workerParent] of [
@@ -181,7 +204,10 @@ for (const transport of ['direct', 'link', 'extension']) {
     ['', 'owner'],
   ]) {
     const owner = label ? `${label} a createTarget page` : 'a createTarget page';
-    test(`over ${transport}, a worker attachment whose creator is ${owner} that has not committed is never shown and never evaluated`, {
+    test(`over ${transport}, a worker attachment whose creator is ${owner} that has not committed is judged from the creator's current url and shown`, {
+      skip:
+        transport === 'extension' &&
+        'the extension transport never surfaces an unsolicited root attachment',
       timeout: 60000,
     }, async (t) => {
       const w = await pendingOwner(t, transport, workerParent);
@@ -193,25 +219,21 @@ for (const transport of ['direct', 'link', 'extension']) {
           waitingForDebugger: false,
         },
       });
-      await later(2500);
-      assert.ok(!w.shown('worker~98'), 'the worker attachment is not published');
+      assert.ok(await shownWithin(w, 'worker~98', 2500), 'the worker attachment is published');
       const read = await w.send('Runtime.evaluate', { expression: 'self.secret' }, 'worker~98');
-      assert.match(read.error?.message ?? '', REFUSED);
-      assert.ok(!w.evaluated(), 'no Runtime.evaluate reaches the worker');
-      assert.deepEqual(leaks(w.delivered, WORKER, SECRET), []);
+      assert.equal(read.error, undefined, JSON.stringify(read.error));
+      assert.ok(w.evaluated('worker~98'), 'the evaluate reaches the worker');
       w.commit();
       await w.created;
     });
 
-    test(`over ${transport}, a worker whose creator is ${owner} that has not committed is not attachable by id`, {
+    test(`over ${transport}, a worker whose creator is ${owner} that has not committed is attachable by id`, {
       timeout: 60000,
     }, async (t) => {
       const w = await pendingOwner(t, transport, workerParent);
       const attached = await w.send('Target.attachToTarget', { targetId: 'worker', flatten: true });
-      assert.match(attached.error?.message ?? '', REFUSED);
-      assert.ok(!w.attachSent(), 'Target.attachToTarget never reaches Chrome');
-      assert.ok(!w.evaluated(), 'no Runtime.evaluate reaches the worker');
-      assert.deepEqual(leaks(w.delivered, WORKER, SECRET), []);
+      assert.equal(attached.error, undefined, JSON.stringify(attached.error));
+      assert.ok(w.attachSent(), 'Target.attachToTarget reaches Chrome');
       w.commit();
       await w.created;
     });
@@ -233,7 +255,42 @@ for (const transport of ['direct', 'link', 'extension']) {
     });
   }
 
-  test(`over ${transport}, a shown worker refuses commands once its iframe moves under a createTarget page that has not committed`, {
+  test(`over ${transport}, an ordinary-url worker attachment of an ordinary iframe in a createTarget page known to be seven is shown and evaluated`, {
+    timeout: 60000,
+  }, async (t) => {
+    const w = await sevenOwner(t, transport);
+    w.emit({
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId: 'worker~96',
+        targetInfo: { ...w.infos().worker, attached: true },
+        waitingForDebugger: false,
+      },
+    });
+    const unsolicited = transport !== 'extension';
+    for (let i = 0; i < 100 && unsolicited && !w.shown('worker~96'); i++) await later(10);
+    assert.equal(w.shown('worker~96'), unsolicited, 'published as for an ordinary owner');
+    const read = await w.send('Runtime.evaluate', { expression: 'self.secret' }, 'worker~96');
+    assert.equal(read.error === undefined, unsolicited, JSON.stringify(read));
+    assert.equal(w.evaluated(), unsolicited, 'Runtime.evaluate reaches a published worker');
+    assert.deepEqual(leaks(w.delivered, SEVEN), []);
+    w.commit();
+    await w.created;
+  });
+
+  test(`over ${transport}, an ordinary-url worker of an ordinary iframe in a createTarget page known to be seven is attachable by id`, {
+    timeout: 60000,
+  }, async (t) => {
+    const w = await sevenOwner(t, transport);
+    const attached = await w.send('Target.attachToTarget', { targetId: 'worker', flatten: true });
+    assert.equal(attached.error, undefined, JSON.stringify(attached));
+    assert.ok(w.attachSent(), 'Target.attachToTarget reaches Chrome');
+    assert.deepEqual(leaks(w.delivered, SEVEN), []);
+    w.commit();
+    await w.created;
+  });
+
+  test(`over ${transport}, a shown worker keeps answering once its iframe moves under a createTarget page that has not committed`, {
     timeout: 60000,
   }, async (t) => {
     const w = world(t, transport);
@@ -273,12 +330,12 @@ for (const transport of ['direct', 'link', 'extension']) {
     });
     await later(50);
     const read = await w.send('Runtime.evaluate', { expression: 'self.secret' }, 'worker~97');
-    assert.match(read.error?.message ?? '', REFUSED);
+    assert.equal(read.error, undefined, JSON.stringify(read.error));
     assert.equal(
       w.sent.filter((call) => call.method === 'Runtime.evaluate' && call.sessionId === 'worker~97')
         .length,
-      1,
-      'the second evaluate never reaches Chrome'
+      2,
+      'the second evaluate reaches Chrome'
     );
     w.commit();
     await created;

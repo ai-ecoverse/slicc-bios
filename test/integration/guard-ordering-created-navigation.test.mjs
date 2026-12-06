@@ -4,7 +4,9 @@ import { extensionConnection } from '../../src/seed/cdp.js';
 import { ordinary, plainFrame, protectedOrigin } from './guard-ordering-fixture.mjs';
 import { guardRoute } from './guard-route.mjs';
 
-const { guardProtected } = await import(process.env.GUARD_SOURCE ?? '../../src/seed/guard.js');
+const { guardProtected, PROTECTED } = await import(
+  process.env.GUARD_SOURCE ?? '../../src/seed/guard.js'
+);
 
 function createdProtocol(t, transport, securityOrigin, destination = ordinary) {
   const id = 'created-navigation';
@@ -117,6 +119,17 @@ function createdProtocol(t, transport, securityOrigin, destination = ordinary) {
   };
 }
 
+async function attachedOrdinary(wire, targetId) {
+  const attached = await wire.send('Target.attachToTarget', { targetId, flatten: true });
+  assert.equal(attached.error, undefined, JSON.stringify(attached));
+  const content = await wire.send(
+    'Runtime.evaluate',
+    { expression: 'document.title' },
+    attached.result.sessionId
+  );
+  assert.equal(content.error, undefined, JSON.stringify(content));
+}
+
 for (const transport of ['direct', 'extension']) {
   test(`a closed guard does not publish a delayed created tab over ${transport}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -158,8 +171,8 @@ for (const transport of ['direct', 'extension']) {
     });
   }
 
-  test(`a created tab is still published when its navigation never answers over ${transport}`, {
-    timeout: 15000,
+  test(`a created tab is still published and attachable as ordinary when its navigation never answers over ${transport}`, {
+    timeout: 30000,
   }, async (t) => {
     const wire = createdProtocol(t, transport, '', 'unanswered');
     const started = Date.now();
@@ -167,27 +180,17 @@ for (const transport of ['direct', 'extension']) {
     assert.equal(created.error, undefined);
     assert.equal(created.result.targetId, 'created-navigation');
     assert.ok(Date.now() - started < 12000, 'the existing navigation deadline bounds creation');
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.match(attached.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(attached.result, undefined);
+    await attachedOrdinary(wire, created.result.targetId);
   });
 
-  test(`a created tab is still published when its navigation answers with an error over ${transport}`, {
-    timeout: 5000,
+  test(`a created tab is still published and attachable as ordinary when its navigation answers with an error over ${transport}`, {
+    timeout: 20000,
   }, async (t) => {
     const wire = createdProtocol(t, transport, '', 'rejected');
     const created = await wire.send('Target.createTarget', { url: ordinary });
     assert.equal(created.error, undefined);
     assert.equal(created.result.targetId, 'created-navigation');
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.match(attached.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(attached.result, undefined);
+    await attachedOrdinary(wire, created.result.targetId);
   });
 
   test(`a protected document committed by a created tab remains refused over ${transport}`, {
@@ -222,9 +225,9 @@ const openerUrls = {
   ordinary: `${new URL(ordinary).origin}/opener`,
 };
 
-function laggingCreated(t, route, { commit, openerId, lag = 400, settle = true, from = 'seven' }) {
-  const id = `created-lag-${route.name}-${commit ?? 'pending'}-${Math.random().toString(36).slice(2, 8)}`;
-  const openerTarget = openerId ?? `${from}-opener-${id}`;
+function laggingCreated(t, route, { from = 'seven', inherited = false } = {}) {
+  const id = `created-lag-${route.name}-${from}-${Math.random().toString(36).slice(2, 8)}`;
+  const openerTarget = `${from}-opener-${id}`;
   const opener = {
     targetId: openerTarget,
     type: 'page',
@@ -236,7 +239,8 @@ function laggingCreated(t, route, { commit, openerId, lag = 400, settle = true, 
   const delivered = [];
   let nextSession = 0;
   let next = 0;
-  let timer;
+  let guardian;
+  const openerReads = [];
   let info = {
     targetId: id,
     type: 'page',
@@ -253,7 +257,7 @@ function laggingCreated(t, route, { commit, openerId, lag = 400, settle = true, 
     frame = {
       id,
       url: 'about:blank',
-      securityOrigin: '://',
+      securityOrigin: inherited && opener.url ? new URL(opener.url).origin : '://',
       loaderId,
     };
   };
@@ -270,29 +274,9 @@ function laggingCreated(t, route, { commit, openerId, lag = 400, settle = true, 
       }
       if (method === 'Target.attachToTarget') return { sessionId: `session-${++nextSession}` };
       if (method === 'Page.navigate') {
-        return new Promise((resolve) => {
-          timer = setTimeout(() => {
-            blankWithOpener('navigating');
-            resolve({ frameId: id, loaderId: 'navigating' });
-            if (!settle || !commit) return;
-            setTimeout(() => {
-              info = {
-                targetId: id,
-                type: 'page',
-                url: commit,
-                ...related,
-              };
-              frame = {
-                id,
-                url: commit,
-                securityOrigin: new URL(commit).origin,
-                loaderId: 'committed-document',
-              };
-              for (const listener of listeners)
-                listener({ method: 'Page.frameNavigated', sessionId, params: { frame } });
-            }, lag);
-          }, 20);
-        });
+        guardian = sessionId;
+        blankWithOpener('navigating');
+        return { frameId: id, loaderId: 'navigating' };
       }
       if (method === 'Page.getFrameTree') return { frameTree: { frame } };
       if (method === 'Page.getNavigationHistory')
@@ -300,10 +284,16 @@ function laggingCreated(t, route, { commit, openerId, lag = 400, settle = true, 
       if (method === 'DOM.getDocument')
         return { root: { nodeId: 1, nodeName: '#document', children: [] } };
       if (method === 'Runtime.evaluate') {
+        if (params.expression === 'self.origin')
+          return {
+            result: { value: frame.securityOrigin === '://' ? 'null' : frame.securityOrigin },
+          };
         if (params.expression === 'opener.location.href') {
+          openerReads.push(sessionId);
           const open =
             info.canAccessOpener === true &&
-            (info.url === '' || info.url === 'about:blank' || info.url.startsWith('about:'));
+            info.url === 'about:blank' &&
+            frame.securityOrigin === new URL(opener.url).origin;
           const secret = from === 'seven' ? sevenSecret : opener.url;
           return { result: { value: open ? secret : null } };
         }
@@ -342,18 +332,31 @@ function laggingCreated(t, route, { commit, openerId, lag = 400, settle = true, 
     waiting.delete(message.id);
   };
   t.after(() => {
-    clearTimeout(timer);
     guard.close();
     off();
   });
+  const publishFrame = () => {
+    assert.ok(guardian, 'the navigation was issued on the guardian');
+    for (const listener of listeners)
+      listener({ method: 'Page.frameNavigated', sessionId: guardian, params: { frame } });
+  };
   return {
     id,
     delivered,
-    reblank() {
-      blankWithOpener('reblank-document');
+    openerReads,
+    commit(url) {
+      info = { ...info, url };
+      frame = {
+        ...frame,
+        url,
+        securityOrigin: new URL(url).origin,
+        loaderId: 'committed-document',
+      };
+      publishFrame();
     },
-    emit(message) {
-      raw.onmessage?.(JSON.stringify(message));
+    reblank(notify) {
+      blankWithOpener('reblank-document');
+      if (notify) publishFrame();
     },
     send(method, params = {}, sessionId) {
       const id = ++next;
@@ -364,233 +367,110 @@ function laggingCreated(t, route, { commit, openerId, lag = 400, settle = true, 
   };
 }
 
-async function admittedCreated(t, route, options = {}) {
-  const wire = laggingCreated(t, route, { commit: ordinary, lag: 50, ...options });
-  const before = wire.delivered.length;
-  const created = await wire.send('Target.createTarget', { url: ordinary });
-  assert.equal(created.error, undefined);
-  assert.equal(
-    wire.delivered.slice(before).some((message) => message.method),
-    false,
-    'no events or auto-attach delivered during the create wait'
-  );
-  const attached = await wire.send('Target.attachToTarget', {
-    targetId: created.result.targetId,
-    flatten: true,
-  });
-  assert.equal(attached.error, undefined);
-  return { wire, sessionId: attached.result.sessionId };
-}
+const attachCreated = (wire) =>
+  wire.send('Target.attachToTarget', { targetId: wire.id, flatten: true });
+const openerRead = (wire, session) =>
+  wire.send('Runtime.evaluate', { expression: 'opener.location.href' }, session);
 
 for (const route of routes) {
-  test(`an ordinary createTarget waits out a lagging blank getTargetInfo before attach over ${route.name}`, {
-    timeout: 5000,
-  }, async (t) => {
-    const wire = laggingCreated(t, route, { commit: ordinary });
-    const created = await wire.send('Target.createTarget', { url: ordinary });
-    assert.equal(created.error, undefined);
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.equal(
-      attached.error,
-      undefined,
-      'attach is admitted once the created tab leaves its protected opener blank'
-    );
-    const content = await wire.send(
-      'Runtime.evaluate',
-      { expression: 'document.title' },
-      attached.result.sessionId
-    );
-    assert.equal(content.error, undefined);
-  });
-
-  test(`a createTarget still loading after navigate stays refused over ${route.name}`, {
-    timeout: 8000,
-  }, async (t) => {
-    const wire = laggingCreated(t, route, { commit: ordinary, settle: false });
-    const before = wire.delivered.length;
-    const created = await wire.send('Target.createTarget', { url: ordinary });
-    assert.equal(created.error, undefined);
-    assert.equal(
-      wire.delivered.slice(before).some((message) => message.method),
-      false,
-      'no events or auto-attach delivered while the created tab stays blank'
-    );
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.match(attached.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(attached.result, undefined);
-  });
-
-  test(`a createTarget that ends on a protected URL stays refused over ${route.name}`, {
-    timeout: 5000,
-  }, async (t) => {
-    const protectedPage = `${protectedOrigin}/final`;
-    const wire = laggingCreated(t, route, {
-      commit: protectedPage,
-      lag: 50,
-    });
-    const created = await wire.send('Target.createTarget', { url: ordinary });
-    assert.equal(created.error, undefined);
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.match(attached.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(attached.result, undefined);
-  });
-
-  test(`a createTarget that commits after the create answer still attaches over ${route.name}`, {
-    timeout: 8000,
-  }, async (t) => {
-    const wire = laggingCreated(t, route, { commit: ordinary, lag: 2500 });
-    const created = await wire.send('Target.createTarget', { url: ordinary });
-    assert.equal(created.error, undefined);
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.equal(attached.error, undefined);
-  });
-
-  test(`a steady re-blank after an ordinary createTarget refuses opener.location.href over ${route.name}`, {
-    timeout: 5000,
-  }, async (t) => {
-    const { wire, sessionId } = await admittedCreated(t, route);
-    wire.reblank();
-    const evaluated = await wire.send(
-      'Runtime.evaluate',
-      { expression: 'opener.location.href' },
-      sessionId
-    );
-    assert.match(
-      evaluated.error?.message ?? '',
-      /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/
-    );
-    assert.notEqual(evaluated.result?.result?.value, sevenSecret);
-  });
-
-  test(`a Page.frameNavigated re-blank after an ordinary createTarget refuses opener.location.href over ${route.name}`, {
-    timeout: 5000,
-  }, async (t) => {
-    const { wire, sessionId } = await admittedCreated(t, route);
-    wire.reblank();
-    wire.emit({
-      method: 'Page.frameNavigated',
-      sessionId,
-      params: {
-        frame: {
-          id: wire.id,
-          url: 'about:blank',
-          securityOrigin: '://',
-          loaderId: 'reblank-frame',
-        },
-      },
-    });
-    const evaluated = await wire.send(
-      'Runtime.evaluate',
-      { expression: 'opener.location.href' },
-      sessionId
-    );
-    assert.match(
-      evaluated.error?.message ?? '',
-      /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/
-    );
-    assert.notEqual(evaluated.result?.result?.value, sevenSecret);
-  });
-}
-
-for (const route of routes) {
-  test(`a createTarget without an opener that never commits is admitted as on main over ${route.name}`, {
-    timeout: 10000,
-  }, async (t) => {
-    const wire = laggingCreated(t, route, { from: 'none' });
-    const created = await wire.send('Target.createTarget', { url: `${ordinary}/no-content` });
-    assert.equal(created.error, undefined);
-    const attached = await wire.send('Target.attachToTarget', {
-      targetId: created.result.targetId,
-      flatten: true,
-    });
-    assert.equal(attached.error, undefined, JSON.stringify(attached));
-    assert.ok(attached.result.sessionId);
-  });
-
-  for (const from of ['seven', 'ordinary']) {
-    test(`a createTarget with a${from === 'ordinary' ? 'n ordinary' : ' seven'} opener that never commits stays refused for the whole wait over ${route.name}`, {
-      timeout: 20000,
-    }, async (t) => {
-      const wire = laggingCreated(t, route, { from });
-      const before = wire.delivered.length;
-      const started = Date.now();
-      const creating = wire.send('Target.createTarget', { url: `${ordinary}/no-content` });
-      const early = await wire.send('Target.attachToTarget', { targetId: wire.id, flatten: true });
-      const created = await creating;
-      assert.equal(created.error, undefined);
-      assert.ok(Date.now() - started >= 1500, 'createTarget waits for the first commit');
-      assert.equal(
-        wire.delivered.slice(before).some((message) => message.method),
-        false,
-        'no events or auto-attach delivered while the created tab stays blank'
-      );
-      const answers = [early];
-      for (let n = 0; n < 2; n++)
-        answers.push(
-          await wire.send('Target.attachToTarget', {
-            targetId: created.result.targetId,
-            flatten: true,
-          })
-        );
-      for (const attached of answers) {
-        assert.match(
-          attached.error?.message ?? '',
-          /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/,
-          JSON.stringify(attached)
-        );
-        assert.equal(attached.result, undefined);
-      }
-      assert.equal(
-        wire.delivered.some((message) => JSON.stringify(message).includes('session-secret')),
-        false
-      );
-    });
-  }
-
-  test(`a createTarget with an ordinary opener that commits attaches as before over ${route.name}`, {
-    timeout: 5000,
-  }, async (t) => {
-    const { wire, sessionId } = await admittedCreated(t, route, { from: 'ordinary' });
-    const content = await wire.send(
-      'Runtime.evaluate',
-      { expression: 'document.title' },
-      sessionId
-    );
-    assert.equal(content.error, undefined, JSON.stringify(content));
-  });
-
-  for (const [from, admitted] of [
-    ['ordinary', true],
+  for (const [from, inherited] of [
     ['seven', false],
+    ['seven', true],
+    ['ordinary', true],
+    ['none', false],
   ]) {
-    test(`after its first commit a created tab with a${from === 'ordinary' ? 'n ordinary' : ' seven'} opener that re-blanks is judged by its opener over ${route.name}`, {
+    test(`a created blank before its first commit: ${from} opener, ${inherited ? 'inherited' : 'unknown'} origin over ${route.name}`, {
       timeout: 5000,
     }, async (t) => {
-      const { wire } = await admittedCreated(t, route, { from });
-      wire.reblank();
-      const again = await wire.send('Target.attachToTarget', { targetId: wire.id, flatten: true });
-      if (admitted) {
-        assert.equal(again.error, undefined, JSON.stringify(again));
-        assert.ok(again.result.sessionId);
+      const wire = laggingCreated(t, route, { from, inherited });
+      const creating = wire.send('Target.createTarget', { url: ordinary });
+      const early = await attachCreated(wire);
+      const created = await creating;
+      assert.equal(created.result?.targetId, wire.id, JSON.stringify(created));
+      assert.ok(!wire.delivered.some((m) => m.method), 'no unsolicited attachment during creation');
+      const refused = inherited && from === 'seven';
+      for (const attached of [early, await attachCreated(wire)]) {
+        if (refused) {
+          assert.equal(attached.error?.message, PROTECTED);
+          assert.equal(attached.result, undefined);
+        } else {
+          assert.equal(attached.error, undefined, JSON.stringify(attached));
+          const session = attached.result.sessionId;
+          const reply = await openerRead(wire, session);
+          assert.equal(reply.error, undefined, JSON.stringify(reply));
+          assert.equal(reply.result.result.value, inherited ? openerUrls.ordinary : null);
+          assert.ok(wire.openerReads.includes(session));
+        }
+      }
+      assert.ok(!JSON.stringify(wire.delivered).includes(sevenSecret));
+      if (refused) assert.deepEqual(wire.openerReads, []);
+    });
+  }
+
+  for (const destination of [ordinary, `${protectedOrigin}/final`]) {
+    test(`a created tab is judged on the committed ${destination === ordinary ? 'ordinary' : 'protected'} replacement over ${route.name}`, {
+      timeout: 5000,
+    }, async (t) => {
+      const wire = laggingCreated(t, route);
+      const created = await wire.send('Target.createTarget', { url: ordinary });
+      assert.equal(created.result?.targetId, wire.id);
+      const before = await attachCreated(wire);
+      assert.equal(
+        before.error,
+        undefined,
+        'the pending blank has no protected origin or reservation'
+      );
+      wire.commit(destination);
+      const after = await attachCreated(wire);
+      const read = await wire.send(
+        'Runtime.evaluate',
+        { expression: 'document.title' },
+        before.result.sessionId
+      );
+      if (destination === ordinary) {
+        assert.equal(after.error, undefined, JSON.stringify(after));
+        assert.equal(read.result?.result.value, 'synthetic-content');
       } else {
-        assert.match(
-          again.error?.message ?? '',
-          /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/
-        );
-        assert.equal(again.result, undefined);
+        assert.equal(after.error?.message, PROTECTED);
+        assert.equal(read.error?.message, PROTECTED);
+        assert.equal(read.result, undefined);
       }
     });
   }
+
+  for (const notify of [false, true])
+    for (const [from, inherited] of [
+      ['seven', true],
+      ['seven', false],
+      ['ordinary', true],
+    ]) {
+      test(`a replacement blank after an ordinary commit: ${from} opener, ${inherited ? 'inherited' : 'opaque'} origin, ${notify ? 'event' : 'fresh read'} over ${route.name}`, {
+        timeout: 5000,
+      }, async (t) => {
+        const wire = laggingCreated(t, route, { from, inherited });
+        const created = await wire.send('Target.createTarget', { url: ordinary });
+        assert.equal(created.result?.targetId, wire.id);
+        wire.commit(ordinary);
+        const before = await attachCreated(wire);
+        assert.equal(before.error, undefined, JSON.stringify(before));
+        wire.reblank(notify);
+        const read = await openerRead(wire, before.result.sessionId);
+        const fresh = await attachCreated(wire);
+        if (from === 'seven' && inherited) {
+          assert.equal(read.error?.message, PROTECTED);
+          assert.equal(fresh.error?.message, PROTECTED);
+          assert.deepEqual(
+            wire.openerReads,
+            [],
+            'a protected inherited-origin read never reached the backend'
+          );
+        } else {
+          assert.equal(read.error, undefined, JSON.stringify(read));
+          assert.equal(read.result.result.value, inherited ? openerUrls.ordinary : null);
+          assert.equal(fresh.error, undefined, JSON.stringify(fresh));
+          assert.deepEqual(wire.openerReads, [before.result.sessionId]);
+        }
+        assert.ok(!JSON.stringify(wire.delivered).includes(sevenSecret));
+      });
+    }
 }

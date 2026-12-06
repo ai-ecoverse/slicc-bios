@@ -8,12 +8,7 @@ import { init, parse } from 'es-module-lexer';
 const root = new URL('../../', import.meta.url);
 const seed = 'src/seed/';
 const pkg = 'node_modules/@ai-ecoverse/slicc-browsers/';
-const paths = {
-  C: pkg + 'catalog.json',
-  P: pkg + 'protected.mjs',
-  E: 'node_modules/@ai-ecoverse/slicc-browsers-engine/protected.mjs',
-  S: 'src/sw/seven-rule.js',
-};
+const paths = { C: pkg + 'catalog.json', P: pkg + 'protected.mjs', S: 'src/sw/seven-rule.js' };
 const name = (s) => paths[s] ?? seed + s + '.js';
 const adjacency = {
   'lease-job': 'lease-peer lease-scope lease-wire tray',
@@ -23,7 +18,7 @@ const adjacency = {
   tray: 'bridge-cdp lease-peer link',
   link: 'exits link-udp link-ws redirects',
   exits: 'link-udp placeholders redirects',
-  guard: 'C P E adobe debugger held',
+  guard: 'C P adobe debugger held',
   adobe: 'held seven-host vault',
   held: 'C P',
   'seven-host': 'C handoff seven-rule',
