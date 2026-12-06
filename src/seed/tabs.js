@@ -1,6 +1,16 @@
 import { BIOS } from './site.js';
 import { SWITCHBOARD_LOCK, TAB_LOCK, VERSION } from './switchboard.js';
 
+export const told = (label, listener, value) => {
+  try {
+    listener(value);
+  } catch (error) {
+    console.warn(
+      `${label}: ${typeof error?.message === 'string' ? error.message : 'a subscriber failed without a message'}`
+    );
+  }
+};
+
 export const OWNER_LOCK = 'slicc-agent';
 export const EXTENSION = 'chrome-extension://akjjllgokmbgpbdbmafpiefnhidlmbgf';
 export const PANEL = 'slicc-seven-panel';
@@ -442,7 +452,8 @@ export function osClient(port) {
   let ended = null;
   port.addEventListener('message', ({ data }) => {
     if (data.event) {
-      for (const listener of listeners.get(data.event) ?? []) listener(data.value);
+      for (const listener of [...(listeners.get(data.event) ?? [])])
+        told(data.event, listener, data.value);
       return;
     }
     const waiting = pending.get(data.id);

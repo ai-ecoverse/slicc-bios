@@ -1,5 +1,6 @@
 import { DIRECT } from './exits.js';
 import { mergeDevices } from './link.js';
+import { told } from './tabs.js';
 import { EXTENSION_UPDATE_HINT, FORBIDDEN_HEADER } from './transport.js';
 
 export const EXTENSION_URL =
@@ -144,8 +145,9 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
     ...(tray
       ? {
           rotateJoinUrl: async () => {
-            await tray.rotate();
+            const rotated = await tray.rotate();
             emit();
+            return rotated;
           },
           retryLinks: async () => {
             tray.stop();
@@ -273,7 +275,7 @@ export function createNetwork(choice, options = {}) {
   };
   const emit = () => {
     const current = status();
-    for (const listener of [...listeners]) listener(current);
+    for (const listener of [...listeners]) told('network', listener, current);
   };
 
   const transport = {

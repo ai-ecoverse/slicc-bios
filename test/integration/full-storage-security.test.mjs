@@ -21,6 +21,7 @@ import {
   SESSION_KEY,
   seatNotices,
   TRAY_HUB_KEY,
+  trayPort,
   UNLINKED_KEY,
 } from '../../src/seed/tray.js';
 import { protectInstalls } from '../../src/seed/update.js';
@@ -35,7 +36,9 @@ registerHooks({
     };
   },
 });
-const { mirrorNetwork, present, serveNetwork } = await import('../../src/seed/present.js');
+const { mirrorNetwork, mirrorUpdates, present, serveNetwork } = await import(
+  '../../src/seed/present.js'
+);
 
 const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
 const FORGET_UNSAVED = `Seven forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
@@ -1591,24 +1594,23 @@ test("a new join URL whose taking-up throws in a replayed handler still resolves
   assert.equal(warned.mock.calls[0].arguments[0], 'tray: the tray failed without a message');
 });
 
-const throwingOnce = (network, when, failure) => {
+const throwingOnce = (tray, when, failure) => {
   const seen = { thrown: 0 };
-  network.on('network', (current) => {
-    if (seen.thrown || !when(current.links ?? {})) return;
+  tray.on(() => {
+    if (seen.thrown || !when(tray.status())) return;
     seen.thrown += 1;
     throw failure;
   });
   return seen;
 };
 
-test('a Network listener that throws when the tray goes reconnecting still leaves a reconnect that leads the tray again, and the tray reports its error', async (t) => {
+test('a tray status listener that throws when the tray goes reconnecting still leaves a reconnect that leads the tray again, and the tray reports its error', async (t) => {
   const warned = t.mock.method(console, 'warn', () => undefined);
   const leader = tray(storage({}));
   const socket = await leader.lead();
-  const network = networkOf(leader);
   const seen = throwingOnce(
-    network,
-    (links) => links.sync === 'reconnecting',
+    leader.tray,
+    (current) => current.state === 'reconnecting',
     new TypeError('the panel broke')
   );
   socket.drop();
@@ -1629,15 +1631,14 @@ test('a Network listener that throws when the tray goes reconnecting still leave
   assert.deepEqual([leader.tray.status().state, leader.tray.status().error], ['ready', null]);
 });
 
-test("a Network listener that throws when a claim fails leaves the claim's failure in the tray's status, logs the listener's error, and still schedules the retry", async (t) => {
+test("a tray status listener that throws when a claim fails leaves the claim's failure in the tray's status, logs the listener's error, and still schedules the retry", async (t) => {
   const warned = t.mock.method(console, 'warn', () => undefined);
   const shared = hub();
   shared.refusing.create = true;
   const leader = tray(storage({}), { shared });
-  const network = networkOf(leader);
   const seen = throwingOnce(
-    network,
-    (links) => links.sync === 'failed',
+    leader.tray,
+    (current) => current.state === 'failed',
     new TypeError('the panel broke')
   );
   leader.tray.start();
@@ -1656,7 +1657,7 @@ test("a Network listener that throws when a claim fails leaves the claim's failu
   assert.equal(leader.sockets.length, 1);
 });
 
-test('a Network listener that throws when a rotation publishes its new join URL leaves the tray leading the new socket, resolves the rotation, and the tray reports its error', async (t) => {
+test('a tray status listener that throws when a rotation publishes its new join URL leaves the tray leading the new socket, resolves the rotation, and the tray reports its error', async (t) => {
   const warned = t.mock.method(console, 'warn', () => undefined);
   const kept = storage({});
   const followers = listening();
@@ -1664,8 +1665,8 @@ test('a Network listener that throws when a rotation publishes its new join URL 
   await leader.lead();
   const network = networkOf(leader);
   const seen = throwingOnce(
-    network,
-    (links) => links.joinUrl === joinOf('fresh-2'),
+    leader.tray,
+    (current) => current.joinUrl === joinOf('fresh-2'),
     new TypeError('the panel broke')
   );
   const slow = followers.hold(joinOf('fresh-2'));
@@ -1692,6 +1693,111 @@ test('a Network listener that throws when a rotation publishes its new join URL 
     [leader.tray.status().state, leader.tray.status().joinUrl, leader.tray.status().error],
     ['ready', joinOf('fresh-2'), null]
   );
+});
+
+const syncing = (network, when) => {
+  const sync = trayPort(network, { name: 'SLICC on Mac' });
+  const seen = [];
+  const fresh = Promise.withResolvers();
+  sync.on('status', (current) => {
+    if (when(current)) throw new TypeError('the panel broke');
+  });
+  sync.on('status', (current) => {
+    seen.push(current.joinUrl);
+    if (when(current)) fresh.resolve();
+  });
+  return { seen, fresh: fresh.promise };
+};
+
+const warnings = (warned) => [...new Set(warned.mock.calls.map(({ arguments: [line] }) => line))];
+
+test('a Sync subscriber that throws on the new join URL, registered before a healthy one, leaves the rotation resolved and the healthy one seeing that URL', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const kept = storage({});
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  const network = networkOf(leader);
+  const sync = syncing(network, (current) => current.joinUrl === joinOf('fresh-2'));
+  assert.equal(await network.rotateJoinUrl(), 1);
+  assert.equal(sync.seen.at(-1), joinOf('fresh-2'));
+  assert.deepEqual(warnings(warned), ['network: the panel broke']);
+  assert.deepEqual(
+    [leader.tray.status().joinUrl, leader.tray.status().error],
+    [joinOf('fresh-2'), null]
+  );
+  assert.equal(JSON.parse(kept.getItem(SESSION_KEY)).trayId, 'fresh-2');
+  assert.deepEqual(followers.told, [joinOf('fresh-2')]);
+});
+
+test("a Sync subscriber on a follower tab's mirror that throws on the new join URL, registered before a healthy one, leaves the healthy one seeing that URL", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const leader = tray(storage({}));
+  await leader.lead();
+  const owned = networkOf(leader);
+  const served = serveNetwork(owned);
+  const serving = createOs(served.handlers);
+  served.forward(serving);
+  const port = serving.open();
+  t.after(() => port.close());
+  const os = osClient(port);
+  const mirror = mirrorNetwork(os, { status: () => ({}) });
+  const sync = syncing(mirror, (current) => current.joinUrl === joinOf('fresh-2'));
+  assert.equal(await owned.rotateJoinUrl(), 0);
+  await bounded(sync.fresh, 'the healthy subscriber seeing the new join URL');
+  await bounded(os.call('network'), 'every update the rotation sent');
+  assert.equal(sync.seen.at(-1), joinOf('fresh-2'));
+  assert.equal(mirror.status().links.joinUrl, joinOf('fresh-2'));
+  assert.deepEqual(warnings(warned), ['network: the panel broke']);
+});
+
+test("a follower tab's Install / Update mirror runs each subscriber in its own try, so one that throws doesn't keep the next from the update", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const serving = createOs({ updates: () => ({ items: [], ready: true, packages: [] }) });
+  const port = serving.open();
+  t.after(() => port.close());
+  const os = osClient(port);
+  const mirror = mirrorUpdates(os);
+  const heard = { items: Promise.withResolvers(), packages: Promise.withResolvers() };
+  for (const type of ['items', 'packages']) {
+    mirror.on(type, (value) => {
+      if (value.length) throw new TypeError(`the ${type} panel broke`);
+    });
+    mirror.on(type, (value) => {
+      if (value.length) heard[type].resolve(value);
+    });
+  }
+  await bounded(os.call('updates'), "the mirror's first snapshot");
+  serving.emit('updates', { items: [{ id: 'xxd' }], ready: true });
+  serving.emit('packages', [{ id: 'rsync' }]);
+  assert.deepEqual(await bounded(heard.items.promise, 'the healthy items subscriber'), [
+    { id: 'xxd' },
+  ]);
+  assert.deepEqual(await bounded(heard.packages.promise, 'the healthy packages subscriber'), [
+    { id: 'rsync' },
+  ]);
+  assert.deepEqual(mirror.list(), [{ id: 'xxd' }]);
+  assert.deepEqual(warnings(warned), [
+    'updates: the items panel broke',
+    'packages: the packages panel broke',
+  ]);
+});
+
+test('an unlink localStorage refuses still says it was not saved when a Network subscriber throws on every update, and later subscribers still hear it', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const kept = storage({ [DEVICES_KEY]: { aabb: { name: 'Laptop' } } }, { set: [UNLINKED_KEY] });
+  const leader = tray(kept);
+  await leader.lead();
+  const network = networkOf(leader);
+  network.on('network', () => {
+    throw { reason: 'an odd failure' };
+  });
+  const heard = [];
+  network.on('network', (current) => heard.push(current.links.devices.length));
+  await assert.rejects(network.unlink('aabb'), { message: UNLINK_UNSAVED });
+  assert.ok(heard.length > 0);
+  assert.equal(leader.tray.known('aabb'), false);
+  assert.deepEqual(warnings(warned), ['network: a subscriber failed without a message']);
 });
 
 test('a linked device hears about a changed switch and a new join URL, and the rotate says how many were told', async () => {
