@@ -24,6 +24,7 @@ export const RUN_REASONS = Object.freeze({
 export const RUN_ERRORS = Object.freeze({
   unseen: "The kernel's process list isn't available, so it can't be stopped.",
   interrupted: 'The tab that started it closed before it ran.',
+  unshown: "A panel failed to show this run, so seven didn't start it.",
 });
 
 export function tooOld(minutes) {

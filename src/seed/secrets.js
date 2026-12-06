@@ -133,6 +133,23 @@ const asksIn = (status) =>
 
 export const SETTLE_MS = 1000;
 
+const UNSAID = 'a subscriber failed without a message';
+
+function delivered(listener, value) {
+  try {
+    listener(value);
+  } catch (error) {
+    let message = UNSAID;
+    try {
+      const read = error?.message;
+      if (typeof read === 'string') message = read;
+    } catch {}
+    try {
+      console.warn(`secrets: ${message}`);
+    } catch {}
+  }
+}
+
 export function secretApprovals(vault, { now = Date.now, timers = globalThis } = {}) {
   const listeners = { approvals: new Set(), ended: new Set() };
   const mine = new Set();
@@ -141,7 +158,7 @@ export function secretApprovals(vault, { now = Date.now, timers = globalThis } =
   const settling = new Map();
   let shown = asksIn(vault.status());
   const emit = (type, value) => {
-    for (const listener of [...listeners[type]]) listener(value);
+    for (const listener of [...listeners[type]]) delivered(listener, value);
   };
   const answered = (id) => {
     const timer = settling.get(id);

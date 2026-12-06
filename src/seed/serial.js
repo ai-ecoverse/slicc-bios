@@ -2,7 +2,7 @@ import { BLE_SWITCH, bleLive } from './ble.js';
 import { HID_SWITCH, hidLive } from './hid.js';
 import { MIDI_SWITCH, midiLive } from './midi.js';
 import { plugged, programOf, requesterOf, who } from './requests.js';
-import { USB_SWITCH, usbLive } from './usb.js';
+import { closing, USB_SWITCH, usbLive } from './usb.js';
 
 export const SERIAL_SWITCH = { key: 'serial', label: 'Serial ports' };
 export const SERIAL_LABEL = 'Serial port open';
@@ -42,6 +42,7 @@ export const bleClick = (clicks) => deviceClick(clicks, 'ble.request', 'ble');
 
 export function serialLive(ports, live) {
   const shown = new Map();
+  const add = closing(live, (handle) => ports.close(handle));
   const remove = (handle) => {
     shown.get(handle)?.();
     shown.delete(handle);
@@ -51,7 +52,7 @@ export function serialLive(ports, live) {
     if (event.type !== 'open') return;
     shown.set(
       event.handle,
-      live.add({
+      add(event.handle, {
         kind: 'serial',
         label: SERIAL_LABEL,
         what: event.node ? `${event.handle} (${event.node})` : event.handle,

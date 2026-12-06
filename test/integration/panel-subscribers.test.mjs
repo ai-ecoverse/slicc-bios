@@ -487,7 +487,7 @@ test("a served preview stopped from its live chip, while a live subscriber throw
     assert.deepEqual(last, { state: 'resolved', value: { done: true, value: undefined } })
   );
   await eventually(() => assert.deepEqual(stops, ['tok-1']));
-  assert.deepEqual(warnings(warned), ['serve: the panel broke']);
+  assert.deepEqual(warnings(warned), ['live: the panel broke']);
 });
 
 test("a Browser panel subscriber that throws when a program's first command after an attach marks the tab driven, an advisory update, leaves that command going out through the guarded connection, which still refuses a protected tab", async (t) => {

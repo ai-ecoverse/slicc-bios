@@ -14,8 +14,22 @@ export function usbWhat(handle, info) {
   return `${handle} (${info.productName ? `${ids} ${info.productName}` : ids})`;
 }
 
+export function closing(live, close) {
+  return (handle, chip) => {
+    try {
+      return live.add(chip);
+    } catch {
+      void Promise.resolve()
+        .then(() => close(handle))
+        .catch(() => {});
+      return () => {};
+    }
+  };
+}
+
 export function deviceLive(source, live, { kind, label, what = usbWhat }) {
   const shown = new Map();
+  const add = closing(live, (handle) => source.close(handle));
   return source.watch((event) => {
     if (event.type !== 'open' && event.type !== 'close') return;
     shown.get(event.handle)?.();
@@ -23,7 +37,7 @@ export function deviceLive(source, live, { kind, label, what = usbWhat }) {
     if (event.type !== 'open') return;
     shown.set(
       event.handle,
-      live.add({
+      add(event.handle, {
         kind,
         label,
         what: what(event.handle, event.info),

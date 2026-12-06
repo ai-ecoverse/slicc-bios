@@ -1,6 +1,9 @@
+import { told } from './tabs.js';
+
 export const LIVE_CHANNEL = 'slicc-live';
 export const ENDED_MS = 3000;
 export const DISMISS = 'Dismiss';
+export const UNSHOWN = "seven couldn't show that this is live, so it didn't start";
 
 export function tabList({
   channel,
@@ -13,7 +16,7 @@ export function tabList({
   const theirs = new Map();
   const listeners = new Set();
   const emit = () => {
-    for (const listener of [...listeners]) listener();
+    for (const listener of [...listeners]) told('live', listener);
   };
   const publish = (extra = {}) => channel.postMessage({ from: tab, list: mine, ...extra });
   channel.onmessage = ({ data }) => {
@@ -29,12 +32,17 @@ export function tabList({
   };
   events.addEventListener?.('pagehide', () => channel.postMessage({ from: tab, list: [] }));
   channel.postMessage({ hello: true });
+  const show = (list) => {
+    mine = list;
+    emit();
+  };
   return {
     tab,
+    show,
+    tell: publish,
     set(list, extra) {
-      mine = list;
+      show(list);
       publish(extra);
-      emit();
     },
     mine: () => mine,
     theirs: () => [...theirs.values()].flat(),
@@ -59,12 +67,14 @@ export function createLive({
   const runs = new Map();
   const listeners = new Set();
   let count = 0;
+  let missed = 0;
   const shared = tabList({ channel, tab, events, act: (id) => runs.get(id)?.() });
   const items = () => [...shared.mine(), ...shared.theirs()];
   shared.on(() => {
     const list = items();
-    for (const listener of [...listeners]) listener(list);
+    for (const listener of [...listeners]) if (!told('live', listener, list)) missed += 1;
   });
+  const without = (id) => shared.mine().filter((item) => item.id !== id);
   return {
     port: {
       items,
@@ -83,16 +93,23 @@ export function createLive({
       count += 1;
       const id = `live:${shared.tab}:${count}`;
       runs.set(id, action.run);
-      shared.set([
+      const before = missed;
+      shared.show([
         ...shared.mine(),
         { id, kind, label, what, asker, since, action: { label: action.label } },
       ]);
+      if (missed !== before) {
+        runs.delete(id);
+        shared.show(without(id));
+        throw new DOMException(UNSHOWN, 'NotAllowedError');
+      }
+      shared.tell();
       let timer;
       let ended = false;
       const remove = () => {
         timers.clearTimeout(timer);
         if (!runs.delete(id)) return;
-        shared.set(shared.mine().filter((item) => item.id !== id));
+        shared.set(without(id));
       };
       const end = (past = label) => {
         if (ended || !runs.has(id)) return;
