@@ -17,6 +17,20 @@ const EXTENSION_UNANSWERED =
   "slicc: refused: this tab's page isn't answering, so the guard couldn't check its frames; a dialog may be waiting in the tab";
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const server = createServer((request, response) => {
+  response.writeHead(200, { 'content-type': 'text/html' });
+  response.end('<!doctype html><title>form</title><form method=post><input name=a></form>');
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+after(() => server.close());
+const page = `http://ordinary.example.test:${server.address().port}/form`;
+const chrome = await launch({
+  tools: false,
+  args: ['--host-resolver-rules=MAP ordinary.example.test 127.0.0.1'],
+});
+after(() => chrome.close());
+const { browser } = await devtools(chrome);
+
 for (const [label, cause, refusal] of [
   ['the extension says the page is not answering', EXTENSION_UNANSWERED, UNANSWERED],
   [
@@ -304,20 +318,6 @@ test('a linked tab whose setup was refused for its history is refused as unguard
   });
   assert.equal((await attaching).error, UNGUARDED);
 });
-
-const server = createServer((request, response) => {
-  response.writeHead(200, { 'content-type': 'text/html' });
-  response.end('<!doctype html><title>form</title><form method=post><input name=a></form>');
-});
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-after(() => server.close());
-const page = `http://ordinary.example.test:${server.address().port}/form`;
-const chrome = await launch({
-  tools: false,
-  args: ['--host-resolver-rules=MAP ordinary.example.test 127.0.0.1'],
-});
-after(() => chrome.close());
-const { browser } = await devtools(chrome);
 
 async function guarded() {
   const socket = new WebSocket(browser);

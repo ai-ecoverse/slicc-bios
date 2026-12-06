@@ -77,6 +77,10 @@ const UNLINK_UNSAVED = `Seven unlinked that device in this tab, ${UNSAVED} it ca
 const ROTATE_UNSAVED = `Seven moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
 const REFUSALS = ['QuotaExceededError', 'SecurityError'];
 const ORIGIN = 'http://127.0.0.1:9';
+const JOIN = `${ORIGIN}/join/leader`;
+const GONE = `${ORIGIN}/join/gone`;
+const KEPT = await joinKey(JOIN);
+const FORGOTTEN = await joinKey(GONE);
 const refusal = (name) => () => new DOMException(`localStorage refused the write (${name})`, name);
 const quota = refusal('QuotaExceededError');
 const imposter = (name) => Object.assign(new Error(`a plain Error named ${name}`), { name });
@@ -319,13 +323,9 @@ test('in a profile that keeps no folder handles, a restore skips the remembered 
   assert.deepEqual(mounted, ['/mnt/a']);
 });
 
-const JOIN = `${ORIGIN}/join/leader`;
 const unlinkedError = () =>
   Object.assign(new Error('EACCES: unlinked'), { code: 'EACCES', unlinked: true });
 const offline = () => Object.assign(new Error('ENOTCONN: offline'), { code: 'ENOTCONN' });
-const GONE = `${ORIGIN}/join/gone`;
-const KEPT = await joinKey(JOIN);
-const FORGOTTEN = await joinKey(GONE);
 const leaderRecord = { [KEPT]: { hub: ORIGIN, url: JOIN, name: 'SLICC on Mac', at: 1 } };
 
 function leaders(kept, post, timers = clock()) {
