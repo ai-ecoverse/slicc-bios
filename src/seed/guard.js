@@ -1636,8 +1636,10 @@ class Guard {
     return work;
   }
 
-  refuse(command, message = PROTECTED, release = true) {
+  refuse(command, message = PROTECTED, release = true, windowFlag = 'guard') {
     if (this.finished.has(command)) return;
+    if (command.method === 'Browser.setWindowBounds' && message === PROTECTED)
+      this.logResizeRefusal(command, windowFlag);
     this.finished.add(command);
     const key = requestKey(command);
     this.blankReads.delete(key);
@@ -4647,8 +4649,10 @@ class Guard {
     if (!(await this.admitContent(message))) return this.refuse(message);
     const window = WINDOW_COMMANDS.has(message.method);
     const entry = window && this.sessions.get(message.sessionId);
-    if (entry && !entry.published && !(await this.windowPublication(message, entry)))
-      return this.refuse(message);
+    if (entry && !entry.published) {
+      const flag = await this.windowPublication(message, entry);
+      if (flag) return this.refuse(message, PROTECTED, true, flag);
+    }
     const why = await this.check(message);
     if (this.finished.has(message) || !this.owns(message)) {
       this.blankReads.delete(requestKey(message));
@@ -8146,7 +8150,7 @@ class Guard {
     if (!pending.size) return true;
     let timer;
     const expired = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(false), NAV_MS);
+      timer = setTimeout(resolve, NAV_MS);
       timer.unref?.();
     });
     try {
@@ -9032,7 +9036,12 @@ class Guard {
         NAVIGATED.has(message.method) ||
         STRUCTURE.has(message.method))
     )
-      this.revisions.set(targetId, {});
+      this.revisions.set(targetId, {
+        event:
+          STRUCTURE.has(message.method) || NAVIGATED.has(message.method)
+            ? message.method
+            : 'target',
+      });
     if (targetId) this.reviseDebuggerLease(targetId, message.method, message.params);
     if (message.method !== 'Page.frameNavigated' || !message.params?.frame) return;
     const { frame } = message.params;
@@ -9362,6 +9371,25 @@ class Guard {
     return true;
   }
 
+  logResizeRefusal(message, stage) {
+    const { sessionId } = message;
+    const entry = this.sessions.get(sessionId);
+    const id = entry?.targetId;
+    const flags = JSON.stringify({
+      stage,
+      shown: this.shown.has(sessionId),
+      published: Boolean(entry?.published),
+      page: this.targets.get(id)?.type === 'page',
+      retired: this.retiredTargets.has(id),
+      pendingTarget: this.pendingTarget(id),
+      held: this.relatedHeld(id),
+      unsafe: this.unsafeContent(message),
+      failed: this.failedScope(sessionId),
+      locked: this.locked(sessionId),
+    });
+    this.rateLimitedWarn(`resize:${flags}`, `the CDP guard refused a window resize: ${flags}`);
+  }
+
   windowRequest({ method, params = {}, sessionId }, entry) {
     if (!entry || !this.publishing(sessionId, entry.targetId, entry)) return false;
     if (params.targetId !== undefined && params.targetId !== entry.targetId) return false;
@@ -9382,29 +9410,44 @@ class Guard {
   }
 
   async windowPublication(message, entry) {
-    if (!this.windowRequest(message, entry)) return false;
+    if (!this.windowRequest(message, entry)) return 'publication-request';
     const { sessionId } = message;
     const { targetId } = entry;
     const { promise, resolve } = Promise.withResolvers();
     entry.onPublished = resolve;
     try {
-      return (await this.within(promise, NAV_MS)) && this.publishing(sessionId, targetId, entry);
+      const published = await this.within(promise, NAV_MS);
+      if (published === undefined) return 'publication-timeout';
+      return published && this.publishing(sessionId, targetId, entry) ? null : 'publication-lost';
     } finally {
       delete entry.onPublished;
     }
   }
 
   async windowCommand(message, entry) {
+    if (!this.windowRequest(message, entry))
+      return this.refuse(message, PROTECTED, true, 'request');
+    if (this.placementsPending.size) {
+      const placed = await this.placed(message.sessionId);
+      if (!placed) {
+        const stage = placed === undefined ? 'placement-timeout' : 'placement';
+        return this.refuse(message, PROTECTED, true, stage);
+      }
+    }
+    return this.ownWindow(message, entry);
+  }
+
+  async ownWindow(message, entry) {
     const { id, method, params = {}, sessionId } = message;
     const byWindow = method !== 'Browser.getWindowForTarget';
     const resize = method === 'Browser.setWindowBounds';
-    if (
-      !this.windowRequest(message, entry) ||
-      (this.placementsPending.size && !(await this.placed(sessionId)))
-    )
-      return this.refuse(message);
     const { targetId } = entry;
     const revision = this.revisions.get(targetId);
+    const refuse = (stage) => {
+      const latest = this.revisions.get(targetId);
+      if (latest !== revision) stage += `:revision:${latest.event}`;
+      return this.refuse(message, PROTECTED, true, stage);
+    };
     const available = () =>
       entry.published &&
       this.owns(message) &&
@@ -9419,7 +9462,7 @@ class Guard {
       !this.unsafeContent(message) &&
       !this.failedScope(sessionId) &&
       !this.locked(sessionId);
-    if (!available() || (await this.current(targetId)) || !available()) return this.refuse(message);
+    if (!available() || (await this.current(targetId)) || !available()) return refuse('current');
     const lookup = () => this.call('Browser.getWindowForTarget', { targetId }, sessionId);
     const { result, error } = await lookup();
     if (
@@ -9427,20 +9470,18 @@ class Guard {
       !Number.isSafeInteger(result?.windowId) ||
       !result.bounds ||
       typeof result.bounds !== 'object' ||
-      Array.isArray(result.bounds) ||
-      (byWindow && result.windowId !== params.windowId) ||
-      !available() ||
-      (await this.current(targetId)) ||
-      !available()
+      Array.isArray(result.bounds)
     )
-      return this.refuse(message);
+      return refuse('lookup-result');
+    if (byWindow && result.windowId !== params.windowId) return refuse('other-window');
+    if (!available() || (await this.current(targetId)) || !available()) return refuse('lookup');
     const { windowId, bounds } = result;
     if (resize) {
       const latest = await lookup();
-      if (latest.error || latest.result?.windowId !== windowId || !available())
-        return this.refuse(message);
+      if (latest.error || latest.result?.windowId !== windowId) return refuse('window-changed');
+      if (!available()) return refuse('confirm');
       const reply = await this.call(method, { windowId, bounds: params.bounds }, sessionId);
-      if (!available() || (!reply.error && !reply.result)) return this.refuse(message);
+      if (!available() || (!reply.error && !reply.result)) return refuse('reply');
       return this.deliver({
         id,
         sessionId,

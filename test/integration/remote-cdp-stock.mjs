@@ -563,6 +563,16 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       await run('newContext goto', () => second.goto(`${rig.ordinary}/page`));
       assert.equal(await second.title(), 'page');
       await other.close();
+      if (route === 'devtools') {
+        for (let sample = 0; sample < 96; sample++) {
+          const fresh = await run('sample newContext', () => connected.newContext());
+          try {
+            await run('sample first page', () => fresh.newPage());
+          } finally {
+            await run('sample close context', () => fresh.close());
+          }
+        }
+      }
       for (const [name, url] of Object.entries(reachless()))
         await assert.rejects(
           run(`goto ${name}`, () => page.goto(url)),
