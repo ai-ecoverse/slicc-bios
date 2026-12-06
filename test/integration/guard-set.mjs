@@ -18,6 +18,7 @@ import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
+import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
 import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
@@ -947,10 +948,13 @@ export function shared(path, { variants, except = [], group }, test) {
         let current;
         let transportEvents;
         const evidence = new Map();
+        const jarReads = [];
         const execution = await execute(subset(target), {
           clientFactory: async (configuration) => {
             const made = await clientFactory(path)(configuration);
             transportEvents = made.client.transportEvents;
+            if (configuration.vector.id === 'C10.cookie-plant')
+              made.unguarded = traceJarReads(made.unguarded, jarReads);
             return made;
           },
           rowTimeoutMs: ROW_MS,
@@ -960,6 +964,10 @@ export function shared(path, { variants, except = [], group }, test) {
           variant,
           fixture: group === 'idp' ? secure : fixture,
           log: (row) => {
+            for (const report of incompleteJarReads(row, jarReads))
+              process.stdout.write(
+                `GUARD-JAR ${path} ${row.id}@${target}/${variant} ${JSON.stringify(report)}\n`
+              );
             if (
               path === 'link' &&
               (row.id.startsWith('C8.protected-error-page') ||
