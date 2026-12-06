@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { extensionConnection as stockConnection } from '../../src/seed/cdp.js';
@@ -1403,7 +1404,7 @@ test('closing the adapter does not repeat an ambiguous physical detach of the sa
   assert.equal(count(), 1);
 });
 
-function guardedBrowser(t, connect) {
+function guardedBrowser(t, connect, trace) {
   const listeners = new Set();
   const sent = [];
   const held = [];
@@ -1454,19 +1455,26 @@ function guardedBrowser(t, connect) {
       return () => listeners.delete(listener);
     },
     send(method, params = {}, sessionId) {
-      sent.push({ method, params, sessionId });
-      if (hold({ method, params, sessionId }))
+      const call = { method, params, sessionId, command: trace?.command() };
+      sent.push(call);
+      const reply = () => {
+        call.result = answer(method, params, sessionId);
+        return call.result;
+      };
+      if (hold(call))
         return new Promise((resolve) => {
-          held.push(() => resolve(answer(method, params, sessionId)));
+          held.push(() => resolve(reply()));
           observed.changed();
         });
-      return Promise.resolve().then(() => answer(method, params, sessionId));
+      return Promise.resolve().then(reply);
     },
   };
-  const client = guardProtected(connect(cdp, EVERY), ['https://protected.invalid'], new Map(), {
+  const transport = connect(cdp, EVERY);
+  const client = guardProtected(transport, ['https://protected.invalid'], new Map(), {
     kind: 'extension',
     version: '8.0.0',
   });
+  trace?.observe(transport);
   const got = [];
   const observed = observeClient(client, sent, got, held);
   t.after(() => client.close());
@@ -1502,6 +1510,103 @@ const heldRead = (browser) => {
   });
   return () => browser.waitFor('held Target.getTargetInfo for page-1', () => browser.held.length);
 };
+
+async function tabPageRead(t, connect, detach) {
+  const targetId = 'page-1';
+  const scope = new AsyncLocalStorage();
+  t.after(() => scope.disable());
+  const bridge = [];
+  const browser = guardedBrowser(t, connect, {
+    command: () => scope.getStore(),
+    observe(transport) {
+      const { send, onmessage } = transport;
+      transport.send = function (...args) {
+        return scope.run(JSON.parse(args[0]), () => send.apply(this, args));
+      };
+      transport.onmessage = function (...args) {
+        bridge.push(JSON.parse(args[0]));
+        return onmessage.apply(this, args);
+      };
+    },
+  });
+  assert.deepEqual((await browser.request('Target.setAutoAttach', TABS)).result, {});
+  const announcement = await browser.waitFor('published tab for page-1', () =>
+    browser.got.find(
+      (m) =>
+        m.method === 'Target.attachedToTarget' &&
+        m.params.targetInfo.type === 'tab' &&
+        m.params.targetInfo.targetId === 'tab-' + targetId
+    )
+  );
+  const tab = announcement.params.sessionId;
+  assert.ok(tab);
+  const onTab = (call) =>
+    call.command?.method === 'Target.setAutoAttach' && call.command.sessionId === tab;
+  browser.hold((call) => onTab(call) && call.method === 'Target.getTargetInfo');
+  const answered = browser.start('Target.setAutoAttach', PAGES, tab);
+  await browser.waitFor('held child metadata read for the tab enable', () => browser.held.length);
+  const calls = () => browser.sent.filter(onTab);
+  const [attach, read] = calls();
+  assert.deepEqual(
+    calls().map((call) => call.method),
+    ['Target.attachToTarget', 'Target.getTargetInfo']
+  );
+  assert.equal(browser.held.length, 1);
+  assert.equal(attach.command, read.command);
+  assert.deepEqual(read.command.params, PAGES);
+  assert.deepEqual(
+    [attach.sessionId, attach.params, read.sessionId, read.params],
+    [undefined, { targetId, flatten: true }, undefined, { targetId }]
+  );
+  const child = attach.result.sessionId;
+  assert.ok(tab && child, 'the tab and its child exist');
+  assert.equal(read.result, undefined);
+  const beforeDetach = bridge.length;
+  if (detach)
+    browser.emit({ method: 'Target.detachedFromTarget', params: { sessionId: child, targetId } });
+  const beforeResume = bridge.length;
+  browser.release();
+  const reply = await answered();
+  assert.deepEqual(reply, { id: read.command.id, sessionId: tab, result: {} });
+  assert.equal(read.result.targetInfo.targetId, targetId);
+  const terminal = (m) => m.id === reply.id && m.sessionId === tab;
+  assert.deepEqual(bridge.filter(terminal), [reply]);
+  const end = bridge.findIndex(terminal);
+  assert.ok(end >= beforeResume);
+  const info = await browser.request('Target.getTargetInfo', {}, tab);
+  assert.equal(info.result.targetInfo.targetId, announcement.params.targetInfo.targetId);
+  assert.equal((await browser.request('Browser.getVersion')).result.product, 'Chrome/157');
+  assert.deepEqual(calls(), [attach, read], 'one acquisition through the tab reply and drain');
+  const events = bridge.flatMap((m, i) => {
+    if (m.params?.sessionId !== child) return [];
+    const phase =
+      i < beforeDetach ? 'early' : i < beforeResume ? 'detaching' : i < end ? 'resumed' : 'late';
+    return [
+      [
+        m.method,
+        m.sessionId,
+        m.params.sessionId,
+        m.params.targetInfo?.targetId ?? m.params.targetId,
+        phase,
+      ],
+    ];
+  });
+  return { browser, bridge, tab, child, targetId, events };
+}
+
+const BRIDGE_ANNOUNCEMENT = 'the extension bridge never announces the retired tab child';
+
+async function retiredTabChild(t, connect) {
+  const { browser, tab, child, targetId, events } = await tabPageRead(t, connect, true);
+  assert.deepEqual(browser.announced(child), [], 'the dead tab child is never announced');
+  assert.deepEqual(
+    browser.got.filter((m) => m.params?.sessionId === child),
+    []
+  );
+  const attached = events.filter(([method]) => method === 'Target.attachedToTarget');
+  const noAnnouncement = () => assert.deepEqual(attached, [], BRIDGE_ANNOUNCEMENT);
+  return { tab, child, targetId, events, noAnnouncement };
+}
 
 const GUARDED = {
   'through the guard a nested detach keeps the parent tracked and ends the child': async (
@@ -1572,30 +1677,10 @@ const GUARDED = {
     t,
     connect
   ) => {
-    const browser = guardedBrowser(t, connect);
-    await browser.request('Target.setAutoAttach', TABS);
-    const announcement = await browser.waitFor('synthetic tab announcement', () =>
-      browser.got.find(
-        (message) =>
-          message.method === 'Target.attachedToTarget' && message.params.targetInfo.type === 'tab'
-      )
-    );
-    const tab = announcement.params.sessionId;
-    const reading = heldRead(browser);
-    const answered = browser.start('Target.setAutoAttach', PAGES, tab);
-    await reading();
-    const child = browser.attached();
-    browser.emit({
-      method: 'Target.detachedFromTarget',
-      params: { sessionId: child, targetId: 'page-1' },
-    });
-    browser.release();
-    await answered();
-    await browser.request('Target.getTargetInfo', {}, tab);
-    await browser.request('Browser.getVersion');
+    const { events, noAnnouncement } = await retiredTabChild(t, connect);
     return () => {
-      assert.ok(tab && child, 'the tab and its child exist');
-      assert.deepEqual(browser.announced(child), [], 'the dead tab child is never announced');
+      noAnnouncement();
+      assert.deepEqual(events, [], 'no spurious bridge notification for the retired child');
     };
   },
   'through the guard a page that detaches during its announcement is never announced': async (
@@ -1661,11 +1746,6 @@ const GUARDED_MUTANTS = [
     /the client gets a refusal and no session for a dead attachment/,
   ],
   [
-    'tab-child-announced',
-    'through the guard a tab child that detaches during its announcement is never announced',
-    /the dead tab child is never announced/,
-  ],
-  [
     'announce-detached',
     'through the guard a page that detaches during its announcement is never announced',
     /the dead page is never announced/,
@@ -1681,6 +1761,79 @@ for (const [mutant, name, reason] of GUARDED_MUTANTS)
   test(`extension sessions guarded mutant: ${mutant}`, { timeout: 30000 }, async (t) => {
     const check = await GUARDED[name](t, await loadConnection(mutant));
     assert.throws(check, reason);
+  });
+
+test('extension sessions guarded mutant: tab-child-announced', { timeout: 30000 }, async (t) => {
+  const connect = await loadConnection('tab-child-announced');
+  const { tab, child, targetId, events, noAnnouncement } = await retiredTabChild(t, connect);
+  const stale = ['Target.attachedToTarget', tab, child, targetId, 'resumed'];
+  assert.deepEqual(events, [
+    ['Target.detachedFromTarget', tab, child, targetId, 'detaching'],
+    stale,
+  ]);
+  assert.throws(noAnnouncement, (error) => {
+    assert.ok(error instanceof assert.AssertionError);
+    assert.equal(error.code, 'ERR_ASSERTION');
+    assert.equal(error.operator, 'deepStrictEqual');
+    assert.equal(error.message.split('\n')[0], BRIDGE_ANNOUNCEMENT);
+    assert.deepEqual(error.expected, []);
+    assert.deepEqual(error.actual, [stale]);
+    return true;
+  });
+});
+
+for (const mutant of [undefined, 'tab-child-announced'])
+  test('extension sessions: the live tab child delivers through the guard: ' +
+    (mutant ?? 'stock'), { timeout: 30000 }, async (t) => {
+    const { browser, bridge, tab, child, targetId, events } = await tabPageRead(
+      t,
+      await loadConnection(mutant),
+      false
+    );
+    assert.deepEqual(events, [['Target.attachedToTarget', tab, child, targetId, 'resumed']]);
+    const notices = browser.announced(child);
+    assert.equal(notices.length, 1);
+    const notice = notices[0];
+    assert.deepEqual(
+      [
+        notice.sessionId,
+        notice.params.targetInfo.type,
+        notice.params.targetInfo.targetId,
+        notice.params.targetInfo.url,
+      ],
+      [tab, 'page', targetId, FIRST]
+    );
+    const session = notice.params.sessionId;
+    const mark = browser.sent.length;
+    const enabled = await browser.request('Page.enable', {}, session);
+    assert.deepEqual(enabled.result, {});
+    assert.equal(enabled.sessionId, session);
+    assert.equal(
+      browser.sent
+        .slice(mark)
+        .filter(
+          (m) =>
+            m.method === 'Page.enable' &&
+            m.sessionId === session &&
+            m.command?.id === enabled.id &&
+            m.command.sessionId === session
+        ).length,
+      1
+    );
+    const event = {
+      method: 'Page.frameStoppedLoading',
+      sessionId: session,
+      params: { frameId: targetId },
+    };
+    const sentAt = bridge.length;
+    const publicAt = browser.got.length;
+    browser.emit(event);
+    const matching = (m) => m.method === event.method && m.sessionId === session;
+    await browser.waitFor('stopped-loading event on the issued ordinary child', () =>
+      browser.got.slice(publicAt).some(matching)
+    );
+    assert.deepEqual(bridge.slice(sentAt).filter(matching), [event]);
+    assert.deepEqual(browser.got.slice(publicAt).filter(matching), [event]);
   });
 
 test('extension sessions: a command queued before a detach is still sent by the adapter alone', {
