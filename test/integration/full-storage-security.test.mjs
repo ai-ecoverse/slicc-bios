@@ -1671,6 +1671,52 @@ test("a tray status listener that throws a value whose message can't be read, wh
   assert.deepEqual([leader.tray.status().state, leader.tray.status().error], ['ready', null]);
 });
 
+const counting = () => {
+  const reads = { count: 0 };
+  return {
+    reads,
+    failure: {
+      get message() {
+        reads.count += 1;
+        return `read-${reads.count}`;
+      },
+    },
+  };
+};
+
+test("a tray status listener that throws reads its error's message once, so the tray's status and the console name the same failure", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const leader = tray(storage({}));
+  const socket = await leader.lead();
+  const { reads, failure } = counting();
+  throwingOnce(leader.tray, (current) => current.state === 'reconnecting', failure);
+  socket.drop();
+  assert.equal(reads.count, 1);
+  assert.equal(leader.tray.status().error, 'read-1');
+  assert.deepEqual(warnings(warned), ['tray: read-1']);
+});
+
+test("a rotation whose replayed handler throws reads that error's message once, so the tray's status and the console name the same failure", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const { reads, failure } = counting();
+  const kept = storage({}, { error: () => failure });
+  const followers = listening();
+  const leader = tray(kept, { links: followers.links });
+  await leader.lead();
+  kept.set = [DENIED_KEY];
+  const slow = followers.hold(joinOf('fresh-2'));
+  const rotating = leader.tray.rotate();
+  await bounded(slow.arrived, "the rotation's telling");
+  const staged = leader.sockets.at(-1);
+  staged.deliver({ type: 'biscotto.revoked', biscottoId: 'seat-1' });
+  staged.deliver({ type: 'leader.connected' });
+  slow.release();
+  assert.equal(await rotating, 1);
+  assert.equal(reads.count, 1);
+  assert.equal(leader.tray.status().error, 'read-1');
+  assert.deepEqual(warnings(warned), ['tray: read-1']);
+});
+
 test('a tray status listener that throws when the tray goes reconnecting still leaves a reconnect that leads the tray again, and the tray reports its error', async (t) => {
   const warned = t.mock.method(console, 'warn', () => undefined);
   const leader = tray(storage({}));

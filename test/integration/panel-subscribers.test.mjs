@@ -2,20 +2,34 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Bridge } from '../../src/seed/bridge.js';
 import { createBrowser, pageClient } from '../../src/seed/browser.js';
+import { PROTECTED } from '../../src/seed/guard.js';
+import { createLive } from '../../src/seed/live.js';
 import { createFolders } from '../../src/seed/mounts.js';
 import { createNotices, holdComposer, mirrorHold } from '../../src/seed/notices.js';
-import { createPreviews, STOPPED } from '../../src/seed/serve.js';
+import { createPreviews, STOPPED, serveRequests } from '../../src/seed/serve.js';
 import { snapshotStore } from '../../src/seed/snapshot.js';
 import { installPrompts } from '../../src/seed/storage.js';
 import { createSupport } from '../../src/seed/support.js';
 import { createSwitches } from '../../src/seed/switches.js';
 import { eventually } from './bios.mjs';
+import { guardProtected, plainFrame, protectedOrigin, protocol } from './guard-state-fixture.mjs';
 
 const broke = () => {
   throw new TypeError('the panel broke');
 };
 const warnings = (warned) => [...new Set(warned.mock.calls.map(({ arguments: [line] }) => line))];
 const quiet = (t) => t.mock.method(console, 'warn', () => undefined);
+
+function watched(promise) {
+  const seen = { state: 'pending' };
+  promise.then(
+    (value) => Object.assign(seen, { state: 'resolved', value }),
+    (error) => Object.assign(seen, { state: 'rejected', error: error?.message ?? error })
+  );
+  return seen;
+}
+
+const lone = () => ({ onmessage: null, postMessage() {} });
 
 function memory(entries = {}) {
   const kept = new Map(Object.entries(entries));
@@ -292,6 +306,8 @@ test("a served preview's event subscriber that throws, registered before a healt
 
 function previewsOf() {
   const stops = [];
+  const dropped = [];
+  const said = [];
   let minted = 0;
   const hub = {
     connect: async () => {},
@@ -317,9 +333,16 @@ function previewsOf() {
     },
     timers: manual(),
     store: snapshotStore({ storage: memory() }),
-    warn: () => {},
+    warn: (line) => said.push(line),
+    webhooks: {
+      keep: async () => {},
+      drop: async (name) => {
+        dropped.push(name);
+        throw new Error('the agent is gone');
+      },
+    },
   });
-  return { previews, stops };
+  return { previews, stops, dropped, said };
 }
 
 test("a served preview's end subscriber that throws, registered before a healthy one, leaves stop() returning true, the healthy one hearing why, and the preview revoked on the serve hub", async (t) => {
@@ -392,4 +415,113 @@ test("when the console throws while it logs a served preview's end subscriber fa
   assert.deepEqual(ended, [STOPPED]);
   await eventually(() => assert.deepEqual(stops, ['tok-1']));
   assert.deepEqual(warnings(warned), ['serve: the panel broke']);
+});
+
+test("a bridged preview whose CDP client throws when its visitor's tab goes still stops: stop() returns true, the preview is revoked on the serve hub, its webhook is dropped and its end subscriber hears why", async (t) => {
+  const warned = quiet(t);
+  const { previews, stops, dropped, said } = previewsOf();
+  const preview = await previews.publish({ port: 8080, bridge: { maxTabs: 1, quiet: true } });
+  previews.bridge.control.connected({
+    previewToken: preview.previewToken,
+    connId: 'conn-1',
+    origin: 'https://visitor.example',
+    userAgent: 'test',
+  });
+  const wire = previews.bridge.connection();
+  wire.onmessage = (text) => {
+    if (JSON.parse(text).method === 'Target.targetDestroyed')
+      throw new TypeError('the CDP client broke');
+  };
+  wire.send(
+    JSON.stringify({ id: 1, method: 'Target.setDiscoverTargets', params: { discover: true } })
+  );
+  const ended = [];
+  preview.on((reason) => ended.push(reason));
+  let stopped;
+  try {
+    stopped = preview.stop();
+  } catch {
+    stopped = 'stop() threw';
+  }
+  assert.equal(stopped, true);
+  assert.deepEqual(ended, [STOPPED]);
+  await eventually(() =>
+    assert.deepEqual(
+      { stops, dropped, said },
+      {
+        stops: ['tok-1'],
+        dropped: [preview.webhook],
+        said: [`serve: removing the webhook ${preview.webhook}: the agent is gone`],
+      }
+    )
+  );
+  assert.deepEqual(previews.list(), []);
+  assert.deepEqual(warnings(warned), ['serve: the CDP client broke']);
+});
+
+test("a served preview stopped from its live chip, while a live subscriber throws when the chip goes, still ends the serving command's output and is revoked on the serve hub", async (t) => {
+  const warned = quiet(t);
+  const { previews, stops } = previewsOf();
+  const live = createLive({ channel: lone(), tab: 'tab-1', events: {}, timers: manual() });
+  let shown = false;
+  live.port.on('items', (items) => {
+    if (items.length) shown = true;
+    else if (shown) broke();
+  });
+  const handlers = serveRequests({ previews: () => previews, on: () => true, live });
+  const output = await handlers['serve.publish'](
+    { options: { port: 8080 }, stamp: { uid: 0 } },
+    { gesture: async () => {} }
+  );
+  const reader = output.getReader();
+  const decoder = new TextDecoder();
+  const first = await reader.read();
+  assert.equal(JSON.parse(decoder.decode(first.value)).previewToken, 'tok-1');
+  const [chip] = live.port.items();
+  assert.equal(live.port.act(chip.id), true);
+  const stopped = watched(reader.read());
+  await eventually(() => assert.equal(stopped.state, 'resolved'));
+  assert.deepEqual(JSON.parse(decoder.decode(stopped.value.value)), { stopped: STOPPED });
+  const last = watched(reader.read());
+  await eventually(() =>
+    assert.deepEqual(last, { state: 'resolved', value: { done: true, value: undefined } })
+  );
+  await eventually(() => assert.deepEqual(stops, ['tok-1']));
+  assert.deepEqual(warnings(warned), ['serve: the panel broke']);
+});
+
+test("a Browser panel subscriber that throws when a program's first command after an attach marks the tab driven, an advisory update, leaves that command going out through the guarded connection, which still refuses a protected tab", async (t) => {
+  const warned = quiet(t);
+  const browser = createBrowser(
+    {},
+    {
+      storage: memory(),
+      own: protectedOrigin,
+      opener: async () => cdpConnection(),
+      clock: manual(),
+    }
+  );
+  let heard = 0;
+  browser.port.on('tabs', broke);
+  browser.port.on('tabs', () => {
+    heard += 1;
+  });
+  const w = protocol(t, (raw, own) => browser.observe(guardProtected(raw, own)));
+  w.target('page');
+  w.target('seven', 'page', {
+    ...plainFrame('seven'),
+    url: `${protectedOrigin}/os/`,
+    securityOrigin: protectedOrigin,
+  });
+  const session = await w.attach('page');
+  const enabled = await w.send('Page.enable', {}, session);
+  assert.equal(enabled.error, undefined);
+  assert.ok(
+    w.sent.some((message) => message.method === 'Page.enable' && message.sessionId === session)
+  );
+  assert.ok(heard > 0);
+  const refused = await w.send('Target.attachToTarget', { targetId: 'seven', flatten: true });
+  assert.equal(refused.result, undefined);
+  assert.equal(refused.error?.message, PROTECTED);
+  assert.deepEqual(warnings(warned), ['browser: the panel broke']);
 });
