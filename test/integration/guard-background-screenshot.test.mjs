@@ -5,6 +5,7 @@ import { devtoolsConnection } from '../../src/seed/cdp.js';
 import { guardProtected } from '../../src/seed/guard.js';
 import { devtools, launch } from './chrome.mjs';
 import { markerPixels } from './guard-paint-pixels.mjs';
+import { guardRoute } from './guard-route.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -12,7 +13,12 @@ const url = new URL('/settled.html', chrome.url);
 chrome.overrides.set(url.pathname, '<!doctype html><title>Static</title><body bgcolor="#ff00ff">');
 url.hostname = 'localhost';
 const { browser } = await devtools(chrome);
-const guard = guardProtected(await devtoolsConnection(browser), 'https://seven.sliccy.ai');
+const guard = guardProtected(
+  await devtoolsConnection(browser),
+  'https://seven.sliccy.ai',
+  new Map(),
+  guardRoute('devtools')
+);
 const client = await connect({
   ...guard,
   listen(message, closed) {

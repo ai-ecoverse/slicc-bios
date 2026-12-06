@@ -723,7 +723,7 @@ export function browserVia(links) {
 
 function browserRoute(open, hosts, extension, fallback) {
   if (open === hosts.extension) return { kind: 'extension', version: extension.version };
-  return open === hosts.devtools ? undefined : fallback?.route;
+  return open === hosts.devtools ? { kind: 'devtools' } : fallback?.route;
 }
 
 export function pickBrowserOpen(

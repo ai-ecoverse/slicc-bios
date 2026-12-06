@@ -24,7 +24,7 @@ const SETUP = new Set([
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const link = { kind: 'link', version: '1.60.0' };
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['extension', { kind: 'extension', version: '1.60.0' }],
   ['link', link],
 ];
@@ -506,7 +506,7 @@ for (const order of ['target-then-frame', 'frame-then-target']) {
 }
 
 for (const [name, route] of [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', link],
 ]) {
   test(`${name}: an ordinary setup that takes over 5 s still places as on main`, {

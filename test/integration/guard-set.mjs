@@ -26,6 +26,7 @@ import {
 } from './guard-groups.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
 import { markerPixels } from './guard-paint-pixels.mjs';
+import { guardRoute } from './guard-route.mjs';
 import { connectSocket, OBSERVER_MS, observerReplies, rowBudget } from './guard-vector-bounds.mjs';
 import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
@@ -336,10 +337,6 @@ export async function guardHost(
     }
     rows.get(row)?.messages.push(text);
   });
-  let handed = null;
-  await seven.expose('guardFrames', ([path, hook]) => {
-    handed ??= { path, hook };
-  });
   await seven.expose('extensionFrames', async ([id, tabId, own]) => {
     const answer = await extensionFrames(browser, tabId, own, fakeVersion);
     await seven
@@ -428,7 +425,7 @@ export async function guardHost(
     };
     let extensionTabs;
     const routes = {
-      devtools: () => ({}),
+      devtools: () => ({ route: sources.devtoolsRoute }),
       extension: () => {
         const extension = globalThis.sliccExtension;
         if (!extensionTabs) {
@@ -654,12 +651,6 @@ export async function guardHost(
         const relay = lagged(await hosts[path](), lag, paintDelay, row);
         const gated = gateWrap(relay, capture);
         const { tabs, route, frames } = routes[path]();
-        void window.guardFrames(
-          JSON.stringify([
-            path,
-            { route, frames: typeof frames, version: globalThis.sliccExtension?.version ?? null },
-          ])
-        );
         const connection = guardProtected(
           gated,
           [location.origin, own].flat(),
@@ -692,6 +683,7 @@ export async function guardHost(
           pending.clear();
         };
         guards.set(row, guard);
+        return { route, frames: typeof frames, version: route?.version ?? null };
       },
       paintTrace(row) {
         return guards.get(row).trace;
@@ -790,6 +782,7 @@ export async function guardHost(
     await seven.evaluate(setup, {
       audit: auditForwards.toString(),
       attach: attachRecorder.toString(),
+      devtoolsRoute: guardRoute('devtools'),
       protectedFixtureHosts,
       ordinaryHost,
       browser,
@@ -818,7 +811,7 @@ export async function guardHost(
       const transportEvents = [];
       rows.set(row, { push, messages, transportEvents });
       await ensure();
-      await seven.evaluate(
+      const hook = await seven.evaluate(
         ([row, own, path, lag, paintDelay, capture]) =>
           window.guards.open(row, own, path, lag, paintDelay, capture),
         [row, own, path, detachDelay, paintDelay, capture]
@@ -954,6 +947,7 @@ export async function guardHost(
         client,
         unguarded,
         transportVariant: true,
+        hook,
         close,
       };
     };
@@ -961,8 +955,14 @@ export async function guardHost(
   const version = await probe.client.send('Browser.getVersion');
   await probe.close();
   process.stdout.write(`GUARD-ROUTE ${path} ${JSON.stringify(version?.slicc ?? null)}\n`);
-  process.stdout.write(`GUARD-FRAMES hook ${path} ${JSON.stringify(handed?.hook ?? null)}\n`);
+  process.stdout.write(`GUARD-FRAMES hook ${path} ${JSON.stringify(probe.hook ?? null)}\n`);
   assert.equal(version?.slicc?.route, path, `the ${path} path runs under the ${path} guard route`);
+  if (path === 'devtools')
+    assert.deepEqual(
+      probe.hook,
+      { route: { kind: 'devtools' }, frames: 'undefined', version: null },
+      'the DevTools guard received its selected route, without a frame reader or version'
+    );
   return Object.assign(clientFactory, { vault: chrome.vault.origin });
 }
 

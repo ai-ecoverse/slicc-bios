@@ -226,8 +226,8 @@ function owner({ route, open, listen }) {
 
 function guardFor(route, open) {
   if (route === 'link') return browserHook((connection) => connection, linked(open), [SEVEN]);
-  const kind = route === 'extension' ? { kind: 'extension' } : undefined;
-  return async () => guardProtected(await open(), [SEVEN], new Map(), kind, async () => []);
+  const frames = route === 'extension' ? async () => [] : undefined;
+  return async () => guardProtected(await open(), [SEVEN], new Map(), { kind: route }, frames);
 }
 
 function start({ open: popup, listen, controller }) {

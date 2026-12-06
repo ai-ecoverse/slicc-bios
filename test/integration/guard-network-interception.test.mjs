@@ -7,7 +7,7 @@ const { guardProtected, INTERCEPTION } = await import(
 );
 
 const ROUTES = [
-  ['devtools', undefined, undefined],
+  ['devtools', { kind: 'devtools' }, undefined],
   ['link', { kind: 'link', version: '1.60.0' }, undefined],
   ['extension', { kind: 'extension', version: '7.12.0' }, undefined],
   ['device', undefined, { kind: 'device', id: 'device-1', name: 'phone' }],

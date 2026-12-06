@@ -1383,6 +1383,7 @@ class Guard {
     this.device = caller?.kind === 'device';
     this.privateFrames = route?.kind === 'extension' ? privateFrames : undefined;
     this.extensionFrames = route?.kind === 'extension';
+    if (route?.kind === 'devtools') this.removalKeys = new Map();
     this.route = typeof route?.kind === 'string' && route.kind ? route.kind : 'devtools';
     this.debuggerLeases = new Map();
     this.debuggerSupported = debuggerRouteSupported(route);
@@ -1872,6 +1873,17 @@ class Guard {
       if (!entry.published && edge && !edge.retired && entry.acceptedAggregate === edge)
         entry.publishedAggregate = edge;
     }
+    if (
+      !entry.published &&
+      this.removalKeys &&
+      !entry.publishedAggregate &&
+      this.targets.get(targetId)?.type === 'iframe'
+    ) {
+      this.removalKey('frame:' + targetId);
+      this.removalKey(
+        'session:' + (notification ? message.params.sessionId : message.result.sessionId)
+      );
+    }
     if (entry.acceptedAggregate) delete entry.acceptedAggregate;
     if (!entry.published) entry.admittedAt = ++this.clock;
     entry.published = true;
@@ -1937,6 +1949,7 @@ class Guard {
     const placement = this.placements.get(sessionId);
     const placementRevision = this.revisions.get(placement);
     const nav = this.navSessions.get(sessionId);
+    if (method === 'Page.disable') this.forgetPageSubscription(nav);
     const documentVersion = this.documentVersion;
     const work = new Promise((resolve) => {
       const id = ++this.next;
@@ -3136,7 +3149,7 @@ class Guard {
     }
   }
 
-  acquireAggregate(message, parent, info, transient, cause) {
+  acquireAggregate(message, parent, info, transient, cause, sessionKey) {
     const outer = message.sessionId,
       session = message.params.sessionId;
     if (!session || info.type !== 'iframe' || message.id !== undefined) return;
@@ -3176,6 +3189,11 @@ class Guard {
     edge.parentLoader =
       edge.parentFrame === edge.frame ? edge.loader : this.frameLoaders.get(edge.parentFrame);
     message[AGGREGATE_EDGE] = edge;
+    if (this.removalKeys) {
+      edge.targetKey = this.removalKey('frame:' + target);
+      edge.sessionKey = sessionKey;
+      edge.parentPage = edge.guardian?.pageSubscription;
+    }
     this.requireAggregate(edge, !!cause && !this.retiredTargets.has(target));
     return edge;
   }
@@ -3422,6 +3440,173 @@ class Guard {
       url: root.url,
       doc: { targetId: edge.target, frameId: root.id, loaderId: root.loaderId },
     };
+    if (this.removalKeys && read.parentFrameId === edge.parentFrame) this.rememberRemoval(edge);
+  }
+
+  forgetPageSubscription(nav) {
+    if (nav) delete nav.pageSubscription;
+  }
+
+  removalKey(id) {
+    const keys = this.removalKeys;
+    if (!keys) return;
+    if (keys.size >= TURNS_KEPT * 2) {
+      this.removalKeys = undefined;
+      return;
+    }
+    const key = keys.has(id) ? null : {};
+    keys.set(id, key);
+    return key;
+  }
+
+  uniqueRemoval(edge) {
+    const peers = this.aggregateByChild.get(edge.target);
+    return (
+      edge.targetKey &&
+      edge.sessionKey &&
+      !edge.replaced &&
+      !edge.retired &&
+      peers?.size === 1 &&
+      peers.has(edge) &&
+      this.removalKeys?.get('frame:' + edge.target) === edge.targetKey &&
+      this.removalKeys.get('session:' + edge.session) === edge.sessionKey
+    );
+  }
+
+  rememberRemoval(edge) {
+    const p = edge.placed,
+      nav = edge.guardian,
+      scope = this.scopes.get(edge.owner);
+    const page = nav?.pageSubscription;
+    if (
+      !page ||
+      page !== edge.parentPage ||
+      !this.uniqueRemoval(edge) ||
+      edge.frame !== edge.parentFrame ||
+      p.doc.frameId !== edge.target ||
+      !p.nav.pageSubscription ||
+      p.nav.pageSubscription.session !== p.guardian ||
+      p.guardian === page.session ||
+      edge.session === page.session ||
+      edge.outer === page.session ||
+      nav.session !== page.session ||
+      !scope?.ready ||
+      !scope.ownersReady ||
+      scope.sessionId !== page.session ||
+      scope.root !== edge.frame ||
+      scope.loader !== edge.loader ||
+      !scope.treeFrames?.has(edge.frame) ||
+      !scope.remoteOwners.has(edge.target) ||
+      scope.treeFrames.has(edge.target)
+    )
+      return;
+    p.removal = {
+      page,
+      scope,
+      owners: scope.remoteOwners,
+      childPage: p.nav.pageSubscription,
+      parentEpoch: this.proofEpoch.get(edge.owner),
+      parentRevision: this.revisions.get(edge.owner),
+      childRevision: this.revisions.get(edge.target),
+    };
+  }
+
+  placedRemoval(message) {
+    const { method, sessionId, params } = message;
+    if (
+      !this.removalKeys ||
+      method !== 'Page.frameDetached' ||
+      message.id !== undefined ||
+      params?.reason !== 'remove' ||
+      !sessionId ||
+      !params.frameId
+    )
+      return;
+    const parent = this.navSessions.get(sessionId),
+      group = this.aggregateParents.get(parent?.targetId);
+    const peers = this.aggregateByChild.get(params.frameId);
+    if (
+      !parent?.admitted ||
+      parent.retired ||
+      parent.failed ||
+      !group ||
+      group.full ||
+      peers?.size !== 1
+    )
+      return;
+    const edge = peers.values().next().value,
+      p = edge.placed,
+      witness = p?.removal;
+    if (
+      !witness ||
+      !edge.required ||
+      !this.uniqueRemoval(edge) ||
+      edge.group !== group ||
+      group.edges.get(edge.key) !== edge ||
+      edge.guardian !== parent ||
+      witness.page !== parent.pageSubscription ||
+      witness.page.session !== sessionId ||
+      parent.session !== sessionId ||
+      !this.privateSessions.has(sessionId) ||
+      this.gone.has(sessionId) ||
+      this.detachedSessions.has(sessionId) ||
+      edge.parent !== this.sessions.get(edge.outer) ||
+      !edge.parent?.published ||
+      !this.published.has(edge.outer) ||
+      this.quarantined.has(edge.outer) ||
+      this.quarantined.has(edge.session) ||
+      !this.aggregateParentCurrent(edge) ||
+      p.entry.publishedAggregate !== edge ||
+      p.doc.frameId !== params.frameId ||
+      p.nav.pageSubscription !== witness.childPage ||
+      this.retiredTargets.has(edge.target) ||
+      this.retiredTargets.has(edge.owner) ||
+      this.ownOrigin(edge.owner) ||
+      this.relatedHeld(edge.owner) ||
+      this.rootSealed(edge.outer) ||
+      this.failedProof.has(edge.owner) ||
+      this.targets.get(edge.owner)?.guarded ||
+      this.proofEpoch.get(edge.owner) !== witness.parentEpoch ||
+      this.revisions.get(edge.owner) !== witness.parentRevision ||
+      this.revisions.get(edge.target) !== witness.childRevision ||
+      !this.currentAggregate(edge) ||
+      this.scopes.get(edge.owner) !== witness.scope ||
+      witness.scope.sessionId !== sessionId ||
+      !witness.scope.ready ||
+      witness.scope.remoteOwners !== witness.owners ||
+      !witness.owners.has(edge.target) ||
+      witness.scope.treeFrames.has(edge.target)
+    )
+      return;
+    const claim = { edge, p, group, witness };
+    this.removalTurn = claim;
+    edge.retired = true;
+    this.invalidateAggregate(group);
+    return claim;
+  }
+
+  finishPlacedRemoval(claim) {
+    if (this.removalTurn !== claim) return;
+    this.removalTurn = undefined;
+    const { edge, p, group, witness } = claim;
+    if (
+      this.closed ||
+      this.closing ||
+      edge.placed !== p ||
+      group.full ||
+      this.aggregateParents.get(edge.owner) !== group ||
+      group.edges.get(edge.key) !== edge ||
+      edge.guardian.pageSubscription !== witness.page ||
+      edge.guardian.session !== witness.page.session ||
+      this.relatedHeld(edge.target) ||
+      this.relatedHeld(edge.owner) ||
+      this.proofEpoch.get(edge.target) !== p.epoch ||
+      this.proofEpoch.get(edge.owner) !== witness.parentEpoch ||
+      !this.retiredTargets.has(edge.target) ||
+      !this.aggregateParentCurrent(edge)
+    )
+      return;
+    this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
   }
 
   aggregateBlocked(session) {
@@ -4825,6 +5010,16 @@ class Guard {
       (!answer.error && !(typeof session === 'string' && session))
     )
       this.fatalClose();
+    if (
+      this.removalKeys &&
+      nav &&
+      !this.closed &&
+      !nav.retired &&
+      !answer?.error &&
+      answer?.sessionId === undefined &&
+      session
+    )
+      nav.removalAttach = session;
     return answer?.error || this.closed ? null : session;
   }
 
@@ -5835,6 +6030,10 @@ class Guard {
     if (typeof tabReceipt === 'function') message[TAB_ACQUISITION] = tabReceipt;
     const info = message.params?.targetInfo;
     if (!info?.targetId) return;
+    const sessionKey =
+      this.removalKeys &&
+      typeof message.params.sessionId === 'string' &&
+      this.removalKey('session:' + message.params.sessionId);
     this.noteWorkerOwner(info, message.sessionId);
     if (this.privateSessions.has(message.params.sessionId)) {
       this.attachmentChecks.set(message, true);
@@ -5863,7 +6062,9 @@ class Guard {
       this.privateTarget(info) ||
       (attaching && (this.ownOrigin(info.targetId) || this.relatedHeld(info.targetId)));
     const cause = restricted ? 'unverified' : attaching && { parent, session: message.sessionId };
-    const edge = this.acquireAggregate(message, parent, info, attaching, cause);
+    const edge = this.acquireAggregate(message, parent, info, attaching, cause, sessionKey);
+    if (this.removalKeys && !edge && message.sessionId && info.type === 'iframe')
+      this.removalKey('frame:' + info.targetId);
     if (cause) {
       this.uncertainProof(info.targetId, true, cause);
       if (!restricted && edge && this.failedProof.get(info.targetId) === cause)
@@ -6644,6 +6845,23 @@ class Guard {
       step('Network.setBypassServiceWorker', { bypass: true }),
       step('Page.enable', {}),
     ]);
+    const page = steps[3];
+    if (
+      this.removalKeys &&
+      nav.removalAttach === session &&
+      this.privateSessions.has(session) &&
+      this.navs.get(nav.targetId) === nav &&
+      this.navSessions.get(session) === nav &&
+      nav.session === session &&
+      !nav.retired &&
+      !page.error &&
+      page.sessionId === session &&
+      page.result &&
+      typeof page.result === 'object' &&
+      !Array.isArray(page.result) &&
+      !Object.keys(page.result).length
+    )
+      nav.pageSubscription = { session };
     nav.holds = steps[0].result?.holdsDocuments === true;
     nav.setupDone(
       TIMEOUTS.has(steps[3]) && steps.every((step) => !step.error || TIMEOUTS.has(step))
@@ -11430,6 +11648,7 @@ class Guard {
     if (method === 'Page.stopScreencast') this.casts.delete(sessionId);
     this.noteRuntimeSubscription(method, sessionId);
     if (sessionId && method === 'Page.enable') this.pages.add(sessionId);
+    if (method === 'Page.disable') this.forgetPageSubscription(this.navSessions.get(sessionId));
     if (sessionId && method === 'Page.disable' && this.shown.has(sessionId)) {
       this.pages.delete(sessionId);
       return this.deliver({ id, sessionId, result: {} });
@@ -12274,6 +12493,32 @@ class Guard {
       if (entry.targetId === targetId && this.quarantined.has(id)) this.cut(id);
   }
 
+  interruptPlacedRemoval() {
+    const interrupted = this.removalTurn;
+    if (interrupted) this.removalTurn = undefined;
+    return interrupted;
+  }
+
+  receivePlacedRemoval(message, interrupted) {
+    if (
+      this.removalKeys &&
+      (message.method === 'Page.documentOpened' ||
+        message.method === 'Inspector.detached' ||
+        message.method === 'Inspector.targetCrashed' ||
+        message.method === 'Target.targetCrashed')
+    ) {
+      const targetId = message.params?.targetId ?? this.scopeTarget(message.sessionId);
+      this.forgetPageSubscription(this.navs.get(targetId));
+    }
+    let removal;
+    if (this.removalKeys && message.method === 'Page.frameDetached') {
+      if (!interrupted) removal = this.placedRemoval(message);
+      const frameKey = 'frame:' + message.params?.frameId;
+      if (this.removalKeys?.has(frameKey)) this.removalKeys.set(frameKey, null);
+    }
+    return removal;
+  }
+
   receiveAggregateLifetime(message) {
     if (aggregateEvents.has(message.method)) {
       this.aggregateArrivals.set(
@@ -12333,8 +12578,10 @@ class Guard {
       const nav = this.navs.get(message.params.targetInfo.targetId);
       this.inventoryNotices.set(message, { eligible, nav, document: nav?.inventoryDocument });
     }
+    const interrupted = this.interruptPlacedRemoval();
     const frame = message.params?.frame;
     if (message.method === 'Page.frameNavigated' && this.obsoleteFrame(frame)) return;
+    const removal = this.receivePlacedRemoval(message, interrupted);
     this.receiveAggregateLifetime(message);
     this.noteTurn(message);
     this.closingPageEvent(message);
@@ -12365,6 +12612,7 @@ class Guard {
     this.rememberUnsafe(message);
     if (STRUCTURE.has(message.method)) this.scopeEvent(message);
     this.rememberMixedEvent(message);
+    if (removal) this.finishPlacedRemoval(removal);
     return this.dispatchReceived(message, notice);
   }
 
@@ -12981,6 +13229,10 @@ class Guard {
       this.callerIds.set(key, message);
     }
     this.commands.set(key, message);
+    if (this.removalKeys && message.method === 'Target.attachToTarget') {
+      const frameKey = 'frame:' + message.params?.targetId;
+      if (this.removalKeys.has(frameKey)) this.removalKeys.set(frameKey, null);
+    }
     if (
       !this.device &&
       (message.method === 'Target.attachToTarget' ||
@@ -13004,6 +13256,7 @@ class Guard {
     connection.onclose = (why) => this.disconnect(why);
     guarded.send = (text) => {
       if (this.closing || this.closed) return;
+      this.interruptPlacedRemoval();
       const message = parse(text);
       const key = requestKey(message);
       if (!this.recordCommand(message, key)) return;

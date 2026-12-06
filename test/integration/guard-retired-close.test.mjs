@@ -139,7 +139,7 @@ async function connection(t, route) {
     transport,
     [],
     new Map(),
-    route === 'link' ? { kind: 'link', version: '1.81.0' } : undefined,
+    route === 'link' ? { kind: 'link', version: '1.81.0' } : { kind: 'devtools' },
     undefined,
     { kind: 'device' }
   );

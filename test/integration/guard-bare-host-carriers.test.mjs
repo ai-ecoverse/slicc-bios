@@ -17,7 +17,7 @@ const hosts = [
 ];
 
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link', version: '1.60.0' }],
   ['extension', { kind: 'extension', version: '7.12.0' }],
 ];

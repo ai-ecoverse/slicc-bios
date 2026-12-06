@@ -182,7 +182,7 @@ const worlds = {
 };
 
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link' }],
   ['extension', { kind: 'extension' }],
 ];

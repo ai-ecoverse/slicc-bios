@@ -215,7 +215,7 @@ for (const transport of ['direct', 'extension']) {
 
 const sevenSecret = `${protectedOrigin}/seven#session-secret`;
 const routes = [
-  { name: 'devtools', kind: undefined, connection: 'direct' },
+  { name: 'devtools', kind: guardRoute('devtools'), connection: 'direct' },
   { name: 'link', kind: { kind: 'link' }, connection: 'direct' },
   { name: 'extension', kind: { kind: 'extension' }, connection: 'extension' },
 ];

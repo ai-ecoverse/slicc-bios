@@ -266,7 +266,7 @@ const detachesOf = (raw, session) =>
   ).length;
 
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link' }],
 ];
 

@@ -119,7 +119,7 @@ function makeChild(w) {
   );
 }
 
-async function setup(t, reader, route = 'extension') {
+async function setup(t, reader, route = 'extension', removal = {}) {
   let probe;
   const calls = [];
   const w = protocol(t, (raw, own) => {
@@ -135,11 +135,11 @@ async function setup(t, reader, route = 'extension') {
         raw.onmessage(JSON.stringify({ id: m.id, sessionId: m.sessionId, ...q.reply }))
       );
     };
-    return guardProtected(raw, own, new Map(), { kind: route, version: '7.15.8' }, reader);
+    return guardProtected(raw, own, new Map(), route && { kind: route, version: '7.15.8' }, reader);
   });
   w.distinctSessions();
   const page = w.target('page', 'page', { ...plainFrame('root'), loaderId: 'outer-doc' });
-  if (reader)
+  if (reader || removal.remoteOwner)
     page.dom = {
       nodeId: 1,
       nodeName: '#document',
@@ -147,7 +147,15 @@ async function setup(t, reader, route = 'extension') {
         { nodeName: 'IFRAME', backendNodeId: 17, frameId: 'kid', attributes: ['src', childUrl] },
       ],
     };
+  if (removal.missingPageReceipt)
+    w.hold((m) => {
+      if (m.id < 2 ** 30 || m.method !== 'Page.enable' || w.sessions.get(m.sessionId) !== 'page')
+        return false;
+      queueMicrotask(() => w.release(m, { sessionId: undefined, result: {} }));
+      return true;
+    });
   const session = await w.attach('page');
+  if (removal.missingPageReceipt) w.hold(() => false);
   const other = w.target('other', 'page', { ...plainFrame('other'), loaderId: 'other-doc' });
   const sibling = await w.attach(other.info.targetId);
   assert.deepEqual((await w.send('Runtime.enable', {}, session)).result, {});
@@ -1031,3 +1039,427 @@ test('destruction of an inactive acquisition clears its receipt even if the sess
   assert.equal(edge.group, undefined);
   assert.ok(!g.aggregateParents.size && !g.aggregateBranches.size && !g.aggregateByChild.size);
 });
+
+async function placedForRemoval(t, route, missingPageReceipt) {
+  const fixture = await setup(t, undefined, route, { remoteOwner: true, missingPageReceipt });
+  const { w, session, begin, finish, check } = fixture,
+    guard = w.inner(),
+    parent = guard.sessions.get(session),
+    page = w.targets.get(parent.targetId);
+  const host = guard.navs.get(parent.targetId),
+    recipient = host?.session;
+  assert.ok(
+    parent.published &&
+      recipient &&
+      recipient !== session &&
+      guard.navSessions.get(recipient) === host &&
+      guard.privateSessions.has(recipient)
+  );
+  const owner = page.dom.children[0],
+    parentFrame = page.tree.frame;
+  const child = await begin(),
+    id = child.info.targetId;
+  const [read, ...rest] = w.held.filter(
+    (m) => m.id >= 2 ** 30 && m.method === 'Target.getTargetInfo' && m.params.targetId === id
+  );
+  assert.ok(read && !rest.length);
+  w.release(read, { error: { code: -32000, message: 'child not yet identified' } });
+  await flush();
+  const epoch = guard.proofEpoch.get(id);
+  assert.ok(guard.failedProof.get(id) === 'unverified' && guard.proofNeeded.has(id));
+  await finish(child);
+  const notice = w.delivered.find(
+    (m) =>
+      m.method === 'Target.attachedToTarget' &&
+      m.sessionId === session &&
+      m.params.targetInfo?.targetId === id
+  );
+  const issued = notice?.params.sessionId,
+    entry = guard.sessions.get(issued),
+    nav = guard.navs.get(id);
+  assert.ok(
+    issued &&
+      entry?.published &&
+      entry.parent === session &&
+      nav?.session &&
+      nav.session !== issued &&
+      guard.navSessions.get(nav.session) === nav
+  );
+  const edge = entry.publishedAggregate;
+  assert.ok(edge?.required && !edge.placed && edge.parent === parent && edge.guardian === host);
+  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+  w.emit({
+    method: 'Page.frameNavigated',
+    sessionId: nav.session,
+    params: { frame: { ...child.tree.frame } },
+  });
+  await flush();
+  const commit = guard.proofCommits.get(id),
+    start = w.sent.length;
+  assert.ok(
+    commit &&
+      commit.epoch === epoch &&
+      commit.guardian === nav &&
+      commit.loader === child.tree.frame.loaderId
+  );
+  await check('DOM.getDocument', { depth: 0, pierce: false }, issued, true);
+  for (const sid of [issued, nav.session])
+    assert.ok(
+      w.sent
+        .slice(start)
+        .some((m) => m.id >= 2 ** 30 && m.method === 'Page.getFrameTree' && m.sessionId === sid)
+    );
+  assert.ok(
+    edge.placed?.entry === entry &&
+      edge.placed.nav === nav &&
+      edge.placed.epoch === epoch &&
+      edge.placed.doc.frameId === owner.frameId &&
+      edge.placed.doc.loaderId === child.tree.frame.loaderId
+  );
+  const scope = guard.scopes.get(parent.targetId);
+  if (route === 'extension') {
+    assert.ok(scope.remoteBackendOwners.has(owner.backendNodeId));
+    assert.equal(
+      scope.remoteOwners.has(owner.frameId),
+      false,
+      'no private frame list joined this backend owner'
+    );
+  } else assert.ok(scope.remoteOwners.has(owner.frameId));
+  assert.ok(
+    w.sent.some((m) => m.id >= 2 ** 30 && m.method === 'Page.enable' && m.sessionId === recipient)
+  );
+  assert.equal(
+    !!edge.placed.removal,
+    route === 'devtools' && !missingPageReceipt,
+    'a removal witness must already belong to this live placement'
+  );
+  await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, true);
+  return {
+    ...fixture,
+    guard,
+    parent,
+    recipient,
+    page,
+    child,
+    nav,
+    issued,
+    edge,
+    owner,
+    parentFrame,
+  };
+}
+
+function removeOwner({ w, recipient, page, owner }) {
+  page.dom.children = page.dom.children.filter((n) => n !== owner);
+  w.emit({
+    method: 'Page.frameDetached',
+    sessionId: recipient,
+    params: { frameId: owner.frameId, reason: 'remove' },
+  });
+}
+
+async function afterOwnerRemoval(f, releasable) {
+  const { edge, w, check, session, sibling } = f;
+  const group = edge.group;
+  removeOwner(f);
+  await flush();
+  assert.equal(group.edges.has(edge.key), !releasable);
+  detach(w, session);
+  await flush();
+  await check('Page.captureScreenshot', {}, session, releasable);
+  await check('Page.captureScreenshot', {}, sibling, true);
+}
+
+for (const recipient of ['browser', 'other page']) {
+  test('a second iframe notice on the ' + recipient + ' cannot retire the original placement', {
+    timeout: 10000,
+  }, async (t) => {
+    const f = await placedForRemoval(t, 'devtools');
+    const { w, guard, child, sibling, edge } = f;
+    const target = child.info.targetId;
+    const alias = w.attached(target, recipient === 'browser' ? undefined : sibling);
+    await flush();
+    if (recipient === 'browser') {
+      assert.ok(w.delivered.some((m) => m.params?.sessionId === alias && !m.sessionId));
+      assert.equal(guard.removalKeys.get('session:' + alias), null);
+    }
+    assert.equal(guard.removalKeys.get('frame:' + target), null);
+    assert.deepEqual([...guard.aggregateByChild.get(target)], [edge]);
+    await afterOwnerRemoval(f, false);
+  });
+}
+
+for (const change of ['public disable', 'private disable', 'child document opened']) {
+  test('placed iframe subscription lifetime: ' + change, { timeout: 10000 }, async (t) => {
+    const f = await placedForRemoval(t, 'devtools');
+    const { guard, session, recipient, nav, edge, w, child } = f;
+    const parent = edge.guardian;
+    const witness = edge.placed.removal;
+    const start = w.sent.length;
+    if (change === 'public disable') {
+      assert.deepEqual((await w.send('Page.disable', {}, session)).result, {});
+      assert.equal(guard.pages.has(session), false);
+      assert.equal(
+        w.sent.slice(start).some((m) => m.method === 'Page.disable' && m.sessionId === recipient),
+        false
+      );
+    } else if (change === 'private disable') {
+      assert.deepEqual((await guard.call('Page.disable', {}, recipient)).result, {});
+      const disabled = w.sent.slice(start).filter((m) => m.method === 'Page.disable');
+      assert.equal(disabled.length, 1);
+      assert.ok(disabled[0].id >= 2 ** 30 && disabled[0].sessionId === recipient);
+      assert.ok(guard.pages.has(session));
+    } else {
+      w.emit({
+        method: 'Page.documentOpened',
+        sessionId: nav.session,
+        params: { frame: { ...child.tree.frame } },
+      });
+      await flush();
+    }
+    assert.equal(parent.pageSubscription, change === 'private disable' ? undefined : witness.page);
+    assert.equal(
+      nav.pageSubscription,
+      change === 'child document opened' ? undefined : witness.childPage
+    );
+    await afterOwnerRemoval(f, change === 'public disable');
+  });
+}
+
+test('exhausting the removal identity table disables only physical retirement', {
+  timeout: 15000,
+}, async (t) => {
+  const f = await placedForRemoval(t, 'devtools');
+  const { w, guard, recipient, check, session } = f;
+  const keys = guard.removalKeys;
+  const initial = keys.size;
+  assert.ok(initial > 0 && initial < 2048);
+  const worker = w.target('ordinary-worker', 'worker', plainFrame('ordinary-worker'), 'page');
+  for (let i = initial; i <= 2048; i++) {
+    const sid = 'worker-visit-' + i;
+    w.sessions.set(sid, worker.info.targetId);
+    w.emit({
+      method: 'Target.attachedToTarget',
+      sessionId: recipient,
+      params: { sessionId: sid, targetInfo: worker.info, waitingForDebugger: false },
+    });
+    if (i < 2048) assert.ok(guard.removalKeys === keys && keys.size === i + 1);
+    w.emit({
+      method: 'Target.detachedFromTarget',
+      sessionId: recipient,
+      params: { sessionId: sid, targetId: worker.info.targetId },
+    });
+    w.sessions.delete(sid);
+    await flush();
+  }
+  assert.equal(keys.size, 2048);
+  assert.equal(guard.removalKeys, undefined);
+  await check('Page.captureScreenshot', {}, session, true);
+  await afterOwnerRemoval(f, false);
+});
+
+test('closing during a removal-triggered cast stop does not consume the placement', {
+  timeout: 10000,
+}, async (t) => {
+  const f = await placedForRemoval(t, 'devtools');
+  const { w, guard, edge, check, session } = f;
+  await check('Page.startScreencast', {}, session, true);
+  const group = edge.group;
+  const start = w.sent.length;
+  w.hold((m) => {
+    if (m.method === 'Page.stopScreencast' && m.sessionId === session) guard.guarded.close();
+    return false;
+  });
+  removeOwner(f);
+  await flush();
+  const stops = w.sent.slice(start).filter((m) => m.method === 'Page.stopScreencast');
+  assert.equal(stops.length, 1);
+  assert.ok(stops[0].id >= 2 ** 30 && guard.closing && edge.retired);
+  assert.strictEqual(group.edges.get(edge.key), edge);
+});
+
+for (const [label, route] of [
+  ['guardian first', 'devtools'],
+  ['pending reply and cast', 'devtools'],
+  ['other entry', 'devtools'],
+  ['pending alias', 'devtools'],
+  ['wrong token', 'devtools'],
+  ['session lost first', 'devtools'],
+  ['public parent', 'devtools'],
+  ['child guardian', 'devtools'],
+  ['swap', 'devtools'],
+  ['missing reason', 'devtools'],
+  ['missing subscription', 'devtools'],
+  ['replacement', 'devtools'],
+  ['sibling still required', 'devtools'],
+  ['unselected route', null],
+  ['link', 'link'],
+  ['extension', 'extension'],
+]) {
+  test('placed iframe removal: ' + label, { timeout: 10000 }, async (t) => {
+    const {
+      w,
+      guard,
+      session,
+      sibling,
+      check,
+      contextRead,
+      attach,
+      gate,
+      calls,
+      child,
+      edge,
+      owner,
+      page,
+      parent,
+      nav,
+      recipient,
+      issued,
+      parentFrame,
+    } = await placedForRemoval(t, route, label === 'missing subscription');
+    const id = child.info.targetId,
+      group = edge.group;
+    const frameEvent = (sid, reason) =>
+      w.emit({
+        method: 'Page.frameDetached',
+        sessionId: sid,
+        params: {
+          frameId: label === 'wrong token' ? 'not-that-frame' : owner.frameId,
+          ...(reason && { reason }),
+        },
+      });
+    let pending;
+    const frames = () =>
+      w.delivered.filter((m) => m.sessionId === session && m.method === 'Page.screencastFrame')
+        .length;
+    const tick = () =>
+      w.emit({
+        method: 'Page.screencastFrame',
+        sessionId: session,
+        params: { sessionId: 1, metadata: { timestamp: 1 }, data: '' },
+      });
+    if (label === 'pending reply and cast') {
+      await check('Page.startScreencast', {}, session, true);
+      tick();
+      await flush();
+      assert.equal(frames(), 1);
+      let sent;
+      gate({
+        method: 'DOMSnapshot.captureSnapshot',
+        session,
+        stop: (m) => {
+          sent = m;
+        },
+      });
+      pending = w.request('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session);
+      await flush();
+      assert.equal(sent?.id, pending.id);
+      gate(undefined);
+    }
+    let pendingAlias;
+    if (label === 'pending alias') {
+      w.hold(
+        (m) => m.id < 2 ** 30 && m.method === 'Target.attachToTarget' && m.params?.targetId === id
+      );
+      pendingAlias = w.request('Target.attachToTarget', { targetId: id, flatten: true });
+      await flush();
+      assert.ok(
+        w.held.some((m) => m.id === pendingAlias.id),
+        'a different attach has reached the wire and is unanswered'
+      );
+    }
+    if (label === 'other entry') {
+      const alias = await w.attach(id);
+      assert.notEqual(alias, issued);
+      assert.equal(guard.sessions.get(alias)?.targetId, id);
+    }
+    if (label === 'session lost first' || label === 'replacement') {
+      detach(w, session);
+      await flush();
+      assert.ok(
+        edge.retired && group.edges.get(edge.key) === edge && page.dom.children.includes(owner)
+      );
+      await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, session, false);
+      if (label === 'replacement') {
+        child.info.url = '';
+        w.hold((m) => m.method === 'Target.getTargetInfo' && m.params.targetId === id);
+        attach(child, issued);
+        await flush();
+        assert.ok(group.edges.get(edge.key) !== edge && group.edges.get(edge.key)?.required);
+      }
+    }
+    if (label === 'swap' || label === 'missing reason') {
+      frameEvent(recipient, label === 'swap' ? 'swap' : undefined);
+      await flush();
+      assert.strictEqual(group.edges.get(edge.key), edge, 'not a physical retirement');
+    }
+    if (label === 'sibling still required') {
+      const next = w.target(
+        'other-iframe',
+        'iframe',
+        { ...plainFrame('other-iframe', parentFrame.id), loaderId: 'other-inner' },
+        parent.targetId
+      );
+      next.info.url = '';
+      w.hold(
+        (m) => m.method === 'Target.getTargetInfo' && m.params.targetId === next.info.targetId
+      );
+      attach(next, 'other-issued');
+      await flush();
+      assert.ok(
+        [...group.edges.values()].some(
+          (e) => e.target === next.info.targetId && e.required && !e.placed
+        )
+      );
+    }
+    page.dom.children = page.dom.children.filter((n) => n !== owner);
+    frameEvent(
+      label === 'public parent' ? session : label === 'child guardian' ? nav.session : recipient,
+      'remove'
+    );
+    await flush();
+    const consumed =
+      label === 'guardian first' ||
+      label === 'pending reply and cast' ||
+      label === 'sibling still required';
+    assert.equal(
+      !group.edges.has(edge.key),
+      consumed,
+      'only an independently attributable live removal consumes the receipt'
+    );
+    if (label === 'sibling still required') frameEvent(recipient, 'remove');
+    if (label !== 'replacement' && label !== 'session lost first') detach(w, session);
+    await flush();
+    assert.ok(
+      guard.sessions.get(session) === parent &&
+        page.tree.frame === parentFrame &&
+        guard.scopes.get(parent.targetId)?.loader === parentFrame.loaderId
+    );
+    if (pending) {
+      const stops = w.sent.filter(
+        (m) => m.id >= 2 ** 30 && m.sessionId === session && m.method === 'Page.stopScreencast'
+      );
+      assert.equal(stops.length, 1);
+      tick();
+      w.emit({
+        id: pending.id,
+        sessionId: session,
+        result: ordinaryReply('DOMSnapshot.captureSnapshot'),
+      });
+      const answer = await pending.answer;
+      await flush();
+      assert.equal(answer.error?.message, PROTECTED);
+      assert.equal(answer.result, undefined);
+      assert.equal(w.delivered.filter((m) => m.id === pending.id).length, 1);
+      assert.equal(calls.filter((m) => m.id === pending.id).length, 1);
+      assert.equal(frames(), 1);
+    }
+    await check('Page.captureScreenshot', {}, session, label === 'guardian first' || !!pending);
+    await contextRead();
+    await check('DOMSnapshot.captureSnapshot', { computedStyles: [] }, sibling, true);
+    w.hold(() => false);
+    for (const m of [...w.held])
+      w.release(m, { error: { code: -32000, message: 'child unavailable' } });
+    if (pendingAlias) await pendingAlias.answer;
+  });
+}
