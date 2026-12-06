@@ -1032,7 +1032,15 @@ export function createLinks({
     }
   };
   const changed = () => {
-    for (const listener of [...listeners]) listener();
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        console.warn(
+          `links: ${typeof error?.message === 'string' ? error.message : 'a subscriber failed without a message'}`
+        );
+      }
+    }
   };
   const manager = {
     links,

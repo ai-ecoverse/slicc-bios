@@ -1,3 +1,5 @@
+import { told } from './tabs.js';
+
 export const components = [
   ['agent', 'agent', 'Agent (/opt/agent)'],
   ['kernel', 'kernel', 'Kernel'],
@@ -82,7 +84,7 @@ export function createUpdates({
   const betas = new Map();
   const listed = () => {
     const all = [...own, ...packages];
-    for (const listener of [...listeners.packages]) listener(all);
+    for (const listener of [...listeners.packages]) told('packages', listener, all);
   };
   let items = components.map(([id, kind, label]) => ({
     id,
@@ -109,7 +111,7 @@ export function createUpdates({
   const all = () => items.map(shown);
   const emit = () => {
     const list = all();
-    for (const listener of [...listeners.items]) listener(list);
+    for (const listener of [...listeners.items]) told('updates', listener, list);
   };
   const port = {
     on(type, listener) {

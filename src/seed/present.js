@@ -113,8 +113,8 @@ export function joinTray(agent, own) {
     status,
     on(type, listener) {
       const offs = [
-        agent?.on?.(type, () => listener(status())),
-        own.on(type, () => listener(status())),
+        agent?.on?.(type, () => told('tray', listener, status())),
+        own.on(type, () => told('tray', listener, status())),
       ];
       return () => {
         for (const off of offs) off?.();

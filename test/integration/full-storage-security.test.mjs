@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { createExitRouter, DIRECT } from '../../src/seed/exits.js';
+import { createFollow } from '../../src/seed/follow.js';
 import {
   BACKOFF,
   createLeaders,
@@ -9,6 +10,7 @@ import {
   LEADERS_KEY,
   readLeaders,
 } from '../../src/seed/leaders.js';
+import { createLinks } from '../../src/seed/link.js';
 import { createFolders, KEY, remember } from '../../src/seed/mounts.js';
 import { createNetwork, EXIT_KEY } from '../../src/seed/network.js';
 import { createOs, osClient } from '../../src/seed/tabs.js';
@@ -25,6 +27,7 @@ import {
   UNLINKED_KEY,
 } from '../../src/seed/tray.js';
 import { protectInstalls } from '../../src/seed/update.js';
+import { createUpdates } from '../../src/seed/updates.js';
 import { dropProtectedMounts } from '../../src/seed/users.js';
 
 registerHooks({
@@ -36,9 +39,8 @@ registerHooks({
     };
   },
 });
-const { mirrorNetwork, mirrorUpdates, present, serveNetwork } = await import(
-  '../../src/seed/present.js'
-);
+const { joinTray, mirrorNetwork, mirrorUpdates, present, serveNetwork, serveUpdates } =
+  await import('../../src/seed/present.js');
 
 const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
 const FORGET_UNSAVED = `Seven forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
@@ -1781,6 +1783,125 @@ test("a follower tab's Install / Update mirror runs each subscriber in its own t
     'updates: the items panel broke',
     'packages: the packages panel broke',
   ]);
+});
+
+test("a Sync subscriber that throws on an update from the agent's tray or from this tab's own, registered before a healthy one, leaves the healthy one seeing it", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const agentListeners = new Set();
+  let budget = 10;
+  const agent = {
+    status: () => ({ budget }),
+    on(type, listener) {
+      agentListeners.add(listener);
+      return () => agentListeners.delete(listener);
+    },
+  };
+  const leader = tray(storage({}));
+  await leader.lead();
+  const sync = joinTray(agent, trayPort(networkOf(leader), { name: 'SLICC on Mac' }));
+  const heard = [];
+  sync.on('status', (current) => {
+    if (current.budget === 42) throw new TypeError('the panel broke');
+  });
+  sync.on('status', (current) => heard.push([current.budget, current.joinUrl]));
+  budget = 42;
+  for (const listener of [...agentListeners]) listener();
+  assert.deepEqual(heard, [[42, joinOf('fresh-1')]]);
+  leader.tray.stop();
+  assert.deepEqual(heard, [
+    [42, joinOf('fresh-1')],
+    [42, ''],
+  ]);
+  assert.deepEqual(
+    warned.mock.calls.map(({ arguments: [line] }) => line),
+    ['tray: the panel broke', 'tray: the panel broke']
+  );
+});
+
+test("the owner's Install / Update subscribers that throw, registered before the follower tab's forwarding, still leave the follower tab's mirror the update", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const updates = createUpdates({ ready: true });
+  updates.on('items', (items) => {
+    if (items.some((item) => item.state === 'available'))
+      throw new TypeError('the owner panel broke');
+  });
+  updates.on('packages', (list) => {
+    if (list.length) throw new TypeError('the owner packages broke');
+  });
+  const served = serveUpdates(updates);
+  const serving = createOs(served.handlers);
+  served.forward(serving);
+  const port = serving.open();
+  t.after(() => port.close());
+  const os = osClient(port);
+  const mirror = mirrorUpdates(os);
+  await bounded(os.call('updates'), "the mirror's first snapshot");
+  const heard = { items: Promise.withResolvers(), packages: Promise.withResolvers() };
+  mirror.on('items', (items) => {
+    if (items.some((item) => item.state === 'available')) heard.items.resolve(items);
+  });
+  mirror.on('packages', (list) => {
+    if (list.length) heard.packages.resolve(list);
+  });
+  updates.set('kernel', { state: 'available', to: '2.0.0' });
+  updates.setPackages([{ id: 'rsync' }]);
+  const items = await bounded(heard.items.promise, "the mirror's updated items");
+  assert.equal(items.find((item) => item.id === 'kernel').to, '2.0.0');
+  assert.deepEqual(await bounded(heard.packages.promise, "the mirror's packages"), [
+    { id: 'rsync' },
+  ]);
+  assert.equal(mirror.get('kernel').state, 'available');
+  assert.deepEqual(warnings(warned), [
+    'updates: the owner panel broke',
+    'packages: the owner packages broke',
+  ]);
+});
+
+test("links subscribers that throw, registered before the Network port's, still leaves the Network port's subscribers hearing the change", async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const router = createExitRouter();
+  const links = createLinks({ router, makePeer: () => ({}), timers: clock() });
+  links.on(() => {
+    throw new TypeError('the device record broke');
+  });
+  links.on(() => {
+    throw { reason: 'an odd failure' };
+  });
+  const network = createNetwork(PAGE, { links, router, storage: storage() }).port;
+  const heard = [];
+  network.on('network', (current) => heard.push(current));
+  links.changed();
+  assert.equal(heard.length, 1);
+  assert.deepEqual(warnings(warned), [
+    'links: the device record broke',
+    'links: a subscriber failed without a message',
+  ]);
+});
+
+test('a follow subscriber that throws, registered before a healthy one, leaves the healthy one hearing why the follow is reconnecting', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  const follow = createFollow({
+    kept: { hub: ORIGIN, url: JOIN },
+    storage: storage(),
+    post: async () => {
+      throw new TypeError('the tray hub is down');
+    },
+    makePeer: () => ({}),
+    cert: async () => ({}),
+    forget: async () => undefined,
+    hello: () => ({ name: 'seven on test', mode: 'remote', kind: 'seven', caps: [] }),
+    timers: clock(),
+  });
+  t.after(() => follow.leave());
+  follow.on(() => {
+    throw new TypeError('the follow panel broke');
+  });
+  const heard = Promise.withResolvers();
+  follow.on(() => heard.resolve(follow.status()));
+  follow.start();
+  const status = await bounded(heard.promise, 'the healthy follow subscriber');
+  assert.deepEqual([status.link, status.error], ['connecting', 'the tray hub is down']);
+  assert.deepEqual(warnings(warned), ['follow: the follow panel broke']);
 });
 
 test('an unlink localStorage refuses still says it was not saved when a Network subscriber throws on every update, and later subscribers still hear it', async (t) => {

@@ -1,4 +1,5 @@
 import { answerLink, failure } from './link.js';
+import { told } from './tabs.js';
 import { fingerprint, RUNTIME, TRAY_HUB_KEY } from './tray.js';
 
 export const FOLLOW_KEY = 'slicc-os.follow';
@@ -374,7 +375,7 @@ export function createFollow({
   let over = false;
 
   const changed = () => {
-    for (const listener of [...listeners]) listener();
+    for (const listener of [...listeners]) told('follow', listener);
   };
   const set = (next, why = null) => {
     state = next;
