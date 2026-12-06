@@ -1047,9 +1047,14 @@ export function createLinks({
       try {
         listener();
       } catch (error) {
-        console.warn(
-          `links: ${typeof error?.message === 'string' ? error.message : 'a subscriber failed without a message'}`
-        );
+        let message = 'a subscriber failed without a message';
+        try {
+          const read = error?.message;
+          if (typeof read === 'string') message = read;
+        } catch {}
+        try {
+          console.warn(`links: ${message}`);
+        } catch {}
       }
     }
   };

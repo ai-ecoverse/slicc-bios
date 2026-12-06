@@ -1,5 +1,6 @@
 import { browserOpener } from './cdp.js';
 import { protection } from './guard.js';
+import { told } from './tabs.js';
 
 export const HOLD = 10000;
 export const FRESH = 2000;
@@ -198,7 +199,7 @@ export function pageClient(opener, clock) {
       if (message.error) call.reject(new Error(message.error.message ?? 'CDP error'));
       else call.resolve(message.result ?? {});
     } else if (message.method) {
-      for (const listener of [...listeners]) listener(message);
+      for (const listener of [...listeners]) told('browser', listener, message);
     }
   };
 
@@ -526,7 +527,8 @@ class Browser {
   }
 
   #emit(type, detail) {
-    for (const listener of [...(this.#listeners.get(type) ?? [])]) listener(detail);
+    for (const listener of [...(this.#listeners.get(type) ?? [])])
+      told('browser', listener, detail);
   }
 
   #save() {

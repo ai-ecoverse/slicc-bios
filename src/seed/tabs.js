@@ -1,13 +1,28 @@
 import { BIOS } from './site.js';
 import { SWITCHBOARD_LOCK, TAB_LOCK, VERSION } from './switchboard.js';
 
+const failure = (error) => {
+  try {
+    const message = error?.message;
+    return typeof message === 'string' ? message : null;
+  } catch {
+    return null;
+  }
+};
+
+const warned = (line) => {
+  try {
+    console.warn(line);
+  } catch {}
+};
+
 export const told = (label, listener, value) => {
   try {
     listener(value);
+    return true;
   } catch (error) {
-    console.warn(
-      `${label}: ${typeof error?.message === 'string' ? error.message : 'a subscriber failed without a message'}`
-    );
+    warned(`${label}: ${failure(error) ?? 'a subscriber failed without a message'}`);
+    return false;
   }
 };
 

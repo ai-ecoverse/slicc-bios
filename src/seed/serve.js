@@ -3,6 +3,7 @@ import { asker, refused, who } from './requests.js';
 import { httpRelay } from './serve-http.js';
 import { createServeHub, serveHubBase } from './serve-hub.js';
 import { createSnapshots, snapshotOptions, snapshotPrompt, snapshotStore } from './snapshot.js';
+import { told } from './tabs.js';
 
 export const SERVED_PREFIX = '/srv/serve/';
 export const PREVIEWS_SWITCH = { key: 'previews', label: 'Public previews' };
@@ -108,11 +109,16 @@ export function previewBridge({ hub, deliver, timers, warn, webhooks, entries })
         .catch((error) => warn(`serve: adding the webhook ${item.webhook}: ${error.message}`));
     },
     drop(entry) {
-      entry.bridged?.remove();
-      if (!entry.webhook) return;
-      Promise.resolve()
-        .then(() => webhooks?.drop(entry.webhook))
-        .catch((error) => warn(`serve: removing the webhook ${entry.webhook}: ${error.message}`));
+      try {
+        entry.bridged?.remove();
+      } finally {
+        if (entry.webhook)
+          Promise.resolve()
+            .then(() => webhooks?.drop(entry.webhook))
+            .catch((error) =>
+              warn(`serve: removing the webhook ${entry.webhook}: ${error.message}`)
+            );
+      }
     },
   };
 }
@@ -226,13 +232,13 @@ export function createPreviews({
   function end(entry, reason, revoking) {
     if (entries.get(entry.id) !== entry) return false;
     entries.delete(entry.id);
-    relay.drop(entry.previewToken);
-    bridging.drop(entry);
-    for (const listener of [...entry.listeners]) listener(reason);
     if (revoking && entry.previewToken)
       revoke(entry.previewToken).catch((error) =>
         warn(`serve: revoking the preview ${entry.previewToken}: ${error.message}`)
       );
+    told('serve', () => relay.drop(entry.previewToken));
+    told('serve', () => bridging.drop(entry));
+    for (const listener of [...entry.listeners]) told('serve', listener, reason);
     return true;
   }
 
@@ -451,17 +457,18 @@ export function serveRequests({ previews, here = () => true, on, live }) {
       let events = null;
       const finish = (reason) => {
         signal?.removeEventListener('abort', abort);
-        chip?.();
+        const shown = chip;
         chip = null;
         events?.();
         events = null;
-        if (!controller) return;
         const ending = controller;
         controller = null;
-        try {
-          ending.enqueue(line({ stopped: reason }));
-          ending.close();
-        } catch {}
+        if (ending)
+          try {
+            ending.enqueue(line({ stopped: reason }));
+            ending.close();
+          } catch {}
+        shown?.();
       };
       const abort = () => {
         controller?.close();
