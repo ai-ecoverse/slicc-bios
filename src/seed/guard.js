@@ -1260,7 +1260,7 @@ class Guard {
     this.pendingAttachments = new Set();
     this.privateSessions = new Set();
     this.retiredTargets = new Set();
-    this.failedProof = new Set();
+    this.failedProof = new Map();
     this.proofNeeded = new Set();
     this.dropLogSeen = new Set();
     this.dropLogAt = 0;
@@ -1559,7 +1559,12 @@ class Guard {
   publish(message, caller, source) {
     if (message.method?.startsWith('Runtime.executionContext')) {
       const owner = this.contextOwners.get(source);
-      if (!owner || this.contextOwner(source)?.entry !== owner.entry) return;
+      if (
+        !owner ||
+        this.contextOwner(source)?.entry !== owner.entry ||
+        (owner.current && !owner.current())
+      )
+        return;
     }
     const notification = message.method === 'Target.attachedToTarget';
     if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId)) {
@@ -3866,10 +3871,11 @@ class Guard {
     return false;
   }
 
-  uncertainProof(targetId, uncertain = true) {
+  uncertainProof(targetId, uncertain = true, cause = 'unverified') {
     if (!targetId || this.retiredTargets.has(targetId)) return false;
     if (uncertain) {
-      this.failedProof.add(targetId);
+      if (!this.failedProof.has(targetId) || cause !== 'attaching iframe')
+        this.failedProof.set(targetId, cause);
       this.proofNeeded.add(targetId);
       this.proofEpoch.set(targetId, (this.proofEpoch.get(targetId) ?? 0) + 1);
       this.proofCommits.delete(targetId);
@@ -3939,7 +3945,7 @@ class Guard {
 
   failedScope(sessionId) {
     const owner = this.sessions.get(sessionId)?.targetId;
-    return [...this.failedProof].some((id) => this.relatedProof(owner, id));
+    return [...this.failedProof.keys()].some((id) => this.relatedProof(owner, id));
   }
 
   contextOwner({ method, sessionId, params = {} }, arriving = false) {
@@ -4299,7 +4305,11 @@ class Guard {
     const parentId = info.type === 'iframe' ? (info.parentId ?? owner) : undefined;
     this.learn({ ...info, ...(parentId ? { parentId } : {}) });
     if (info.url?.startsWith('chrome-error:') || this.is.target(info) || !URL.canParse(info.url))
-      this.uncertainProof(info.targetId);
+      this.uncertainProof(
+        info.targetId,
+        true,
+        parentId && info.url === '' ? 'attaching iframe' : 'unverified'
+      );
   }
 
   receiveFrame(message) {
@@ -7297,6 +7307,65 @@ class Guard {
     return true;
   }
 
+  async confirmedPageWorld(message) {
+    const {
+      sessionId,
+      params: { context },
+    } = message;
+    const arrival = this.contextOwners.get(message);
+    const owner = arrival?.entry;
+    const targetId = owner?.targetId;
+    const frame = context?.auxData?.frameId;
+    const url = this.frames.get(frame);
+    const loader = this.frameLoaders.get(frame);
+    const epoch = this.proofEpoch.get(targetId);
+    const attributed = () =>
+      this.contextOwner(message)?.entry === owner &&
+      [...this.failedProof].every(
+        ([id, cause]) =>
+          !this.relatedProof(targetId, id) || (id !== targetId && cause === 'attaching iframe')
+      );
+    if (
+      this.route !== 'extension' ||
+      !owner ||
+      !attributed() ||
+      this.targets.get(targetId)?.type !== 'page' ||
+      !frame ||
+      frame !== this.frameRoots.get(targetId) ||
+      !loader ||
+      !/^https?:/.test(url) ||
+      !this.sameDocumentOrdinary(url) ||
+      URL.parse(url)?.origin !== context.origin ||
+      typeof context.uniqueId !== 'string' ||
+      !context.uniqueId
+    )
+      return false;
+    const token = () =>
+      context.auxData.isDefault
+        ? this.contextChecks.get(sessionId)?.get(context.id)
+        : owner.bindings?.get(context.id);
+    const world = token();
+    if (!world || (world.message && world.message !== message)) return false;
+    arrival.current = () =>
+      token() === world &&
+      this.frameLoaders.get(frame) === loader &&
+      this.frames.get(frame) === url &&
+      this.targets.get(targetId)?.url === url &&
+      this.proofEpoch.get(targetId) === epoch &&
+      attributed();
+    const [answer, protectedPage] = await Promise.all([
+      this.contextAnswer({ message }, { uniqueContextId: context.uniqueId }),
+      this.answered(this.current(targetId)),
+    ]);
+    return (
+      protectedPage === false &&
+      !answer?.error &&
+      !answer?.result?.exceptionDetails &&
+      answer?.result?.result?.value === url &&
+      arrival.current()
+    );
+  }
+
   async contentEvent(message) {
     if (message.method === 'Page.screencastFrame') {
       if (this.shouldStopCast(message.sessionId)) this.forgetCast(message.sessionId);
@@ -7323,7 +7392,13 @@ class Guard {
     const dropped = this.failedScope(message.sessionId) && contentRead(message.method);
     if (dropped && message.method.startsWith('Runtime.')) {
       const owner = this.sessions.get(message.sessionId)?.targetId;
-      const failed = [...this.failedProof].find((id) => this.relatedProof(owner, id));
+      const failed = [...this.failedProof.keys()].find((id) => this.relatedProof(owner, id));
+      if (
+        message.method === 'Runtime.executionContextCreated' &&
+        failed !== owner &&
+        (await this.confirmedPageWorld(message))
+      )
+        return false;
       this.droppedContext(message, `failed proof of ${failed}`);
     }
     return dropped;
