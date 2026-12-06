@@ -1,5 +1,6 @@
 import { tabList } from './live.js';
 import { APPROVAL_MS, BUSY, REST_MS, refused, session } from './requests.js';
+import { told } from './tabs.js';
 
 export const CLICKS_CHANNEL = 'slicc-clicks';
 export { APPROVAL_MS };
@@ -47,6 +48,11 @@ export function attention({
   };
 }
 
+function outcome(decision, reason, shown) {
+  if (shown || decision !== 'once') return [decision, reason];
+  return ['deny', 'withdrawn'];
+}
+
 export function createClicks({
   channel = new BroadcastChannel(CLICKS_CHANNEL),
   tab,
@@ -62,8 +68,14 @@ export function createClicks({
   const resting = new Map();
   const listeners = { approvals: new Set(), ended: new Set() };
   let count = 0;
+  let missed = 0;
   const emit = (type, value) => {
-    for (const listener of [...listeners[type]]) listener(value);
+    for (const listener of [...listeners[type]]) if (!told('clicks', listener, value)) missed += 1;
+  };
+  const shows = (list) => {
+    const before = missed;
+    shared.show(list);
+    return missed === before;
   };
   const shared = tabList({
     channel,
@@ -125,25 +137,35 @@ export function createClicks({
       const release = notice({ title, body, tag: item.id });
       const withdraw = () => settle('deny', 'withdrawn');
       const timer = timers.setTimeout(() => settle('deny', 'expired'), wait);
+      let publishing = true;
+      let held = null;
       const settle = (decision, reason) => {
-        if (!pending.delete(item.id)) return;
+        if (!pending.has(item.id)) return;
+        if (publishing) {
+          held ??= [decision, reason];
+          return;
+        }
+        pending.delete(item.id);
         waiting.delete(key);
         timers.clearTimeout(timer);
         signal?.removeEventListener('abort', withdraw);
         release();
-        shared.set(
-          shared.mine().filter((entry) => entry.id !== item.id),
-          { ended: [{ id: item.id, reason: reason ?? 'answered' }] }
-        );
-        if (reason) emit('ended', { id: item.id, reason });
-        if (decision === 'once') return resolve();
+        const shown = shows(shared.mine().filter((entry) => entry.id !== item.id));
+        const [answer, why] = outcome(decision, reason, shown);
+        shared.tell({ ended: [{ id: item.id, reason: why ?? 'answered' }] });
+        if (why) emit('ended', { id: item.id, reason: why });
+        if (answer === 'once') return resolve();
         if (signal?.aborted) return reject(signal.reason);
         resting.set(key, now() + rest);
-        reject(refused(reason === 'expired' ? CLICK_LATE : dismissed));
+        reject(refused(why === 'expired' ? CLICK_LATE : dismissed));
       };
       pending.set(item.id, { settle });
       signal?.addEventListener('abort', withdraw, { once: true });
-      shared.set([...shared.mine(), item]);
+      const shown = shows([...shared.mine(), item]);
+      publishing = false;
+      if (!shown || signal?.aborted) return withdraw();
+      shared.tell();
+      if (held) settle(...held);
     });
   };
   return {
