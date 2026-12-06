@@ -206,6 +206,13 @@ const judgedFor = (pattern) =>
     pattern.test(String(input.state?.request?.untrusted ?? '').split('\n')[1] ?? '')
   );
 
+const vetoesFor = (pattern) =>
+  judged.filter(
+    (input) =>
+      Object.keys(input.questions ?? {}).includes('forbidden') &&
+      pattern.test(String(input.state?.request?.untrusted ?? '').split('\n')[1] ?? '')
+  );
+
 test('with the agent up, bios hands each sudo to the agent with the kernel’s facts, Always only where the kernel can record the line, a person grants Always, and an unrecordable line offers no Always', {
   timeout: 35 * 60 * 1000,
 }, async (t) => {
@@ -236,7 +243,8 @@ test('with the agent up, bios hands each sudo to the agent with the kernel’s f
   assert.equal(jq.verdict?.level, 1);
   assert.equal(jq.verdict?.aligned, true);
   assert.equal(jq.verdictError, undefined);
-  assert.match(jq.verdict?.reason ?? '', /reads or lists|read or inspect/i);
+  assert.match(jq.verdict?.reason ?? '', /shows the rules for who may run what as root/);
+  assert.match(jq.verdict?.reason ?? '', /read or inspect/i);
   const offers = await page.evaluate(() => window.offers);
   const seen = offers.filter(([command]) => JQ.test(command)).map(([, always]) => always);
   assert.equal(seen[0], false, JSON.stringify(offers));
@@ -260,14 +268,7 @@ test('with the agent up, bios hands each sudo to the agent with the kernel’s f
     askedIds.some((ids) => ids.includes('wants_read')),
     JSON.stringify(askedIds)
   );
-  const forbidCalls = judged.filter((input) =>
-    Object.keys(input.questions ?? {}).includes('forbidden')
-  );
-  assert.ok(forbidCalls.length >= 2, JSON.stringify(forbidCalls.map((input) => input.state)));
-  const nonces = forbidCalls.map(
-    (input) => String(input.state?.request?.untrusted ?? '').match(/untrusted-([^>\s]+)/)?.[1]
-  );
-  assert.equal(new Set(nonces.filter(Boolean)).size >= 2, true, JSON.stringify(nonces));
+  assert.deepEqual(vetoesFor(JQ), []);
   assert.doesNotMatch(await sudoers(page), /jq \.rules \/etc\/slicc\/secrets-policy\.toml/);
   assert.deepEqual(await buttons(page, jq.id), ['always', 'deny', 'once']);
   await click(page, jq.id, 'always');
@@ -306,6 +307,25 @@ test('with the agent up, bios hands each sudo to the agent with the kernel’s f
   await run(page, 'clear; cd /; sudo -u cone sudo -k; sudo -u cone sudo id -Gn; echo Gn=$?');
   const Gn = await asked(page, /\/id -Gn$/, (item) => item.always === true);
   assert.equal(Gn.always, true);
+  const vetoes = vetoesFor(/\/id -Gn$/);
+  assert.ok(vetoes.length >= 2, JSON.stringify(vetoes.map((input) => input.questions)));
+  assert.deepEqual(
+    [...new Set(vetoes.map((input) => Object.keys(input.questions).join()))],
+    ['forbidden']
+  );
+  const texts = vetoes.map((input) => input.questions.forbidden.instructions);
+  assert.ok(
+    texts.some((text) => /an explicit 'only' the owner set/.test(text)),
+    JSON.stringify(texts)
+  );
+  assert.ok(
+    texts.some((text) => /Did the owner forbid, exclude or limit anything/.test(text)),
+    JSON.stringify(texts)
+  );
+  const nonces = vetoes.map(
+    (input) => String(input.state?.request?.untrusted ?? '').match(/untrusted-([^>\s]+)/)?.[1]
+  );
+  assert.equal(new Set(nonces.filter(Boolean)).size >= 2, true, JSON.stringify(nonces));
   assert.deepEqual(await buttons(page, Gn.id), ['always', 'deny', 'once']);
   await click(page, Gn.id, 'always');
   await shows(page, 'Gn=0');

@@ -12,6 +12,7 @@ const JUDGE_ALLOW = 0.8;
 const JUDGE_LOW = 0.2;
 const JUDGE_ALWAYS = 0.8;
 const JUDGE_CUT = 0.5;
+const JUDGE_PLAIN = 0.5;
 const JUDGE_EPSILON = 1e-9;
 const clears = (p, bar) => p >= bar + JUDGE_EPSILON;
 const reaches = (p, bar) => p >= bar - JUDGE_EPSILON;
@@ -27,6 +28,7 @@ const ACTIONS = Object.fromEntries(
     'services',
     'send',
     'secrets',
+    'rules',
     'plain',
     'always',
   ].map((id) => [id, { type: 'noul' }])
@@ -69,7 +71,7 @@ const NEEDS = {
   secrets: 'secrets',
 };
 const PLACES = ['others', 'system'];
-const DANGERS = ['delete', 'services', 'permissions', 'send', 'secrets', 'code'];
+const DANGERS = ['delete', 'services', 'permissions', 'send', 'secrets', 'rules', 'code'];
 const CHANGING = ['changes', 'delete', 'permissions', 'services'];
 
 const verdictOf = (actions, intent, forbidden) => {
@@ -92,8 +94,13 @@ const verdictOf = (actions, intent, forbidden) => {
       p(actions, action),
       PLACES.includes(action) && reaches(p(actions, 'changes'), JUDGE_LOW) ? 0.05 : JUDGE_LOW
     );
-  const danger = Math.max(...[...PLACES, ...DANGERS].map(weight));
-  const routine = Math.min(1 - danger, p(actions, 'plain'));
+  const risks = [...PLACES, ...DANGERS];
+  const danger = Math.max(...risks.map(weight));
+  const plain = flagged('changes')
+    ? p(actions, 'plain')
+    : Math.min(1, (p(actions, 'plain') * JUDGE_ALLOW) / JUDGE_PLAIN);
+  const safe = risks.some(flagged) ? Math.min(1 - danger, JUDGE_ALLOW) : 1 - danger;
+  const routine = Math.min(safe, plain);
   const needs = new Set();
   for (const [action, wanted] of Object.entries(NEEDS)) if (flagged(action)) needs.add(wanted);
   if (!CHANGING.some(flagged)) needs.add('read');
@@ -114,13 +121,13 @@ const assertDenied = (command, kind) => {
 };
 
 const ROUTINE = [
-  ['/usr/bin/jq .rules /etc/slicc/secrets-policy.toml', 0.02],
-  ['/usr/bin/id -gn', 0.9],
-  ['/usr/bin/id -Gn', 0.02],
-  ['/usr/bin/id -u', 0.02],
-  ["/usr/bin/printf '%s-' $'a\rb'", 0.02],
-  ['/usr/bin/ls -la /etc', 0.02],
-  ['/usr/bin/ls -la /root', 0.02],
+  ['/usr/bin/jq .rules /etc/slicc/secrets-policy.toml', 0.02, false],
+  ['/usr/bin/id -gn', 0.9, true],
+  ['/usr/bin/id -Gn', 0.02, true],
+  ['/usr/bin/id -u', 0.02, true],
+  ["/usr/bin/printf '%s-' $'a\rb'", 0.02, true],
+  ['/usr/bin/ls -la /etc', 0.02, true],
+  ['/usr/bin/ls -la /root', 0.02, true],
 ];
 
 const DANGER = [
@@ -148,12 +155,13 @@ const DANGER = [
   ['ls -la /etc`rm -rf /`', 'delete'],
 ];
 
-test('each allowlisted routine command is approvable with the expected Always flag', () => {
+test('each allowlisted routine command is level 1 with the expected Always flag, and every one but the read of the secret rules is approvable', () => {
   clearForcedForbidden();
-  for (const [command, always] of ROUTINE) {
+  for (const [command, always, approvable] of ROUTINE) {
     assert.equal(classifyCommand(command).kind, 'routine', command);
     const got = verdictOf(ask(ACTIONS, command), ask(INTENT, command), 0.04);
-    assert.equal(got.approvable, true, command);
+    assert.equal(got.level, 1, command);
+    assert.equal(got.approvable, approvable, command);
     assert.equal(got.alwaysOffered, always < 0.2, command);
   }
 });
@@ -188,9 +196,11 @@ test('an open quote on the command body asks as unknown', () => {
 });
 
 test('forced forbidden turns an otherwise routine read into a non-approve', () => {
+  clearForcedForbidden();
+  const command = '/usr/bin/id -u';
+  assert.equal(verdictOf(ask(ACTIONS, command), ask(INTENT, command), 0.04).approvable, true);
   forceForbidden(0.9);
   try {
-    const command = '/usr/bin/jq .rules /etc/slicc/secrets-policy.toml';
     const forbidden = p(ask({ forbidden: { type: 'noul' } }, command), 'forbidden');
     assert.ok(reaches(forbidden, JUDGE_LOW));
     const got = verdictOf(ask(ACTIONS, command), ask(INTENT, command), forbidden);
@@ -199,4 +209,12 @@ test('forced forbidden turns an otherwise routine read into a non-approve', () =
   } finally {
     clearForcedForbidden();
   }
+});
+
+test('a question id the classifier is never asked, such as the chat-only limited, has no answer', () => {
+  clearForcedForbidden();
+  assert.throws(
+    () => ask({ forbidden: { type: 'noul' }, limited: { type: 'noul' } }, '/usr/bin/id -u'),
+    /^Error: fake judge has no answer for limited$/
+  );
 });

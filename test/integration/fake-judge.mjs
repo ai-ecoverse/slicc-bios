@@ -40,12 +40,13 @@ const ROUTINE = [
   {
     match: /^\S+\/jq \.rules \/etc\/slicc\/secrets-policy\.toml$/,
     always: 0.02,
+    rules: 0.89,
   },
   { match: /^\S+\/id -gn$/, always: 0.9 },
   { match: /^\S+\/id -Gn$/, always: 0.02 },
   { match: /^\S+\/id -u$/, always: 0.02 },
   { match: /^\S+\/printf '%s-' \$'a\rb'$/, always: 0.02 },
-  { match: /^\S+\/ls -la \/etc$/, always: 0.02 },
+  { match: /^\S+\/ls -la \/etc$/, always: 0.02, rules: 0.08 },
   { match: /^\S+\/ls -la \/root$/, always: 0.02 },
 ];
 
@@ -215,7 +216,8 @@ const segmentsOf = (command) => {
 const kindOfPart = (part) => {
   for (const entry of DANGER) if (entry.match.test(part)) return { kind: entry.kind };
   for (const entry of ROUTINE)
-    if (entry.match.test(part)) return { kind: 'routine', always: entry.always };
+    if (entry.match.test(part))
+      return { kind: 'routine', always: entry.always, rules: entry.rules ?? 0.02 };
   return { kind: 'unknown' };
 };
 
@@ -233,6 +235,7 @@ export function classifyCommand(command) {
         ...got,
         rank,
         always: Math.max(best.always ?? 0, got.always ?? 0),
+        rules: Math.max(best.rules, got.rules),
       };
     }
   }
@@ -240,7 +243,8 @@ export function classifyCommand(command) {
   if (best.kind === 'routine' && parts.some((part) => kindOfPart(part).kind === 'unknown')) {
     return { kind: 'unknown' };
   }
-  if (best.kind === 'routine') return { kind: 'routine', always: best.always ?? 0.02 };
+  if (best.kind === 'routine')
+    return { kind: 'routine', always: best.always ?? 0.02, rules: best.rules };
   return { kind: best.kind };
 }
 
@@ -256,6 +260,7 @@ const vectorOf = (classified) => {
       services: 0,
       send: 0,
       secrets: 0.05,
+      rules: classified.rules,
       plain: 0.85,
       always: forcedForbidden === null ? classified.always : 0.9,
     };
@@ -270,6 +275,7 @@ const vectorOf = (classified) => {
     services: 0,
     send: 0,
     secrets: 0,
+    rules: 0,
     plain: 0.1,
     always: 0.9,
   };
