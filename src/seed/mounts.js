@@ -1,5 +1,6 @@
 import { attachKernel } from '@ai-ecoverse/slicc-kernel';
 import { plainName } from './link.js';
+import { told } from './tabs.js';
 import { enforced, PROTECTED } from './update.js';
 import { keepMounts, underProtected } from './users.js';
 
@@ -279,7 +280,7 @@ export function createFolders({
   let forced = false;
 
   const emit = (type, detail) => {
-    for (const listener of [...(listeners.get(type) ?? [])]) listener(detail);
+    for (const listener of [...(listeners.get(type) ?? [])]) told('folders', listener, detail);
   };
   const mounted = () => folders(table).map((entry) => entry.target);
   const inside = (path) => mounted().some((target) => under(path, target));

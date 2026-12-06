@@ -1,3 +1,5 @@
+import { told } from './tabs.js';
+
 export const SWITCHES_KEY = 'slicc-os.switches';
 
 export const switchedOff = (what) => `${what} capture is off in seven's settings`;
@@ -22,7 +24,7 @@ export function createSwitches({
   const list = () => [...added].map(([name, { label }]) => ({ key: name, label, on: on(name) }));
   const emit = () => {
     const now = list();
-    for (const listener of [...listeners]) listener(now);
+    for (const listener of [...listeners]) told('switches', listener, now);
   };
   const turned = (before) => {
     for (const [name, entry] of added) if (before[name] !== false && !on(name)) entry.off();

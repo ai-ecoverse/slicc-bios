@@ -1,4 +1,5 @@
 import { ADOBE_PROXY, imsHosts, relayed, SEVEN_CLIENT } from './adobe.js';
+import { told } from './tabs.js';
 
 export const SUPPORT_API = '/api/support/';
 export const SUPPORT_KEY = 'slicc-os.support';
@@ -211,7 +212,7 @@ class Support {
   }
 
   emit(type, value) {
-    for (const listener of [...this.listeners[type]]) listener(value);
+    for (const listener of [...this.listeners[type]]) told('support', listener, value);
   }
 
   who(s) {

@@ -3,6 +3,7 @@ import { asker, refused, who } from './requests.js';
 import { httpRelay } from './serve-http.js';
 import { createServeHub, serveHubBase } from './serve-hub.js';
 import { createSnapshots, snapshotOptions, snapshotPrompt, snapshotStore } from './snapshot.js';
+import { told } from './tabs.js';
 
 export const SERVED_PREFIX = '/srv/serve/';
 export const PREVIEWS_SWITCH = { key: 'previews', label: 'Public previews' };
@@ -228,7 +229,7 @@ export function createPreviews({
     entries.delete(entry.id);
     relay.drop(entry.previewToken);
     bridging.drop(entry);
-    for (const listener of [...entry.listeners]) listener(reason);
+    for (const listener of [...entry.listeners]) told('serve', listener, reason);
     if (revoking && entry.previewToken)
       revoke(entry.previewToken).catch((error) =>
         warn(`serve: revoking the preview ${entry.previewToken}: ${error.message}`)
