@@ -1342,6 +1342,8 @@ class Guard {
   contextOwners = new WeakMap();
   pendingLocations = new Set();
   shotLocations = new WeakMap();
+  privateCompositeReads = new WeakMap();
+  privateCompositeCasts = new Map();
 
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
@@ -3201,7 +3203,11 @@ class Guard {
     return (
       this.aggregateTaint.has(source) ||
       this.aggregateArrivals.get(source) !== scope?.aggregateVersion ||
-      this.aggregateBlocked(message.sessionId)
+      this.aggregateBlocked(
+        message.sessionId,
+        message.method === 'Page.screencastFrame' &&
+          this.privateCompositeCasts.get(message.sessionId)
+      )
     );
   }
 
@@ -3573,7 +3579,260 @@ class Guard {
     this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
   }
 
-  aggregateBlocked(session) {
+  onlyPrivatePlacement(target, session, outer) {
+    if (
+      this.sessions.has(outer) ||
+      session === outer ||
+      this.privateSessions.has(session) ||
+      this.navSessions.has(session) ||
+      this.sessions.has(session) ||
+      this.published.has(session) ||
+      this.clientAttachPending(target)
+    )
+      return false;
+    for (const entry of this.sessions.values()) if (entry.targetId === target) return false;
+    return true;
+  }
+
+  privateScopeCurrent(id, session, scope, loader, epoch, revision) {
+    return (
+      typeof loader === 'string' &&
+      !!loader &&
+      this.scopes.get(id) === scope &&
+      this.placements.get(session) === id &&
+      scope.sessionId === session &&
+      scope.loader === loader &&
+      scope.bindingLoaders?.get(scope.root) === loader &&
+      this.aggregateDocument(id).loader === loader &&
+      this.revisions.get(id) === revision &&
+      this.proofEpoch.get(id) === epoch &&
+      !this.gone.has(session) &&
+      !this.detachedSessions.has(session) &&
+      !this.retiredTargets.has(id) &&
+      !this.failedProof.has(id) &&
+      !this.proofNeeded.has(id) &&
+      !this.ownOrigin(id) &&
+      !this.relatedHeld(id) &&
+      !this.targets.get(id)?.guarded &&
+      !this.pageLocked(id)
+    );
+  }
+
+  privateEdgeCurrent(edge, pin) {
+    const { owner, target, outer, session, guardian } = edge;
+    const peers = this.aggregateByChild.get(target);
+    return (
+      !this.closed &&
+      !this.closing &&
+      !edge.parent &&
+      !edge.replaced &&
+      !edge.retired &&
+      this.aggregateParents.get(owner) === edge.group &&
+      edge.group?.edges.get(edge.key) === edge &&
+      peers?.size === 1 &&
+      peers.has(edge) &&
+      pin.entry.published &&
+      this.published.has(pin.caller) &&
+      this.publishing(pin.caller, owner, pin.entry) &&
+      !this.quarantined.has(pin.caller) &&
+      guardian === this.navs.get(owner) &&
+      guardian === this.navSessions.get(outer) &&
+      guardian?.admitted &&
+      guardian.session === outer &&
+      this.privateSessions.has(outer) &&
+      !guardian.failed &&
+      !guardian.retired &&
+      pin.parentScope.aggregateVersion === pin.version &&
+      pin.parentScope.root === edge.frame &&
+      edge.frame === edge.parentFrame &&
+      pin.childScope.parent === owner &&
+      pin.childScope.root === target &&
+      this.onlyPrivatePlacement(target, session, outer) &&
+      (!pin.url || this.frames.get(target) === pin.url) &&
+      this.privateScopeCurrent(
+        owner,
+        outer,
+        pin.parentScope,
+        edge.loader,
+        pin.ownerEpoch,
+        pin.ownerRevision
+      ) &&
+      this.privateScopeCurrent(
+        target,
+        session,
+        pin.childScope,
+        pin.loader,
+        pin.childEpoch,
+        pin.childRevision
+      )
+    );
+  }
+
+  privateEdgePin(edge, caller, entry, parentScope) {
+    const { owner, target } = edge;
+    const childScope = this.scopes.get(target);
+    if (owner !== entry.targetId || !childScope || edge.parent || !edge.guardian) return;
+    const pin = {
+      caller,
+      entry,
+      parentScope,
+      childScope,
+      loader: childScope.loader,
+      ownerEpoch: this.proofEpoch.get(owner),
+      childEpoch: this.proofEpoch.get(target),
+      ownerRevision: this.revisions.get(owner),
+      childRevision: this.revisions.get(target),
+      parentWait: this.placementsPending.get(owner),
+      childWait: this.placementsPending.get(target),
+      version: parentScope.aggregateVersion,
+    };
+    if (this.privateEdgeCurrent(edge, pin)) return pin;
+  }
+
+  beginComposite(message) {
+    if (!this.aggregateDenied(message)) return true;
+    const plan = this.privateCompositePlan(message);
+    if (!plan) return false;
+    this.privateCompositeReads.set(message, plan);
+    return true;
+  }
+
+  privateCompositePlan(message) {
+    const caller = message.sessionId,
+      entry = this.sessions.get(caller),
+      owner = entry?.targetId;
+    const scope = this.scopes.get(owner),
+      branch = this.aggregateBranches.get(owner);
+    if (
+      !entry ||
+      !scope ||
+      !branch ||
+      this.aggregateTaint.has(message) ||
+      !aggregateMethods.has(message.method) ||
+      this.unplacedRemoteOwner(caller)
+    )
+      return;
+    const pins = new Map();
+    for (const group of branch) {
+      if (group.full || group.owners.size) return;
+      for (const edge of group.edges.values()) {
+        if (!edge.required || this.currentAggregate(edge)) continue;
+        const pin = this.privateEdgePin(edge, caller, entry, scope);
+        if (!pin) return;
+        pins.set(edge, pin);
+      }
+    }
+    if (pins.size) return { pins };
+  }
+
+  async ordinaryPlacementInfo(id, deadline) {
+    const reply = await this.call('Target.getTargetInfo', { targetId: id }, undefined, deadline);
+    const item = reply.result?.targetInfo;
+    if (
+      !reply.error &&
+      reply.sessionId === undefined &&
+      item?.targetId === id &&
+      this.sameDocumentOrdinary(item.url) &&
+      !this.privateInfo(item)
+    )
+      return item;
+  }
+
+  privateTreeMatches(reply, edge, pin, url) {
+    const frames = this.documentFrames(reply.result?.frameTree),
+      root = frames?.[0];
+    return (
+      !reply.error &&
+      reply.sessionId === edge.session &&
+      root?.id === edge.target &&
+      root.parentId === edge.parentFrame &&
+      root.loaderId === pin.loader &&
+      root.url === url &&
+      frames.every(
+        (f) =>
+          typeof f.loaderId === 'string' &&
+          f.loaderId &&
+          this.sameDocumentOrdinary(f.url) &&
+          f.securityOrigin === URL.parse(f.url)?.origin &&
+          f.unreachableUrl === undefined &&
+          f.unreachableURL === undefined &&
+          !this.protectedFrame(f)
+      )
+    );
+  }
+
+  async provePrivateEdge(message, edge, pin, deadline) {
+    const live = () =>
+      Date.now() < deadline &&
+      this.owns(message) &&
+      !this.finished.has(message) &&
+      !this.aggregateTaint.has(message) &&
+      this.privateEdgeCurrent(edge, pin);
+    if (!live()) return false;
+    const child = await this.ordinaryPlacementInfo(edge.target, deadline);
+    if (
+      !live() ||
+      child?.type !== 'iframe' ||
+      child.parentId !== edge.owner ||
+      (child.parentFrameId !== undefined && child.parentFrameId !== edge.parentFrame) ||
+      child.openerId
+    )
+      return false;
+    const parent = await this.ordinaryPlacementInfo(edge.owner, deadline);
+    if (
+      !live() ||
+      parent?.type !== 'page' ||
+      parent.openerId ||
+      parent.parentId ||
+      parent.url !== this.frames.get(edge.frame)
+    )
+      return false;
+    const enabled = await this.call('Page.enable', {}, edge.session, deadline);
+    if (
+      !live() ||
+      enabled.error ||
+      enabled.sessionId !== edge.session ||
+      invalidAck(enabled.result)
+    )
+      return false;
+    const read = await this.call('Page.getFrameTree', {}, edge.session, deadline);
+    if (!live() || !this.privateTreeMatches(read, edge, pin, child.url)) return false;
+    pin.url = child.url;
+    return true;
+  }
+
+  async provePrivateComposite(message) {
+    const plan = this.privateCompositeReads.get(message);
+    if (!plan || plan.proved) return false;
+    const deadline = Date.now() + ANSWER_MS;
+    for (const [edge, pin] of plan.pins)
+      if (!(await this.provePrivateEdge(message, edge, pin, deadline))) return false;
+    plan.proved = true;
+    return this.owns(message) && !this.aggregateTaint.has(message) && !this.privatePlanLost(plan);
+  }
+
+  privatePlanLost(plan) {
+    if (!plan) return false;
+    for (const [edge, pin] of plan.pins) if (!this.privateEdgeCurrent(edge, pin)) return true;
+    return false;
+  }
+
+  privateCompositeReady(plan, edge, waiting) {
+    const pin = plan?.pins.get(edge);
+    if (!pin) return false;
+    const beforeSend = waiting && !plan.sent;
+    if (!plan.proved && !beforeSend) return false;
+    const ready = (s, id, initial) =>
+      (s.ready && s.ownersReady && s.setup && !s.failed && !s.pending) ||
+      (beforeSend && initial && this.placementsPending.get(id) === initial);
+    return (
+      ready(pin.parentScope, edge.owner, pin.parentWait) &&
+      ready(pin.childScope, edge.target, pin.childWait)
+    );
+  }
+
+  aggregateBlocked(session, plan, waiting = false) {
+    if (this.privatePlanLost(plan)) return true;
     const target = this.scopeTarget(session),
       branch = this.aggregateBranches.get(target);
     const scope = this.scopes.get(target);
@@ -3587,17 +3846,24 @@ class Guard {
     for (const group of branch) {
       if (group.full || group.owners.size) return true;
       for (const edge of group.edges.values())
-        if (edge.required && !this.currentAggregate(edge)) return true;
+        if (
+          edge.required &&
+          !this.currentAggregate(edge) &&
+          !this.privateCompositeReady(plan, edge, waiting)
+        )
+          return true;
     }
     return false;
   }
 
-  aggregateDenied(message) {
+  aggregateDenied(message, waiting = false) {
     return (
       this.aggregateTaint.has(message) ||
-      ((this.aggregateBranches.size || typeof this.privateFrames === 'function') &&
-        aggregateMethods.has(message.method) &&
-        this.aggregateBlocked(message.sessionId))
+      (aggregateMethods.has(message.method) &&
+        (this.aggregateBranches.size ||
+          typeof this.privateFrames === 'function' ||
+          this.privateCompositeReads.has(message)) &&
+        this.aggregateBlocked(message.sessionId, this.privateCompositeReads.get(message), waiting))
     );
   }
 
@@ -3628,7 +3894,7 @@ class Guard {
   shouldStopCast(sessionId) {
     const targetId = this.scopeTarget(sessionId);
     return (
-      this.aggregateBlocked(sessionId) ||
+      this.aggregateBlocked(sessionId, this.privateCompositeCasts.get(sessionId)) ||
       this.paintPlacementPending(sessionId) ||
       this.unplacedRemoteOwner(sessionId) ||
       this.locked(sessionId) ||
@@ -3643,9 +3909,18 @@ class Guard {
     );
   }
 
+  startCast(message) {
+    const { sessionId } = message;
+    this.casts.add(sessionId);
+    const plan = this.privateCompositeReads.get(message);
+    if (plan?.proved) this.privateCompositeCasts.set(sessionId, plan);
+    else this.privateCompositeCasts.delete(sessionId);
+  }
+
   forgetCast(sessionId) {
     if (!this.casts.has(sessionId)) return false;
     this.casts.delete(sessionId);
+    this.privateCompositeCasts.delete(sessionId);
     void this.call('Page.stopScreencast', {}, sessionId);
     return true;
   }
@@ -3659,7 +3934,7 @@ class Guard {
   stopCasts() {
     if (this.aggregateBranches.size)
       for (const command of this.pendingContent) {
-        if (this.aggregateDenied(command)) this.aggregateTaint.add(command);
+        if (this.aggregateDenied(command, true)) this.aggregateTaint.add(command);
       }
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
@@ -6641,7 +6916,8 @@ class Guard {
       const observed = await this.replacementTree(message.sessionId, Date.now() + ANSWER_MS);
       if (!this.confirmReplacement(subject, observed)) return this.refuse(message);
     }
-    if (this.aggregateDenied(message)) return this.refuse(message);
+    if (this.aggregateDenied(message) && !(await this.provePrivateComposite(message)))
+      return this.refuse(message);
     await this.retryFailedOrigin(message.sessionId, message.method);
     if (await this.refuseUnsafeContent(message)) return;
     if (!(await this.proveContent(message))) return this.refuse(message);
@@ -11609,7 +11885,10 @@ class Guard {
     }
     const turn = this.turnRefusal(message);
     if (turn) return this.refuse(message, turn);
-    if (method === 'Page.stopScreencast') this.casts.delete(sessionId);
+    if (method === 'Page.stopScreencast') {
+      this.casts.delete(sessionId);
+      this.privateCompositeCasts.delete(sessionId);
+    }
     this.noteRuntimeSubscription(method, sessionId);
     if (sessionId && method === 'Page.enable') this.pages.add(sessionId);
     if (method === 'Page.disable') this.forgetPageSubscription(this.navSessions.get(sessionId));
@@ -11631,6 +11910,12 @@ class Guard {
       this.worlds.delete(sessionId);
       this.forgetProbeSession(sessionId);
     }
+  }
+
+  recordDispatch(message) {
+    const plan = this.privateCompositeReads.get(message);
+    if (plan) plan.sent = true;
+    this.asked.set(requestKey(message), message);
   }
 
   sendOwned(message, outgoing) {
@@ -11671,12 +11956,12 @@ class Guard {
       return this.refuse(message);
     if (method === 'Page.createIsolatedWorld')
       this.worldDocuments.set(message, this.worldDocument(sessionId, params.frameId));
-    if (method === 'Page.startScreencast') this.casts.add(sessionId);
+    if (method === 'Page.startScreencast') this.startCast(message);
     this.recordIssued(message);
     this.timeAttach(message);
     if (method === 'Target.closeTarget') this.rememberClosingPage(message);
     this.rememberBindingRequest(message);
-    this.asked.set(requestKey(message), message);
+    this.recordDispatch(message);
     if (sealable(outgoing.method)) this.pendingContent.add(message);
     if (!QUIET.has(outgoing.method)) this.changed();
     this.takeTurn(message);
@@ -12489,7 +12774,14 @@ class Guard {
         message,
         this.scopes.get(this.scopeTarget(message.sessionId))?.aggregateVersion
       );
-      if (this.aggregateBlocked(message.sessionId)) this.aggregateTaint.add(message);
+      if (
+        this.aggregateBlocked(
+          message.sessionId,
+          message.method === 'Page.screencastFrame' &&
+            this.privateCompositeCasts.get(message.sessionId)
+        )
+      )
+        this.aggregateTaint.add(message);
     }
     if (message.method === 'Target.targetDestroyed') {
       for (const edge of this.aggregateByChild.get(message.params?.targetId) ?? [])
@@ -13152,6 +13444,7 @@ class Guard {
       this.aggregateBranches,
       this.aggregateByChild,
       this.aggregateParents,
+      this.privateCompositeCasts,
       this.internal,
       this.pendingAttachments,
       this.attachments,
@@ -13227,7 +13520,7 @@ class Guard {
       const held = this.heldCommand(message);
       const flight = this.commandFlight(message);
       if (held && !flight) return this.refuseHeld(message);
-      if (this.aggregateDenied(message)) return this.refuse(message);
+      if (!this.beginComposite(message)) return this.refuse(message);
       if (this.unsafeAtReceipt(message)) this.unsafe.add(message);
       if (sealable(message.method)) this.pendingContent.add(message);
       if (
