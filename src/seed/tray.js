@@ -788,8 +788,13 @@ async function announce({ tell, stage, led, report }, fresh, current, recover) {
   return told.filter(Boolean).length;
 }
 
-const said = (failure) =>
-  typeof failure?.message === 'string' ? failure.message : 'the tray failed without a message';
+const said = (failure) => {
+  try {
+    const message = failure?.message;
+    if (typeof message === 'string') return message;
+  } catch {}
+  return 'the tray failed without a message';
+};
 
 const telling = (links, notify, url) =>
   Promise.all(
@@ -808,7 +813,12 @@ const saving = (storage, devices, unlinked) => () => ({
   unlinked: persist(storage, UNLINKED_KEY, [...unlinked]),
 });
 
-const warn = (failure) => console.warn(`tray: ${said(failure)}`);
+const warn = (failure) => {
+  const line = `tray: ${said(failure)}`;
+  try {
+    console.warn(line);
+  } catch {}
+};
 
 const fire = (listeners, report) => {
   for (const listener of [...listeners]) {

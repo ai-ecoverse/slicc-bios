@@ -1633,6 +1633,44 @@ const throwingOnce = (tray, when, failure) => {
   return seen;
 };
 
+const unreadable = () => ({
+  get message() {
+    throw new Error('this message cannot be read');
+  },
+});
+
+const brokenConsole = (t) =>
+  t.mock.method(console, 'warn', () => {
+    throw new Error('the console is gone');
+  });
+
+test("a tray status listener that throws a value whose message can't be read, while the console throws too, leaves the listener after it hearing the drop and a reconnect that leads the tray again, and the tray says it failed without a message", async (t) => {
+  const warned = brokenConsole(t);
+  const leader = tray(storage({}));
+  const socket = await leader.lead();
+  const seen = throwingOnce(
+    leader.tray,
+    (current) => current.state === 'reconnecting',
+    unreadable()
+  );
+  const heard = [];
+  leader.tray.on(() => heard.push(leader.tray.status().state));
+  socket.drop();
+  assert.equal(seen.thrown, 1);
+  assert.equal(heard.at(-1), 'reconnecting');
+  assert.deepEqual(
+    [leader.tray.status().state, leader.tray.status().error],
+    ['reconnecting', 'the tray failed without a message']
+  );
+  assert.deepEqual(warnings(warned), ['tray: the tray failed without a message']);
+  await bounded(leader.timers.armed(1_000), 'the reconnect');
+  const before = leader.sockets.length;
+  await leader.timers.advance(1_000);
+  assert.equal(leader.sockets.length, before + 1);
+  leader.sockets.at(-1).deliver({ type: 'leader.connected' });
+  assert.deepEqual([leader.tray.status().state, leader.tray.status().error], ['ready', null]);
+});
+
 test('a tray status listener that throws when the tray goes reconnecting still leaves a reconnect that leads the tray again, and the tray reports its error', async (t) => {
   const warned = t.mock.method(console, 'warn', () => undefined);
   const leader = tray(storage({}));
@@ -1903,6 +1941,21 @@ test("links subscribers that throw, registered before the Network port's, still 
     'links: the device record broke',
     'links: a subscriber failed without a message',
   ]);
+});
+
+test("a links subscriber that throws a value whose message can't be read, while the console throws too, still leaves the Network port's subscribers hearing the change", async (t) => {
+  const warned = brokenConsole(t);
+  const router = createExitRouter();
+  const links = createLinks({ router, makePeer: () => ({}), timers: clock() });
+  links.on(() => {
+    throw unreadable();
+  });
+  const network = createNetwork(PAGE, { links, router, storage: storage() }).port;
+  const heard = [];
+  network.on('network', (current) => heard.push(current));
+  links.changed();
+  assert.equal(heard.length, 1);
+  assert.deepEqual(warnings(warned), ['links: a subscriber failed without a message']);
 });
 
 test('a follow subscriber that throws, registered before a healthy one, leaves the healthy one hearing why the follow is reconnecting', async (t) => {
