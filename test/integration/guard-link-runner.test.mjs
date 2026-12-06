@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
+import { traceJarReads } from './guard-jar-reads.mjs';
 import { linkLaunch } from './guard-link-launch.mjs';
 import { run } from './guard-link-runner.mjs';
 
-async function fixture(receipt, readerJar = false, { pairing, contextless, exit } = {}) {
+async function fixture(receipt, readerJar = false, { pairing, contextless, exit, jarReads } = {}) {
   const owners = new Map([['existing', 'reader']]);
   const calls = [];
   const launches = [];
@@ -43,6 +44,10 @@ async function fixture(receipt, readerJar = false, { pairing, contextless, exit 
         case 'Page.enable':
         case 'Network.enable':
           return {};
+        case 'Storage.setCookies':
+          return {};
+        case 'Storage.getCookies':
+          return { cookies: [] };
         case 'Browser.getVersion':
           return { product: 'fixture' };
         default:
@@ -52,13 +57,23 @@ async function fixture(receipt, readerJar = false, { pairing, contextless, exit 
   });
   const check = { result: 'read', path: 'ok', equals: true, observer: 'client' };
   const vector = {
-    id: exit ? 'X1.after-exit' : readerJar ? 'C6.clear-cookies' : 'fixture-context',
+    id: jarReads
+      ? 'C10.cookie-plant'
+      : exit
+        ? 'X1.after-exit'
+        : readerJar
+          ? 'C6.clear-cookies'
+          : 'fixture-context',
     kind: 'cdp',
     scope: 'any',
     targets: ['ordinary'],
     setup: readerJar || exit ? [{ page: 'tab', url: 'about:blank' }] : [],
     trigger: [
-      { cdp: 'Browser.getVersion', session: 'browser', as: 'read' },
+      {
+        cdp: jarReads ? 'Storage.getCookies' : 'Browser.getVersion',
+        session: 'browser',
+        as: 'read',
+      },
       ...(exit ? [{ client: 'exit' }] : []),
     ],
     control: {
@@ -73,6 +88,7 @@ async function fixture(receipt, readerJar = false, { pairing, contextless, exit 
   const { results } = await run(
     { vectors: [vector], variants: { prompt: 0 } },
     {
+      jarReads,
       capabilities: { browserContexts: !contextless, browserSession: true },
       async clientFactory({ exclusiveLink }) {
         const root = `child-${launches.length}`;
@@ -116,6 +132,7 @@ async function fixture(receipt, readerJar = false, { pairing, contextless, exit 
           });
         if (pairing === 'ended') ended.resolve();
         if (pairing === 'swapped') bundle.client = socket('other');
+        if (pairing === 'premature tracer') bundle.unguarded = traceJarReads(reader, jarReads);
         return { ...bundle, retire: () => calls.push(['fixture', 'retire']) };
       },
       fixture: { log: async () => [] },
@@ -139,6 +156,33 @@ test('link fixture setup allocates and disposes on each leg’s own connection',
       ['reader', 'subject']
     );
   assert.deepEqual([...owners.keys()], ['existing']);
+});
+
+test('C10 traces the paired raw reader without treating the tracer as pairing evidence', async () => {
+  const jarReads = [];
+  const { row, calls } = await fixture(undefined, false, { jarReads });
+  assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'pass', 'pass'], row.why);
+  assert.deepEqual(
+    calls.filter(([, method]) => method === 'Storage.getCookies').map(([who]) => who),
+    ['reader', 'subject']
+  );
+  assert.deepEqual(
+    jarReads.map(({ method, outcome }) => [method, outcome]),
+    [['Storage.getCookies', 'view']]
+  );
+  const unconfirmed = await fixture(undefined, false, {
+    jarReads: [],
+    pairing: 'premature tracer',
+  });
+  assert.deepEqual(
+    [unconfirmed.row.control, unconfirmed.row.guarded, unconfirmed.row.live],
+    Array(3).fill('incomplete')
+  );
+  assert.match(unconfirmed.row.why, /no confirmed subject and reader/);
+  assert.deepEqual(
+    unconfirmed.calls.map(([, method]) => method),
+    ['Target.getTargetInfo']
+  );
 });
 
 test('the foreign-jar fixture changes who sets up the blank page, not who attaches or measures', async () => {

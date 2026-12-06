@@ -1012,10 +1012,11 @@ export function shared(path, { variants, except = [], group }, test) {
         const evidence = new Map();
         const jarReads = [];
         const execution = await execute(subset(target), {
+          ...(path === 'link' ? { jarReads } : {}),
           clientFactory: async (configuration) => {
             const made = await clientFactory(path)(configuration);
             transportEvents = made.client.transportEvents;
-            if (configuration.vector.id === 'C10.cookie-plant')
+            if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
             return made;
           },
