@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
+import { hold } from '../../src/seed/held.js';
 import {
   flush,
   guardProtected,
@@ -170,12 +172,14 @@ for (const [method, matching] of [
           const reply = await w.send(method, params, session);
           const reads = w.sent.slice(start).filter((m) => m.method.startsWith('Browser.'));
           const allowed = route === 'page' && expected === 'match';
-          if (allowed)
+          if (allowed) {
             assert.deepEqual(
               reply.result,
               method === lookup ? windowResult : method === readBounds ? { bounds } : {}
             );
-          else refusal(reply, `${method} ${route} ${JSON.stringify(params)}`);
+            assert.equal(w.sent.length - start, method === setBounds ? 6 : 4, 'all CDP calls');
+          } else
+            assert.equal(reply.error?.message, PROTECTED, `${route} ${JSON.stringify(params)}`);
           const probe = [lookup, { targetId: 'page' }, routes.page];
           const checked = route === 'page' && expected !== 'refuse' ? [probe] : [];
           if (allowed && method === setBounds)
@@ -246,6 +250,104 @@ for (const [method, matching] of [
       );
     });
   }
+}
+
+for (const outcome of ['ordinary', 'protected', 'held sign-in', 'timeout']) {
+  test(`resize before publication: ${outcome}`, { timeout: 5000 }, async (t) => {
+    const w = protocol(t);
+    await createContext(w);
+    const targetId = `first-page-${outcome}`;
+    const { info } = w.target(targetId);
+    info.browserContextId = browserContextId;
+    const session = `client-${targetId}`;
+    w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
+    w.attached(targetId);
+    await flush();
+    const [proof] = w.held;
+    assert.equal(
+      proof?.sessionId,
+      session,
+      `waiting for attachment proof; saw ${JSON.stringify(w.held)}`
+    );
+    const published = () =>
+      w.delivered.some(
+        (m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === session
+      );
+    if (outcome === 'ordinary')
+      assert.equal(
+        (await w.send(setBounds, { windowId, bounds }, session)).error?.message,
+        PROTECTED
+      );
+    if (outcome === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+    const resize = w.request(setBounds, { windowId, bounds: size }, session);
+    await flush();
+    assert.equal(published(), false);
+    assert.equal(
+      w.delivered.find((m) => m.id === resize.id),
+      undefined,
+      'resize must wait for publication'
+    );
+    assert.ok(!w.sent.some((m) => m.method === lookup || m.method === setBounds));
+    if (outcome === 'protected') info.url = protectedOrigin;
+    if (outcome === 'held sign-in') hold(targetId);
+    if (outcome === 'timeout') {
+      t.mock.timers.tick(10000);
+      assert.equal((await resize.answer).error?.message, PROTECTED);
+      t.mock.timers.reset();
+    }
+    answerWith(w, lookup, { result: windowResult });
+    w.release(proof);
+    const reply = await resize.answer;
+    await flush();
+    if (outcome === 'ordinary') {
+      assert.equal(published(), true);
+      assert.deepEqual(reply.result, {});
+      assert.equal(w.sent.filter((m) => m.method === setBounds).length, 1);
+    } else {
+      assert.equal(reply.error?.message, outcome === 'held sign-in' ? SIGNIN_HELD : PROTECTED);
+      assert.ok(!w.sent.some((m) => m.method === lookup || m.method === setBounds));
+    }
+  });
+}
+
+for (const outcome of ['placed', 'protected frame', 'timeout']) {
+  test(`resize during frame placement: ${outcome}`, { timeout: 5000 }, async (t) => {
+    const w = protocol(t);
+    const { tree } = w.target('page');
+    const session = await w.attach('page');
+    w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === 'guard-page');
+    w.emit({ method: 'Page.frameNavigated', params: { frame: tree.frame }, sessionId: session });
+    await flush();
+    const [placement] = w.held;
+    assert.equal(
+      placement?.method,
+      'Page.getFrameTree',
+      `waiting for placement; saw ${JSON.stringify(w.held)}`
+    );
+    if (outcome === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+    const resize = w.request(setBounds, { windowId, bounds: size }, session);
+    await flush();
+    assert.equal(
+      w.delivered.find((m) => m.id === resize.id),
+      undefined,
+      'resize must wait for placement'
+    );
+    assert.ok(!w.sent.some((m) => m.method === lookup || m.method === setBounds));
+    answerWith(w, lookup, { result: windowResult });
+    if (outcome === 'timeout') {
+      t.mock.timers.tick(10000);
+      assert.equal((await resize.answer).error?.message, PROTECTED);
+      t.mock.timers.reset();
+    }
+    if (outcome === 'protected frame')
+      tree.frame = { ...tree.frame, url: protectedOrigin, securityOrigin: protectedOrigin };
+    w.release(placement);
+    const reply = await resize.answer;
+    if (outcome === 'placed') assert.deepEqual(reply.result, {});
+    else assert.equal(reply.error?.message, PROTECTED);
+    await flush();
+    assert.equal(w.sent.filter((m) => m.method === setBounds).length, outcome === 'placed' ? 1 : 0);
+  });
 }
 
 test('a page moved to another window before resize cannot change its former window', {

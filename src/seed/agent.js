@@ -1,5 +1,5 @@
 import { mayStart } from './durable.js';
-import { apply } from './layer.js';
+import { apply, unfinished } from './layer.js';
 import { failure } from './link.js';
 import { compare } from './packages.js';
 import { BIOS } from './site.js';
@@ -9,7 +9,7 @@ import { takesVault } from './vault.js';
 
 export const deployed = new URL('packages/agent/', BIOS);
 const PACKAGE = '@ai-ecoverse/slicc-agent';
-const HELD = '3.27.0';
+export const STARTS_FROM = '8.4.3';
 export const folder = 'opt/agent';
 const state = 'var/lib/slicc/agent';
 const receipt = `${state}/pnpm-lock.yaml`;
@@ -32,19 +32,102 @@ export async function recorded() {
 }
 
 export async function startable() {
-  const at = await version();
-  return (await recorded()) !== null && at !== null && compare(at, HELD) >= 0;
+  return (await recorded()) !== null && atFloor(await version());
 }
+
+const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/;
+
+function semver(version) {
+  const found = typeof version === 'string' ? SEMVER.exec(version) : null;
+  return found && { core: found.slice(1, 4).map(BigInt), pre: found[4]?.split('.') ?? [] };
+}
+
+const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function identifiers(a, b) {
+  const x = /^\d+$/.test(a);
+  const y = /^\d+$/.test(b);
+  if (x && y) return order(BigInt(a), BigInt(b));
+  if (x !== y) return x ? -1 : 1;
+  return order(a, b);
+}
+
+export function precedence(a, b) {
+  const x = semver(a);
+  const y = semver(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < 3; i++) if (x.core[i] !== y.core[i]) return order(x.core[i], y.core[i]);
+  if (!x.pre.length || !y.pre.length) return order(y.pre.length, x.pre.length);
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i++) {
+    const found = identifiers(x.pre[i], y.pre[i]);
+    if (found) return found;
+  }
+  return order(x.pre.length, y.pre.length);
+}
+
+export function atFloor(version) {
+  return (precedence(version, STARTS_FROM) ?? -1) >= 0;
+}
+
+let checked = null;
+
+export const BELOW_FLOOR = (at) =>
+  `The installed agent ${at} is older than ${STARTS_FROM}, so seven starts the agent its update check installs instead.`;
+
+export const UNCHECKED = (at) =>
+  `The installed agent ${at} is older than ${STARTS_FROM} and isn't what seven's update check installed, so seven didn't start it. Retry runs the check again.`;
+
+export const UNVERSIONED = (at) =>
+  `The installed agent's version ${JSON.stringify(at)} isn't one seven can check against ${STARTS_FROM}, so seven didn't start it.`;
+
+export const ABSENT = 'no agent is installed in /opt/agent';
+
+export const NO_REPLACEMENT = 'Seven found no agent in /opt/agent to restart into.';
+
+export const KEEPS = 'The running agent keeps running.';
 
 export async function version() {
   const root = await navigator.storage.getDirectory();
   return (await versions(root, [PACKAGE], `${folder}/`))[PACKAGE];
 }
 
+async function digest(data) {
+  if (data === null) return null;
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function tree() {
+  const root = await navigator.storage.getDirectory();
+  const pending = await unfinished(root, project);
+  return {
+    receipt: await recorded(),
+    resolved: pending ? null : await digest(await text(root, `${folder}/pnpm-lock.yaml`)),
+  };
+}
+
 export function installAgent(start, { from = deployed, read, ...options } = {}) {
-  return navigator.locks.request(project.lock, async () =>
-    apply(await navigator.storage.getDirectory(), { ...project, from, read }, { start, ...options })
-  );
+  return navigator.locks.request(project.lock, async () => {
+    const root = await navigator.storage.getDirectory();
+    const changed = await apply(root, { ...project, from, read }, { start, ...options });
+    checked = { version: await version(), ...(await tree()) };
+    return changed;
+  });
+}
+
+async function matches(at) {
+  if (checked.version !== at || checked.receipt === null || checked.resolved === null) return false;
+  const now = await tree();
+  return now.receipt === checked.receipt && now.resolved === checked.resolved;
+}
+
+async function refusal(at) {
+  const order = precedence(at, STARTS_FROM);
+  if (order === null) return UNVERSIONED(at);
+  if (order >= 0) return null;
+  if (checked === null) return BELOW_FLOOR(at);
+  return (await matches(at)) ? null : UNCHECKED(at);
 }
 
 let chat = null;
@@ -121,22 +204,82 @@ export function judges() {
 
 export const START_HOLD_MS = 60_000;
 
-export function whileStarting(start, { ms = START_HOLD_MS, locks = navigator.locks } = {}) {
-  return new Promise((resolve, reject) => {
-    locks
-      .request(project.lock, () => {
-        const starting = Promise.resolve().then(start);
-        starting.then(resolve, reject);
-        let timer;
-        const late = new Promise((done) => {
-          timer = setTimeout(done, ms);
-        });
-        return Promise.race([starting, late])
-          .catch(() => undefined)
-          .finally(() => clearTimeout(timer));
-      })
-      .catch(reject);
-  });
+export const START_TRIES = 3;
+
+let attempt = null;
+
+const stale = () =>
+  Object.assign(new Error('the agent start ran past its deadline'), { stale: true });
+
+async function discard(mine) {
+  mine.stale = true;
+  for (const worker of mine.workers) worker.terminate();
+  await Promise.all(
+    mine.owners.map((owner) =>
+      Promise.resolve()
+        .then(() => owner.release())
+        .catch(() => undefined)
+    )
+  );
+}
+
+function begin(start, mine) {
+  attempt = mine;
+  try {
+    return Promise.resolve(start());
+  } finally {
+    attempt = null;
+  }
+}
+
+async function once(start, ms, tried) {
+  const mine = { stale: false, retry: tried > 1, workers: new Set(), owners: [] };
+  let timer;
+  try {
+    const late = new Promise((done) => {
+      timer = setTimeout(() => done({ late: true }), ms);
+    });
+    const starting = begin(start, mine).then(
+      (value) => ({ value }),
+      (error) => ({ error })
+    );
+    const outcome = await Promise.race([starting, late]);
+    if (outcome.late) await discard(mine);
+    return outcome;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function whileStarting(
+  start,
+  { ms = START_HOLD_MS, locks = navigator.locks, tries = START_TRIES } = {}
+) {
+  for (let tried = 1; ; tried += 1) {
+    const outcome = await locks.request(project.lock, () => once(start, ms, tried));
+    if (!outcome.late) {
+      if ('error' in outcome) throw outcome.error;
+      return outcome.value;
+    }
+    if (tried >= tries)
+      throw new Error(`the agent didn't connect within ${ms / 1000} s, ${tries} times`);
+  }
+}
+
+export const UNLOCKED = 'the agent starts only as whileStarting calls it, under its install lock';
+
+function claim() {
+  if (!attempt) throw new Error(UNLOCKED);
+  return attempt;
+}
+
+function live(mine, create) {
+  return () => {
+    if (mine.stale) throw stale();
+    const worker = create();
+    mine.workers.add(worker);
+    return worker;
+  };
 }
 
 export function watchLoad(create) {
@@ -167,26 +310,65 @@ export function attached(owner, announcing) {
   return Promise.race([announcing, owner.failed]);
 }
 
-export async function startChat(kernel, { vault = chatVault, requests, ...options } = {}) {
-  running = null;
+async function admit(mine, fresh) {
   const at = await version();
+  if (at === null) throw Object.assign(new Error(ABSENT), { absent: true });
+  const why = await refusal(at);
+  if (why)
+    throw Object.assign(new Error(`agent ${at} isn't started: ${why}`), {
+      plain: why,
+      older: true,
+    });
   await mayStart(at, { root: await navigator.storage.getDirectory() });
-  const fresh = options.fresh || (await outdated());
-  const { startAgent } = await loadChat({ ...options, fresh });
+  const reload = fresh || mine.retry || (await outdated());
+  if (mine.stale) throw stale();
+  return { at, reload };
+}
+
+async function launch(kernel, mine, { at, reload }, { vault = chatVault, requests, ...options }) {
+  const { startAgent } = await loadChat({ ...options, fresh: reload });
+  if (mine.stale) throw stale();
   const takes = vault && takesVault(at);
   const loading = watchLoad(() => new Worker(agentWorker, { type: 'module', name: 'slicc-agent' }));
   const started = await startAgent({
-    worker: vaultWorker(loading.create, takes ? vault : null),
+    worker: live(mine, vaultWorker(loading.create, takes ? vault : null)),
     kernel: kernelSource(kernel, requests),
     held: true,
   });
+  if (mine.stale) {
+    await started.release();
+    throw stale();
+  }
+  mine.owners.push(started);
   running = at;
   return Object.assign(started, { failed: loading.failed });
 }
 
-export async function restartChat(kernel, running, options = {}) {
-  await loadChat({ ...options, fresh: true }).finally(() => running.release());
-  return startChat(kernel, options);
+export async function startChat(kernel, options = {}) {
+  const mine = claim();
+  running = null;
+  return launch(kernel, mine, await admit(mine, options.fresh), options);
+}
+
+const released = new WeakSet();
+
+export async function restartChat(kernel, owner, options = {}) {
+  const mine = claim();
+  const { at, reload } = await admit(mine, true).catch((error) => {
+    if (released.has(owner)) throw error;
+    throw Object.assign(error, { kept: true, plain: `${error.plain ?? NO_REPLACEMENT} ${KEEPS}` });
+  });
+  try {
+    await loadChat({ ...options, fresh: reload });
+  } finally {
+    if (!mine.stale) {
+      running = null;
+      released.add(owner);
+      await owner.release();
+    }
+  }
+  if (mine.stale) throw stale();
+  return launch(kernel, mine, { at, reload: false }, options);
 }
 
 export function whenIdle(agent) {

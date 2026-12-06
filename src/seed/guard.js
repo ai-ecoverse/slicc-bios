@@ -1788,6 +1788,7 @@ class Guard {
         } else this.bindSyntheticPage(entry, message.params.targetInfo, source);
         if (!entry.published) entry.admittedAt = ++this.clock;
         entry.published = true;
+        entry.onPublished?.(true);
       }
     }
     try {
@@ -3648,6 +3649,7 @@ class Guard {
     this.autoAttachments.delete(sessionId);
     for (const wire of this.wireAttaches.values())
       if (wire.command.sessionId === sessionId) wire.cancelled = true;
+    this.sessions.get(sessionId)?.onPublished?.(false);
     for (const command of this.asked.values())
       if (command.sessionId === sessionId) {
         if (OBSERVED.has(command.method)) this.standIn(command);
@@ -5898,13 +5900,17 @@ class Guard {
     if (await this.refuseUnsafeContent(message)) return;
     if (!(await this.proveContent(message))) return this.refuse(message);
     if (!(await this.admitContent(message))) return this.refuse(message);
+    const window = WINDOW_COMMANDS.has(message.method);
+    const entry = window && this.sessions.get(message.sessionId);
+    if (entry && !entry.published && !(await this.windowPublication(message, entry)))
+      return this.refuse(message);
     const why = await this.check(message);
     if (this.finished.has(message) || !this.owns(message)) {
       this.blankReads.delete(requestKey(message));
       return;
     }
     if (why) return this.refuse(message, why);
-    return this.sendChecked(message);
+    return window ? this.windowCommand(message, entry) : this.sendChecked(message);
   }
 
   async unguardedNow(targetId, nav) {
@@ -12000,15 +12006,51 @@ class Guard {
     return true;
   }
 
-  async windowCommand(message) {
+  windowRequest({ method, params = {}, sessionId }, entry) {
+    if (!entry || !this.publishing(sessionId, entry.targetId, entry)) return false;
+    if (params.targetId !== undefined && params.targetId !== entry.targetId) return false;
+    if (method !== 'Browser.getWindowForTarget' && !Number.isSafeInteger(params.windowId))
+      return false;
+    const { bounds } = params;
+    return (
+      this.targets.get(entry.targetId)?.type === 'page' &&
+      !this.relatedHeld(entry.targetId) &&
+      !this.pendingTarget(entry.targetId) &&
+      (method !== 'Browser.setWindowBounds' ||
+        (Number.isSafeInteger(bounds?.width) &&
+          bounds.width > 0 &&
+          Number.isSafeInteger(bounds.height) &&
+          bounds.height > 0 &&
+          Object.keys(bounds).length === 2))
+    );
+  }
+
+  async windowPublication(message, entry) {
+    if (!this.windowRequest(message, entry)) return false;
+    const { sessionId } = message;
+    const { targetId } = entry;
+    const { promise, resolve } = Promise.withResolvers();
+    entry.onPublished = resolve;
+    try {
+      return (await this.within(promise, NAV_MS)) && this.publishing(sessionId, targetId, entry);
+    } finally {
+      delete entry.onPublished;
+    }
+  }
+
+  async windowCommand(message, entry) {
     const { id, method, params = {}, sessionId } = message;
     const byWindow = method !== 'Browser.getWindowForTarget';
     const resize = method === 'Browser.setWindowBounds';
-    const entry = this.sessions.get(sessionId);
-    const targetId = entry?.targetId;
+    if (
+      !this.windowRequest(message, entry) ||
+      (this.placementsPending.size && !(await this.placed(sessionId)))
+    )
+      return this.refuse(message);
+    const { targetId } = entry;
     const revision = this.revisions.get(targetId);
     const available = () =>
-      entry?.published &&
+      entry.published &&
       this.owns(message) &&
       !this.finished.has(message) &&
       this.publishing(sessionId, targetId, entry) &&
@@ -12021,22 +12063,7 @@ class Guard {
       !this.unsafeContent(message) &&
       !this.failedScope(sessionId) &&
       !this.locked(sessionId);
-    if (
-      (params.targetId !== undefined && params.targetId !== targetId) ||
-      (byWindow && !Number.isSafeInteger(params.windowId)) ||
-      (resize &&
-        !(
-          Number.isSafeInteger(params.bounds?.width) &&
-          params.bounds.width > 0 &&
-          Number.isSafeInteger(params.bounds.height) &&
-          params.bounds.height > 0 &&
-          Object.keys(params.bounds).length === 2
-        )) ||
-      !available() ||
-      (await this.current(targetId)) ||
-      !available()
-    )
-      return this.refuse(message);
+    if (!available() || (await this.current(targetId)) || !available()) return this.refuse(message);
     const lookup = () => this.call('Browser.getWindowForTarget', { targetId }, sessionId);
     const { result, error } = await lookup();
     if (
@@ -12068,7 +12095,6 @@ class Guard {
   }
 
   async sendChecked(message) {
-    if (WINDOW_COMMANDS.has(message.method)) return this.windowCommand(message);
     if (message.method === 'Runtime.enable' && this.primed.delete(message.sessionId)) {
       await this.call('Runtime.disable', {}, message.sessionId);
     }
