@@ -9024,6 +9024,19 @@ class Guard {
     this.setDebuggerLease(targetId, 'suspended');
   }
 
+  blankTitleUpdate({ method, params }) {
+    const info = params?.targetInfo;
+    if (
+      method !== 'Target.targetInfoChanged' ||
+      info?.type !== 'page' ||
+      info.url !== 'about:blank' ||
+      info.title !== info.url
+    )
+      return undefined;
+    const before = this.hints.get(info.targetId)?.params.targetInfo;
+    return !before || this.onlySkippableTargetChange(before, info) ? info : undefined;
+  }
+
   receiveNavigation(message) {
     const committed = this.noteNavigation(message.sessionId, message.method, message.params);
     const targetId =
@@ -9037,6 +9050,9 @@ class Guard {
         STRUCTURE.has(message.method))
     )
       this.revisions.set(targetId, {
+        token: Symbol(),
+        previous: this.revisions.get(targetId)?.token,
+        blankTitle: this.blankTitleUpdate(message),
         event:
           STRUCTURE.has(message.method) || NAVIGATED.has(message.method)
             ? message.method
@@ -9437,12 +9453,21 @@ class Guard {
     return this.ownWindow(message, entry);
   }
 
+  windowRevision(targetId, revision, first) {
+    const latest = this.revisions.get(targetId);
+    if (latest === revision) return true;
+    if (first?.title !== '' || !latest?.blankTitle || latest.previous !== revision?.token)
+      return false;
+    return this.onlySkippableTargetChange(first, latest.blankTitle);
+  }
+
   async ownWindow(message, entry) {
     const { id, method, params = {}, sessionId } = message;
     const byWindow = method !== 'Browser.getWindowForTarget';
     const resize = method === 'Browser.setWindowBounds';
     const { targetId } = entry;
     const revision = this.revisions.get(targetId);
+    const first = resize && this.targets.get(targetId)?.info;
     const refuse = (stage) => {
       const latest = this.revisions.get(targetId);
       if (latest !== revision) stage += `:revision:${latest.event}`;
@@ -9454,7 +9479,7 @@ class Guard {
       !this.finished.has(message) &&
       this.publishing(sessionId, targetId, entry) &&
       this.shown.has(sessionId) &&
-      this.revisions.get(targetId) === revision &&
+      this.windowRevision(targetId, revision, first) &&
       this.targets.get(targetId)?.type === 'page' &&
       !this.retiredTargets.has(targetId) &&
       !this.relatedHeld(targetId) &&

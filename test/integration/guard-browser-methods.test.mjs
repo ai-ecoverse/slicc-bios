@@ -350,41 +350,88 @@ for (const outcome of ['placed', 'protected frame', 'timeout']) {
   });
 }
 
-test('a title update during the new page’s window lookup records only the failed guard flags', {
-  timeout: 5000,
-}, async (t) => {
+async function firstPage(t) {
   const w = protocol(t);
   await createContext(w);
-  const { info } = w.target('first-page', 'page', {
-    id: 'first-page',
+  const id = `first-page-${t.name}`;
+  const { info } = w.target(id, 'page', {
+    id,
     url: 'about:blank',
     securityOrigin: '://',
   });
   Object.assign(info, { browserContextId, title: '', attached: false });
   w.emit({ method: 'Target.targetCreated', params: { targetInfo: info } });
   info.attached = true;
+  w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
   const session = await w.attach(info.targetId);
   answerWith(w, lookup, { result: windowResult });
   assert.deepEqual((await w.send(lookup, {}, session)).result, windowResult);
-  const warnings = [];
-  t.mock.method(console, 'warn', (line) => warnings.push(line));
-  w.hold((m) => m.method === lookup);
-  const resize = w.request(setBounds, { windowId, bounds: size }, session);
-  await flush();
-  const [probe] = w.held;
-  assert.equal(
-    probe?.method,
-    lookup,
-    `waiting for own-window lookup; saw ${JSON.stringify(w.held)}`
-  );
-  info.title = 'about:blank';
-  w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
-  w.release(probe, { result: windowResult });
-  assert.equal((await resize.answer).error?.message, PROTECTED);
-  assert.deepEqual(warnings, [
-    'the CDP guard refused a window resize: {"stage":"lookup:revision:Target.targetInfoChanged","shown":true,"published":true,"page":true,"retired":false,"pendingTarget":false,"held":false,"unsafe":false,"failed":false,"locked":false}',
-  ]);
-});
+  return { w, info, session };
+}
+
+for (const stage of ['lookup', 'confirm', 'reply']) {
+  test(`the new blank page gets its title during resize: ${stage}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const { w, info, session } = await firstPage(t);
+    let lookups = 0;
+    w.hold((call) => {
+      if (call.method === lookup) {
+        lookups++;
+        if ((stage === 'lookup' && lookups === 1) || (stage === 'confirm' && lookups === 2))
+          return true;
+        queueMicrotask(() => w.release(call, { result: windowResult }));
+        return true;
+      }
+      return stage === 'reply' && call.method === setBounds;
+    });
+    const resize = w.request(setBounds, { windowId, bounds: size }, session);
+    await flush();
+    const [probe] = w.held;
+    assert.equal(
+      probe?.method,
+      stage === 'reply' ? setBounds : lookup,
+      `waiting for ${stage}; saw ${JSON.stringify(w.held)}`
+    );
+    info.title = 'about:blank';
+    w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
+    w.release(probe, { result: stage === 'reply' ? {} : windowResult });
+    assert.deepEqual(await resize.answer, { id: resize.id, sessionId: session, result: {} });
+    assert.equal(lookups, 2);
+    assert.equal(w.sent.filter((call) => call.method === setBounds).length, 1);
+  });
+}
+
+for (const change of ['context', 'url', 'two revisions', 'other window', 'held']) {
+  test(`a blank page title does not excuse ${change}`, { timeout: 5000 }, async (t) => {
+    const { w, info, session } = await firstPage(t);
+    const warnings = [];
+    t.mock.method(console, 'warn', (line) => warnings.push(line));
+    w.hold((m) => m.method === lookup);
+    const resize = w.request(setBounds, { windowId, bounds: size }, session);
+    await flush();
+    const [probe] = w.held;
+    assert.equal(
+      probe?.method,
+      lookup,
+      `waiting for own-window lookup; saw ${JSON.stringify(w.held)}`
+    );
+    if (change === 'context') info.browserContextId = 'different-context';
+    if (change === 'url') info.url = origin;
+    if (change === 'two revisions')
+      w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
+    if (change === 'held') hold(info.targetId);
+    info.title = 'about:blank';
+    w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
+    w.release(probe, { result: { bounds, windowId: change === 'other window' ? 71 : windowId } });
+    assert.equal((await resize.answer).error?.message, PROTECTED);
+    assert.ok(!w.sent.some((call) => call.method === setBounds));
+    if (change === 'context')
+      assert.deepEqual(warnings, [
+        'the CDP guard refused a window resize: {"stage":"lookup:revision:Target.targetInfoChanged","shown":true,"published":true,"page":true,"retired":false,"pendingTarget":false,"held":false,"unsafe":false,"failed":false,"locked":false}',
+      ]);
+  });
+}
 
 test('a page moved to another window before resize cannot change its former window', {
   timeout: 5000,
