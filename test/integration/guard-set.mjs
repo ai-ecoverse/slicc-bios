@@ -24,6 +24,7 @@ import {
   SEVEN_LAGGING_PARTS,
   sevenLaggingVectors,
 } from './guard-groups.mjs';
+import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
 import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
 import { markerPixels } from './guard-paint-pixels.mjs';
 import { guardRoute } from './guard-route.mjs';
@@ -1012,10 +1013,13 @@ export function shared(path, { variants, except = [], group, part }, test) {
         const durations = [];
         let transportEvents;
         const evidence = new Map();
+        const jarReads = [];
         const execution = await execute(subset(target), {
           clientFactory: async (configuration) => {
             const made = await clientFactory(path)(configuration);
             transportEvents = made.client.transportEvents;
+            if (configuration.vector.id === 'C10.cookie-plant')
+              made.unguarded = traceJarReads(made.unguarded, jarReads);
             return made;
           },
           rowTimeoutMs: rowBudget(variant),
@@ -1035,6 +1039,10 @@ export function shared(path, { variants, except = [], group, part }, test) {
               });
               current = undefined;
             }
+            for (const report of incompleteJarReads(row, jarReads))
+              process.stdout.write(
+                `GUARD-JAR ${path} ${row.id}@${target}/${variant} ${JSON.stringify(report)}\n`
+              );
             if (
               path === 'link' &&
               (row.id.startsWith('C8.protected-error-page') ||

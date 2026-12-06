@@ -34,6 +34,7 @@ import {
   translate,
   URL_CHARS,
 } from './bridge-cdp.js';
+import { told } from './tabs.js';
 
 const PROBE = '[location.href, document.title]';
 const TITLE_CHARS = 200;
@@ -218,7 +219,7 @@ export class Bridge {
 
   tell(preview, record) {
     this.log.add(record);
-    for (const listener of [...(preview?.listeners ?? [])]) listener(record);
+    for (const listener of [...(preview?.listeners ?? [])]) told('serve', listener, record);
   }
 
   handOn(name, delivery) {

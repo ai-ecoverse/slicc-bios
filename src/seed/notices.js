@@ -1,4 +1,5 @@
 import { nudge } from './activate.js';
+import { told } from './tabs.js';
 
 const DISMISSED = 'slicc-os.notices.dismissed';
 
@@ -26,7 +27,7 @@ export function createNotices({ storage = localStorage } = {}) {
     }
   };
   const emit = () => {
-    for (const listener of [...listeners]) listener(notices);
+    for (const listener of [...listeners]) told('notices', listener, notices);
   };
   const drop = (id) => {
     if (!notices.some((notice) => notice.id === id)) return;
@@ -95,7 +96,7 @@ function lines(initial = null) {
     take(next) {
       if (next === line) return;
       line = next;
-      for (const listener of [...listeners]) listener(line);
+      for (const listener of [...listeners]) told('composer', listener, line);
     },
   };
 }
@@ -115,7 +116,7 @@ export function mirrorHold(os, tabs) {
     const next = line();
     if (next === shown) return;
     shown = next;
-    for (const listener of [...listeners]) listener(next);
+    for (const listener of [...listeners]) told('composer', listener, next);
   };
   const heard = (next) => {
     held = next;
