@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { REGISTRY as NPM } from '../../src/seed/beta.js';
+import { PENDING as PENDING_IN } from '../../src/seed/layer.js';
 import { loadCatalog } from '../../src/seed/packages.js';
 import { OWNER, REGISTRY } from '../../src/seed/releases.js';
 import { loadTools } from '../../src/seed/tools.js';
@@ -482,6 +483,7 @@ const PREFIX =
 const BASE_LOCK = `${PREFIX}      '@types/ms':\n        specifier: 2.1.0\n        version: 2.1.0\n\npackages:\n\n  '@types/ms@2.1.0':\n    resolution: {integrity: ${MS}}\n\nsnapshots:\n\n  '@types/ms@2.1.0': {}\n`;
 const NEWER_LOCK = `${PREFIX}      '@types/estree':\n        specifier: 1.0.8\n        version: 1.0.8\n      '@types/ms':\n        specifier: 2.1.0\n        version: 2.1.0\n\npackages:\n\n  '@types/estree@1.0.8':\n    resolution: {integrity: ${ESTREE}}\n\n  '@types/ms@2.1.0':\n    resolution: {integrity: ${MS}}\n\nsnapshots:\n\n  '@types/estree@1.0.8': {}\n\n  '@types/ms@2.1.0': {}\n`;
 const AGENT_FILES = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
+const PENDING = PENDING_IN('opt/agent');
 
 function deployAgent(dependencies, lock) {
   const manifest = JSON.stringify({ name: 'slicc-bios-agent', private: true, dependencies });
@@ -778,6 +780,99 @@ async function lostLoop(page, error, stopped) {
     ].join('\n')
   );
 }
+
+test('a Remove refused because an install in /opt/agent is still pending leaves a working Retry: the package rows say why and offer only Retry, the Agent row fails with Retry, and that Retry finishes the install', async (t) => {
+  t.after(() => {
+    for (const file of AGENT_FILES) chrome.overrides.delete(`/packages/agent/${file}`);
+  });
+  const page = await chrome.page(t);
+  deployAgent({ '@types/ms': '2.1.0' }, BASE_LOCK);
+  await page.goto('/#users=off');
+  await ready(page);
+  await page.until(() =>
+    document
+      .querySelector('slicc-app')
+      .model.updates.list()
+      .some((item) => item.id === 'agent' && item.state === 'installed')
+  );
+  const id = 'user:agent:@types/semver';
+  const user = `${JSON.stringify({ add: { '@types/semver': { spec: '7.7.1', field: 'dependencies' } }, pin: {} })}\n`;
+  const marker = `${JSON.stringify({ layer: { add: {}, pin: {} } })}\n`;
+  await page.evaluate(
+    async ([user, marker]) => {
+      let dir = await navigator.storage.getDirectory();
+      for (const part of ['var', 'lib', 'slicc', 'agent']) dir = await dir.getDirectoryHandle(part);
+      for (const [name, text] of [
+        ['installing', marker],
+        ['user.json', user],
+      ]) {
+        const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
+        await writable.write(text);
+        await writable.close();
+      }
+    },
+    [user, marker]
+  );
+  assert.deepEqual(await own(page), []);
+  const refused = async (what) => {
+    await page.evaluate(
+      (id) => document.querySelector('slicc-app').model.updates.actPackage(id, 'remove'),
+      id
+    );
+    assert.deepEqual(
+      await own(page),
+      [
+        {
+          id,
+          state: 'failed',
+          version: '7.7.1',
+          pin: { base: null, range: '7.7.1', project: '/opt/agent' },
+          actions: ['retry'],
+          error: PENDING,
+        },
+      ],
+      what
+    );
+    const agent = await row(page, 'agent');
+    assert.deepEqual(
+      [agent.state, agent.error, agent.actions],
+      ['failed', PENDING, ['retry']],
+      what
+    );
+    assert.deepEqual(
+      [
+        await read(page, 'var/lib/slicc/agent/user.json'),
+        await read(page, 'var/lib/slicc/agent/installing'),
+      ],
+      [user, marker],
+      what
+    );
+  };
+  await refused('a Remove for a row that was never listed');
+  await refused('a Remove for the listed row, as a click that raced the pending install');
+  await page.evaluate(() =>
+    document.querySelector('slicc-app').model.updates.act('agent', 'retry')
+  );
+  await page.within(5 * 60 * 1000, async () => {
+    let dir = await navigator.storage.getDirectory();
+    for (const part of ['var', 'lib', 'slicc', 'agent']) dir = await dir.getDirectoryHandle(part);
+    try {
+      await dir.getFileHandle('installing');
+      return false;
+    } catch (error) {
+      return error.name === 'NotFoundError';
+    }
+  });
+  const agent = await row(page, 'agent');
+  assert.notEqual(agent.state, 'failed', agent.error);
+  assert.deepEqual(await own(page), []);
+  assert.deepEqual(JSON.parse(await read(page, 'var/lib/slicc/agent/user.json')), {
+    add: {},
+    pin: {},
+  });
+  assert.equal(await installedVersion(page, '@types/ms'), '2.1.0');
+  assert.deepEqual(page.errors, []);
+});
 
 test('the BIOS installer replaces a package in place while seven runs: the shell execs it in a loop and a second tab reads its files throughout', async (t) => {
   const page = await chrome.page(t);

@@ -1,7 +1,17 @@
 import { compare, loadCatalog, locked } from './packages.js';
 import { BIOS } from './site.js';
 import { loadTools } from './tools.js';
-import { AGAIN, baseManifest, enforced, fetchText, pnpm, readable, text, write } from './update.js';
+import {
+  AGAIN,
+  baseManifest,
+  enforced,
+  fetchText,
+  pnpm,
+  readable,
+  remove,
+  text,
+  write,
+} from './update.js';
 
 export const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
 const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -24,9 +34,12 @@ function parse(data) {
   }
 }
 
-export function readLayer(data) {
-  const found = parse(data) ?? {};
+function layerOf(found) {
   return { ...found, add: found.add ?? {}, pin: found.pin ?? {} };
+}
+
+export function readLayer(data) {
+  return layerOf(parse(data) ?? {});
 }
 
 export function entries(manifest) {
@@ -224,6 +237,60 @@ function firstLine(message) {
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
+const MARKER = 'installing';
+
+export const PENDING = (folder) => `An install in /${folder} is still pending. Run Retry first.`;
+
+export const UNREAD = ({ folder, state }) =>
+  `Seven can't read /${state}/user.json, the list of packages you added to /${folder}, so it left the install in /${folder} pending. Fix or move that file in the terminal, then press Retry.`;
+
+async function handle(root, path) {
+  const names = path.split('/');
+  const name = names.pop();
+  let dir = root;
+  for (const part of names) dir = await dir.getDirectoryHandle(part);
+  return dir.getFileHandle(name);
+}
+
+const absent = (error) => {
+  if (error?.name === 'NotFoundError') return null;
+  throw error;
+};
+
+async function strict(root, path) {
+  return (await handle(root, path).catch(absent))?.getFile().then((file) => file.text()) ?? null;
+}
+
+export async function unfinished(root, { state }) {
+  return handle(root, `${state}/${MARKER}`).then(
+    () => true,
+    (error) => error?.name !== 'NotFoundError'
+  );
+}
+
+const record = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const usable = (entry) =>
+  record(entry) && typeof entry.spec === 'string' && FIELDS.includes(entry.field);
+
+const named = (kind) => record(kind) && Object.values(kind).every(usable);
+
+const isLayer = (value) => record(value) && named(value.add) && named(value.pin);
+
+async function intended(root, project) {
+  const { state } = project;
+  const marker = parse(await strict(root, `${state}/${MARKER}`).catch(() => null));
+  if (isLayer(marker?.layer)) return layerOf(marker.layer);
+  const unread = () => Object.assign(new Error(UNREAD(project)), { plain: UNREAD(project) });
+  const saved = await strict(root, `${state}/user.json`).catch(() => {
+    throw unread();
+  });
+  if (saved === null) return layerOf({});
+  const found = parse(saved);
+  if (!isLayer(found)) throw unread();
+  return layerOf(found);
+}
+
 async function relaxed(kernel, root, project, report, to, lock, certs) {
   const cwd = `/${project.folder}`;
   try {
@@ -247,33 +314,54 @@ async function inspect(root, project, force) {
   const currentText = await text(root, `${folder}/package.json`);
   const saved = sealed(readLayer(await text(root, `${state}/user.json`)));
   const changed = lock !== receipt;
-  const asked = changed || force || Boolean(saved.pending);
+  const pending = await unfinished(root, project);
+  const broken = receipt !== null && (await text(root, `${folder}/pnpm-lock.yaml`)) === null;
+  const asked = changed || force || pending || broken || Boolean(saved.pending);
   if (!asked && seen.get(folder) === currentText) return null;
   const current = parse(currentText);
   const recordedBase = await text(root, `${state}/package.json`);
   const baseText =
-    changed || recordedBase === null ? await source(project, 'package.json') : recordedBase;
+    changed || pending || recordedBase === null
+      ? await source(project, 'package.json')
+      : recordedBase;
   const base = JSON.parse(baseText);
   let before = parse(recordedBase);
   if (!before && receipt !== null) before = changed ? importers(receipt) : base;
-  const observed = sealed(before && current ? observe(before, current, saved) : saved);
+  const observed = sealed(
+    pending
+      ? await intended(root, project)
+      : before && current
+        ? observe(before, current, saved)
+        : saved
+  );
   const provided = (await baseManifest(root)).dependencies ?? {};
   const { layer, refused } = settle(observed, base, provided);
   const due = asked || (!layer.error && !same(merge(base, layer), current));
-  return { lock, changed, currentText, recordedBase, baseText, base, layer, refused, due };
+  return {
+    lock,
+    changed: changed || pending,
+    currentText,
+    recordedBase,
+    baseText,
+    base,
+    observed,
+    layer,
+    refused,
+    due,
+  };
 }
 
 async function install(root, project, found, { start, report, certs }) {
-  const { folder } = project;
+  const { folder, state } = project;
   const { lock, changed, baseText, base, layer } = found;
   const plain = empty(layer);
   const wanted = plain ? baseText : json(merge(base, layer));
+  const workspace =
+    project.workspace && changed ? await source(project, 'pnpm-workspace.yaml') : null;
+  await write(root, `${state}/${MARKER}`, json({ layer: found.observed }));
   await write(root, `${folder}/package.json`, wanted);
   if (changed || plain) await write(root, `${folder}/pnpm-lock.yaml`, lock);
-  if (project.workspace && changed) {
-    const workspace = await source(project, 'pnpm-workspace.yaml').catch(() => '{}\n');
-    await write(root, `${folder}/pnpm-workspace.yaml`, workspace);
-  }
+  if (workspace !== null) await write(root, `${folder}/pnpm-workspace.yaml`, workspace);
   const to = base.dependencies?.[project.primary];
   const step = (progress) => report(to ? { ...progress, to } : progress);
   const kernel = await start();
@@ -329,6 +417,7 @@ export async function apply(root, project, options = {}) {
   await write(root, `${state}/applied.json`, wanted);
   await write(root, `${state}/pnpm-lock.yaml`, found.lock);
   await write(root, `${state}/readable`, '1\n');
+  await remove(root, `${state}/${MARKER}`);
   seen.set(folder, await text(root, `${folder}/package.json`));
   if (refused.length) options.refuse?.(refused, project);
   return true;
@@ -336,9 +425,14 @@ export async function apply(root, project, options = {}) {
 
 export async function edit(root, project, name = null) {
   const { folder, state } = project;
+  const names = [name ?? []].flat();
+  if (await unfinished(root, project)) {
+    if (!names.length) return;
+    throw Object.assign(new Error(PENDING(folder)), { plain: PENDING(folder), pending: true });
+  }
   const layer = readLayer(await text(root, `${state}/user.json`));
   const base = parse(await text(root, `${state}/package.json`)) ?? {};
-  for (const one of [name ?? []].flat()) {
+  for (const one of names) {
     delete layer.add[one];
     delete layer.pin[one];
   }
@@ -354,11 +448,15 @@ export function change(project, name = null) {
 
 export async function userRows(root, project) {
   const { id, folder, state } = project;
-  const layer = readLayer(await text(root, `${state}/user.json`));
+  const held = await unfinished(root, project);
+  const saved = readLayer(await text(root, `${state}/user.json`));
+  const layer = held ? { ...saved, error: PENDING(folder) } : saved;
+  const offered = (undo) => (held ? ['retry'] : layer.error ? ['retry', undo] : [undo]);
   const base = entries(parse(await text(root, `${state}/package.json`)));
   const rows = [];
+  const listed = (kind) => Object.entries(layer[kind]).filter(([, entry]) => usable(entry));
   for (const kind of ['pin', 'add']) {
-    for (const [name, { spec }] of Object.entries(layer[kind])) {
+    for (const [name, { spec }] of listed(kind)) {
       const installed = parse(await text(root, `${folder}/node_modules/${name}/package.json`));
       const undo = kind === 'pin' ? 'unpin' : 'remove';
       rows.push({
@@ -378,7 +476,7 @@ export async function userRows(root, project) {
         offered: null,
         progress: null,
         error: layer.error ?? null,
-        actions: layer.error ? ['retry', undo] : [undo],
+        actions: offered(undo),
       });
     }
   }
