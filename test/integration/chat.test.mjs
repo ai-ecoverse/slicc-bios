@@ -1960,21 +1960,27 @@ test('an agent that failed to start at boot loads the new page adapter once an u
         .find((entry) => entry.id === 'agent');
       return { state: item.state, error: item.error ?? null, adapters: globalThis.sevenAdapters };
     });
-  await page
+  const failed = await page
     .within(UPDATE, () => {
       const list = document.querySelector('slicc-app').model.updates.list();
       const item = list.find((entry) => entry.id === 'agent');
+      const seen = {
+        state: item.state,
+        error: item.error ?? null,
+        adapters: globalThis.sevenAdapters,
+      };
       return (
         !!item.checkedAt &&
-        item.state === 'failed' &&
-        /Couldn't start the agent/.test(item.error ?? '') &&
-        globalThis.sevenAdapters?.[0] === 'old'
+        seen.state === 'failed' &&
+        /Couldn't start the agent/.test(seen.error ?? '') &&
+        seen.adapters?.[0] === 'old' &&
+        seen
       );
     })
     .catch(async (error) => {
       throw new Error(`${error.message}\n${JSON.stringify(await row())}`);
     });
-  assert.match((await row()).error, /Couldn't start the agent/);
+  assert.match(failed.error, /Couldn't start the agent/, JSON.stringify(failed));
 
   const fresh = original.replace(
     owner,
