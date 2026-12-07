@@ -845,6 +845,84 @@ export async function connected(page, id, ms = 60000) {
     });
 }
 
+const VAULT_READY = 60000;
+
+function vaultProbe() {
+  const vault = document.querySelector('slicc-app')?.model?.vault;
+  const seen = vault?.diagnostics?.() ?? null;
+  const at = (time) =>
+    Number.isFinite(time) && Number.isFinite(seen?.createdAt)
+      ? Math.round((time - seen.createdAt) / 1000)
+      : null;
+  const availability = vault?.availability?.() ?? null;
+  return {
+    availability:
+      availability === null || ['connecting', 'waiting', 'locked', 'ready'].includes(availability)
+        ? availability
+        : 'unknown',
+    frames: document.querySelectorAll('iframe[data-vault="core"]').length,
+    seen: seen && {
+      welcomed: seen.welcomed === true,
+      locked: typeof seen.locked === 'boolean' ? seen.locked : null,
+      status: seen.statusNull === false,
+      capabilities: Array.isArray(seen.capabilityKeys)
+        ? seen.capabilityKeys.filter((key) => /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(key))
+        : [],
+      version:
+        typeof seen.version === 'string' && /^[0-9][0-9A-Za-z.+-]{0,39}$/.test(seen.version)
+          ? seen.version
+          : null,
+      loads: Number.isSafeInteger(seen.loads) ? seen.loads : null,
+      loaded: at(seen.loadedAt),
+      hello: at(seen.helloAt),
+      welcome: at(seen.welcomedAt),
+      age: at(Date.now()),
+    },
+  };
+}
+
+function describeVault(probe) {
+  if (!probe) return 'the page did not answer';
+  const frames = `${probe.frames} core frame${probe.frames === 1 ? '' : 's'}`;
+  if (!probe.availability) return `seven has no vault port; ${frames}`;
+  const { seen } = probe;
+  if (!seen) return `availability ${probe.availability}; ${frames}; no diagnostics`;
+  const when = (name, value) => `${name} ${value === null ? 'never' : `at ${value} s`}`;
+  const loads =
+    seen.loads === null ? 'loads unknown' : `${seen.loads} load${seen.loads === 1 ? '' : 's'}`;
+  return [
+    `availability ${probe.availability}`,
+    `${frames}, ${loads}`,
+    `page port ${seen.age === null ? 'of unknown age' : `${seen.age} s old`}: ${[
+      when('loaded', seen.loaded),
+      when('hello', seen.hello),
+      when('welcome', seen.welcome),
+    ].join(', ')}`,
+    seen.welcomed ? 'welcomed' : 'not welcomed',
+    seen.status
+      ? `status locked ${seen.locked}, version ${seen.version ?? 'unknown'}, capabilities ${seen.capabilities.join(' ') || 'none'}`
+      : 'no status',
+  ].join('; ');
+}
+
+export async function vaultReady(page, { ms = VAULT_READY, log = console.log } = {}) {
+  const start = Date.now();
+  const at = () => `vault after ${Math.round((Date.now() - start) / 1000)} s`;
+  try {
+    await page.within(
+      ms,
+      () => document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready'
+    );
+  } catch (error) {
+    const probe = await page.evaluate(vaultProbe).catch(() => null);
+    throw new Error(
+      `${at()}: not ready within ${Math.round(ms / 1000)} s: ${describeVault(probe)}`,
+      { cause: error }
+    );
+  }
+  log(`${at()}: ready`);
+}
+
 export const VAULT_NAMES = {
   'amazon-bedrock': 'AWS_BEARER_TOKEN_BEDROCK',
   adobe: 'ADOBE_IMS_TOKEN',
