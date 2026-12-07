@@ -812,10 +812,12 @@ for (const route of ['extension', 'devtools', 'link']) {
     await flush();
     await check(...aggregate, session, false);
     detach(w, session);
+    await flush();
+    await check(...aggregate, session, false);
     w.emit({ method: 'Target.targetDestroyed', params: { targetId: 'kid' } });
     await flush();
     assert.ok(!w.inner().failedProof.has('kid') && !w.inner().proofNeeded.has('kid'));
-    await check(...aggregate, session, false);
+    await check(...aggregate, session, route !== 'devtools');
     await contextRead();
     await check(...aggregate, sibling, true);
     await replaceParent(w);
@@ -1075,6 +1077,31 @@ test('the last verified physical owner releases an empty group without releasing
     Object.values(empty).every((n) => n === 0),
     JSON.stringify(empty)
   );
+});
+
+test('a fresh owner read without the retained remote owner releases it after removal', {
+  timeout: 6000,
+}, async (t) => {
+  const { w, session, check } = await setup(t, () => undefined);
+  const g = w.inner(),
+    group = g.aggregateParents.get('page'),
+    scope = g.scopes.get('page');
+  assert.ok(group?.owners.has(17) && !scope.privatePlaced && !group.edges.size);
+  await check(...aggregate, session, false);
+  w.targets.get('page').dom.children = [];
+  w.emit({
+    method: 'Page.frameDetached',
+    sessionId: session,
+    params: { frameId: 'kid', reason: 'remove' },
+  });
+  await flush();
+  assert.ok(
+    scope.ownersReady &&
+      !scope.remoteBackendOwners.size &&
+      !group.owners.size &&
+      !g.aggregateParents.has('page')
+  );
+  await check(...aggregate, session, true);
 });
 
 test('releasing a nested ordinary group preserves a different group restricting the same ancestor', {
@@ -1518,7 +1545,9 @@ for (const [label, route] of [
       'remove'
     );
     await flush();
+    const gone = label === 'link' || label === 'extension';
     const consumed =
+      gone ||
       label === 'guardian first' ||
       label === 'pending reply and cast' ||
       label === 'sibling still required';
@@ -1554,7 +1583,12 @@ for (const [label, route] of [
       assert.equal(calls.filter((m) => m.id === pending.id).length, 1);
       assert.equal(frames(), 1);
     }
-    await check('Page.captureScreenshot', {}, session, label === 'guardian first' || !!pending);
+    await check(
+      'Page.captureScreenshot',
+      {},
+      session,
+      gone || label === 'guardian first' || !!pending
+    );
     await contextRead();
     await check(...aggregate, sibling, true);
     w.hold(() => false);
