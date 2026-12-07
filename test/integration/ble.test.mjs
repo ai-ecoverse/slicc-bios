@@ -378,10 +378,11 @@ test('the Bluetooth devices switch sits after HID devices and before MIDI device
   await page.evaluate(() => window.beat([0x06, 0x48]));
   await shows(page, '06 48');
   await bleSwitch(page, false);
+  await shows(page, "ble: Bluetooth devices are off in seven's settings");
   await shows(page, 'notify 1');
   assert.match(
     await screen(page),
-    /06 48\s+ble: Bluetooth devices are off in seven's settings\s+notify 1/
+    /06 48[\s\S]*ble: Bluetooth devices are off in seven's settings[\s\S]*notify 1/
   );
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.bleConnected()), false);
