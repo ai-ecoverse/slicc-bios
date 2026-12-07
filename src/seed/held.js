@@ -5,6 +5,7 @@ export const CHANNEL = 'slicc-held';
 export const KEY = 'slicc-os.held-targets';
 export const MARK = 'slicc-sign-in-';
 export const LINKED = 'link:';
+const baselined = (name) => name === 'extension' || name.startsWith(LINKED);
 export const KEEP = 32;
 export const WAIT = 5000;
 export const FLIGHT = 11 * 60 * 1000;
@@ -171,6 +172,16 @@ function counted(fresh, seen, last, expect) {
   return 'waiting';
 }
 
+function popups(infos, url, marked, before, redacted) {
+  const pages = infos.filter((info) => info?.type === 'page' && typeof info.targetId === 'string');
+  const exact = pages.filter((info) => info.url === url);
+  if (marked || exact.length) return { marked: true, found: exact };
+  const guessed = pages.filter(
+    (info) => !before?.has(info.targetId) && redactedPopup(info, infos, redacted)
+  );
+  return { marked: false, found: guessed };
+}
+
 async function find(open, url, { deadline, now, sleep, storage, redacted, before, expect }) {
   if (before === null) return 'missing';
   let connection;
@@ -181,23 +192,26 @@ async function find(open, url, { deadline, now, sleep, storage, redacted, before
   }
   const seen = new Set();
   let last = null;
+  let marked = !redacted;
+  const answer = () => (marked ? 'held' : 'guessed');
   try {
     for (;;) {
       const result = await ask(connection, 'Target.getTargets');
       const infos = Array.isArray(result?.targetInfos) ? result.targetInfos : [];
-      const found = infos.filter(
-        (info) =>
-          info?.type === 'page' &&
-          typeof info.targetId === 'string' &&
-          (info.url === url ||
-            (redacted && !before?.has(info.targetId) && redactedPopup(info, infos, redacted)))
-      );
+      const listed = popups(infos, url, marked, before, redacted);
+      if (listed.marked !== marked) {
+        marked = true;
+        seen.clear();
+        last = null;
+      }
+      const { found } = listed;
       for (const info of found) hold(info.targetId, storage);
-      if (!before && found.length) return 'held';
+      if (!before && found.length) return answer();
       if (before) {
         const fresh = new Set(found.map((info) => info.targetId));
         const state = counted(fresh, seen, last, expect);
-        if (state === 'missing' || (result && state === 'held')) return state;
+        if (state === 'missing') return state;
+        if (result && state === 'held') return answer();
         last = fresh;
       }
       if (!result || now() >= deadline) return 'missing';
@@ -226,9 +240,9 @@ export function watchSignIns({
   const openers = () =>
     Object.entries(hosts() ?? {}).filter(([, open]) => typeof open === 'function');
   const base = async (marker) => {
-    const linked = openers().filter(([name]) => name.startsWith(LINKED));
+    const listed = openers().filter(([name]) => baselined(name));
     const lists = await Promise.all(
-      linked.map(async ([name, open]) => [name, await listing(open)])
+      listed.map(async ([name, open]) => [name, await listing(open)])
     );
     const entry = { lists: new Map(lists) };
     const done = new Promise((resolve) => {
@@ -267,14 +281,14 @@ export function watchSignIns({
     const asking = openers();
     const found = await Promise.all(
       asking.map(([name, open]) => {
-        const linked = name.startsWith(LINKED);
+        const guessing = baselined(name);
         return find(open, url, {
           deadline,
           now,
           sleep,
           storage,
-          redacted: linked && is,
-          before: linked && entry ? (entry.lists.get(name) ?? null) : undefined,
+          redacted: guessing && is,
+          before: guessing && entry ? (entry.lists.get(name) ?? null) : undefined,
           expect: Number.isInteger(data.expect) && data.expect > 0 ? data.expect : 1,
         });
       })
@@ -282,12 +296,11 @@ export function watchSignIns({
     entry?.release();
     const type = !found.length
       ? 'none'
-      : found.every((state) => state === 'held')
+      : found.every((state) => state === 'held' || state === 'guessed')
         ? 'held'
         : 'unheld';
     if (type === 'none') flying(now, storage, data.marker);
-    if (type === 'held' && asking.some(([name]) => name.startsWith(LINKED)))
-      flying(now, storage, data.marker, true);
+    if (type === 'held' && found.includes('guessed')) flying(now, storage, data.marker, true);
     channel.postMessage({ type, marker: data.marker });
   };
   return () => channel.close();
@@ -401,7 +414,7 @@ export async function sweep({ hosts, own, is = guardOf(own), storage, now = Date
     try {
       const listed = await ask(connection, 'Target.getTargets');
       if (!Array.isArray(listed?.targetInfos)) throw new Error(UNSWEPT);
-      consider(listed.targetInfos, name.startsWith(LINKED));
+      consider(listed.targetInfos, baselined(name));
     } finally {
       connection.close();
     }
@@ -453,7 +466,7 @@ export function watchOpened({
       live.set(name, null);
       try {
         const connection = await open();
-        const poll = opened(connection, { is, storage, now, linked: name.startsWith(LINKED) });
+        const poll = opened(connection, { is, storage, now, linked: baselined(name) });
         live.set(name, { connection, poll });
         connection.onclose = () => {
           live.delete(name);
