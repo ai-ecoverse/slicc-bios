@@ -697,6 +697,12 @@ const keyOf = (version) =>
     schema: async () => profileSchema(await navigator.storage.getDirectory()),
   });
 
+const keyed = (starting) =>
+  starting.catch(async (error) => {
+    if (error.older) error.key = await keyOf().catch(() => null);
+    throw error;
+  });
+
 async function connectOwner() {
   const { connectAgent } = await loadChat();
   return connectAgent(await owner.port());
@@ -714,7 +720,7 @@ async function started(chat, lock) {
   agent = null;
   const refused = refusal;
   refusal = null;
-  noteRefusal(refused, refused ? await keyOf() : null);
+  noteRefusal(refused, refused?.key ?? null);
   if (refused) {
     updates.fail('agent', refused);
     notices.show(
@@ -736,7 +742,7 @@ async function launch() {
   try {
     await toolsSettled();
     const up = await whileStarting(async () => {
-      owner = await startChat(kernel, { requests });
+      owner = await keyed(startChat(kernel, { requests }));
       return agentAttached(owner, announce(await agentVersion()));
     });
     if (up) return owner;
@@ -765,7 +771,7 @@ function startOnce() {
 async function relaunch(running) {
   try {
     const up = await whileStarting(async () => {
-      owner = await restartChat(kernel, running, { requests });
+      owner = await keyed(restartChat(kernel, running, { requests }));
       return agentAttached(owner, announce(await agentVersion()));
     });
     if (up) return owner;
