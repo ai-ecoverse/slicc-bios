@@ -702,3 +702,33 @@ for (const [name, route] of routes) {
     });
   }
 }
+
+test('link: a history-refused setup belongs to the verified loader even when both error documents have the same URL', {
+  timeout: 12000,
+}, async (t) => {
+  const wire = protocol(t);
+  const entry = wire.target('same-url');
+  const attach = () => wire.send('Target.attachToTarget', { targetId: 'same-url', flatten: true });
+  const initial = await attach();
+  assert.ok(initial.result?.sessionId, initial.error?.message);
+  const before = entry.tree.frame;
+  entry.tree.frame = { ...before, loaderId: before.loaderId + '-replacement' };
+  const result = await attach();
+  assert.equal(result.result, undefined);
+  assert.ok(
+    [UNGUARDED, PROTECTED].includes(result.error?.message),
+    'the previous loader cannot authorize this attachment'
+  );
+});
+
+test('link: a fully armed sealed document still projects the failed origin rather than the history-recovery placeholder', {
+  timeout: 5000,
+}, async (t) => {
+  const wire = protocol(t, { refuseSetup: false });
+  wire.target('armed');
+  const attached = await wire.send('Target.attachToTarget', { targetId: 'armed', flatten: true });
+  assert.ok(attached.result?.sessionId, attached.error?.message);
+  const info = await wire.send('Target.getTargetInfo', { targetId: 'armed' });
+  assert.equal(info.result?.targetInfo.url, origin);
+  assert.equal(info.result?.targetInfo.title, origin);
+});

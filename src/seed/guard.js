@@ -1779,13 +1779,30 @@ class Guard {
     );
   }
 
-  publish(message, caller, source) {
+  historyPublication(message, caller) {
+    if (this.route !== 'link') return;
+    const session =
+      message.method === 'Target.attachedToTarget'
+        ? message.params?.sessionId
+        : caller?.method === 'Target.attachToTarget' && message.result?.sessionId;
+    const entry = session && this.sessions.get(session);
+    const nav = entry?.historyGuardian;
+    if (!nav) return;
+    return () => {
+      if (!this.publishing(session, nav.targetId, entry)) return false;
+      if (!this.linkSetupRefusalBlocks(nav.targetId, nav)) return true;
+      this.cut(session, entry.parent, false);
+      return false;
+    };
+  }
+
+  publish(message, caller, source, history = this.historyPublication(message, caller)) {
     const owner = this.finished.has(caller) && this.attachments.get(caller);
     if (owner) {
       this.attachments.delete(caller);
       const release = this.finishAttach(owner, message);
       if (release) {
-        void release.then(() => this.publish(message, caller, source));
+        void release.then(() => this.publish(message, caller, source, history));
         return;
       }
     }
@@ -1801,6 +1818,14 @@ class Guard {
     ) {
       message = this.ownerPublication(message, caller, source);
       if (!message) return;
+    }
+    if (history && !history()) {
+      if (message.id === undefined) return;
+      message = {
+        id: message.id,
+        sessionId: message.sessionId,
+        error: { code: -32000, message: UNGUARDED },
+      };
     }
     this.publishAdmitted(message, caller, source);
   }
@@ -7782,14 +7807,51 @@ class Guard {
   }
 
   async freshErrorPageTree(targetId, nav = this.navs.get(targetId)) {
-    if (!nav?.session) return false;
-    const tree = await this.within(this.call('Page.getFrameTree', {}, nav.session), ANSWER_MS);
-    return Boolean(tree && !tree.error && this.errorPageByProof(targetId, tree.result?.frameTree));
+    const session = nav?.session;
+    if (!session) return false;
+    const revision = this.revisions.get(targetId);
+    const answer = await this.answered(this.call('Page.getFrameTree', {}, session));
+    const tree = answer?.result?.frameTree;
+    if (!tree || answer.error || !this.errorPageByProof(targetId, tree)) return false;
+    if (!nav.setupRefused && !nav.historySetup) return true;
+    const { id: frame, loaderId: loader } = tree.frame;
+    const pin = nav.historySetup ?? { session, frame, loader };
+    if (
+      answer.sessionId !== session ||
+      revision !== this.revisions.get(targetId) ||
+      pin.frame !== frame ||
+      pin.loader !== loader ||
+      !this.currentHistorySetup(nav, pin)
+    )
+      return false;
+    return pin;
+  }
+
+  currentHistorySetup(nav, proof = nav?.historySetup) {
+    if (!proof || !nav || this.navs.get(nav.targetId) !== nav) return false;
+    const doc = this.ownOrigins.get(nav.targetId);
+    const info = this.hints.get(nav.targetId)?.params.targetInfo;
+    const matches = (url) => url === ERROR_PAGE || (url && url === doc?.failedUrl);
+    return Boolean(
+      !nav.failed &&
+        !nav.retired &&
+        nav.session === proof.session &&
+        this.navSessions.get(proof.session) === nav &&
+        !this.gone.has(proof.session) &&
+        typeof proof.loader === 'string' &&
+        proof.loader &&
+        doc?.errorPage &&
+        doc.frame === proof.frame &&
+        doc.loader === proof.loader &&
+        matches(this.targets.get(nav.targetId)?.reported) &&
+        (!info || matches(info.url))
+    );
   }
 
   async markSetupRefusal(targetId, errors) {
     const nav = this.navs.get(targetId);
     const history = this.route === 'link' && this.historyRestoreRefusal(errors);
+    if (nav && history) nav.setupRefused = true;
     const revision = this.revisions.get(targetId);
     let proven = this.errorPageByProof(targetId);
     if (history && !proven) {
@@ -7801,18 +7863,18 @@ class Guard {
     let soft = this.setupRefusalRecoverable(errors, proven);
     if (soft && this.revisions.get(targetId) !== revision) soft = false;
     if (soft) soft = await this.freshErrorPageTree(targetId, nav);
-    if (nav) {
-      if (history && !soft) nav.setupRefused = true;
-      if (soft) nav.setupRefused = false;
+    if (nav && history) {
+      nav.setupRefused = !soft;
+      if (soft) nav.historySetup ??= soft;
     }
     return {
-      soft,
+      soft: Boolean(soft),
       broken: errors.length > 0 && !soft,
     };
   }
 
   linkSetupRefusalBlocks(targetId, nav = this.navs.get(targetId)) {
-    return Boolean(nav?.setupRefused && !nav.admitted && !this.errorPageByProof(targetId));
+    return nav?.setupRefused || (nav?.historySetup && !this.currentHistorySetup(nav));
   }
 
   async arm(nav, session) {
@@ -7919,13 +7981,16 @@ class Guard {
 
   async guarding(method, sessionId) {
     if (sessionId === undefined || UNWAITED.has(method)) return null;
-    const targetId = this.sessions.get(sessionId)?.targetId;
-    const nav = this.navs.get(targetId);
+    const entry = this.sessions.get(sessionId);
+    const targetId = entry?.targetId;
+    const nav = entry?.historyGuardian ?? this.navs.get(targetId);
     if (!nav) return null;
     await nav.ready;
     if (nav.scrub && !RECOVERS.has(method)) await nav.scrub;
     if (nav.failed || this.linkSetupRefusalBlocks(targetId, nav))
       return this.unguardedNow(targetId, nav);
+    if (nav.historySetup && contentRead(method) && !TREES.has(method) && !RECOVERS.has(method))
+      return PROTECTED;
     return null;
   }
 
@@ -8133,7 +8198,6 @@ class Guard {
     const nav = this.navs.get(targetId);
     if (nav) {
       nav.admitted = true;
-      nav.setupRefused = false;
       this.rememberTab(targetId);
     }
     return true;
@@ -8161,6 +8225,11 @@ class Guard {
       this.navs.get(targetId) === nav &&
       this.navSessions.get(guardian) === nav && { nav, session: guardian };
     if (!(await this.verify(guardian, proof, witness))) return this.uncertainProof(targetId);
+    if (nav.historySetup) {
+      const entry = this.sessions.get(sessionId);
+      if (entry?.targetId !== targetId || this.linkSetupRefusalBlocks(targetId, nav)) return false;
+      entry.historyGuardian = nav;
+    }
     if (notice) notice.childGuardian = witness;
     return true;
   }
@@ -10888,6 +10957,8 @@ class Guard {
   sealedTargetFields(info) {
     if (info.type !== 'page') return null;
     if (this.failedTargetOrigin(info.targetId)) return { url: '', title: '' };
+    if (this.currentHistorySetup(this.navs.get(info.targetId)))
+      return { url: ERROR_PAGE, title: info.title === '' ? '' : ERROR_PAGE };
     const record = this.errorRecord(info.targetId);
     const observed = this.ownOrigins.get(info.targetId);
     const failed =
