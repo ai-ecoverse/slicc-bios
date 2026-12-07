@@ -60,7 +60,7 @@
     "@ai-ecoverse/slicc-serve-bridge": "1.5.3",
     "@ai-ecoverse/slicc-shared-web": "3.9.1",
     "@ai-ecoverse/slicc-spectrum": "2.26.0",
-    "@ai-ecoverse/slicc-vault": "1.30.11",
+    "@ai-ecoverse/slicc-vault": "1.30.12",
     "@biomejs/biome": "2.6.9",
     "aws4fetch": "1.0.20",
     "es-module-lexer": "3.0.5",
