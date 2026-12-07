@@ -102,6 +102,25 @@ const TIMERS = {
   now: () => Date.now(),
 };
 
+const UNSAID = 'a subscriber failed without a message';
+
+function notified(listener) {
+  try {
+    listener();
+    return true;
+  } catch (error) {
+    let message = UNSAID;
+    try {
+      const read = error?.message;
+      if (typeof read === 'string') message = read;
+    } catch {}
+    try {
+      console.warn(`policy: ${message}`);
+    } catch {}
+    return false;
+  }
+}
+
 export function createPolicySync({ kernel, vault, report = () => {}, timers = TIMERS }) {
   let ready = false;
   let why = 'policy-syncing';
@@ -128,7 +147,14 @@ export function createPolicySync({ kernel, vault, report = () => {}, timers = TI
     confirmed = false;
     pausedPaths = [];
     epoch += 1;
-    for (const listener of listeners) listener();
+    let heard = true;
+    for (const listener of [...listeners]) if (!notified(listener)) heard = false;
+    return heard;
+  };
+  const unheard = () => {
+    stopRetry();
+    why = 'policy-unavailable';
+    report('the credential policy is unavailable');
   };
   const upload = async (files, missing) => {
     const asked = { missing, contradicted: false };
@@ -198,7 +224,11 @@ export function createPolicySync({ kernel, vault, report = () => {}, timers = TI
   };
   const run = () => {
     stopRetry();
-    hold();
+    if (!hold()) {
+      again = false;
+      unheard();
+      return working;
+    }
     again = true;
     if (running || stopped) return working;
     running = true;
@@ -218,8 +248,8 @@ export function createPolicySync({ kernel, vault, report = () => {}, timers = TI
   const statusChanged = (status) => {
     if (pending && !shows(status, pending.missing)) pending.contradicted = true;
     if (confirmed && !shows(status, pausedPaths)) {
-      hold();
-      later();
+      if (hold()) later();
+      else unheard();
       return;
     }
     connected();
@@ -258,7 +288,7 @@ export function createPolicySync({ kernel, vault, report = () => {}, timers = TI
     close() {
       stopped = true;
       stopRetry();
-      hold();
+      if (!hold()) why = 'policy-unavailable';
       unwatch?.();
       offStatus?.();
       offAvailability?.();

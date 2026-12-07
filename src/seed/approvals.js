@@ -20,6 +20,7 @@ import {
   validPgid,
   withoutArgv,
 } from './approvals-run.js';
+import { told } from './tabs.js';
 
 export {
   DEFAULT_MAX_AGE,
@@ -119,6 +120,7 @@ export function replayOf(req) {
 
 function emitter() {
   const listeners = new Map();
+  let missed = 0;
   return {
     on(type, listener) {
       if (!listeners.has(type)) listeners.set(type, new Set());
@@ -126,8 +128,35 @@ function emitter() {
       return () => listeners.get(type).delete(listener);
     },
     emit(type, value) {
-      for (const listener of [...(listeners.get(type) ?? [])]) listener(value);
+      for (const listener of [...(listeners.get(type) ?? [])])
+        if (!told('approvals', listener, value)) missed += 1;
     },
+    heard(step) {
+      const before = missed;
+      step();
+      return missed === before;
+    },
+  };
+}
+
+function settler({ waiting, heard, remember, end, channel, publish, now }) {
+  return (id, decision, reason) => {
+    const entry = waiting.get(id);
+    if (!entry) return;
+    if (entry.publishing) {
+      entry.held ??= [decision, reason];
+      return;
+    }
+    waiting.delete(id);
+    const record = (answer, why) =>
+      remember(settledRecord(entry.item, answer, why, now()), { replay: entry.replay });
+    const kept = heard(() => record(decision, reason)) || decision === 'deny';
+    if (!kept) record('deny', 'withdrawn');
+    const why = kept ? reason : 'withdrawn';
+    entry.resolve(kept ? decision : 'deny');
+    end(id, why);
+    channel.postMessage({ ended: { id, reason: why } });
+    publish();
   };
 }
 
@@ -272,7 +301,7 @@ async function finishStop(ctx, id, record, baseRun, started, paths, replay) {
 }
 
 async function runOwned(ctx, id) {
-  const { listed, held, gatesOf, remember, kernel, runner, runs, tell, now } = ctx;
+  const { listed, held, gatesOf, remember, heard, kernel, runner, runs, tell, now } = ctx;
   const record = listed().find((entry) => entry.approval.id === id);
   if (!record) throw new Error("This request isn't here.");
   const entry = held.get(id);
@@ -292,8 +321,11 @@ async function runOwned(ctx, id) {
     stdout: paths.stdout,
     stderr: paths.stderr,
   };
-  remember({ ...record, runnable: true, run: { ...baseRun, state: 'starting' } }, { replay });
+  const shown = heard(() =>
+    remember({ ...record, runnable: true, run: { ...baseRun, state: 'starting' } }, { replay })
+  );
   try {
+    if (!shown) throw new Error(RUN_ERRORS.unshown);
     await ensureDir(client, replay.user, paths.dir);
     const started = await client.sudoRun(replay, {
       stdout: paths.stdout,
@@ -729,26 +761,24 @@ export function createApprovals({
     });
     return next;
   };
-  const ctx = { listed, held, gatesOf, remember, kernel, runner, runs, tell, now, ...watch };
-  const settle = (id, decision, reason) => {
-    const entry = waiting.get(id);
-    if (!entry) return;
-    waiting.delete(id);
-    remember(settledRecord(entry.item, decision, reason, now()), { replay: entry.replay });
-    entry.resolve(decision);
-    end(id, reason);
-    channel.postMessage({ ended: { id, reason } });
-    publish();
-  };
+  const { heard } = events;
+  const ctx = { listed, held, gatesOf, remember, heard, kernel, runner, runs, tell, now, ...watch };
+  const settle = settler({ waiting, heard, remember, end, channel, publish, now });
   const wait = (item, signal, replay = null) =>
     new Promise((resolve) => {
-      waiting.set(item.id, { item, resolve, replay });
+      const entry = { item, resolve, replay, publishing: true, held: null };
+      waiting.set(item.id, entry);
       if (replay) held.set(item.id, { replay });
-      remember({ approval: item, state: 'pending' }, { replay });
-      publish();
+      const shown = heard(() => {
+        remember({ approval: item, state: 'pending' }, { replay });
+        publish();
+      });
+      entry.publishing = false;
       const stop = () =>
         settle(item.id, 'deny', signal.reason === 'expired' ? 'expired' : 'withdrawn');
-      if (signal?.aborted) stop();
+      if (!shown) settle(item.id, 'deny', 'withdrawn');
+      else if (signal?.aborted) stop();
+      else if (entry.held) settle(item.id, ...entry.held);
       else signal?.addEventListener('abort', stop);
     });
 

@@ -477,13 +477,18 @@ export function serveRequests({ previews, here = () => true, on, live }) {
       };
       published.on(finish);
       signal?.addEventListener('abort', abort, { once: true });
-      chip = live.add({
-        kind: 'preview',
-        label: SERVING,
-        what: root || `port ${port}`,
-        asker: who(stamp),
-        action: { label: 'Stop', run: () => published.stop() },
-      });
+      try {
+        chip = live.add({
+          kind: 'preview',
+          label: SERVING,
+          what: root || `port ${port}`,
+          asker: who(stamp),
+          action: { label: 'Stop', run: () => published.stop() },
+        });
+      } catch (error) {
+        published.stop();
+        throw error;
+      }
       return new ReadableStream(
         {
           start(given) {

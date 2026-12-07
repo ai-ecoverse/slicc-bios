@@ -624,7 +624,6 @@ export function captures({
       done();
     };
     if (!capture.listing) {
-      open.add(entry);
       chip = live.add({
         kind: capture.kind,
         label: capture.label,
@@ -632,6 +631,7 @@ export function captures({
         asker: asker ?? who(request.stamp),
         action: { label: 'Stop', run: () => entry.stop(refused(STOPPED)) },
       });
+      open.add(entry);
     }
     if (request.signal?.aborted) forward();
     else request.signal?.addEventListener('abort', forward, { once: true });

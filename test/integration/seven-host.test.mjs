@@ -78,6 +78,105 @@ const PLAIN = [
 const at = (href) => new URL(href);
 const named = (href) => ({ protocol: 'https:', hostname: new URL(href).hostname.toUpperCase() });
 
+function fakeDocument() {
+  const body = {
+    children: [],
+    replaceChildren(...nodes) {
+      this.children = nodes;
+    },
+  };
+  const createElement = (tag) => ({
+    tag,
+    dataset: {},
+    children: [],
+    textContent: '',
+    listeners: {},
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    addEventListener(type, listener) {
+      this.listeners[type] = listener;
+    },
+  });
+  return { body, createElement, location: { hash: '', reload() {} } };
+}
+
+function shown(doc) {
+  const [box] = doc.body.children;
+  if (!box) return null;
+  return {
+    refused: box.dataset.refused,
+    text: box.children.map((node) => `${node.tag}: ${node.textContent}`),
+  };
+}
+
+function memory(entries = {}) {
+  const map = new Map(Object.entries(entries));
+  return {
+    get length() {
+      return map.size;
+    },
+    key: (index) => [...map.keys()][index] ?? null,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+    keys: () => [...map.keys()],
+  };
+}
+
+const POLICIES = {
+  missing: undefined,
+  null: null,
+  empty: {},
+  'no labels': { excludedLabels: [] },
+  'an empty label': { excludedLabels: [''] },
+  'labels as a string': { excludedLabels: 'lease-pilot' },
+  'a number label': { excludedLabels: [7] },
+  'a null label': { excludedLabels: ['lease-pilot', null] },
+  'no prefixes': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: [] },
+  'an empty prefix': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: [''] },
+  'prefixes as a string': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: 'vault-' },
+  'null prefixes': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: null },
+};
+const VALID = {
+  pinned: catalog.seven,
+  'labels only': { excludedLabels: ['lease-pilot'] },
+};
+
+const imported = [];
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL === START) imported.push(specifier);
+    const resolved = next(specifier, context);
+    const policy = URL.parse(context.parentURL ?? '')?.searchParams.get('policy');
+    if (!policy || !context.parentURL.startsWith(SEVEN_HOST) || resolved.url !== CATALOG)
+      return resolved;
+    return { ...resolved, url: `${CATALOG}?policy=${encodeURIComponent(policy)}` };
+  },
+  load(url, context, next) {
+    if (!url.startsWith(`${CATALOG}?policy=`)) return next(url, context);
+    const policy = new URL(url).searchParams.get('policy');
+    if (policy === 'rejected') throw new Error('the catalog didn’t load');
+    const seven = policy in POLICIES ? POLICIES[policy] : VALID[policy];
+    const { seven: _, ...rest } = catalog;
+    const source = JSON.stringify(seven === undefined ? rest : { ...rest, seven });
+    return { format: 'json', source, shortCircuit: true };
+  },
+});
+const withPolicy = (name) => import(`${SEVEN_HOST}?policy=${encodeURIComponent(name)}`);
+
+const requests = [];
+globalThis.fetch = (...args) => {
+  requests.push(String(args[0]));
+  return Promise.reject(new TypeError('no network in this test'));
+};
+globalThis.addEventListener = () => {};
+globalThis.location = new URL('https://lease-pilot.sliccy.ai/os/');
+globalThis.document = fakeDocument();
+for (const name of ['localStorage', 'sessionStorage'])
+  Object.defineProperty(globalThis, name, { value: memory(), configurable: true });
+const loaded = await import(START);
+
 test('sevenHost: lease-pilot.sliccy.ai and every name under it, in any case, with trailing dots and on any port, is not seven', () => {
   for (const href of PILOT) {
     assert.equal(sevenHost(at(href)), false, href);
@@ -186,105 +285,6 @@ test('serveHubBase(): lease-pilot.sliccy.ai and excluded labels use the stored s
     );
   }
 });
-
-function fakeDocument() {
-  const body = {
-    children: [],
-    replaceChildren(...nodes) {
-      this.children = nodes;
-    },
-  };
-  const createElement = (tag) => ({
-    tag,
-    dataset: {},
-    children: [],
-    textContent: '',
-    listeners: {},
-    append(...nodes) {
-      this.children.push(...nodes);
-    },
-    addEventListener(type, listener) {
-      this.listeners[type] = listener;
-    },
-  });
-  return { body, createElement, location: { hash: '', reload() {} } };
-}
-
-function shown(doc) {
-  const [box] = doc.body.children;
-  if (!box) return null;
-  return {
-    refused: box.dataset.refused,
-    text: box.children.map((node) => `${node.tag}: ${node.textContent}`),
-  };
-}
-
-function memory(entries = {}) {
-  const map = new Map(Object.entries(entries));
-  return {
-    get length() {
-      return map.size;
-    },
-    key: (index) => [...map.keys()][index] ?? null,
-    getItem: (key) => (map.has(key) ? map.get(key) : null),
-    setItem: (key, value) => map.set(key, String(value)),
-    removeItem: (key) => map.delete(key),
-    keys: () => [...map.keys()],
-  };
-}
-
-const POLICIES = {
-  missing: undefined,
-  null: null,
-  empty: {},
-  'no labels': { excludedLabels: [] },
-  'an empty label': { excludedLabels: [''] },
-  'labels as a string': { excludedLabels: 'lease-pilot' },
-  'a number label': { excludedLabels: [7] },
-  'a null label': { excludedLabels: ['lease-pilot', null] },
-  'no prefixes': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: [] },
-  'an empty prefix': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: [''] },
-  'prefixes as a string': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: 'vault-' },
-  'null prefixes': { excludedLabels: ['lease-pilot'], excludedLabelPrefixes: null },
-};
-const VALID = {
-  pinned: catalog.seven,
-  'labels only': { excludedLabels: ['lease-pilot'] },
-};
-
-const imported = [];
-registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL === START) imported.push(specifier);
-    const resolved = next(specifier, context);
-    const policy = URL.parse(context.parentURL ?? '')?.searchParams.get('policy');
-    if (!policy || !context.parentURL.startsWith(SEVEN_HOST) || resolved.url !== CATALOG)
-      return resolved;
-    return { ...resolved, url: `${CATALOG}?policy=${encodeURIComponent(policy)}` };
-  },
-  load(url, context, next) {
-    if (!url.startsWith(`${CATALOG}?policy=`)) return next(url, context);
-    const policy = new URL(url).searchParams.get('policy');
-    if (policy === 'rejected') throw new Error('the catalog didn’t load');
-    const seven = policy in POLICIES ? POLICIES[policy] : VALID[policy];
-    const { seven: _, ...rest } = catalog;
-    const source = JSON.stringify(seven === undefined ? rest : { ...rest, seven });
-    return { format: 'json', source, shortCircuit: true };
-  },
-});
-const withPolicy = (name) => import(`${SEVEN_HOST}?policy=${encodeURIComponent(name)}`);
-
-const requests = [];
-globalThis.fetch = (...args) => {
-  requests.push(String(args[0]));
-  return Promise.reject(new TypeError('no network in this test'));
-};
-globalThis.addEventListener = () => {};
-globalThis.location = new URL('https://lease-pilot.sliccy.ai/os/');
-globalThis.document = fakeDocument();
-for (const name of ['localStorage', 'sessionStorage'])
-  Object.defineProperty(globalThis, name, { value: memory(), configurable: true });
-const loaded = await import(START);
 
 const refusal = (origin) => ({
   refused: 'not-seven',

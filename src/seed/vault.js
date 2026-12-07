@@ -222,6 +222,25 @@ export function frameEvent(data) {
   return known;
 }
 
+const UNSAID = 'a subscriber failed without a message';
+
+function delivered(listener, value) {
+  try {
+    listener(value);
+    return true;
+  } catch (error) {
+    let message = UNSAID;
+    try {
+      const read = error?.message;
+      if (typeof read === 'string') message = read;
+    } catch {}
+    try {
+      console.warn(`vault: ${message}`);
+    } catch {}
+    return false;
+  }
+}
+
 export function vaultButtons({ document, origin, media, hold = async () => undefined }) {
   const buttons = new Set();
   let scheme = schemeOf(document, media);
@@ -245,7 +264,7 @@ export function vaultButtons({ document, origin, media, hold = async () => undef
       if (data?.type !== TYPE || data.v !== 1 || typeof data.event !== 'string') return;
       const known = frameEvent(data);
       const deliver = () => {
-        for (const listener of [...heard]) listener(known);
+        for (const listener of [...heard]) delivered(listener, known);
       };
       if (known.event === 'done' && typeof known.placeholder === 'string')
         void hold(known.placeholder).then(deliver);
@@ -531,8 +550,9 @@ function snapshots({ now, timers, pending, view, timings }) {
     cancelled: new Set(),
   };
   let shown = 'connecting';
+  let missed = 0;
   const emit = (type, value) => {
-    for (const listener of [...listeners[type]]) listener(value);
+    for (const listener of [...listeners[type]]) if (!delivered(listener, value)) missed += 1;
   };
   const availability = () => {
     if (!view.welcomed) return now() - view.since >= WELCOME_MS ? 'waiting' : 'connecting';
@@ -550,6 +570,11 @@ function snapshots({ now, timers, pending, view, timings }) {
   };
   return {
     emit,
+    heard(step) {
+      const before = missed;
+      step();
+      return missed === before;
+    },
     refresh,
     later: (ms) => timers.setTimeout(refresh, ms),
     on(type, listener) {
@@ -798,13 +823,14 @@ async function vaultListing(call, view, state) {
   } catch {}
 }
 
-function scrubBarrier(view, pair, take, placeholders, forward, workers) {
+function scrubBarrier(view, state, pair, take, placeholders, forward, workers) {
   return ({ placeholders: listed, scrub: next }, options) => {
     if (!view.welcomed || next.version < (pair()?.version ?? 0))
       throw Object.assign(new Error(), { code: 'ENOTCONN' });
     take(next);
-    placeholders(listed);
+    const shown = state.heard(() => placeholders(listed));
     forward();
+    if (!shown) throw Object.assign(new Error(), { code: 'ENOTCONN' });
     return workers.wait(next, options);
   };
 }
@@ -881,6 +907,8 @@ export function createVault({
     else if (message.event === 'refresh') onRefresh(message);
   }
 
+  const welcomes = (port, generation) => port === page && generation === epoch && view.welcomed;
+
   function receive(port, message, ports, generation) {
     if (port !== page || generation !== epoch) return;
     if (rawAnswer(pending, answer, message)) return state.refresh();
@@ -892,7 +920,8 @@ export function createVault({
       take(view.status?.scrub);
       placeholders(message.placeholders);
       state.emit('status', view.status);
-      for (const item of pending.values()) post(item);
+      if (!welcomes(port, generation)) return state.refresh();
+      for (const item of pending.values()) if (!item.sent) post(item);
       void vaultListing(call, view, state);
       void call('placeholders')
         .then((reply) => placeholders(reply.placeholders))
@@ -961,7 +990,7 @@ export function createVault({
       ask,
       framed,
       generation: () => workers.generation,
-      barrier: scrubBarrier(view, pair, take, placeholders, forward, workers),
+      barrier: scrubBarrier(view, state, pair, take, placeholders, forward, workers),
     }),
     ...forwardState(view, () => epoch),
     placeholders: () => [...view.placeholders],

@@ -90,21 +90,78 @@ async function registered(request, source) {
   return { ...local };
 }
 
-export async function createLeaseJob(tag, { now = Date.now } = {}) {
+const UNPAIRED_MS = 5 * 60 * 1000;
+
+const made = (parent, stored, jkt) => ({
+  parent,
+  local: { request: crypto.randomUUID(), lease: crypto.randomUUID(), jkt },
+  offer: stored,
+  ack: parent ? Promise.withResolvers() : null,
+  stop: new AbortController(),
+});
+
+const unpaired = (timers, request, expired) => {
+  request.waiting = timers.setTimeout(() => expired(request), UNPAIRED_MS);
+};
+
+const quit = (timers, request) => {
+  timers.clearTimeout(request?.waiting);
+  request?.ack?.resolve(null);
+  request?.stop.abort();
+};
+
+const statusOf = ({ pending, active, denied, route, terminal }) => ({
+  pending: pending?.broker ?? null,
+  requested: pending?.local.lease ?? null,
+  active: active?.local.lease ?? null,
+  denied: denied?.lease ?? null,
+  attached: Boolean(route),
+  ended: terminal ?? (denied?.reason === 'E_EXPIRED' ? 'E_EXPIRED' : null),
+});
+
+const UNSAID = 'a subscriber failed without a message';
+
+function notify(listeners) {
+  let heard = true;
+  for (const fn of [...listeners]) {
+    try {
+      fn();
+    } catch (error) {
+      heard = false;
+      let message = UNSAID;
+      try {
+        const read = error?.message;
+        if (typeof read === 'string') message = read;
+      } catch {}
+      try {
+        console.warn(`lease: ${message}`);
+      } catch {}
+    }
+  }
+  return heard;
+}
+
+export async function createLeaseJob(tag, { now = Date.now, timers = globalThis } = {}) {
   requireLeaseBuild();
   if (!id(tag)) fail('E_UNSUPPORTED');
   let key = await holderKey();
   let route, pending, active, denied, terminal, timer;
   const data = dataLane();
   const listeners = new Set();
-  const changed = () => {
-    for (const fn of listeners) fn();
+  const changed = () => notify(listeners);
+  function withdraw(request, reason) {
+    denied = { lease: request.local.lease, reason };
+    quit(timers, request);
+    pending = undefined;
+    changed();
+  }
+  const expired = (request) => {
+    if (pending === request && !request.route) withdraw(request, 'E_UNAVAILABLE');
   };
   function discard() {
     if (active) delete active.jwt;
     active = undefined;
-    pending?.ack?.resolve(null);
-    pending?.stop.abort();
+    quit(timers, pending);
     pending = undefined;
     clearTimeout(timer);
     data.clear();
@@ -128,6 +185,7 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
   async function register(current, request) {
     if (!request || !current || request.route === current) return;
     request.route = current;
+    timers.clearTimeout(request.waiting);
     let stream;
     const signal = AbortSignal.any([
       current.stop.signal,
@@ -143,7 +201,7 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
       if (!id(ack.request)) fail('E_UNAVAILABLE');
       request.broker = ack.request;
       request.ack?.resolve(ack.request);
-      changed();
+      if (!changed()) fail('E_UNAVAILABLE');
       const approved = expect(await stream.read(), 'grant');
       if (approved.request !== ack.request || signal.aborted || pending !== request)
         fail('E_UNAVAILABLE');
@@ -158,12 +216,8 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
       timer = setTimeout(() => end('E_EXPIRED'), granted.exp * 1000 - now());
       changed();
     } catch (e) {
-      if (route === current && pending === request) {
-        denied = { lease: request.local.lease, reason: refusal(e?.reason ?? e?.code).reason };
-        request.ack?.resolve(null);
-        pending = undefined;
-        changed();
-      }
+      if (route === current && pending === request)
+        withdraw(request, refusal(e?.reason ?? e?.code).reason);
     } finally {
       signal.removeEventListener('abort', close);
       close();
@@ -188,12 +242,14 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
       if (pending || (active && !expansion)) return repeat(pending ?? active, offer, expansion);
       if (expansion && !route) fail('E_UNAVAILABLE');
       const stored = retainedOffer(offer);
-      const local = { request: crypto.randomUUID(), lease: crypto.randomUUID(), jkt: key.jkt };
-      const ack = expansion ? Promise.withResolvers() : null;
-      const request = { parent, local, offer: stored, ack, stop: new AbortController() };
+      const request = made(parent, stored, key.jkt);
       pending = request;
-      void register(route, request);
-      changed();
+      if (!changed()) {
+        withdraw(request, 'E_UNAVAILABLE');
+        fail('E_UNAVAILABLE');
+      }
+      if (route) void register(route, request);
+      else unpaired(timers, request, expired);
       return registered(request, ctx.signal);
     },
     async action(params, ctx) {
@@ -231,13 +287,7 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
   };
   return {
     adapter,
-    status: () => ({
-      pending: pending?.broker ?? null,
-      active: active?.local.lease ?? null,
-      denied: denied?.lease ?? null,
-      attached: Boolean(route),
-      ended: terminal ?? (denied?.reason === 'E_EXPIRED' ? 'E_EXPIRED' : null),
-    }),
+    status: () => statusOf({ pending, active, denied, route, terminal }),
     on(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -245,8 +295,12 @@ export async function createLeaseJob(tag, { now = Date.now } = {}) {
     attach(session) {
       if (!key || route) return session.close('lease job unavailable');
       route = { session, stop: new AbortController() };
+      if (!changed()) {
+        detach(session);
+        session.close('lease job unavailable');
+        fail('E_UNAVAILABLE');
+      }
       void register(route, pending);
-      changed();
     },
     detach,
     close() {
@@ -503,7 +557,7 @@ export function leaseRequests({
             job: 'running',
             paired: Boolean(job.tray),
             linked: state.attached,
-            pending: Boolean(state.pending),
+            pending: Boolean(state.requested ?? state.pending),
             active: state.active !== null,
           }
         : { job: ended ? 'ended' : 'none', ...(ended ? { reason: ended } : {}) }

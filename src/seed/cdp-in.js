@@ -20,6 +20,7 @@ export const STOPPED = 'ECONNRESET: stopped in seven';
 export const TOO_BIG = 'EMSGSIZE: a CDP message over 64 MiB';
 export const CUT = 'EPROTO: the node ended inside a CDP message';
 export const FULL = 'ENOBUFS: over 64 MiB of CDP messages wait for the node';
+export const UNSHOWN = "EACCES: seven couldn't show that this browser is being driven";
 
 const clean = (text) =>
   String(text)
@@ -190,9 +191,13 @@ export function createCdpIn({
       if (message?.id !== VERSION_ID) return void early.push(text);
       if (message.error)
         return s.reset(`EIO: ${message.error.message ?? 'Browser.getVersion failed'}`);
+      try {
+        entry.hide = show(entry);
+      } catch {
+        return s.reset(UNSHOWN);
+      }
       opened = true;
       s.accepted({ version: message.result ?? {} });
-      entry.hide = show(entry);
       for (const text of early.splice(0)) out(text);
       inbound().catch(() => {});
     };
