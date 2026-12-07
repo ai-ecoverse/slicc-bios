@@ -232,3 +232,11 @@ export function offlineRestart({ versionId, transitions, online, network, routes
   const requests = network.filter(({ path }) => routes.includes(path)).length;
   assert.equal(requests, 0, `${requests} network requests for the agent routes: ${details}`);
 }
+
+export function serveUntilDisposed(t, overrides, files) {
+  const paths = Object.keys(files);
+  t.after(() => {
+    for (const path of paths) overrides.delete(path);
+  });
+  for (const path of paths) overrides.set(path, files[path]);
+}

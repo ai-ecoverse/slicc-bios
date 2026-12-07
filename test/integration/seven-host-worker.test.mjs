@@ -23,6 +23,7 @@ import {
   observeNetwork,
   offlineRestart,
   recordFrontRequest,
+  serveUntilDisposed,
   watchVersions,
   workerPath,
 } from './seven-host-observation.mjs';
@@ -1128,6 +1129,69 @@ test('an offline restart is proven by its transitions, offline, with zero networ
         error.message.includes(`service_worker GET ${ASSET}`)
     );
   });
+});
+
+const RELEASED_FILES = { '/sw/integrity.js': 'integrity', '/sw/stubs.js': 'stubs' };
+const PROBED_FILES = {
+  '/sw/integrity.js': 'integrity\nexport const PROBE = 1;\n',
+  '/sw/stubs.js': 'stubs probe',
+};
+
+function releaseContext() {
+  const overrides = new Map([['/packages/agent/package.json', 'agent']]);
+  const bytes = () =>
+    JSON.stringify(
+      Object.keys(RELEASED_FILES).map((path) => overrides.get(path) ?? RELEASED_FILES[path])
+    );
+  const seen = { installs: [], disposal: null };
+  const open = (t) => {
+    let active = bytes();
+    const update = (when) => {
+      const fetched = bytes();
+      if (fetched !== active) seen.installs.push(when);
+      active = fetched;
+    };
+    t.after(() => {
+      update('disposal');
+      seen.disposal = Object.fromEntries(overrides);
+    });
+    return { update };
+  };
+  return { overrides, open, seen };
+}
+
+test('a module release whose test body restores the served files has another worker installed by an update check while its browser context is disposed', async (t) => {
+  const { overrides, open, seen } = releaseContext();
+  await t.test('release', (t) => {
+    const context = open(t);
+    for (const [path, body] of Object.entries(PROBED_FILES)) overrides.set(path, body);
+    try {
+      context.update('release');
+    } finally {
+      for (const path of Object.keys(PROBED_FILES)) overrides.delete(path);
+    }
+  });
+  assert.deepEqual(seen, {
+    installs: ['release', 'disposal'],
+    disposal: { '/packages/agent/package.json': 'agent' },
+  });
+});
+
+test('serveUntilDisposed keeps a module release served until its browser context is disposed, so an update check then installs nothing, and removes only its own files after', async (t) => {
+  const { overrides, open, seen } = releaseContext();
+  await t.test('release', (t) => {
+    const context = open(t);
+    serveUntilDisposed(t, overrides, PROBED_FILES);
+    context.update('release');
+  });
+  assert.deepEqual(
+    { ...seen, after: Object.fromEntries(overrides) },
+    {
+      installs: ['release'],
+      disposal: { '/packages/agent/package.json': 'agent', ...PROBED_FILES },
+      after: { '/packages/agent/package.json': 'agent' },
+    }
+  );
 });
 
 test('the cutover census counts other windows and unknown shared workers, never the asker, the switchboard or the installer', async () => {
