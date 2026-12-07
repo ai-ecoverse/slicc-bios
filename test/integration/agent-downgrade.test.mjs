@@ -75,6 +75,43 @@ const profile = (page) =>
 
 const record = (page) => page.evaluate(() => localStorage.getItem('slicc-os.agent-schema'));
 
+function startGate() {
+  const gate = { armed: false, held: false, warned: 0, past: 0 };
+  let holding = false;
+  let release;
+  const released = new Promise((resolve) => {
+    release = resolve;
+  });
+  gate.release = () => release();
+  window.sliccStartGate = gate;
+  const warn = console.warn;
+  console.warn = function (...args) {
+    if (String(args[0]).startsWith('the agent did not start')) {
+      gate.warned += 1;
+      if (gate.armed) {
+        gate.armed = false;
+        holding = true;
+        setTimeout(() => {
+          holding = false;
+        });
+      }
+    }
+    return warn.apply(this, args);
+  };
+  const directory = StorageManager.prototype.getDirectory;
+  StorageManager.prototype.getDirectory = function (...args) {
+    if (!holding) return directory.apply(this, args);
+    holding = false;
+    gate.held = true;
+    return released.then(() => directory.apply(this, args));
+  };
+  const lookup = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
+  FileSystemDirectoryHandle.prototype.getDirectoryHandle = function (name, ...rest) {
+    if (name === 'grammars') gate.past += 1;
+    return lookup.call(this, name, ...rest);
+  };
+}
+
 test('a profile a 6.x agent last opened upgrades to the pinned agent one way, and seven then never starts a 6.x agent on it, by the agent’s marker or by its own record, while a 7.x agent still starts after an 8.x one', {
   timeout: 20 * 60 * 1000,
 }, async (t) => {
@@ -271,6 +308,71 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       assert.equal(
         page.console.filter((line) => line.includes('the agent did not start')).length - before,
         1,
+        page.console.filter((line) => line.includes('the agent did not start')).join('\n')
+      );
+    }
+  );
+
+  await t.test(
+    'after a profile change, two overlapping automatic checks try the refused agent once between them, even with storage held right after the refusal, and a later check not at all',
+    async (t) => {
+      await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
+      await marker(page, JSON.stringify({ durableSchema: 3, agent: '9.0.0' }));
+      const { identifier } = await page.init(startGate);
+      t.after(async () => {
+        await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => {});
+        await page.evaluate(() => window.sliccStartGate?.release()).catch(() => {});
+        await marker(page, null).catch(() => {});
+      });
+      const before = page.console.filter((line) => line.includes('the agent did not start')).length;
+      const seen = await refused(page);
+      assert.equal(seen.error, OLDER);
+      const booted = await page.until(() => window.sliccStartGate.past || null);
+      await marker(page, JSON.stringify({ durableSchema: 4, agent: '10.0.0' }));
+      assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
+      await page.evaluate(() => {
+        window.sliccStartGate.armed = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const first = await page.until(() => {
+        const { warned, held } = window.sliccStartGate;
+        return warned >= 2 && { warned, held };
+      });
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      const overlapped = await page.until((booted) => {
+        const { warned, held, past } = window.sliccStartGate;
+        return past > booted && { warned, held, past };
+      }, booted);
+      await page.evaluate(() => window.sliccStartGate.release());
+      const both = await page.until((booted) => {
+        const { warned, held, past } = window.sliccStartGate;
+        return past >= booted + 2 && { warned, held, past };
+      }, booted);
+      const seenBy = JSON.stringify({ booted, first, overlapped, both });
+      const after = await page.evaluate(() => {
+        const { updates, notices, agent } = document.querySelector('slicc-app').model;
+        const row = updates.list().find((item) => item.id === 'agent');
+        return {
+          state: row?.state ?? null,
+          error: row?.error ?? null,
+          notice: notices.list().some((item) => item.id === 'agent:older'),
+          agents: agent?.list?.().length ?? 0,
+        };
+      });
+      assert.equal(both.warned, 2, seenBy);
+      assert.equal(after.state, 'failed', seenBy);
+      assert.equal(after.error, OLDER);
+      assert.equal(after.notice, true);
+      assert.equal(after.agents, 0);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      const later = await page.until((booted) => {
+        const { warned, held, past } = window.sliccStartGate;
+        return past >= booted + 3 && { warned, held, past };
+      }, booted);
+      assert.equal(later.warned, 2, JSON.stringify({ ...JSON.parse(seenBy), later }));
+      assert.equal(
+        page.console.filter((line) => line.includes('the agent did not start')).length - before,
+        2,
         page.console.filter((line) => line.includes('the agent did not start')).join('\n')
       );
     }
