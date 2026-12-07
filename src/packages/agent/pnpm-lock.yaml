@@ -14,22 +14,22 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/slicc-agent':
-        specifier: 8.8.2
-        version: 8.8.2(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)
+        specifier: 8.8.3
+        version: 8.8.3(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.204.0
         version: 1.204.0
 
 packages:
 
-  '@ai-ecoverse/pi-durable-extras@1.1.0':
-    resolution: {integrity: sha512-MDA1aFB4DrIctp6Rw2iSL6GWAP6YT1dj5ZgXpH2DkhW72yqQc8YeHqr9aclC6cV5d5cS3cjFrfYIwXUKt9U1GA==}
+  '@ai-ecoverse/pi-durable-extras@1.2.0':
+    resolution: {integrity: sha512-gb4lkyG8bGqIgznWr5tnaUAq0i0oMNMPgy2JXZ9JbsJxqEEBfuEyVdmvzdI+oe4l/FNGjaan2l4L4CjGXWzpdw==}
     engines: {node: '>=24'}
     peerDependencies:
       '@earendil-works/pi-durable': ^1.6.1
 
-  '@ai-ecoverse/slicc-agent@8.8.2':
-    resolution: {integrity: sha512-Vy6XtUJlsXBSZK8/D5Cvxt4rwu5IhDwuk0DUtozEqY2G6hBiv2h2WR0kK14aXGHAhQ2GcinYyFvv5uxEcT3wJQ==}
+  '@ai-ecoverse/slicc-agent@8.8.3':
+    resolution: {integrity: sha512-nxTzM89PvAUl66gDMLzIb9XgiwG4xbhE8sA/aetsKDiog7jzb/aB52i7YvVMua1/VjGz2v1yi0bejEPvRCGJrg==}
     engines: {node: '>=24'}
     peerDependencies:
       '@ai-ecoverse/slicc-kernel': '>=1.172.2 <2'
@@ -361,13 +361,13 @@ packages:
 
 snapshots:
 
-  '@ai-ecoverse/pi-durable-extras@1.1.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))':
+  '@ai-ecoverse/pi-durable-extras@1.2.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))':
     dependencies:
       '@earendil-works/pi-durable': 1.6.1(@smithy/signature-v4@5.7.4)
 
-  '@ai-ecoverse/slicc-agent@8.8.2(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)':
+  '@ai-ecoverse/slicc-agent@8.8.3(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)':
     dependencies:
-      '@ai-ecoverse/pi-durable-extras': 1.1.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))
+      '@ai-ecoverse/pi-durable-extras': 1.2.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))
       '@ai-ecoverse/slicc-kernel': 1.204.0
       '@aws-sdk/middleware-websocket': 3.972.54
       '@earendil-works/chord': 1.6.1
