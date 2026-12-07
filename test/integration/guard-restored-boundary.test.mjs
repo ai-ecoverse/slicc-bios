@@ -56,7 +56,7 @@ for (const method of ['Input.dispatchKeyEvent', 'Runtime.evaluate']) {
 for (const kind of ['origin', 'target', 'both']) {
   test(
     kind === 'target'
-      ? 'restored boundary a target hint alone permits only an ordinary blank screenshot'
+      ? 'restored boundary a blank root on a live protected target cuts the session before capture'
       : `restored boundary a protected ${kind} is not a blank screenshot`,
     async (t) => {
       const wire = protocol(t);
@@ -72,13 +72,21 @@ for (const kind of ['origin', 'target', 'both']) {
       const mark = wire.sent.length;
       const shot = await wire.send('Page.captureScreenshot', {}, session);
       if (kind === 'target') {
-        assert.equal(shot.error, undefined);
-        assert.equal(shot.result.data, 'c3ludGhldGlj');
+        assert.equal(shot.error?.message, PROTECTED);
+        assert.equal(shot.result, undefined);
+        assert.deepEqual(wire.clients(mark), []);
+        assert.equal(
+          wire.delivered.filter(
+            (m) => m.method === 'Target.detachedFromTarget' && m.params?.sessionId === session
+          ).length,
+          1
+        );
         assert.equal(
           (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
             ?.message,
           PROTECTED
         );
+        assert.deepEqual(wire.clients(mark), []);
       } else {
         assert.equal(shot.error?.message, PROTECTED);
         assert.equal(wire.clients(mark).length, 0);
