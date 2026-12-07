@@ -2767,12 +2767,20 @@ class Guard {
 
   async placePrivateFrames(targetId, deadline) {
     const scope = this.scope(targetId);
-    if (
-      !this.extensionFrames ||
-      typeof this.privateFrames !== 'function' ||
-      !(scope.remoteBackendOwners?.size ?? scope.remoteOwners.size)
-    )
+    if (!this.extensionFrames || typeof this.privateFrames !== 'function') return;
+    if (!(scope.remoteBackendOwners?.size ?? scope.remoteOwners.size)) {
+      const group = this.aggregateParents.get(targetId);
+      if (
+        scope.ownersReady &&
+        group?.owners.size &&
+        group.frame === scope.root &&
+        group.loader === scope.loader
+      ) {
+        group.owners.clear();
+        this.releaseEmptyAggregate(group);
+      }
       return;
+    }
     scope.privatePlaced = false;
     const revision = this.revisions.get(targetId);
     const loader = scope.loader;
@@ -2861,7 +2869,7 @@ class Guard {
         });
     }
     if (!rooted) retain();
-    else this.releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list);
+    else this.releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round);
     scope.privatePlaced = rooted;
     scope.privatePlacement = {
       outcome: rooted ? 'rooted' : 'suspended',
@@ -2905,7 +2913,7 @@ class Guard {
     return Boolean(complete && this.rootedPrivateFrames(frames));
   }
 
-  releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list) {
+  releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round) {
     if (
       this.scopes.get(targetId) === scope &&
       scope.sessionId === placement &&
@@ -2917,11 +2925,11 @@ class Guard {
         group === groupAtRead &&
         scope.aggregatePlacement === round &&
         group.frame === scope.root &&
-        group.loader === loader
+        group.loader === loader &&
+        group.owners.size
       ) {
-        for (const owner of list.remoteOwners)
-          if (group.owners.delete(owner.backendNodeId) && !group.owners.size)
-            this.releaseEmptyAggregate(group);
+        group.owners.clear();
+        this.releaseEmptyAggregate(group);
       }
     }
   }
@@ -3245,9 +3253,14 @@ class Guard {
     return group;
   }
 
-  endAggregateEdge(edge) {
+  releasesGoneChild() {
+    return this.route === 'extension' || this.route === 'link';
+  }
+
+  endAggregateEdge(edge, gone = false) {
     edge.retired = true;
-    if (!edge.required) this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
+    if (!edge.required || (gone && this.releasesGoneChild()))
+      this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
   }
 
   aggregateParentFrame(edge) {
@@ -13329,8 +13342,17 @@ class Guard {
         this.aggregateTaint.add(message);
     }
     if (message.method === 'Target.targetDestroyed') {
-      for (const edge of this.aggregateByChild.get(message.params?.targetId) ?? [])
-        this.endAggregateEdge(edge);
+      for (const edge of [...(this.aggregateByChild.get(message.params?.targetId) ?? [])])
+        this.endAggregateEdge(edge, true);
+    }
+    if (
+      message.method === 'Page.frameDetached' &&
+      message.id === undefined &&
+      message.params?.reason !== 'swap' &&
+      this.releasesGoneChild()
+    ) {
+      for (const edge of [...(this.aggregateByChild.get(message.params?.frameId) ?? [])])
+        this.endAggregateEdge(edge, true);
     }
     if (message.method === 'Target.detachedFromTarget') {
       const group = this.aggregateParents.get(this.scopeTarget(message.sessionId));
