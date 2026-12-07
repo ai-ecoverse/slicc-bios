@@ -111,7 +111,13 @@ async function setup(t, reader, route = 'extension', removal = {}) {
         raw.onmessage(JSON.stringify({ id: m.id, sessionId: m.sessionId, ...q.reply }))
       );
     };
-    return guardProtected(raw, own, new Map(), route && { kind: route, version: '7.15.8' }, reader);
+    return guardProtected(
+      raw,
+      own,
+      new Map(),
+      route && { kind: route, version: '7.15.8', ...(removal.lease && { framesLease: true }) },
+      reader
+    );
   });
   w.distinctSessions();
   const page = w.target('page', 'page', { ...plainFrame('root'), loaderId: 'outer-doc' });
@@ -1103,6 +1109,60 @@ test('a fresh owner read without the retained remote owner releases it after rem
   );
   await check(...aggregate, session, true);
 });
+
+for (const lease of [false, true])
+  test(`an unplaced remote owner ${lease ? 'admits a capture on a current frames lease' : 'refuses captures without the frames lease marker'}`, {
+    timeout: 6000,
+  }, async (t) => {
+    let answer;
+    const { w, session, check, calls, gate } = await setup(t, () => answer, 'extension', {
+      lease,
+    });
+    const g = w.inner(),
+      scope = g.scopes.get('page');
+    assert.ok(g.aggregateParents.get('page')?.owners.has(17) && !scope.privatePlaced);
+    await check(...aggregate, session, false);
+    answer = {
+      ...inventory('root', ['kid'], 9),
+      frames: [
+        { frameId: 0, parentFrameId: -1, kind: 'ordinary' },
+        { frameId: 1, parentFrameId: 0, kind: 'protected' },
+      ],
+    };
+    await check('Page.captureScreenshot', {}, session, false);
+    answer = inventory('root', ['kid'], 9);
+    const claim = { framesRevision: 9, rootLoaderId: 'outer-doc' };
+    const start = calls.length,
+      id = 9001;
+    gate({ method: aggregate[0], session, reply: { result: ordinaryReply(aggregate[0]) } });
+    g.guarded.send(
+      JSON.stringify({
+        id,
+        method: aggregate[0],
+        params: aggregate[1],
+        sessionId: session,
+        framesLease: { framesRevision: 1, rootLoaderId: 'forged' },
+      })
+    );
+    for (let i = 0; i < 50 && !w.delivered.some((m) => m.id === id); i++) await flush();
+    gate(undefined);
+    const reply = w.delivered.find((m) => m.id === id);
+    assert.ok(reply, 'the client capture was answered');
+    assert.deepEqual(
+      calls.slice(start).map((m) => m.framesLease),
+      lease ? [claim] : [],
+      'a client-supplied lease never reaches the wire'
+    );
+    assert.equal(reply.error?.message, lease ? undefined : PROTECTED);
+    for (const [method, params] of [aggregate, ['Page.captureScreenshot', {}]]) {
+      const mark = calls.length;
+      await check(method, params, session, lease);
+      assert.deepEqual(
+        calls.slice(mark).map((m) => m.framesLease),
+        lease ? [claim] : []
+      );
+    }
+  });
 
 test('releasing a nested ordinary group preserves a different group restricting the same ancestor', {
   timeout: 6000,

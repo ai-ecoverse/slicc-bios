@@ -321,7 +321,7 @@ const capabilitiesOf = (path, version = CURRENT_EXTENSION.version) =>
 export async function guardHost(
   t,
   path,
-  { frames = true, extension = CURRENT_EXTENSION.version } = {}
+  { frames = true, extension = CURRENT_EXTENSION.version, lease = false } = {}
 ) {
   const fakeVersion = frames === true ? extension : MIN_EXTENSION_VERSION;
   const { chrome, browser } = await launched();
@@ -353,7 +353,7 @@ export async function guardHost(
       .catch(() => false);
   });
   await seven.init(
-    `() => { globalThis.sliccFakeFrames = ${frames === true}; globalThis.sliccFakeVersion = ${JSON.stringify(fakeVersion)}; }`
+    `() => { globalThis.sliccFakeFrames = ${frames === true}; globalThis.sliccFakeVersion = ${JSON.stringify(fakeVersion)}; globalThis.sliccFakeLease = ${lease === true}; }`
   );
   await seven.init(() => {
     globalThis.sliccKernelDebug = true;
@@ -363,8 +363,14 @@ export async function guardHost(
     const pending = new Map();
     const listeners = new Set();
     let next = 0;
+    let moved = 0,
+      latest;
+    const leased = [];
+    globalThis.sliccLeasedSends = leased;
     window.cdpIn = (text) => {
       const message = JSON.parse(text);
+      if (message.method === 'Page.frameAttached' || message.method === 'Page.frameDetached')
+        moved++;
       const call = pending.get(message.id);
       if (call) {
         pending.delete(message.id);
@@ -388,9 +394,12 @@ export async function guardHost(
               frames(tabId) {
                 const id = ++next;
                 return new Promise((resolve, reject) => {
+                  const at = moved;
                   framesPending.set(id, (answer) => {
-                    if (answer?.error) reject(new Error(answer.error));
-                    else resolve(answer?.result);
+                    if (answer?.error) return reject(new Error(answer.error));
+                    if (Number.isSafeInteger(answer?.result?.revision))
+                      latest = { revision: answer.result.revision, at };
+                    resolve(answer?.result);
                   });
                   window.extensionFrames(JSON.stringify([id, tabId, location.origin]));
                 });
@@ -398,7 +407,17 @@ export async function guardHost(
             }
           : {}),
         cdp: Object.freeze({
-          send(method, params, sessionId) {
+          ...(globalThis.sliccFakeLease ? { framesLease: 1 } : {}),
+          send(method, params, sessionId, lease) {
+            if (globalThis.sliccFakeLease && lease !== undefined) {
+              const current = latest?.revision === lease.framesRevision && latest.at === moved;
+              leased.push({ method, current });
+              if (!current) {
+                const error = new Error('slicc: refused: frames revision moved');
+                error.framesLeaseStage = 'not-dispatched';
+                return Promise.reject(error);
+              }
+            }
             const id = ++next;
             return new Promise((resolve, reject) => {
               pending.set(id, { resolve, reject });
@@ -421,7 +440,7 @@ export async function guardHost(
     const auditForwards = new Function(`return (${sources.audit})`)();
     const attachRecorder = new Function(`return (${sources.attach})`)();
     const { guardProtected } = await import(new URL('guard.js', location.href).href);
-    const { devtoolsConnection, extensionConnection } = await import(
+    const { devtoolsConnection, extensionConnection, extensionRoute } = await import(
       new URL('cdp.js', location.href).href
     );
     const openFixtureLink = new Function(`return (${sources.openLink})`)();
@@ -443,7 +462,7 @@ export async function guardHost(
         }
         return {
           tabs: extensionTabs,
-          route: { kind: 'extension', version: extension.version },
+          route: extensionRoute(extension),
           frames:
             typeof extension.frames === 'function'
               ? (targetId) => extension.frames(targetId)
@@ -1011,7 +1030,10 @@ export async function guardHost(
       { route: { kind: 'devtools' }, frames: 'undefined', version: null },
       'the DevTools guard received its selected route, without a frame reader or version'
     );
-  return Object.assign(clientFactory, { vault: chrome.vault.origin });
+  return Object.assign(clientFactory, {
+    vault: chrome.vault.origin,
+    leased: () => seven.evaluate(() => globalThis.sliccLeasedSends),
+  });
 }
 
 export const trace = (...parts) =>

@@ -772,3 +772,27 @@ export function paintWithoutFrames(test) {
     assert.equal(row.gone.input, 'reached', 'input works once the frame is gone');
   });
 }
+
+export function paintWithLease(test) {
+  test('through an extension with a frames lease, an ordinary page stays drivable for paint and input after its cross-process frame is removed', {
+    timeout: 10 * 60 * 1000,
+  }, async (t) => {
+    const clientFactory = await guardHost(t, 'extension', { lease: true });
+    const factory = clientFactory('extension');
+    const own = [OWN, clientFactory.vault];
+    const { unguarded } = await factory({ own });
+    const row = await measure(factory, unguarded, own, 'extension-lease', 'ordinary');
+    process.stdout.write(`${table([row])}\n`);
+    const leased = await clientFactory.leased();
+    process.stdout.write(`GUARD-LEASED ${JSON.stringify(leased)}\n`);
+    assert.equal(row.attach, 'ok', 'the ordinary page attaches');
+    assert.equal(row.placement.remote, true, 'the ordinary frame is cross-process');
+    ordinary(row, 'ordinary preloaded');
+    ordinary(row.added, 'ordinary added');
+    ordinary(row.removed, 'ordinary removed');
+    assert.ok(
+      leased.some(({ current }) => current),
+      'a capture reached the extension on a current frames lease'
+    );
+  });
+}

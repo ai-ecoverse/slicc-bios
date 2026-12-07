@@ -361,7 +361,7 @@ test('the guard-set split covers every path, target and variant, including every
 });
 
 test('paint failures identify the test file that the hosted retry can rerun', async () => {
-  for (const route of ['extension', 'link', 'extension-frameless']) {
+  for (const route of ['extension', 'link', 'extension-frameless', 'extension-lease']) {
     const path = `test/integration/guard-paint-${route}.test.mjs`;
     assert.match(await read(path), /\(\.\.\.row\) => test\(\.\.\.row\)/, path);
   }
