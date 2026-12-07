@@ -220,6 +220,32 @@ const faux = () => {
   };
   window.micsLive = () =>
     window.mics.flatMap((mic) => mic.tracks).filter((track) => track.readyState === 'live').length;
+  window.heard = [];
+  window.listen = () => {
+    document.querySelector('slicc-app').model.live.on('items', (list) => {
+      for (const { label, endedAt } of list)
+        window.heard.push({ label, ended: typeof endedAt === 'number' });
+    });
+  };
+  window.state = () => ({
+    items: window.items().map(({ label, what, asker, endedAt, action }) => ({
+      label,
+      what,
+      asker,
+      ended: typeof endedAt === 'number',
+      action: action?.label,
+    })),
+    chips: window.shown(),
+    live: window.micsLive(),
+    opened: window.mics.length,
+    recorders: window.recorders.map((seen) => seen.recorder.state),
+    switches: Object.fromEntries(
+      document
+        .querySelector('slicc-app')
+        .model.switches.list()
+        .map(({ key, on }) => [key, on])
+    ),
+  });
   window.displays = [];
   window.handle = { handle: 'ordinary', origin: 'https://example.test' };
   window.hold = null;
@@ -242,8 +268,8 @@ const faux = () => {
   });
 };
 
-async function seven(t) {
-  const page = await chrome.page(t);
+async function seven(t, opened = null) {
+  const page = opened ?? (await chrome.page(t));
   await page.init(faux);
   await boot(page);
   return page;
@@ -280,6 +306,15 @@ async function settled(page, step) {
   await page.until(() => window.chips().length === 0);
   await page.until(() => window.micsLive() === 0);
   assert.deepEqual(page.errors, [], `${step} left page errors: ${JSON.stringify(page.errors)}`);
+}
+
+async function reaches(page, what, ready, ...args) {
+  try {
+    return await page.until(ready, ...args);
+  } catch (error) {
+    const saw = await page.evaluate(() => window.state());
+    assert.fail(`waited for ${what} and saw ${JSON.stringify(saw)}: ${error.message}`);
+  }
 }
 
 async function recording(page, index, chunks) {
@@ -807,4 +842,81 @@ test('a take that ends keeps its chip for 3 s as ended with Dismiss: a new take 
     await settled(page, `the ${kind} take`);
   }
   assert.deepEqual(page.errors, []);
+});
+
+test('a composer take recording in one tab ends when another tab turns its switch off: it rejects with the switch, its devices stop, its chip goes from both tabs without ending, and neither tab can act on it', async (t) => {
+  const a = await seven(t);
+  const b = await seven(t, await a.tab());
+  for (const page of [a, b]) await page.evaluate(() => window.listen());
+  for (const [kind, what, chip] of [
+    ['audio', 'microphone', /^Recording microphone · you · \d+:\d\d/],
+    ['video', 'camera', /^Recording camera · with microphone · you · \d+:\d\d/],
+  ]) {
+    for (const page of [a, b])
+      await page.evaluate(() => {
+        window.heard.length = 0;
+      });
+    await a.send('Page.bringToFront');
+    const index = await takes(a);
+    await reaches(a, `the ${what} switch on`, (what) => window.switchedOn(what), what);
+    const calls = await a.evaluate(() => window.micCalls);
+    await clicked(a, kind);
+    assert.deepEqual(await outcome(a), { ok: true });
+    await recording(a, index, 2);
+    await b.send('Page.bringToFront');
+    const [there] = await reaches(
+      b,
+      `the other tab's live ${kind} chip with Stop`,
+      (pattern) => {
+        const chips = window.shown();
+        return chips.length === 1 &&
+          new RegExp(pattern).test(chips[0].text) &&
+          !chips[0].ended &&
+          chips[0].action === 'Stop'
+          ? chips
+          : null;
+      },
+      chip.source
+    );
+    assert.match(there.text, chip);
+
+    await b.evaluate((what) => window.switchTo(what, false), what);
+    assert.deepEqual(await failure(a), OFF(what));
+    await reaches(
+      a,
+      `the ${kind} take's devices stopped and its recorder inactive`,
+      (index) => window.micsLive() === 0 && window.take(index).recorder === 'inactive',
+      index
+    );
+    for (const page of [a, b])
+      await reaches(
+        page,
+        `no live item and no chip for the ${kind} take`,
+        () => window.items().length === 0 && window.shown().length === 0 && !window.targets.stop()
+      );
+    for (const page of [a, b])
+      assert.deepEqual(await page.evaluate(() => window.heard.filter((item) => item.ended)), []);
+    assert.equal(await a.evaluate(() => window.micCalls), calls + 1);
+    assert.deepEqual(
+      await b.evaluate(() => ({ opened: window.micCalls, recorders: window.recorders.length })),
+      { opened: 0, recorders: 0 }
+    );
+
+    await a.send('Page.bringToFront');
+    assert.equal(await a.evaluate((what) => window.switchedOn(what), what), false);
+    await clicked(a, kind);
+    assert.deepEqual(await outcome(a), { error: OFF(what) });
+    assert.equal(await a.evaluate(() => window.micCalls), calls + 1);
+    await b.evaluate((what) => window.switchTo(what, true), what);
+    await reaches(
+      a,
+      `the ${what} switch back on from the other tab`,
+      (what) => window.switchedOn(what),
+      what
+    );
+  }
+  assert.deepEqual(await a.evaluate(() => window.asked), []);
+  assert.deepEqual(await a.evaluate(() => window.clickItems()), []);
+  assert.deepEqual(a.errors, []);
+  assert.deepEqual(b.errors, []);
 });
