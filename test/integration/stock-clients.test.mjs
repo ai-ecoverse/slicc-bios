@@ -378,12 +378,32 @@ async function bridge(t, route, removal) {
     removal.preReport = () => {
       const pub = removal.traffic.summary();
       if (!pub.confirmed || !pub.before || pub.before.duplicate) return null;
-      return seven.evaluate((actor) => {
-        const ticket = window.stockPlacementActors.get(actor);
-        return ticket?.seen
-          ? { dispatchRecorded: !!ticket.dispatched, refusal: ticket.refusal ?? null }
-          : null;
-      }, pub.actor);
+      return seven
+        .evaluate((actor) => {
+          const ticket = window.stockPlacementActors.get(actor);
+          return ticket?.seen
+            ? {
+                dispatchRecorded: !!ticket.dispatched,
+                dispatchAt: ticket.dispatchAt ?? null,
+                taint: ticket.taint ?? null,
+                refusal: ticket.refusal ?? null,
+              }
+            : null;
+        }, pub.actor)
+        .then((report) => {
+          if (!report) return null;
+          const timeout = removal.beforeTimeout;
+          return {
+            ...report,
+            timeout: timeout ?? null,
+            taintAfterDispatchMs:
+              report.taint && report.dispatchAt !== null
+                ? report.taint.at - report.dispatchAt
+                : null,
+            taintAfterObservedTimeoutMs:
+              report.taint && timeout ? report.taint.at - timeout.at : null,
+          };
+        });
     };
   }
   const extension = new WebSocket(browser, { maxPayload: 256 * 1024 * 1024 });
@@ -1202,7 +1222,17 @@ for (const route of ['devtools', 'extension', 'link']) {
           (client === 'Playwright' ? playwrightErrors.TimeoutError : PuppeteerTimeoutError)
       );
       const bounded = (name, work) => step(route, client, name, work, false);
-      const run = (name, work) => progress.at(name, () => bounded(name, work));
+      const run = (name, work) =>
+        progress.at(name, () => {
+          const result = bounded(name, work);
+          if (name !== 'before removal screenshot' || !removal.preReport) return result;
+          return result.catch((error) => {
+            const kind = progress.kind(error);
+            if (kind === 'client timeout' || kind === 'fixture deadline')
+              removal.beforeTimeout = { kind, at: Date.now() };
+            throw error;
+          });
+        });
       let browser,
         page,
         workflow = 'not reached';
