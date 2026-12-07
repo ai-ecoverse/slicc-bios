@@ -3,7 +3,7 @@ import test from 'node:test';
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { explicitlyHeld, flying, hold, isHeld, landed, sweep } from '../../src/seed/held.js';
 import { frozenHeldListing, frozenProtection } from './fixtures/guard-before-engine-146.mjs';
-import { errorFrame, failed, plainFrame, protocol } from './guard-ordering-fixture.mjs';
+import { errorFrame, failed, flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const reservedText = catalog.refusals['signin.held'];
 const protectedText = catalog.refusals['surface.protected'];
@@ -153,17 +153,29 @@ for (const type of ['page', 'iframe'])
           false,
           'back to an ordinary entry is permitted'
         );
+        const url = 'data:text/html,blank';
+        wire.hold((m) => m.method === 'Page.navigate' && m.sessionId === session);
+        const blank = wire.request('Page.navigate', { url }, session);
+        await flush();
+        const sent = wire.held.find((m) => m.id === blank.id && m.sessionId === session);
+        assert.ok(sent, 'the client navigation was dispatched');
+        const result = { frameId: 'subject', loaderId: 'replaced' };
         wire.hold(() => false);
-        const blank = await wire.send('Page.navigate', { url: 'data:text/html,blank' }, session);
-        assert.equal(blank.error, undefined, JSON.stringify(blank));
-        entry.tree.frame = { ...plainFrame('subject'), loaderId: 'replaced' };
+        wire.release(sent, { result });
+        await flush();
+        assert.ok(!wire.delivered.some((m) => m.id === blank.id && m.sessionId === session));
+        entry.tree.frame = { id: 'subject', url, securityOrigin: '://', loaderId: result.loaderId };
         entry.dom = { nodeName: '#document', nodeId: 1, children: [] };
-        entry.info.url = entry.tree.frame.url;
-        wire.emit({
-          method: 'Page.frameNavigated',
-          sessionId: session,
-          params: { frame: entry.tree.frame },
-        });
+        entry.info.url = url;
+        for (const sessionId of ['guard-subject', session])
+          wire.emit({
+            method: 'Page.frameNavigated',
+            sessionId,
+            params: { frame: entry.tree.frame },
+          });
+        const answer = await blank.answer;
+        assert.equal(answer.error, undefined, JSON.stringify(answer));
+        assert.deepEqual(answer.result, result);
         assert.equal((await wire.send('DOM.getDocument', {}, session)).error, undefined);
         for (const title of [
           failedUrl,
