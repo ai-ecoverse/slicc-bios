@@ -25,6 +25,7 @@ import {
   observeNetwork,
   offlineRestart,
   recordFrontRequest,
+  serveUntilDisposed,
   watchVersions,
   workerPath,
 } from './seven-host-observation.mjs';
@@ -1353,24 +1354,18 @@ test('seven, www.sliccy.ai/7/ and a bb-* preview boot as before through the same
         const probe = 'module-only release probe';
         const trace = await versionsOn(page, t);
         const since = trace.mark();
-        chrome.overrides.set('/sw/integrity.js', integrity + '\nexport const PROBE = 1;\n');
-        chrome.overrides.set(
-          '/sw/stubs.js',
-          stubs.replace('is not available in the browser', probe)
-        );
-        try {
-          const served = await moduleReleaseResult(page, probe).catch((error) => {
-            t.diagnostic(JSON.stringify(trace.evidence(since)));
-            throw error;
-          });
-          const details = JSON.stringify(trace.evidence(since));
-          assert.deepEqual(served, { probe: true, worker: registeredPath }, details);
-          const alternate = registeredPath.includes('?') ? '/sw.js' : '/sw.js?afresh';
-          assert.ok(!sent.slice(since.sent).some(({ url }) => url === SEVEN + alternate), details);
-        } finally {
-          chrome.overrides.delete('/sw/integrity.js');
-          chrome.overrides.delete('/sw/stubs.js');
-        }
+        serveUntilDisposed(t, chrome.overrides, {
+          '/sw/integrity.js': integrity + '\nexport const PROBE = 1;\n',
+          '/sw/stubs.js': stubs.replace('is not available in the browser', probe),
+        });
+        const served = await moduleReleaseResult(page, probe).catch((error) => {
+          t.diagnostic(JSON.stringify(trace.evidence(since)));
+          throw error;
+        });
+        const details = JSON.stringify(trace.evidence(since));
+        assert.deepEqual(served, { probe: true, worker: registeredPath }, details);
+        const alternate = registeredPath.includes('?') ? '/sw.js' : '/sw.js?afresh';
+        assert.ok(!sent.slice(since.sent).some(({ url }) => url === SEVEN + alternate), details);
       }
     );
   }
