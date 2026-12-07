@@ -10,6 +10,7 @@ import { boot } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
 import { closeSummary, observeClose, stockCloseStages } from './stock-close-stages.mjs';
+import { observedPlacement } from './stock-placement-trace.mjs';
 import { removalMarkup, removalWorkflow } from './stock-removal.mjs';
 import { removalResult, removalTraffic } from './stock-removal-client.mjs';
 import { RemovalDeadline, removalProgress } from './stock-removal-progress.mjs';
@@ -91,6 +92,7 @@ const chrome = await launch({
   tools: false,
   args: CHROME_ARGS,
 });
+let stockPlacementBuild;
 const { port } = await devtools(chrome);
 const browser = await debuggerUrl(port);
 const SEVEN = `${new URL(chrome.url).origin}/os/`;
@@ -359,6 +361,31 @@ async function bridge(t, route, removal) {
       : '';
   const stages = { enabled: false, role: null, steps: [] };
   const seven = await chrome.page(t);
+  if (process.env.GITHUB_ACTIONS === 'true' && removal && route !== 'link') {
+    try {
+      stockPlacementBuild ??= observedPlacement(
+        readFileSync(new URL('../../src/seed/guard.js', import.meta.url), 'utf8')
+      );
+      await seven.init(() => {
+        window.stockPlacementTickets = new WeakMap();
+        window.stockPlacementActors = new Map();
+      });
+      chrome.overrides.set('/seed/guard.js', stockPlacementBuild);
+      t.after(() => chrome.overrides.delete('/seed/guard.js'));
+    } catch {
+      chrome.overrides.delete('/seed/guard.js');
+    }
+    removal.preReport = () => {
+      const pub = removal.traffic.summary();
+      if (!pub.confirmed || !pub.before || pub.before.duplicate) return null;
+      return seven.evaluate((actor) => {
+        const ticket = window.stockPlacementActors.get(actor);
+        return ticket?.seen
+          ? { dispatchRecorded: !!ticket.dispatched, refusal: ticket.refusal ?? null }
+          : null;
+      }, pub.actor);
+    };
+  }
   const extension = new WebSocket(browser, { maxPayload: 256 * 1024 * 1024 });
   await new Promise((resolve, reject) => {
     extension.once('open', resolve);
@@ -528,10 +555,14 @@ async function bridge(t, route, removal) {
       const rec = window.stockRemoval;
       if (runtime === 'devtools') rec?.open(id);
       try {
-        const connection = await globalThis.sliccBrowserHook({
-          runtime,
-          caller: { kind: 'device', id: 'stock-clients', name: 'stock-clients' },
-        });
+        const caller = { kind: 'device', id: 'stock-clients', name: 'stock-clients' };
+        if (window.stockPlacementTickets)
+          window.stockTry?.(() => {
+            const ticket = {};
+            window.stockPlacementTickets.set(caller, ticket);
+            window.stockPlacementActors.set(id, ticket);
+          });
+        const connection = await globalThis.sliccBrowserHook({ runtime, caller });
         connection.onmessage = (text) => {
           if (rec) {
             try {
@@ -560,7 +591,12 @@ async function bridge(t, route, removal) {
         window.stockTry?.(() => window.stockStages.opened(tap));
       }
     };
-    window.stockSend = (id, text, role, phase) => {
+    window.stockSend = (id, text, role, phase, child) => {
+      if (phase === 'before' && window.stockPlacementActors?.has(id))
+        window.stockTry?.(() => {
+          const m = JSON.parse(text);
+          window.stockPlacementActors.get(id).before ??= { id: m.id, session: m.sessionId, child };
+        });
       if (phase && window.stockRemoval) {
         try {
           window.stockRemoval.mark(id, JSON.parse(text), phase);
@@ -611,11 +647,14 @@ async function bridge(t, route, removal) {
         .then(() =>
           phase
             ? seven.evaluate(
-                (id, text, role, phase) => window.stockSend(id, text, role, phase),
+                (id, text, role, phase, child) => window.stockSend(id, text, role, phase, child),
                 id,
                 text,
                 role,
-                phase
+                phase,
+                phase === 'before' && removal?.preReport
+                  ? (removal.traffic.summary().child ?? null)
+                  : null
               )
             : seven.evaluate((id, text, role) => window.stockSend(id, text, role), id, text, role)
         )
@@ -1211,6 +1250,12 @@ for (const route of ['devtools', 'extension', 'link']) {
             errors.push(error);
           }
         const pub = removal.traffic.summary();
+        if (removal.preReport) {
+          const flags = await bounded('read pre-capture flags', removal.preReport).catch(
+            () => null
+          );
+          console.log('STOCK-PRE-CAPTURE ' + label + ' ' + JSON.stringify(flags));
+        }
         console.log(
           'STOCK-REMOVAL ' +
             label +
