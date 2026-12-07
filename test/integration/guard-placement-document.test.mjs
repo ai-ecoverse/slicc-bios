@@ -365,6 +365,201 @@ test('a different origin on the same loader invalidates a shared running cast', 
   );
 });
 
+for (const event of [
+  'refresh',
+  'changed loader',
+  'protected child',
+  'wrong session',
+  'still missing',
+  'retired',
+  'new descendant',
+  'no reply',
+])
+  test('a dispatched parent picture checks a child loader gap before delivery: ' + event, {
+    timeout: 8000,
+  }, async (t) => {
+    const { w, page, child, guard, nav } = await attachedPage(t, 'devtools');
+    w.hold((m) => m.id < 2 ** 30 && m.method === picture);
+    const command = w.request(picture, {}, page);
+    await flush();
+    const sent = w.held.find((m) => m.id === command.id);
+    assert.ok(sent, 'caller dispatched once');
+    const mark = w.sent.length;
+    w.hold(
+      (m) => m.id >= 2 ** 30 && m.method === 'Page.getFrameTree' && m.sessionId === nav.session
+    );
+    const refresh = guard.call('Page.getFrameTree', {}, nav.session);
+    const pending = w.held.find((m) => m !== sent);
+    assert.ok(pending);
+    const partial = { ...child.tree.frame };
+    delete partial.loaderId;
+    w.release(pending, { result: { frameTree: { frame: partial } } });
+    await refresh;
+    await flush();
+    assert.equal(
+      guard.scopes.get('kid').loader,
+      undefined,
+      'the loader is absent on the actual scope refresh'
+    );
+    w.release(sent, { result: { data: 'pending-image' } });
+    await flush();
+    const reads = w.held.filter(
+      (m) => m.method === 'Page.getFrameTree' && m.sessionId === nav.session
+    );
+    assert.equal(reads.length, 1, 'one bounded confirmation on the original guardian');
+    assert.ok(
+      !w.delivered.some((m) => m.id === command.id),
+      'nothing published before the confirmation'
+    );
+    if (event === 'retired')
+      w.emit({
+        method: 'Target.detachedFromTarget',
+        sessionId: page,
+        params: { sessionId: issued, targetId: 'kid' },
+      });
+    w.hold(() => false);
+    const frame = { ...child.tree.frame };
+    if (event === 'changed loader') frame.loaderId = 'new-doc';
+    if (event === 'protected child') frame.securityOrigin = protectedOrigin;
+    if (event === 'still missing') delete frame.loaderId;
+    const tree = { frame };
+    if (event === 'new descendant')
+      tree.childFrames = [{ frame: { ...frame, id: 'later', parentId: frame.id } }];
+    if (event !== 'no reply')
+      w.release(reads[0], {
+        ...(event === 'wrong session' && { sessionId: issued }),
+        result: { frameTree: tree },
+      });
+    const answer = await command.answer;
+    if (event === 'no reply') {
+      w.release(reads[0], { result: { frameTree: tree } });
+      await flush();
+    }
+    if (event === 'refresh') assert.deepEqual(answer.result, { data: 'pending-image' });
+    else {
+      assert.equal(answer.error?.message, PROTECTED);
+      assert.equal(answer.result, undefined);
+    }
+    assert.equal(w.clients(mark).filter((m) => m.method === picture).length, 0, 'no resend');
+  });
+
+for (const phase of [
+  'same location',
+  'scope refresh',
+  'refresh deadline',
+  'new refresh',
+  'throwing transport',
+  'change at delivery',
+  'second gap',
+  'protected after dispatch',
+  'replaced parent',
+])
+  test('a pending picture retains only its original document: ' + phase, {
+    timeout: 8000,
+  }, async (t) => {
+    const { w, page, guard, child, nav } = await attachedPage(t, 'extension');
+    w.hold((m) => m.id < 2 ** 30 && m.method === picture);
+    const command = w.request(picture, {}, page);
+    await flush();
+    const sent = w.held.find((m) => m.id === command.id);
+    assert.ok(sent);
+    if (phase === 'protected after dispatch') {
+      child.tree.frame = { ...child.tree.frame, securityOrigin: protectedOrigin };
+      w.emit({
+        method: 'Page.frameNavigated',
+        sessionId: nav.session,
+        params: { frame: child.tree.frame },
+      });
+    } else if (phase === 'replaced parent') {
+      const root = w.targets.get('page');
+      root.tree.frame = { ...root.tree.frame, loaderId: 'different-parent' };
+      w.emit({
+        method: 'Page.frameNavigated',
+        sessionId: guard.navs.get('page').session,
+        params: { frame: root.tree.frame },
+      });
+    } else if (phase === 'change at delivery') {
+      const deliver = guard.deliver.bind(guard);
+      t.mock.method(guard, 'deliver', (m, ...rest) => {
+        if (m.id === sent.id && m.result)
+          w.emit({
+            method: 'Page.frameStartedLoading',
+            sessionId: nav.session,
+            params: { frameId: 'kid' },
+          });
+        return deliver(m, ...rest);
+      });
+    } else if (phase === 'scope refresh' || phase === 'refresh deadline') {
+      w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === nav.session);
+      const refresh = guard.place('kid', nav.session);
+      await flush();
+      const tree = w.held.find((m) => m.method === 'Page.getFrameTree');
+      assert.ok(tree);
+      w.release(sent, { result: { data: 'pending-image' } });
+      await flush();
+      assert.ok(!w.delivered.some((m) => m.id === command.id));
+      if (phase === 'refresh deadline')
+        assert.equal((await command.answer).error?.message, PROTECTED);
+      w.hold(() => false);
+      w.release(tree);
+      await refresh;
+    } else {
+      w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === nav.session);
+      w.emit({
+        method: 'Page.navigatedWithinDocument',
+        sessionId: nav.session,
+        params: { frameId: 'kid', url: child.tree.frame.url },
+      });
+      await flush();
+      assert.ok(!guard.proofCommits.has('kid'));
+      const read = w.held.find((m) => m.method === 'Page.getFrameTree');
+      assert.ok(read, 'a missing commit is independently checked');
+      if (phase === 'new refresh') {
+        const next = guard.place('kid', nav.session);
+        await flush();
+        w.hold(() => false);
+        for (const m of [...w.held].filter((m) => m !== sent)) w.release(m);
+        await next;
+      } else {
+        w.hold((m) => {
+          if (
+            phase === 'throwing transport' &&
+            m.method === 'Page.enable' &&
+            m.sessionId === privateChild
+          )
+            throw new Error('closed fixture transport');
+          return false;
+        });
+        w.release(read);
+        await flush();
+      }
+      if (phase === 'second gap') {
+        const frame = { ...child.tree.frame };
+        delete frame.loaderId;
+        w.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === nav.session);
+        const another = guard.call('Page.getFrameTree', {}, nav.session);
+        w.release(
+          w.held.find((m) => m.method === 'Page.getFrameTree'),
+          { result: { frameTree: { frame } } }
+        );
+        await another;
+      }
+    }
+    if (w.held.includes(sent)) {
+      w.hold(() => false);
+      w.release(sent, { result: { data: 'pending-image' } });
+    }
+    const answer = await command.answer;
+    if (['same location', 'scope refresh'].includes(phase))
+      assert.deepEqual(answer.result, { data: 'pending-image' });
+    else {
+      assert.equal(answer.error?.message, PROTECTED);
+      assert.equal(answer.result, undefined);
+    }
+    assert.equal(w.delivered.filter((m) => m.id === command.id).length, 1);
+    assert.equal(w.clients().filter((m) => m.id === command.id).length, 1);
+  });
+
 test('a replaced document cannot deliver the old picture; the next request verifies all child sessions once', {
   timeout: 8000,
 }, async (t) => {
