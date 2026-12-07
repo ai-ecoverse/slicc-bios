@@ -262,7 +262,10 @@ test('ble is installed with the base set, a cone in bluetooth lists and requests
   assert.equal(await page.evaluate(() => window.bleConnected()), false);
   await run(page, 'ble list; echo "after $?"');
   await shows(page, 'after 0');
-  assert.match(await screen(page), /ble1 {2}Polar H10\s+after 0/);
+  assert.match(
+    await screen(page),
+    /ble list; echo "after \$\?"[\s\S]*ble1 {2}Polar H10(?! \[connected\])[\s\S]*after 0/
+  );
 
   await run(page, 'ble connect ble1; echo "again $?"');
   await shows(page, 'again 0');
