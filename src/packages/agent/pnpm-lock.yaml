@@ -14,8 +14,8 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/slicc-agent':
-        specifier: 8.8.0
-        version: 8.8.0(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)
+        specifier: 8.8.1
+        version: 8.8.1(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.203.20
         version: 1.203.20
@@ -28,8 +28,8 @@ packages:
     peerDependencies:
       '@earendil-works/pi-durable': ^1.6.1
 
-  '@ai-ecoverse/slicc-agent@8.8.0':
-    resolution: {integrity: sha512-6Jd6k/xtDHdiV+RGjOors7AmIfyCOkRW8CODizfXPf/k27ga0TIMxg1hJr9i9Wbjkte/Yey7gHm0SDS1IquyLQ==}
+  '@ai-ecoverse/slicc-agent@8.8.1':
+    resolution: {integrity: sha512-r51uUpnA79k2PbtOuNaZ4bZY4bnEwWxAMOC3y8a9UbV4YSCSgiQWgK++/ucbUdHzn+kKzRkZCFW6fhIicooVzg==}
     engines: {node: '>=24'}
     peerDependencies:
       '@ai-ecoverse/slicc-kernel': '>=1.172.2 <2'
@@ -365,7 +365,7 @@ snapshots:
     dependencies:
       '@earendil-works/pi-durable': 1.6.1(@smithy/signature-v4@5.7.4)
 
-  '@ai-ecoverse/slicc-agent@8.8.0(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)':
+  '@ai-ecoverse/slicc-agent@8.8.1(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)':
     dependencies:
       '@ai-ecoverse/pi-durable-extras': 1.0.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))
       '@ai-ecoverse/slicc-kernel': 1.203.20
