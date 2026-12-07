@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import WebSocket from 'ws';
 import { CLI, cliEnv } from './cli.mjs';
+import { socketOpen } from './remote-cdp-waits.mjs';
+
+export { httpJson, within } from './remote-cdp-waits.mjs';
 
 export const NO_GRANT =
   "browser control from this device is off; turn on Browser for it in seven's Linked devices";
@@ -13,20 +16,6 @@ export const SWITCHED_OFF = "browser control from linked devices is off in seven
 export const STOPPED = 'stopped in seven';
 
 export const escaped = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-
-export async function within(promise, ms, what) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${what} unanswered after ${ms}ms`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export const items = (page) =>
   page.evaluate(() =>
@@ -108,19 +97,7 @@ export async function waitListening(run, ms = 120000) {
   }
 }
 
-export async function httpJson(url, { method = 'GET', headers = {} } = {}) {
-  const response = await fetch(url, { method, headers });
-  const text = await response.text();
-  let body = text;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    body = text;
-  }
-  return { status: response.status, body, text };
-}
-
-export function dial(url) {
+export function dial(url, step) {
   const ws = new WebSocket(url);
   const messages = [];
   const waiters = [];
@@ -132,10 +109,12 @@ export function dial(url) {
     messages.push(JSON.parse(data.toString()));
     wake();
   });
-  const opened = new Promise((resolve, reject) => {
-    ws.on('open', resolve);
-    ws.on('error', reject);
-  });
+  const opened = step
+    ? socketOpen(ws, step)
+    : new Promise((resolve, reject) => {
+        ws.on('open', resolve);
+        ws.on('error', reject);
+      });
   const done = new Promise((resolve) => {
     ws.on('close', (code, reason) => {
       closed = { code, reason: reason.toString() };
