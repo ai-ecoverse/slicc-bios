@@ -2,6 +2,19 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>ai-ecoverse/slicc-shared-web"],
   "gitIgnoredAuthors": ["41898282+github-actions[bot]@users.noreply.github.com"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track only the released sign-in fixture. github-release-attachments matches the old asset by its SHA-256 and updates the tag and the zip digest together.",
+      "managerFilePatterns": ["test/integration/real-extension.mjs"],
+      "matchStrings": [
+        "SIGN_IN_RELEASE = tagged\\(\\s*'(?<currentValue>v\\d+\\.\\d+\\.\\d+)',\\s*'(?<currentDigest>[a-f0-9]{64})'"
+      ],
+      "depNameTemplate": "ai-ecoverse/slicc-extension",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    }
+  ],
   "packageRules": [
     {
       "description": "Seven's pins: every @ai-ecoverse package in the base set (src/packages) and /opt/agent (src/packages/agent) bumps by itself, with its npm and pnpm lockfiles. The optional catalog (src/packages/optional/catalog.json) pins nothing: seven offers each package's npm latest at runtime, behind the gate in src/seed/packages.js. The automerge goes through the merge queue once ci / integration (pins.test.mjs included: every gated pin is its own repository's release from main) and ci / review pass; no bot writes to the branch.",

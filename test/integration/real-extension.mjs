@@ -13,11 +13,20 @@ export { fetchExtension } from './extension-download.mjs';
 
 const run = promisify(execFile);
 
-const release = (version, sha256) => ({
-  version,
-  url: `https://github.com/ai-ecoverse/slicc-extension/releases/download/v${version}/slicc-extension.zip`,
+const tagged = (tag, sha256) => ({
+  version: tag.slice(1),
+  url: `https://github.com/ai-ecoverse/slicc-extension/releases/download/${tag}/slicc-extension.zip`,
   sha256,
 });
+const release = (version, sha256) => tagged(`v${version}`, sha256);
+export const SIGN_IN_BASELINE = release(
+  '7.17.1',
+  'c191206c6aa8c1e95010d1488aa7ee1bee06b132083791e8a44014bd14867519'
+);
+export const SIGN_IN_RELEASE = tagged(
+  'v7.17.4',
+  '2b029e9296a171a4015c6df98df711c044403f20eba57bdf69bc41eb010ef082'
+);
 export const CURRENT_EXTENSION = release(
   '7.15.8',
   '79e1c7bbf6ea0d4689a8c5326cfb29f1841852a2819fa4be05381c50f15d1e78'
@@ -34,12 +43,12 @@ export const EXTENSIONS = [CURRENT_EXTENSION];
 export const EXTENSION = CURRENT_EXTENSION;
 export const SEVEN = 'https://seven.sliccy.ai/';
 
-async function unpacked(extension) {
-  const dir = join(process.cwd(), 'node_modules', '.cache', `slicc-extension-${extension.version}`);
+const verified = new Map();
+
+async function unpacked(extension, dir) {
   const root = join(dir, 'unpacked');
-  if (existsSync(join(root, 'manifest.json'))) return root;
-  const zip = await fetchExtension(extension);
-  await rm(dir, { recursive: true, force: true });
+  const zip = verified.get(extension.sha256) ?? (await fetchExtension(extension));
+  verified.set(extension.sha256, zip);
   await mkdir(root, { recursive: true });
   await writeFile(join(dir, 'slicc-extension.zip'), zip);
   await run('unzip', ['-q', join(dir, 'slicc-extension.zip'), '-d', root]);
@@ -142,12 +151,14 @@ export async function realExtension({
   extensions = [],
   realistic = false,
 } = {}) {
-  const root = await unpacked(extension);
-  const undisplay = realistic ? await display() : () => {};
+  const dir = await mkdtemp(join(tmpdir(), 'seven-extension-'));
+  let undisplay;
   const upstream = { url: null };
   let tls;
   let chrome;
   try {
+    const root = await unpacked(extension, dir);
+    undisplay = realistic ? await display() : () => {};
     tls = await front(upstream);
     chrome = await launch({
       realistic,
@@ -160,7 +171,8 @@ export async function realExtension({
     });
   } catch (error) {
     tls?.close();
-    undisplay();
+    undisplay?.();
+    await rm(dir, { recursive: true, force: true });
     throw error;
   }
   upstream.url = new URL(chrome.url);
@@ -173,6 +185,7 @@ export async function realExtension({
       return await close.apply(chrome, rest);
     } finally {
       undisplay();
+      await rm(dir, { recursive: true, force: true });
     }
   };
   chrome.page = async (t) => {
