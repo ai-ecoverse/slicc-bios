@@ -2445,6 +2445,7 @@ class Guard {
 
   observeDocuments(targetId, tree, version, source = 'frameTree') {
     if (!targetId) return true;
+    this.checkPlacedDocument(targetId, tree);
     const replace = this.documentFrames(tree) && !this.retiredTargets.has(targetId);
     let current = true;
     const nodes = [tree];
@@ -3241,12 +3242,64 @@ class Guard {
     );
   }
 
+  placementGeneration(id) {
+    return this.revisions.get(id)?.placement;
+  }
+
   currentAggregate(edge) {
-    const p = edge.placed,
-      doc = this.aggregateDocument(edge.owner);
+    const p = edge.placed;
+    if (p?.shared) return this.sharedDocumentCurrent(p.shared);
+    return this.currentPublishedAggregate(edge, p);
+  }
+
+  checkPlacedDocument(target, tree) {
+    const peers = this.aggregateByChild.get(target);
+    if (!peers) return;
+    const root = tree?.frame;
+    const scope = this.scopes.get(target);
+    if (scope) {
+      const prior = scope.placementDocument;
+      const observed = root && {
+        frame: root.id,
+        loader: root.loaderId,
+        url: documentLocation(root),
+        origin: root.securityOrigin,
+        failed: root.unreachableUrl ?? root.unreachableURL,
+      };
+      if (!prior || !observed || Object.keys(observed).some((key) => prior[key] !== observed[key]))
+        scope.placementDocument = observed;
+    }
+    let lost = false;
+    for (const edge of peers) {
+      const p = edge.placed;
+      if (!p) continue;
+      const loader = p.shared ? p.shared.commit.loader : p.doc.loaderId;
+      const url = p.shared ? p.shared.commit.url : p.url;
+      const frame = p.shared ? p.shared.commit.id : p.doc.frameId;
+      if (
+        root?.id === frame &&
+        root.parentId === edge.parentFrame &&
+        root.loaderId === loader &&
+        documentLocation(root) === url &&
+        root.securityOrigin === URL.parse(url)?.origin &&
+        root.unreachableUrl === undefined &&
+        root.unreachableURL === undefined &&
+        !this.protectedFrame(root)
+      )
+        continue;
+      edge.placed = undefined;
+      if (p.shared) p.shared.lost = true;
+      lost = true;
+    }
+    if (lost) this.stopCasts();
+  }
+
+  currentPublishedAggregate(edge, p) {
+    const doc = this.aggregateDocument(edge.owner);
     return (
       !!p &&
       !edge.retired &&
+      this.placementGeneration(edge.target) === p.generation &&
       edge.frame === doc.frame &&
       edge.loader === doc.loader &&
       this.aggregateParentFrame(edge) &&
@@ -3294,7 +3347,12 @@ class Guard {
 
   publishedChildProof(session, target, entry) {
     const edge = entry.publishedAggregate;
-    if (!edge?.required || edge.placed || edge.session !== session || edge.target !== target)
+    if (
+      !edge?.required ||
+      this.currentAggregate(edge) ||
+      edge.session !== session ||
+      edge.target !== target
+    )
       return;
     const commit = this.proofCommits.get(target);
     const nav = commit?.guardian;
@@ -3303,7 +3361,7 @@ class Guard {
     const outerGuardian = edge.guardian?.session;
     const parentRevision = this.revisions.get(edge.owner);
     const parentEpoch = this.proofEpoch.get(edge.owner);
-    const revision = this.revisions.get(target);
+    const generation = this.placementGeneration(target);
     const doc = { targetId: target, frameId: commit.id, loaderId: commit.loader };
     const current = () =>
       entry.publishedAggregate === edge &&
@@ -3324,7 +3382,7 @@ class Guard {
       !this.detachedSessions.has(outerGuardian) &&
       this.revisions.get(edge.owner) === parentRevision &&
       this.proofEpoch.get(edge.owner) === parentEpoch &&
-      this.revisions.get(target) === revision &&
+      this.placementGeneration(target) === generation &&
       this.proofCommits.get(target) === commit &&
       commit.epoch === this.proofEpoch.get(target) &&
       this.navs.get(target) === nav &&
@@ -3364,7 +3422,7 @@ class Guard {
       read.type !== 'iframe' ||
       read.parentId !== edge.owner ||
       (read.parentFrameId && read.parentFrameId !== edge.parentFrame) ||
-      this.revisions.get(edge.target) !== witness.revision ||
+      this.placementGeneration(edge.target) !== witness.revision?.placement ||
       !root?.loaderId ||
       !root.id ||
       !g?.root ||
@@ -3383,7 +3441,7 @@ class Guard {
           f.id === root.id &&
           f.parentId === edge.parentFrame &&
           f.loaderId === root.loaderId &&
-          f.url === root.url &&
+          documentLocation(f) === root.url &&
           f.securityOrigin === URL.parse(root.url)?.origin &&
           f.unreachableUrl === undefined &&
           f.unreachableURL === undefined &&
@@ -3406,6 +3464,7 @@ class Guard {
       return;
     edge.placed = {
       entry,
+      generation: this.placementGeneration(edge.target),
       nav: g.nav,
       guardian: g.session,
       epoch,
@@ -3714,17 +3773,246 @@ class Guard {
       this.unplacedRemoteOwner(caller)
     )
       return;
-    const pins = new Map();
+    const pins = new Map(),
+      documents = new Map();
     for (const group of branch) {
       if (group.full || group.owners.size) return;
       for (const edge of group.edges.values()) {
         if (!edge.required || this.currentAggregate(edge)) continue;
         const pin = this.privateEdgePin(edge, caller, entry, scope);
-        if (!pin) return;
-        pins.set(edge, pin);
+        if (pin) pins.set(edge, pin);
+        else if (!documents.has(edge.target)) {
+          const shared = this.sharedDocumentPin(edge, caller);
+          if (!shared) return;
+          documents.set(edge.target, shared);
+        }
       }
     }
-    if (pins.size) return { pins };
+    if (pins.size || documents.size) return { pins, documents };
+  }
+
+  sharedDocumentPin(first, caller) {
+    const { target, owner, guardian } = first;
+    const commit = this.proofCommits.get(target),
+      nav = this.navs.get(target);
+    const entry = this.sessions.get(caller);
+    if (!nav || !commit || !entry || !guardian) return;
+    const pin = {
+      target,
+      owner,
+      guardian,
+      nav,
+      commit,
+      caller,
+      entry,
+      first,
+      version: this.scopes.get(owner)?.aggregateVersion,
+      scope: this.scopes.get(target),
+      parent: this.scopes.get(owner),
+      generation: this.placementGeneration(target),
+      observed: this.scopes.get(target)?.placementDocument,
+      parentRevision: this.revisions.get(owner),
+      parentEpoch: this.proofEpoch.get(owner),
+      members: new Map(),
+    };
+    for (const edge of this.aggregateByChild.get(target)) {
+      if (
+        edge.owner !== owner ||
+        edge.group !== first.group ||
+        edge.guardian !== guardian ||
+        edge.frame !== first.frame ||
+        edge.loader !== first.loader ||
+        edge.parentFrame !== first.parentFrame ||
+        !edge.required ||
+        edge.replaced ||
+        edge.retired
+      )
+        return;
+      pin.members.set(edge, edge.parent && this.sessions.get(edge.session));
+    }
+    const edges = [...pin.members.keys()];
+    if (!edges.some((edge) => edge.parent) || !edges.some((edge) => !edge.parent || edge.placed))
+      return;
+    if (this.sharedDocumentCurrent(pin)) return pin;
+  }
+
+  sharedDocumentCurrent(pin) {
+    const { target, owner, guardian, nav, commit, caller, entry, scope, parent } = pin;
+    const peers = this.aggregateByChild.get(target);
+    if (
+      pin.lost ||
+      this.closed ||
+      this.closing ||
+      !peers ||
+      peers.size !== pin.members.size ||
+      this.placementGeneration(target) !== pin.generation ||
+      this.revisions.get(owner) !== pin.parentRevision ||
+      this.proofEpoch.get(owner) !== pin.parentEpoch ||
+      !entry.published ||
+      !this.published.has(caller) ||
+      !this.publishing(caller, owner, entry) ||
+      this.quarantined.has(caller) ||
+      this.proofCommits.get(target) !== commit ||
+      commit.guardian !== nav ||
+      commit.epoch !== this.proofEpoch.get(target) ||
+      this.navs.get(target) !== nav ||
+      !nav.admitted ||
+      nav.failed ||
+      nav.retired ||
+      this.navSessions.get(nav.session) !== nav ||
+      !this.privateSessions.has(nav.session) ||
+      this.gone.has(nav.session) ||
+      this.detachedSessions.has(nav.session) ||
+      this.navs.get(owner) !== guardian ||
+      !guardian.admitted ||
+      guardian.failed ||
+      guardian.retired ||
+      this.navSessions.get(guardian.session) !== guardian ||
+      !this.privateSessions.has(guardian.session) ||
+      this.gone.has(guardian.session) ||
+      this.detachedSessions.has(guardian.session) ||
+      !scope ||
+      !parent ||
+      scope !== this.scopes.get(target) ||
+      parent !== this.scopes.get(owner) ||
+      parent.aggregateVersion !== pin.version ||
+      this.retiredTargets.has(owner) ||
+      this.pendingTarget(owner) ||
+      !scope.setup ||
+      !scope.ready ||
+      scope.failed ||
+      scope.pending ||
+      !scope.ownersReady ||
+      scope.placementDocument !== pin.observed ||
+      pin.observed?.frame !== commit.id ||
+      pin.observed.loader !== commit.loader ||
+      pin.observed.url !== commit.url ||
+      pin.observed.origin !== URL.parse(commit.url)?.origin ||
+      pin.observed.failed !== undefined ||
+      scope.bindingLoaders?.get(commit.id) !== commit.loader ||
+      !this.sameDocumentOrdinary(commit.url) ||
+      !commit.loader ||
+      commit.id !== target ||
+      scope.root !== commit.id ||
+      scope.loader !== commit.loader ||
+      scope.parent !== owner ||
+      this.frames.get(commit.id) !== commit.url ||
+      this.targets.get(target)?.url !== commit.url ||
+      this.clientAttachPending(target) ||
+      this.pendingTarget(target) ||
+      this.retiredTargets.has(target) ||
+      this.failedProof.has(target) ||
+      this.proofNeeded.has(target) ||
+      this.relatedHeld(target) ||
+      this.pageLocked(target) ||
+      this.targets.get(target)?.guarded ||
+      this.ownOrigin(owner) ||
+      this.relatedHeld(owner) ||
+      this.failedProof.has(owner)
+    )
+      return false;
+    const parentDoc = this.aggregateDocument(owner);
+    for (const [edge, issued] of pin.members) {
+      if (
+        !peers.has(edge) ||
+        edge.retired ||
+        edge.group?.edges.get(edge.key) !== edge ||
+        this.aggregateParents.get(owner) !== edge.group ||
+        edge.frame !== parentDoc.frame ||
+        !edge.loader ||
+        edge.loader !== parentDoc.loader ||
+        !this.aggregateParentFrame(edge) ||
+        this.parents.get(commit.id) !== edge.parentFrame ||
+        this.gone.has(edge.session) ||
+        this.detachedSessions.has(edge.session) ||
+        this.quarantined.has(edge.session) ||
+        edge.session === nav.session
+      )
+        return false;
+      if (edge.parent) {
+        if (
+          !issued ||
+          edge.outer !== caller ||
+          edge.parent !== entry ||
+          !issued.published ||
+          issued.publishedAggregate !== edge ||
+          !this.published.has(edge.session) ||
+          !this.publishing(edge.session, target, issued) ||
+          issued.parent !== caller ||
+          issued.frameId !== commit.id ||
+          !this.sameWorldDocument(edge.session, {
+            targetId: target,
+            frameId: commit.id,
+            loaderId: commit.loader,
+          })
+        )
+          return false;
+      } else if (
+        edge.outer !== guardian.session ||
+        this.placements.get(edge.session) !== target ||
+        this.sessions.has(edge.session) ||
+        this.privateSessions.has(edge.session) ||
+        this.navSessions.has(edge.session)
+      )
+        return false;
+    }
+    return true;
+  }
+
+  async proveSharedDocument(message, pin, deadline) {
+    const current = () =>
+      this.owns(message) &&
+      !this.finished.has(message) &&
+      !this.aggregateTaint.has(message) &&
+      Date.now() < deadline &&
+      this.sharedDocumentCurrent(pin);
+    if (!current()) return false;
+    const child = await this.ordinaryPlacementInfo(pin.target, deadline);
+    if (
+      !current() ||
+      child?.type !== 'iframe' ||
+      child.parentId !== pin.owner ||
+      child.url !== pin.commit.url ||
+      child.openerId
+    )
+      return false;
+    const parent = await this.ordinaryPlacementInfo(pin.owner, deadline);
+    if (
+      !current() ||
+      parent?.type !== 'page' ||
+      parent.openerId ||
+      parent.parentId ||
+      parent.url !== this.frames.get(pin.parent.root)
+    )
+      return false;
+    const sessions = new Set([pin.nav.session]);
+    for (const edge of pin.members.keys()) {
+      if (child.parentFrameId !== undefined && child.parentFrameId !== edge.parentFrame)
+        return false;
+      sessions.add(edge.session);
+    }
+    for (const session of sessions) {
+      const enabled = await this.call('Page.enable', {}, session, deadline);
+      if (
+        !current() ||
+        enabled.error ||
+        enabled.sessionId !== session ||
+        invalidAck(enabled.result)
+      )
+        return false;
+      const reply = await this.call('Page.getFrameTree', {}, session, deadline);
+      if (
+        !current() ||
+        !this.privateTreeMatches(
+          reply,
+          { target: pin.target, parentFrame: pin.first.parentFrame, session },
+          { loader: pin.commit.loader },
+          child.url
+        )
+      )
+        return false;
+    }
+    return true;
   }
 
   async ordinaryPlacementInfo(id, deadline) {
@@ -3749,7 +4037,7 @@ class Guard {
       root?.id === edge.target &&
       root.parentId === edge.parentFrame &&
       root.loaderId === pin.loader &&
-      root.url === url &&
+      documentLocation(root) === url &&
       frames.every(
         (f) =>
           typeof f.loaderId === 'string' &&
@@ -3809,19 +4097,32 @@ class Guard {
     const deadline = Date.now() + ANSWER_MS;
     for (const [edge, pin] of plan.pins)
       if (!(await this.provePrivateEdge(message, edge, pin, deadline))) return false;
+    for (const pin of plan.documents.values())
+      if (!(await this.proveSharedDocument(message, pin, deadline))) return false;
+    if (
+      !this.owns(message) ||
+      this.finished.has(message) ||
+      this.aggregateTaint.has(message) ||
+      this.privatePlanLost(plan)
+    )
+      return false;
+    for (const pin of plan.documents.values())
+      for (const edge of pin.members.keys()) edge.placed = { shared: pin };
     plan.proved = true;
-    return this.owns(message) && !this.aggregateTaint.has(message) && !this.privatePlanLost(plan);
+    return true;
   }
 
   privatePlanLost(plan) {
     if (!plan) return false;
+    for (const pin of plan.documents.values()) if (!this.sharedDocumentCurrent(pin)) return true;
     for (const [edge, pin] of plan.pins) if (!this.privateEdgeCurrent(edge, pin)) return true;
     return false;
   }
 
   privateCompositeReady(plan, edge, waiting) {
     const pin = plan?.pins.get(edge);
-    if (!pin) return false;
+    if (!pin)
+      return Boolean(waiting && !plan?.sent && plan?.documents.get(edge.target)?.members.has(edge));
     const beforeSend = waiting && !plan.sent;
     if (!plan.proved && !beforeSend) return false;
     const ready = (s, id, initial) =>
@@ -3845,15 +4146,20 @@ class Guard {
     )
       return true;
     if (!branch) return false;
-    for (const group of branch) {
-      if (group.full || group.owners.size) return true;
-      for (const edge of group.edges.values())
-        if (
-          edge.required &&
-          !this.currentAggregate(edge) &&
-          !this.privateCompositeReady(plan, edge, waiting)
-        )
-          return true;
+    for (const group of branch) if (this.groupBlocksComposite(group, plan, waiting)) return true;
+    return false;
+  }
+
+  groupBlocksComposite(group, plan, waiting) {
+    if (group.full || group.owners.size) return true;
+    let checked;
+    for (const edge of group.edges.values()) {
+      if (!edge.required) continue;
+      const shared = edge.placed?.shared;
+      if (shared && checked?.has(shared)) continue;
+      if (this.currentAggregate(edge)) {
+        if (shared) (checked ??= new Set()).add(shared);
+      } else if (!this.privateCompositeReady(plan, edge, waiting)) return true;
     }
     return false;
   }
@@ -12457,6 +12763,22 @@ class Guard {
     this.setDebuggerLease(targetId, 'suspended');
   }
 
+  childPlacementGeneration(target, { method, params }) {
+    if (!this.aggregateByChild.has(target)) return;
+    if (
+      method === 'Runtime.executionContextCreated' &&
+      !this.is.contextOrigin(params?.context?.origin)
+    )
+      return this.placementGeneration(target);
+    if (method === 'Target.targetInfoChanged') {
+      const info = params.targetInfo;
+      const before = this.hints.get(target)?.params.targetInfo ?? this.targets.get(target)?.info;
+      if (this.onlySkippableTargetChange(before, info) && !this.privateTarget(info))
+        return this.placementGeneration(target);
+    }
+    return {};
+  }
+
   blankTitleUpdate({ method, params }) {
     const info = params?.targetInfo;
     if (
@@ -12480,9 +12802,11 @@ class Guard {
       targetId &&
       (message.method?.startsWith('Target.target') ||
         NAVIGATED.has(message.method) ||
-        STRUCTURE.has(message.method))
+        STRUCTURE.has(message.method) ||
+        (this.aggregateByChild.has(targetId) && message.method === 'Page.documentOpened'))
     )
       this.revisions.set(targetId, {
+        placement: this.childPlacementGeneration(targetId, message),
         token: Symbol(),
         previous: this.revisions.get(targetId)?.token,
         blankTitle: this.blankTitleUpdate(message),
