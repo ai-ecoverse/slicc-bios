@@ -561,7 +561,11 @@ export function extensionConnection(cdp, every) {
           ? { targetId: params?.targetId, events: new Map(), dead: new Set() }
           : undefined;
       if (attachment) attaching.add(attachment);
-      cdp.send(method, params, sessionId).then(
+      const lease = cdp.framesLease === 1 ? message.framesLease : undefined;
+      (lease !== undefined
+        ? cdp.send(method, params, sessionId, lease)
+        : cdp.send(method, params, sessionId)
+      ).then(
         (result) => {
           if (attachment) attaching.delete(attachment);
           if (method === 'Target.attachToTarget' && result.sessionId) {
@@ -721,8 +725,16 @@ export function browserVia(links) {
   return via ?? (linkedBrowsers(links).length ? 'link' : null);
 }
 
+export function extensionRoute(extension) {
+  return {
+    kind: 'extension',
+    version: extension.version,
+    ...(extension.cdp?.framesLease === 1 ? { framesLease: true } : {}),
+  };
+}
+
 function browserRoute(open, hosts, extension, fallback) {
-  if (open === hosts.extension) return { kind: 'extension', version: extension.version };
+  if (open === hosts.extension) return extensionRoute(extension);
   return open === hosts.devtools ? { kind: 'devtools' } : fallback?.route;
 }
 

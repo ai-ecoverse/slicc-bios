@@ -1856,3 +1856,38 @@ test('extension sessions: a command queued before a detach is still sent by the 
     'the adapter alone still sends a command queued before the detach'
   );
 });
+
+for (const marker of [undefined, 1])
+  test(`extension sessions: the frames lease reaches the extension only with its marker (${marker ?? 'absent'})`, {
+    timeout: 30000,
+  }, async (t) => {
+    const calls = [];
+    const cdp = {
+      ...(marker && { framesLease: marker }),
+      on: () => () => {},
+      send(...args) {
+        calls.push(args);
+        return Promise.resolve({});
+      },
+    };
+    const connection = stockConnection(cdp, EVERY);
+    t.after(() => connection.close());
+    const answers = [];
+    connection.onmessage = (text) => answers.push(JSON.parse(text));
+    const lease = { framesRevision: 4, rootLoaderId: 'loader' };
+    connection.send(
+      JSON.stringify({ id: 1, method: 'Page.captureScreenshot', framesLease: lease })
+    );
+    connection.send(JSON.stringify({ id: 2, method: 'Page.captureScreenshot' }));
+    for (let i = 0; i < 50 && answers.length < 2; i++) await new Promise(setImmediate);
+    assert.deepEqual(
+      answers.map((m) => m.id),
+      [1, 2]
+    );
+    const shots = calls.filter(([method]) => method === 'Page.captureScreenshot');
+    assert.deepEqual(
+      shots.map((args) => args.length),
+      marker ? [4, 3] : [3, 3]
+    );
+    if (marker) assert.deepEqual(shots[0][3], lease);
+  });

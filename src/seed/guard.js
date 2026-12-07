@@ -667,6 +667,7 @@ const aggregateMethods = new Set([
   'LayerTree.profileSnapshot',
   'LayerTree.snapshotCommandLog',
 ]);
+const LEASE_LOST = 'slicc.framesLeaseLost';
 const aggregateEvents = new Set([
   'Page.screencastFrame',
   'LayerTree.layerTreeDidChange',
@@ -1345,11 +1346,18 @@ class Guard {
   pendingCompositeReplies = new WeakMap();
   privateCompositeReads = new WeakMap();
   privateCompositeCasts = new Map();
+  leasedComposites = new WeakMap();
+  leasedCasts = new Map();
+
+  get framesLease() {
+    return this.extensionFrames && this.leaseMarker && typeof this.privateFrames === 'function';
+  }
 
   constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
     this.privateFrames = route?.kind === 'extension' ? privateFrames : undefined;
     this.extensionFrames = route?.kind === 'extension';
+    this.leaseMarker = route?.framesLease === true;
     if (route?.kind === 'devtools') this.removalKeys = new Map();
     this.route = typeof route?.kind === 'string' && route.kind ? route.kind : 'devtools';
     this.debuggerLeases = new Map();
@@ -2771,6 +2779,7 @@ class Guard {
     if (!(scope.remoteBackendOwners?.size ?? scope.remoteOwners.size)) {
       const group = this.aggregateParents.get(targetId);
       if (
+        this.releasesGoneChild() &&
         scope.ownersReady &&
         group?.owners.size &&
         group.frame === scope.root &&
@@ -2869,7 +2878,7 @@ class Guard {
         });
     }
     if (!rooted) retain();
-    else this.releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round);
+    else this.releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list);
     scope.privatePlaced = rooted;
     scope.privatePlacement = {
       outcome: rooted ? 'rooted' : 'suspended',
@@ -2913,7 +2922,7 @@ class Guard {
     return Boolean(complete && this.rootedPrivateFrames(frames));
   }
 
-  releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round) {
+  releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list) {
     if (
       this.scopes.get(targetId) === scope &&
       scope.sessionId === placement &&
@@ -2928,8 +2937,13 @@ class Guard {
         group.loader === loader &&
         group.owners.size
       ) {
-        group.owners.clear();
-        this.releaseEmptyAggregate(group);
+        if (this.releasesGoneChild()) {
+          group.owners.clear();
+          this.releaseEmptyAggregate(group);
+        } else
+          for (const owner of list.remoteOwners)
+            if (group.owners.delete(owner.backendNodeId) && !group.owners.size)
+              this.releaseEmptyAggregate(group);
       }
     }
   }
@@ -3234,7 +3248,10 @@ class Guard {
       this.aggregateBlocked(
         message.sessionId,
         message.method === 'Page.screencastFrame' &&
-          this.privateCompositeCasts.get(message.sessionId)
+          this.privateCompositeCasts.get(message.sessionId),
+        false,
+        undefined,
+        this.castLeased(message)
       )
     );
   }
@@ -3254,11 +3271,12 @@ class Guard {
   }
 
   releasesGoneChild() {
-    return this.route === 'extension' || this.route === 'link';
+    return this.route === 'link' || (this.route === 'extension' && !this.framesLease);
   }
 
   endAggregateEdge(edge, gone = false) {
     edge.retired = true;
+    if (gone && edge.required && this.framesLease) edge.gone = true;
     if (!edge.required || (gone && this.releasesGoneChild()))
       this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
   }
@@ -3797,7 +3815,7 @@ class Guard {
   beginComposite(message) {
     if (!this.aggregateDenied(message)) return true;
     const plan = this.privateCompositePlan(message);
-    if (!plan) return false;
+    if (!plan) return this.leaseCandidate(message);
     this.privateCompositeReads.set(message, plan);
     return true;
   }
@@ -4226,12 +4244,13 @@ class Guard {
     );
   }
 
-  aggregateBlocked(session, plan, waiting = false, documents) {
+  aggregateBlocked(session, plan, waiting = false, documents, leased = false) {
     if (this.privatePlanLost(plan, documents)) return true;
     const target = this.scopeTarget(session),
       branch = this.aggregateBranches.get(target);
     const scope = this.scopes.get(target);
     if (
+      !leased &&
       typeof this.privateFrames === 'function' &&
       scope?.remoteBackendOwners?.size &&
       !scope.privatePlaced
@@ -4239,15 +4258,15 @@ class Guard {
       return true;
     if (!branch) return false;
     for (const group of branch)
-      if (this.groupBlocksComposite(group, plan, waiting, documents)) return true;
+      if (this.groupBlocksComposite(group, plan, waiting, documents, leased)) return true;
     return false;
   }
 
-  groupBlocksComposite(group, plan, waiting, documents) {
-    if (group.full || group.owners.size) return true;
+  groupBlocksComposite(group, plan, waiting, documents, leased = false) {
+    if (group.full || (group.owners.size && !leased)) return true;
     let checked;
     for (const edge of group.edges.values()) {
-      if (!edge.required) continue;
+      if (!edge.required || (leased && edge.gone)) continue;
       const shared = edge.placed?.shared;
       if (shared && checked?.has(shared)) continue;
       if (
@@ -4272,9 +4291,92 @@ class Guard {
           message.sessionId,
           this.privateCompositeReads.get(message),
           waiting,
-          documents
+          documents,
+          this.leaseHolds(this.leasedComposites.get(message))
         ))
     );
+  }
+
+  leasedMethod({ method, params }) {
+    return (
+      method === 'Page.captureScreenshot' ||
+      method === 'Page.printToPDF' ||
+      method === 'Page.captureSnapshot' ||
+      method === 'Page.startScreencast' ||
+      method === 'LayerTree.makeSnapshot' ||
+      method === 'LayerTree.replaySnapshot' ||
+      method === 'LayerTree.profileSnapshot' ||
+      (method === 'HeadlessExperimental.beginFrame' && !!params?.screenshot)
+    );
+  }
+
+  leaseCandidate(message) {
+    return (
+      this.framesLease &&
+      this.leasedMethod(message) &&
+      !this.aggregateTaint.has(message) &&
+      !this.aggregateBlocked(
+        message.sessionId,
+        this.privateCompositeReads.get(message),
+        false,
+        undefined,
+        true
+      )
+    );
+  }
+
+  leaseHolds(lease) {
+    return Boolean(
+      lease &&
+        this.scopes.get(lease.target) === lease.scope &&
+        this.revisions.get(lease.target) === lease.revision &&
+        lease.scope.loader === lease.loader &&
+        lease.scope.sessionId === lease.session
+    );
+  }
+
+  async leaseComposite(message) {
+    if (!this.leaseCandidate(message)) return false;
+    const target = this.scopeTarget(message.sessionId);
+    const scope = this.scopes.get(target);
+    if (
+      !scope?.ready ||
+      !scope.ownersReady ||
+      !scope.setup ||
+      scope.failed ||
+      scope.pending ||
+      !scope.remoteBackendOwners
+    )
+      return false;
+    const revision = this.revisions.get(target);
+    const { loader, sessionId: session } = scope;
+    let list;
+    let timer;
+    try {
+      list = await Promise.race([
+        this.privateFrames(target),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, ANSWER_MS);
+        }),
+      ]);
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+    const lease = { target, scope, revision, loader, session };
+    if (
+      this.finished.has(message) ||
+      !this.owns(message) ||
+      !this.leaseHolds(lease) ||
+      !Array.isArray(list?.frames) ||
+      !this.privateFrameListRooted(list, list.frames, scope, loader)
+    )
+      return false;
+    lease.claim = { framesRevision: list.revision, rootLoaderId: list.rootLoaderId };
+    this.leasedComposites.set(message, lease);
+    if (!this.aggregateDenied(message)) return true;
+    this.leasedComposites.delete(message);
+    return false;
   }
 
   needsSurfacePlacement(method) {
@@ -4285,9 +4387,10 @@ class Guard {
     );
   }
 
-  pendingSurface({ method, sessionId }) {
+  pendingSurface(message) {
+    const { method, sessionId } = message;
     if (!this.needsSurfacePlacement(method)) return false;
-    return this.paintPlacementPending(sessionId) || this.unplacedRemoteOwner(sessionId);
+    return this.paintPlacementPending(sessionId) || this.unleasedRemoteOwner(message);
   }
 
   unplacedRemoteOwner(sessionId) {
@@ -4303,16 +4406,24 @@ class Guard {
 
   shouldStopCast(sessionId) {
     const targetId = this.scopeTarget(sessionId);
+    const leased = this.leaseHolds(this.leasedCasts.get(sessionId));
     return (
-      this.aggregateBlocked(sessionId, this.privateCompositeCasts.get(sessionId)) ||
+      this.aggregateBlocked(
+        sessionId,
+        this.privateCompositeCasts.get(sessionId),
+        false,
+        undefined,
+        leased
+      ) ||
       this.paintPlacementPending(sessionId) ||
-      this.unplacedRemoteOwner(sessionId) ||
+      (this.unplacedRemoteOwner(sessionId) && !leased) ||
       this.locked(sessionId) ||
       Boolean(targetId && this.extensionPresent(targetId))
     );
   }
 
   withheldCast({ method, sessionId }) {
+    if (method === LEASE_LOST) return true;
     return (
       method === 'Page.screencastFrame' &&
       (!this.casts.has(sessionId) || this.shouldStopCast(sessionId))
@@ -4325,12 +4436,16 @@ class Guard {
     const plan = this.privateCompositeReads.get(message);
     if (plan?.proved) this.privateCompositeCasts.set(sessionId, plan);
     else this.privateCompositeCasts.delete(sessionId);
+    const lease = this.leasedComposites.get(message);
+    if (lease) this.leasedCasts.set(sessionId, lease);
+    else this.leasedCasts.delete(sessionId);
   }
 
   forgetCast(sessionId) {
     if (!this.casts.has(sessionId)) return false;
     this.casts.delete(sessionId);
     this.privateCompositeCasts.delete(sessionId);
+    this.leasedCasts.delete(sessionId);
     void this.call('Page.stopScreencast', {}, sessionId);
     return true;
   }
@@ -7412,7 +7527,11 @@ class Guard {
       const observed = await this.replacementTree(message.sessionId, Date.now() + ANSWER_MS);
       if (!this.confirmReplacement(subject, observed)) return this.refuse(message);
     }
-    if (this.aggregateDenied(message) && !(await this.provePrivateComposite(message)))
+    if (
+      this.aggregateDenied(message) &&
+      !(await this.leaseComposite(message)) &&
+      !(await this.provePrivateComposite(message))
+    )
       return this.refuse(message);
     await this.retryFailedOrigin(message.sessionId, message.method);
     if (await this.refuseUnsafeContent(message)) return;
@@ -12386,6 +12505,7 @@ class Guard {
     if (method === 'Page.stopScreencast') {
       this.casts.delete(sessionId);
       this.privateCompositeCasts.delete(sessionId);
+      this.leasedCasts.delete(sessionId);
     }
     this.noteRuntimeSubscription(method, sessionId);
     if (sessionId && method === 'Page.enable') this.pages.add(sessionId);
@@ -12441,7 +12561,7 @@ class Guard {
       (typeof this.privateFrames === 'function' &&
         aggregateMethods.has(message.method) &&
         this.scopes.get(this.scopeTarget(message.sessionId))?.remoteBackendOwners?.size &&
-        this.unplacedRemoteOwner(message.sessionId)) ||
+        this.unleasedRemoteOwner(message)) ||
       this.pendingSurface(message) ||
       this.hostLive(this.scopeTarget(message.sessionId)) ||
       this.sealedErrorContent(message.sessionId, message.method) ||
@@ -12475,12 +12595,25 @@ class Guard {
     this.takeTurn(message);
     this.beginReadiness(message);
     try {
-      this.connection.send(JSON.stringify(outgoing));
+      this.connection.send(this.wire(message, outgoing));
     } catch (error) {
       if (!this.attachments.has(message)) throw error;
       this.fatalClose();
     }
     this.nudgePendingShot(message);
+  }
+
+  wire(message, outgoing) {
+    const { framesLease: _, ...plain } = outgoing;
+    const lease = this.leasedComposites.get(message);
+    return JSON.stringify(lease ? { ...plain, framesLease: lease.claim } : plain);
+  }
+
+  unleasedRemoteOwner(message) {
+    return (
+      this.unplacedRemoteOwner(message.sessionId) &&
+      !this.leaseHolds(this.leasedComposites.get(message))
+    );
   }
 
   unsafeAtReceipt({ method, sessionId }) {
@@ -13326,7 +13459,23 @@ class Guard {
     return removal;
   }
 
+  castLeased({ method, sessionId }) {
+    return method === 'Page.screencastFrame' && this.leaseHolds(this.leasedCasts.get(sessionId));
+  }
+
+  tracksGoneChild() {
+    return this.releasesGoneChild() || this.framesLease;
+  }
+
+  loseLeasedCast({ method, sessionId }) {
+    if (method !== LEASE_LOST || !this.leasedCasts.has(sessionId)) return;
+    this.casts.delete(sessionId);
+    this.privateCompositeCasts.delete(sessionId);
+    this.leasedCasts.delete(sessionId);
+  }
+
   receiveAggregateLifetime(message) {
+    this.loseLeasedCast(message);
     if (aggregateEvents.has(message.method)) {
       this.aggregateArrivals.set(
         message,
@@ -13336,7 +13485,10 @@ class Guard {
         this.aggregateBlocked(
           message.sessionId,
           message.method === 'Page.screencastFrame' &&
-            this.privateCompositeCasts.get(message.sessionId)
+            this.privateCompositeCasts.get(message.sessionId),
+          false,
+          undefined,
+          this.castLeased(message)
         )
       )
         this.aggregateTaint.add(message);
@@ -13349,7 +13501,7 @@ class Guard {
       message.method === 'Page.frameDetached' &&
       message.id === undefined &&
       message.params?.reason !== 'swap' &&
-      this.releasesGoneChild()
+      this.tracksGoneChild()
     ) {
       for (const edge of [...(this.aggregateByChild.get(message.params?.frameId) ?? [])])
         this.endAggregateEdge(edge, true);
@@ -14053,6 +14205,7 @@ class Guard {
       this.aggregateByChild,
       this.aggregateParents,
       this.privateCompositeCasts,
+      this.leasedCasts,
       this.internal,
       this.pendingAttachments,
       this.attachments,
