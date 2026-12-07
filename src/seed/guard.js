@@ -1268,6 +1268,7 @@ class Guard {
     this.dropLogHeld = 0;
     this.contextChecks = new Map();
     this.contextOwners = new WeakMap();
+    this.subscriptionArrivals = new WeakMap();
     this.proofCommits = new Map();
     this.proofEpoch = new Map();
     this.errored = new Map();
@@ -1510,7 +1511,7 @@ class Guard {
     if (
       message.id === undefined &&
       /^(?:Network|Fetch)\./.test(message.method) &&
-      this.failedScope(message.sessionId) &&
+      this.subscriptionWithheld(message.sessionId, source) &&
       !(message.method === 'Network.loadingFailed' && source !== message)
     )
       return this.discardEvent(message);
@@ -1585,7 +1586,7 @@ class Guard {
     }
   }
 
-  call(method, params, sessionId, deadline) {
+  call(method, params, sessionId, deadline, current) {
     if (this.closed || this.gone.has(sessionId))
       return Promise.resolve({ error: { code: -32000, message: UNGUARDED } });
     const placement = this.placements.get(sessionId);
@@ -1597,17 +1598,18 @@ class Guard {
       let timer;
       const answer = async (message) => {
         clearTimeout(timer);
+        if (current && !current()) return resolve(message);
         if (!this.closed && method === 'Page.getFrameTree' && !message.error) {
           const tree = message.result?.frameTree;
           if (nav?.session === sessionId) this.recordDocument(nav.targetId, tree?.frame);
           this.rememberTreeError(tree, sessionId, nav, revision);
           if (!nav) await this.rememberExistingNavError(message.result?.frameTree, sessionId);
         }
-        const current = this.scopes.get(placement)?.sessionId;
+        const owner = this.scopes.get(placement)?.sessionId;
         if (
           (deadline === undefined ||
             (Date.now() < deadline && this.revisions.get(placement) === placementRevision)) &&
-          (placement === undefined || current === undefined || current === sessionId)
+          (placement === undefined || owner === undefined || owner === sessionId)
         )
           this.recordPlacement(placement, method, message.result);
         resolve(message);
@@ -2953,8 +2955,11 @@ class Guard {
     this.scope(targetId).ready = false;
     this.stopCasts();
     const revision = this.revisions.get(targetId);
+    const nav = this.navSessions.get(sessionId);
+    const commit = nav?.contextCommit;
+    delete commit?.placement;
     const enabled = await this.call('Page.enable', {}, sessionId, deadline);
-    await this.call('Page.getFrameTree', {}, sessionId, deadline);
+    const tree = await this.call('Page.getFrameTree', {}, sessionId, deadline);
     const owners = this.extensionFrames
       ? await this.call(
           'DOMSnapshot.captureSnapshot',
@@ -3012,7 +3017,36 @@ class Guard {
         .filter(([, scope]) => scope.parent === targetId)
         .map(([id]) => this.placing.get(id))
     );
+    this.noteContextPlacement(nav, commit, revision, tree, setupErrors);
     return moved && !broken && !late;
+  }
+
+  noteContextPlacement(nav, commit, revision, answer, errors) {
+    if (
+      !commit ||
+      errors.length ||
+      !this.scopes.get(nav.targetId)?.ready ||
+      nav.contextCommit !== commit ||
+      revision !== this.revisions.get(nav.targetId)
+    )
+      return;
+    const frames = !answer.error && this.documentFrames(answer.result?.frameTree);
+    if (
+      frames &&
+      !frames[0].parentId &&
+      frames[0].id === commit.id &&
+      frames[0].loaderId === commit.loader &&
+      this.framed(frames[0]) === commit.url &&
+      frames.every(
+        (frame) =>
+          /^https?:/.test(frame.url) &&
+          URL.parse(frame.url)?.origin === frame.securityOrigin &&
+          !frame.unreachableUrl &&
+          !this.protectedFrame(frame) &&
+          !this.errorFrames.has(frame.id)
+      )
+    )
+      commit.placement = this.placing.get(nav.targetId);
   }
 
   scopeEvent(message) {
@@ -3945,9 +3979,42 @@ class Guard {
     return this.verify(sessionId);
   }
 
-  failedScope(sessionId) {
-    const owner = this.sessions.get(sessionId)?.targetId;
-    return [...this.failedProof.keys()].some((id) => this.relatedProof(owner, id));
+  noteSubscription(message) {
+    if (message.id !== undefined || !/^(?:Network|Fetch)\./.test(message.method)) return;
+    const entry = this.sessions.get(message.sessionId);
+    const commit = entry?.contextTurn && this.navs.get(entry.targetId)?.contextCommit;
+    if (entry?.contextTurn)
+      this.subscriptionArrivals.set(message, { turn: entry.contextTurn, commit });
+    if (
+      this.failedScope(message.sessionId, commit) &&
+      !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
+    )
+      this.unsafe.add(message);
+  }
+
+  subscriptionWithheld(sessionId, source) {
+    const arrival = this.subscriptionArrivals.get(source);
+    return (
+      arrival?.turn !== this.sessions.get(sessionId)?.contextTurn ||
+      this.failedScope(sessionId, arrival?.commit)
+    );
+  }
+
+  failedScope(sessionId, commit) {
+    const entry = this.sessions.get(sessionId);
+    for (const [id, cause] of this.failedProof) {
+      if (!this.relatedProof(entry?.targetId, id)) continue;
+      if (
+        commit &&
+        commit === cause.nav?.contextCommit &&
+        cause.entry === entry &&
+        cause.epoch === this.proofEpoch.get(id) &&
+        this.verifiedReplacement(cause, this.navs.get(id))
+      )
+        continue;
+      return true;
+    }
+    return false;
   }
 
   contextOwner({ method, sessionId, params = {} }, arriving = false) {
@@ -4068,9 +4135,15 @@ class Guard {
       const owner = this.contextOwner(message, true);
       if (owner) this.contextOwners.set(message, owner);
     }
-    if (method === 'Runtime.executionContextsCleared') this.contextChecks.delete(sessionId);
-    if (method === 'Runtime.executionContextDestroyed')
-      this.contextChecks.get(sessionId)?.delete(params.executionContextId);
+    const previous = this.contextChecks.get(sessionId);
+    if (method === 'Runtime.executionContextsCleared') {
+      for (const record of previous?.values() ?? []) this.retireContext(record);
+      this.contextChecks.delete(sessionId);
+    }
+    if (method === 'Runtime.executionContextDestroyed') {
+      this.retireContext(previous?.get(params.executionContextId));
+      previous?.delete(params.executionContextId);
+    }
     const context = params.context;
     if (
       method !== 'Runtime.executionContextCreated' ||
@@ -4078,9 +4151,14 @@ class Guard {
       (!this.runtimes.has(sessionId) && !this.primed.has(sessionId))
     )
       return;
-    const records = this.contextChecks.get(sessionId) ?? new Map();
+    const records = previous ?? new Map();
+    this.retireContext(records.get(context.id));
     this.contextChecks.set(sessionId, records);
-    const record = { message, done: false, targetId: this.sessions.get(sessionId)?.targetId };
+    const entry = this.sessions.get(sessionId);
+    const targetId = entry?.targetId;
+    const nav = this.navs.get(targetId);
+    const loader = nav?.contextCommit?.loader ?? this.scopes.get(targetId)?.loader;
+    const record = { message, entry, nav, targetId, loader, done: false };
     records.set(context.id, record);
     record.promise = this.checkContext(record).finally(() => {
       record.done = true;
@@ -4210,11 +4288,61 @@ class Guard {
     }
   }
 
-  staleContext(answer, record, started) {
-    if (!answer || answer.error) {
-      this.unconfirmedContext(record, started, `stale, ${unanswered(answer)}`);
-      this.uncertainProof(record.targetId);
+  retireContext(record) {
+    if (!record || record.done) return;
+    const {
+      entry,
+      targetId,
+      message: { sessionId },
+    } = record;
+    if (!entry || !this.publishing(sessionId, targetId, entry)) return;
+    entry.contextTurn = {};
+    const failed = this.failedProof.get(targetId);
+    if (failed && (!failed.entry || (failed.entry === entry && failed.loader === record.loader)))
+      return;
+    if (!this.verifiedReplacement(record, this.navs.get(targetId))) {
+      this.uncertainProof(targetId, true, failed ? 'unverified' : record);
+      record.epoch = this.proofEpoch.get(targetId);
     }
+  }
+
+  verifiedReplacement(retired, nav) {
+    const commit = nav?.contextCommit;
+    if (
+      typeof retired?.loader !== 'string' ||
+      !retired.loader ||
+      !commit?.placement ||
+      retired.loader === commit.loader
+    )
+      return false;
+    const { sessionId } = retired.message;
+    const { targetId } = retired;
+    return (
+      !this.placementsPending.has(targetId) &&
+      commit.placement === this.placing.get(targetId) &&
+      this.scopes.get(targetId)?.loader === commit.loader &&
+      this.frameRoots.get(targetId) === commit.id &&
+      this.frames.get(commit.id) === commit.url &&
+      this.targets.get(targetId)?.url === commit.url &&
+      retired.entry.published &&
+      this.publishing(sessionId, targetId, retired.entry) &&
+      this.shown.has(sessionId) &&
+      !this.quarantined.has(sessionId) &&
+      retired.nav === nav &&
+      this.navSessions.get(nav.session) === nav &&
+      this.strandable(targetId, nav) &&
+      !nav.retired &&
+      !nav.scrub &&
+      !this.opening.has(nav.session) &&
+      !this.targets.get(targetId)?.guarded &&
+      !this.scopes.get(targetId)?.protectedOwner &&
+      !this.locked(sessionId)
+    );
+  }
+
+  staleContext(answer, record, started) {
+    if (!answer || answer.error)
+      this.unconfirmedContext(record, started, `stale, ${unanswered(answer)}`);
     return false;
   }
 
@@ -4223,7 +4351,10 @@ class Guard {
       sessionId,
       params: { context },
     } = record.message;
-    const current = () => this.contextChecks.get(sessionId)?.get(context.id) === record;
+    const current = () =>
+      this.contextChecks.get(sessionId)?.get(context.id) === record &&
+      this.sessions.get(sessionId) === record.entry &&
+      this.live(sessionId, record.targetId);
     const where =
       typeof context.uniqueId === 'string'
         ? { uniqueContextId: context.uniqueId }
@@ -4256,10 +4387,21 @@ class Guard {
       this.unconfirmedContext(record, started, unanswered(answer));
       return this.uncertainProof(targetId);
     }
+    return this.checkContextFrame(record, current, value, started);
+  }
+
+  async checkContextFrame(record, current, value, started) {
+    const {
+      targetId,
+      message: {
+        params: { context },
+      },
+    } = record;
     let verified = false;
     if (bare(this.frames.get(context.auxData.frameId) ?? '') !== bare(value)) {
       const nav = this.navs.get(targetId);
-      if (!nav?.session || !(await this.verify(nav.session, undefined, true))) {
+      if (!nav?.session || !(await this.verify(nav.session, undefined, true, current))) {
+        if (!current()) return false;
         this.unconfirmedContext(record, started, 'frame differs, unverified');
         return this.uncertainProof(targetId);
       }
@@ -4878,15 +5020,15 @@ class Guard {
     return null;
   }
 
-  async verify(sessionId, proof, loading = false) {
+  async verify(sessionId, proof, loading = false, current) {
     const placed = this.placements.has(sessionId)
       ? { targetId: this.placements.get(sessionId) }
       : undefined;
     const entry = this.sessions.get(sessionId) ?? this.navSessions.get(sessionId) ?? placed;
     const epoch = this.proofEpoch.get(entry?.targetId);
     void this.call('Page.enable', {}, sessionId);
-    const answer = await this.proofTree(sessionId, loading);
-    if (epoch !== this.proofEpoch.get(entry?.targetId)) return false;
+    const answer = await this.proofTree(sessionId, loading, current);
+    if (epoch !== this.proofEpoch.get(entry?.targetId) || current?.() === false) return false;
     const tree = answer?.result?.frameTree;
     if (
       answer &&
@@ -5707,7 +5849,7 @@ class Guard {
       : null;
   }
 
-  async proofTree(sessionId, partial = false) {
+  async proofTree(sessionId, partial = false, current) {
     const started = Date.now();
     let bound = ANSWER_MS;
     let pending;
@@ -5716,8 +5858,9 @@ class Guard {
       attempt < Math.ceil(bound / HISTORY_POLL) && Date.now() < started + bound;
       attempt += 1
     ) {
+      if (current && !current()) return;
       const answer = await this.within(
-        this.call('Page.getFrameTree', {}, sessionId),
+        this.call('Page.getFrameTree', {}, sessionId, undefined, current),
         Math.max(1, started + bound - Date.now())
       );
       const tree = answer?.result?.frameTree;
@@ -9062,11 +9205,11 @@ class Guard {
     if (message.method !== 'Page.frameNavigated' || !message.params?.frame) return;
     const { frame } = message.params;
     const nav = this.navs.get(targetId);
+    const privateRoot = nav && this.navSessions.get(message.sessionId) === nav && !frame.parentId;
+    if (privateRoot) delete nav.contextCommit;
     if (
-      nav &&
-      this.navSessions.get(message.sessionId) === nav &&
+      privateRoot &&
       committed?.has(message.sessionId) &&
-      !frame.parentId &&
       typeof frame.id === 'string' &&
       frame.id &&
       !this.protectedFrame(frame) &&
@@ -9076,7 +9219,10 @@ class Guard {
     ) {
       this.recalled.delete(targetId);
       const owned = this.proofCommits.get(targetId);
-      if (owned?.url === `${frame.url}${frame.urlFragment ?? ''}`) owned.accepted = true;
+      if (owned?.url === `${frame.url}${frame.urlFragment ?? ''}`) {
+        owned.accepted = true;
+        nav.contextCommit = owned;
+      }
       const record = this.tabs.get(targetId);
       if (record) delete record.error;
     }
@@ -9157,6 +9303,7 @@ class Guard {
   detachReceived(sessionId) {
     this.quarantined.delete(sessionId);
     this.blocked.add(sessionId);
+    this.contextChecks.delete(sessionId);
     this.detachedSessions.add(sessionId);
     this.discardPending(sessionId);
   }
@@ -9172,13 +9319,7 @@ class Guard {
     this.rememberFetchAnswer(message);
     this.loadingEvent(message);
     this.completeStopping(message);
-    if (
-      message.id === undefined &&
-      /^(?:Network|Fetch)\./.test(message.method) &&
-      this.failedScope(message.sessionId) &&
-      !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
-    )
-      this.unsafe.add(message);
+    this.noteSubscription(message);
     this.receiveContext(message);
     this.receiveAttachment(message);
     this.receiveFrame(message);
