@@ -14,16 +14,22 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/slicc-agent':
-        specifier: 8.7.0
-        version: 8.7.0(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)
+        specifier: 8.8.1
+        version: 8.8.1(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.203.20
         version: 1.203.20
 
 packages:
 
-  '@ai-ecoverse/slicc-agent@8.7.0':
-    resolution: {integrity: sha512-vNmR/Chw9Jfee23s6uU36yySQEpiqc38ii2uJrwZ/OWJiOdS1kErRBkTrXijI02iXWNtqYHf84lO5SfeffmZtA==}
+  '@ai-ecoverse/pi-durable-extras@1.0.0':
+    resolution: {integrity: sha512-aVK4W4ApqrmfGi4qF2jNua2HiO3XooctJ/PdKMR1GcHPn7uI1V1cNb+0KAhIfVtBjrTQGl5sawAo7YpBrENoBA==}
+    engines: {node: '>=24'}
+    peerDependencies:
+      '@earendil-works/pi-durable': ^1.6.1
+
+  '@ai-ecoverse/slicc-agent@8.8.1':
+    resolution: {integrity: sha512-r51uUpnA79k2PbtOuNaZ4bZY4bnEwWxAMOC3y8a9UbV4YSCSgiQWgK++/ucbUdHzn+kKzRkZCFW6fhIicooVzg==}
     engines: {node: '>=24'}
     peerDependencies:
       '@ai-ecoverse/slicc-kernel': '>=1.172.2 <2'
@@ -355,8 +361,13 @@ packages:
 
 snapshots:
 
-  '@ai-ecoverse/slicc-agent@8.7.0(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)':
+  '@ai-ecoverse/pi-durable-extras@1.0.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))':
     dependencies:
+      '@earendil-works/pi-durable': 1.6.1(@smithy/signature-v4@5.7.4)
+
+  '@ai-ecoverse/slicc-agent@8.8.1(@ai-ecoverse/slicc-kernel@1.203.20)(@smithy/signature-v4@5.7.4)':
+    dependencies:
+      '@ai-ecoverse/pi-durable-extras': 1.0.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))
       '@ai-ecoverse/slicc-kernel': 1.203.20
       '@aws-sdk/middleware-websocket': 3.972.54
       '@earendil-works/chord': 1.6.1
