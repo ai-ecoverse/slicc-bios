@@ -380,6 +380,7 @@ test('the MIDI devices switch sits after Bluetooth devices, ends a midi receive 
   await midiSwitch(page, false);
   await shows(page, `midi: ${OFF}`);
   await shows(page, 'receive 1');
+  assert.match(await screen(page), new RegExp(`b0 07 64[\\s\\S]*midi: ${OFF}[\\s\\S]*receive 1`));
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.inputOpen()), false);
   assert.equal(await page.evaluate(() => window.outputOpen()), false);

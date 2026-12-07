@@ -331,6 +331,10 @@ test('the HID devices switch sits after USB devices and before Bluetooth and MID
   await hidSwitch(page, false);
   await shows(page, "hid: HID devices are off in seven's settings");
   await shows(page, 'watch 1');
+  assert.match(
+    await screen(page),
+    /01 6f 6b[\s\S]*hid: HID devices are off in seven's settings[\s\S]*watch 1/
+  );
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.hidLog.closed), 1);
   assert.equal(await page.evaluate(() => window.hidOpen()), false);
