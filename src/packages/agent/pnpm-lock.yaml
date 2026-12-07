@@ -14,20 +14,20 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/slicc-agent':
-        specifier: 8.5.0
-        version: 8.5.0(@ai-ecoverse/slicc-kernel@1.203.19)(@smithy/signature-v4@5.7.4)
+        specifier: 8.7.0
+        version: 8.7.0(@ai-ecoverse/slicc-kernel@1.203.19)(@smithy/signature-v4@5.7.4)
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.203.19
         version: 1.203.19
 
 packages:
 
-  '@ai-ecoverse/slicc-agent@8.5.0':
-    resolution: {integrity: sha512-cgalqzADlMGDCxKrv5UU03YddUNnMt81uw299+Kr9KofjD2q1J1CjgSgR9KQFol5jR58r1zxnUkr2sN5YpjP+Q==}
+  '@ai-ecoverse/slicc-agent@8.7.0':
+    resolution: {integrity: sha512-vNmR/Chw9Jfee23s6uU36yySQEpiqc38ii2uJrwZ/OWJiOdS1kErRBkTrXijI02iXWNtqYHf84lO5SfeffmZtA==}
     engines: {node: '>=24'}
     peerDependencies:
       '@ai-ecoverse/slicc-kernel': '>=1.172.2 <2'
-      '@ai-ecoverse/slicc-spectrum': ^2.24.0
+      '@ai-ecoverse/slicc-spectrum': ^2.26.0
     peerDependenciesMeta:
       '@ai-ecoverse/slicc-spectrum':
         optional: true
@@ -242,6 +242,9 @@ packages:
     resolution: {integrity: sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw==}
     engines: {node: '>=0.3.1'}
 
+  es-module-lexer@3.0.5:
+    resolution: {integrity: sha512-RNq2lKJw53c7z9QRHeiKeA6Ez0oikOqiBGdmxQhKDxEiOX1g5QJR4IoFVwicn8uCZcRWNrXC3NZaJihgK7aEbg==}
+
   fast-sha256@1.3.0:
     resolution: {integrity: sha512-n11RGP/lrWEFI/bWdygLxhI+pVeo1ZYIVwvvPkW7azl/rOy+F3HYRZ2K5zeE9mmkhQppyv9sQFx0JM9UabnpPQ==}
 
@@ -328,11 +331,17 @@ packages:
   standardwebhooks@1.1.1:
     resolution: {integrity: sha512-bCbX9ZEyFkWPsRz7Bl3NuQUJohmwGSev/yhr7vhaGPlc4AfIrspIRa6cPTBuI1ItmrTDJ4d/S2hCsfe4+vQGnQ==}
 
+  syntaxase-wasm@0.1.8:
+    resolution: {integrity: sha512-O/+jy/hc3OPwzR3TYRiAHAjrOz4VQqCkDZi0IRItE+9JnAL5He5uXFTW1bX0FFcYHo9Iap2Ld2q/JLfTUGqjZA==}
+
   ts-algebra@2.0.0:
     resolution: {integrity: sha512-FPAhNPFMrkwz76P7cdjdmiShwMynZYN6SgOujD1urY4oNm80Ou9oMdmbR45LotcKOXoy7wSmHkRFE6Mxbrhefw==}
 
   tslib@2.8.1:
     resolution: {integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==}
+
+  typebox@1.4.7:
+    resolution: {integrity: sha512-KonYdBj3gOgG/rH96TlUs/f+eaEDqiKRW7KU4/LE/tEjEnRCcfpYLofBfHfNMBAiBosmY55e4YeCPuE+NXmJtg==}
 
   which@2.0.2:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
@@ -346,7 +355,7 @@ packages:
 
 snapshots:
 
-  '@ai-ecoverse/slicc-agent@8.5.0(@ai-ecoverse/slicc-kernel@1.203.19)(@smithy/signature-v4@5.7.4)':
+  '@ai-ecoverse/slicc-agent@8.7.0(@ai-ecoverse/slicc-kernel@1.203.19)(@smithy/signature-v4@5.7.4)':
     dependencies:
       '@ai-ecoverse/slicc-kernel': 1.203.19
       '@aws-sdk/middleware-websocket': 3.972.54
@@ -358,6 +367,9 @@ snapshots:
       '@earendil-works/pi-schema': 1.6.1
       '@earendil-works/pi-telemetry': 1.6.1
       '@sqlite.org/sqlite-wasm': 3.53.4-build2
+      es-module-lexer: 3.0.5
+      syntaxase-wasm: 0.1.8
+      typebox: 1.4.7
       yaml: 2.9.1
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
@@ -687,6 +699,8 @@ snapshots:
 
   diff@8.0.4: {}
 
+  es-module-lexer@3.0.5: {}
+
   fast-sha256@1.3.0: {}
 
   http-proxy-agent@9.1.0:
@@ -747,9 +761,13 @@ snapshots:
       '@stablelib/base64': 1.0.1
       fast-sha256: 1.3.0
 
+  syntaxase-wasm@0.1.8: {}
+
   ts-algebra@2.0.0: {}
 
   tslib@2.8.1: {}
+
+  typebox@1.4.7: {}
 
   which@2.0.2:
     dependencies:
