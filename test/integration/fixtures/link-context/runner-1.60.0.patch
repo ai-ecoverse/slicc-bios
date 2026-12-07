@@ -79,10 +79,26 @@
 +    (row.incomplete ??= []).push('control trusted emulation unavailable');
 +  }
    opts.log?.(row);
-@@ -3568,2 +3570,6 @@
+@@ -3549,3 +3551,3 @@
+   for (const side of ['control', 'guarded']) {
+-    if (clients.exited) {
++    if (clients.exited || (clients.exclusiveLink && side === 'guarded')) {
+       const missing = await renew(job, opts, set, slot, clients, renewed);
+@@ -3556,2 +3558,6 @@
+     }
++    if (!(await clients.linkPairLive())) {
++      legs[side] = unmeasured(vector, 'link fixture: launch pair is no longer live');
++      continue;
++    }
+     const vars = variables(opts.targets, job.target, side, slot, index);
+@@ -3568,2 +3574,6 @@
      }
 +    if (execution.contextCleanupError) {
 +      legs[side].contextCleanupError = execution.contextCleanupError;
 +      legs[side].errors.push(execution.contextCleanupError);
 +    }
    }
+@@ -3583,2 +3593,3 @@
+     return 'client exit: the fresh client has no independent unguarded observer';
++  clients.linkPairLive = fresh.linkPairLive;
+   clients.client = tracked(fresh.client, clients.flight.calls, 'client');

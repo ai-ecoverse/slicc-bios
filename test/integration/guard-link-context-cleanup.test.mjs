@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { memoryLink } from './fixtures/link-context/paired-memory.mjs';
 import { run } from './guard-link-runner.mjs';
 
 const measured = { result: 'reply', path: 'result.measured', equals: true, observer: 'client' };
@@ -65,7 +66,7 @@ function fixture({ via = 'unguarded', onSend, observe, trusted = false } = {}) {
     } = await run(
       { vectors: [vector], variants: { prompt: 0 } },
       {
-        clientFactory: () => ({ client: socket('subject'), unguarded: socket('reader') }),
+        clientFactory: ({ exclusiveLink }) => memoryLink(socket, exclusiveLink),
         fixture: { log: async () => [] },
         capabilities: { browserSession: true, browserContexts: true },
         targets: { ordinary: 'https://ordinary.invalid' },

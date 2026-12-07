@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 
+import { traceJarReads } from './guard-jar-reads.mjs';
 import { linkContexts } from './guard-link-contexts.mjs';
+import { requireLinkPair } from './guard-link-launch.mjs';
 
 async function linkRunner() {
   assert.equal(set.setVersion, '1.60.0', 'recheck the link fixture patch when the runner changes');
@@ -32,4 +34,24 @@ async function linkRunner() {
 }
 
 const { run: execute } = await linkRunner();
-export const run = (vectors, options) => execute(vectors, { ...options, linkContexts });
+
+export function run(vectors, { jarReads, ...options }) {
+  const caps = options.capabilities;
+  const contexts = Array.isArray(caps) ? caps.includes('browserContexts') : caps?.browserContexts;
+  return execute(vectors, {
+    ...options,
+    linkContexts,
+    async clientFactory(configuration) {
+      const { vector } = configuration;
+      const exclusiveLink =
+        contexts === true && !vector.defaultContext && vector.id === 'X1.after-exit';
+      const bundle = await options.clientFactory({ ...configuration, exclusiveLink });
+      const linkPairLive = requireLinkPair(bundle, exclusiveLink);
+      const unguarded =
+        jarReads && vector.id === 'C10.cookie-plant'
+          ? traceJarReads(bundle.unguarded, jarReads)
+          : bundle.unguarded;
+      return { ...bundle, unguarded, exclusiveLink, linkPairLive };
+    },
+  });
+}

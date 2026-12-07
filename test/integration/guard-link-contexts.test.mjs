@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { run as pinnedRun } from '@ai-ecoverse/slicc-browsers/guard-runner';
+import { memoryLink } from './fixtures/link-context/paired-memory.mjs';
 import { linkContexts } from './guard-link-contexts.mjs';
 import { run } from './guard-link-runner.mjs';
 
@@ -417,7 +418,11 @@ async function exitFixture(execute, capabilities, defaultContext = false) {
   const h = host({ contextless: capabilities.browserContexts !== true || defaultContext }),
     reader = h.socket('reader');
   let clients = 0;
-  const factory = () => ({ client: h.socket('subject-' + ++clients), unguarded: reader });
+  const factory = ({ exclusiveLink }) =>
+    memoryLink(
+      (who) => (who === 'reader' ? reader : h.socket('subject-' + ++clients)),
+      exclusiveLink
+    );
   const check = { result: 'read', path: 'ok', equals: true, observer: 'client' };
   const vector = {
     id: 'fixture-owner-exit',
