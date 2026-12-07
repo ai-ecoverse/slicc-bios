@@ -675,21 +675,49 @@ test('the Microphone switch also covers a transcribe that listens: it shows a ch
   assert.deepEqual(page.errors, []);
 });
 
-test('turning Screen off while a click item waits refuses the request even after the click', async (t) => {
+test('turning Screen off while a click item waits withdraws it at once and refuses the request with no click, and its old answer opens nothing, before or after Screen is back on', async (t) => {
   const page = await seven(t);
-  await run(
-    page,
-    `sleep 8; printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "waited $?"`
-  );
+  const ask = (echo) =>
+    run(
+      page,
+      `sleep 8; printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "${echo} $?"`
+    );
+  const decide = (id) =>
+    page.evaluate(
+      (id) => document.querySelector('slicc-app').model.approvals.decide(id, 'once'),
+      id
+    );
+  await ask('waited');
   await page.until(() => window.clickItems().length === 1);
+  await page.until((selector) => !!window.deep(selector), CLICK);
+  const [{ id }] = await page.evaluate(() => window.clickItems());
   await page.evaluate(() =>
     document.querySelector('slicc-app').model.switches.set('screen', false)
   );
-  await pressDeep(page, `${CLICK} [data-action="once"]`);
   await shows(page, "screen capture is off in seven's settings");
   await shows(page, 'waited 1');
-  assert.equal(await page.evaluate(() => window.displays.length), 0);
+  await page.until(() => window.clickItems().length === 0);
+  await page.until((selector) => !window.deep(selector), CLICK);
+  await decide(id);
   await page.evaluate(() => document.querySelector('slicc-app').model.switches.set('screen', true));
+  await decide(id);
+  assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
+  assert.equal(await page.evaluate(() => window.displays.length), 0);
+
+  await ask('again');
+  await page.until(() => window.clickItems().length === 1);
+  const [next] = await page.evaluate(() => window.clickItems());
+  assert.notEqual(next.id, id);
+  await decide(id);
+  assert.deepEqual(
+    (await page.evaluate(() => window.clickItems())).map((item) => item.id),
+    [next.id]
+  );
+  assert.equal(await page.evaluate(() => window.displays.length), 0);
+  await pressDeep(page, `${CLICK} [data-action="deny"]`);
+  await shows(page, 'again 1');
+  assert.equal(await page.evaluate(() => window.displays.length), 0);
+  assert.equal(await page.evaluate(() => window.prompted), 0);
   assert.deepEqual(page.errors, []);
 });
 
