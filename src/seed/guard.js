@@ -1951,7 +1951,8 @@ class Guard {
     if (
       cross === null ||
       isHeld(found.openerId) ||
-      (cross && inFlight(Date.now, globalThis.localStorage, this.route === 'link'))
+      (cross &&
+        inFlight(Date.now, globalThis.localStorage, ['link', 'extension'].includes(this.route)))
     ) {
       hold(targetId);
       found.guarded = true;

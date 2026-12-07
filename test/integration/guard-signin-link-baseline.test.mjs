@@ -4,8 +4,10 @@ import { signIn } from '../../src/seed/adobe.js';
 import { browserHook, browserHosts } from '../../src/seed/cdp.js';
 import { guardProtected } from '../../src/seed/guard.js';
 import {
+  askHold,
   FLIGHT_KEY,
   flying,
+  inFlight,
   isHeld,
   landed,
   sweep,
@@ -216,12 +218,21 @@ function opener(infos, open, { id, after = 0, idps, front = false }) {
   };
 }
 
+const BASELINED = ['link', 'extension'];
+const as = (route) => (id) => (route === 'link' ? id : `${id}-${route}`);
+
+function sevenOn(route) {
+  return { type: 'page', url: route === 'extension' ? SEVEN : `${SEVEN}/os/`, title: 'seven' };
+}
+
+function hostsFor(route, open) {
+  return route === 'link'
+    ? () => browserHosts(undefined, undefined, linked(open))
+    : () => ({ [route]: open });
+}
+
 function owner({ route, open, listen }) {
-  const hosts =
-    route === 'link'
-      ? () => browserHosts(undefined, undefined, linked(open))
-      : () => ({ [route]: open });
-  return watchSignIns({ hosts, own: SEVEN, storage: undefined, listen });
+  return watchSignIns({ hosts: hostsFor(route, open), own: SEVEN, storage: undefined, listen });
 }
 
 function guardFor(route, open) {
@@ -289,40 +300,48 @@ const SCENES = {
   },
 };
 
-for (const [name, scene] of Object.entries(SCENES))
-  test(`on the link route, with ${name}, the sign-in answers held only once its own popup is held, before the IdP, and the leftover isn't taken`, {
-    timeout: 30000,
-  }, async () => {
-    const infos = { seven: { type: 'page', url: `${SEVEN}/os/`, title: 'seven' } };
-    for (const id of scene.leftovers) infos[id] = blank(id);
-    infos.ordinary = { type: 'page', url: 'https://ordinary.invalid/page', title: 'Ordinary' };
-    const open = browser(infos, { redacted: true });
-    if (scene.closes)
-      open.after(scene.closes.after, () => {
-        delete infos[scene.closes.id];
-      });
-    const { listen } = bus();
-    const stop = owner({ route: 'link', open, listen });
-    const controller = new AbortController();
-    const idps = [];
-    try {
-      const [popup] = scene.popups;
-      const real = opener(infos, open, { ...popup, idps, front: scene.first });
-      const ended = start({ open: real, listen, controller });
-      const [first] = await navigated(idps);
-      assert.ok(
-        first,
-        `the sign-in never went to the IdP: ${await Promise.race([ended, pause(1)])}`
-      );
-      assert.deepEqual(first, { id: popup.id, held: true, listed: true });
-      for (const id of scene.leftovers)
-        assert.equal(isHeld(id, undefined), false, `the sign-in's hold took the leftover ${id}`);
-      await unreachable('link', open, [popup.id]);
-    } finally {
-      controller.abort();
-      stop();
-    }
-  });
+for (const route of BASELINED)
+  for (const [name, scene] of Object.entries(SCENES))
+    test(`on the ${route} route, with ${name}, the sign-in answers held only once its own popup is held, before the IdP, and the leftover isn't taken`, {
+      timeout: 30000,
+    }, async () => {
+      const at = as(route);
+      const leftovers = scene.leftovers.map(at);
+      const infos = { seven: sevenOn(route) };
+      for (const id of leftovers) infos[id] = blank(id);
+      infos.ordinary = { type: 'page', url: 'https://ordinary.invalid/page', title: 'Ordinary' };
+      const open = browser(infos, { redacted: true });
+      if (scene.closes)
+        open.after(scene.closes.after, () => {
+          delete infos[at(scene.closes.id)];
+        });
+      const { listen } = bus();
+      const stop = owner({ route, open, listen });
+      const controller = new AbortController();
+      const idps = [];
+      try {
+        const [popup] = scene.popups;
+        const id = at(popup.id);
+        const real = opener(infos, open, { ...popup, id, idps, front: scene.first });
+        const ended = start({ open: real, listen, controller });
+        const [first] = await navigated(idps);
+        assert.ok(
+          first,
+          `the sign-in never went to the IdP: ${await Promise.race([ended, pause(1)])}`
+        );
+        assert.deepEqual(first, { id, held: true, listed: true });
+        for (const leftover of leftovers)
+          assert.equal(
+            isHeld(leftover, undefined),
+            false,
+            `the sign-in's hold took the leftover ${leftover}`
+          );
+        await unreachable(route, open, [id]);
+      } finally {
+        controller.abort();
+        stop();
+      }
+    });
 
 const UNHELD =
   "Seven couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
@@ -345,47 +364,49 @@ const CROWDED = {
   },
 };
 
-for (const [name, scene] of Object.entries(CROWDED))
-  test(`on the link route, with ${name}, the sign-in can’t tell its popup apart, holds every new blank and stops before the IdP`, {
-    timeout: 30000,
-  }, async () => {
-    const infos = {
-      seven: { type: 'page', url: `${SEVEN}/os/`, title: 'seven' },
-      [`L-${scene.popup.id}`]: blank(`L-${scene.popup.id}`),
-    };
-    const open = browser(infos, { redacted: true });
-    const { listen } = bus();
-    const stop = owner({ route: 'link', open, listen });
-    const controller = new AbortController();
-    const idps = [];
-    try {
-      const real = opener(infos, open, { ...scene.popup, idps });
-      let ended;
-      void start({
-        open: (url) => {
-          for (const other of scene.others)
-            open.after(other.after, () => {
-              infos[other.id] = blank(other.id);
-            });
-          return real(url);
-        },
-        listen,
-        controller,
-      }).then((answer) => {
-        ended = answer;
-      });
-      for (let n = 0; n < 2000 && ended === undefined && !idps.length; n++) await pause(5);
-      assert.deepEqual(idps, [], 'the sign-in went to the IdP');
-      assert.equal(ended, UNHELD);
-      for (const id of [scene.popup.id, ...scene.others.map((other) => other.id)])
-        assert.equal(isHeld(id, undefined), true, `${id} is not held`);
-      assert.equal(isHeld(`L-${scene.popup.id}`, undefined), false);
-      await unreachable('link', open, [scene.popup.id]);
-    } finally {
-      controller.abort();
-      stop();
-    }
-  });
+for (const route of BASELINED)
+  for (const [name, scene] of Object.entries(CROWDED))
+    test(`on the ${route} route, with ${name}, the sign-in can’t tell its popup apart, holds every new blank and stops before the IdP`, {
+      timeout: 30000,
+    }, async () => {
+      const at = as(route);
+      const id = at(scene.popup.id);
+      const others = scene.others.map((other) => ({ ...other, id: at(other.id) }));
+      const leftover = `L-${id}`;
+      const infos = { seven: sevenOn(route), [leftover]: blank(leftover) };
+      const open = browser(infos, { redacted: true });
+      const { listen } = bus();
+      const stop = owner({ route, open, listen });
+      const controller = new AbortController();
+      const idps = [];
+      try {
+        const real = opener(infos, open, { ...scene.popup, id, idps });
+        let ended;
+        void start({
+          open: (url) => {
+            for (const other of others)
+              open.after(other.after, () => {
+                infos[other.id] = blank(other.id);
+              });
+            return real(url);
+          },
+          listen,
+          controller,
+        }).then((answer) => {
+          ended = answer;
+        });
+        for (let n = 0; n < 2000 && ended === undefined && !idps.length; n++) await pause(5);
+        assert.deepEqual(idps, [], 'the sign-in went to the IdP');
+        assert.equal(ended, UNHELD);
+        for (const held of [id, ...others.map((other) => other.id)])
+          assert.equal(isHeld(held, undefined), true, `${held} is not held`);
+        assert.equal(isHeld(leftover, undefined), false);
+        await unreachable(route, open, [id]);
+      } finally {
+        controller.abort();
+        stop();
+      }
+    });
 
 test('on the link route, a sign-in popup listed only in the confirmation listing is held before the IdP', {
   timeout: 30000,
@@ -454,50 +475,91 @@ test('on the link route, two overlapping sign-ins each answer held only once the
   }
 });
 
-test('on the link route, a sign-in whose popup never shows up is refused before the IdP, and the leftover is not taken', {
-  timeout: 30000,
-}, async () => {
-  const infos = {
-    seven: { type: 'page', url: `${SEVEN}/os/`, title: 'seven' },
-    L5: blank('L5'),
-  };
-  const open = browser(infos, { redacted: true });
-  const { listen } = bus();
-  const stop = owner({ route: 'link', open, listen });
-  const controller = new AbortController();
-  const idps = [];
-  try {
-    let ended;
-    void start({
-      open: () => ({
-        location: {
-          set href(_) {
-            idps.push('navigated');
+for (const route of BASELINED)
+  test(`on the ${route} route, a sign-in whose popup never shows up is refused before the IdP, and the leftover is not taken`, {
+    timeout: 30000,
+  }, async () => {
+    const leftover = as(route)('L5');
+    const infos = { seven: sevenOn(route), [leftover]: blank(leftover) };
+    const open = browser(infos, { redacted: true });
+    const { listen } = bus();
+    const stop = owner({ route, open, listen });
+    const controller = new AbortController();
+    const idps = [];
+    try {
+      let ended;
+      void start({
+        open: () => ({
+          location: {
+            set href(_) {
+              idps.push('navigated');
+            },
           },
-        },
-        close() {},
-      }),
+          close() {},
+        }),
+        listen,
+        controller,
+      }).then((answer) => {
+        ended = answer;
+      });
+      for (let n = 0; n < 2000 && ended === undefined && !idps.length; n++) await pause(5);
+      assert.deepEqual(idps, []);
+      assert.equal(ended, UNHELD);
+      assert.equal(isHeld(leftover, undefined), false);
+    } finally {
+      controller.abort();
+      stop();
+    }
+  });
+
+for (const route of BASELINED)
+  test(`on the ${route} route, a host that joins after the baseline stops the sign-in before the IdP`, {
+    timeout: 30000,
+  }, async () => {
+    const id = as(route)('J1');
+    const infos = { seven: sevenOn(route) };
+    const open = browser(infos, { redacted: true });
+    const { listen } = bus();
+    let joined = false;
+    const stop = watchSignIns({
+      hosts: () => (joined ? hostsFor(route, open)() : {}),
+      own: SEVEN,
+      storage: undefined,
       listen,
-      controller,
-    }).then((answer) => {
-      ended = answer;
     });
-    for (let n = 0; n < 2000 && ended === undefined && !idps.length; n++) await pause(5);
-    assert.deepEqual(idps, []);
-    assert.equal(ended, UNHELD);
-    assert.equal(isHeld('L5', undefined), false);
-  } finally {
-    controller.abort();
-    stop();
-  }
-});
+    const controller = new AbortController();
+    const idps = [];
+    try {
+      const real = opener(infos, open, { id, idps });
+      let ended;
+      void start({
+        open: (url) => {
+          joined = true;
+          return real(url);
+        },
+        listen,
+        controller,
+      }).then((answer) => {
+        ended = answer;
+      });
+      for (let n = 0; n < 2000 && ended === undefined && !idps.length; n++) await pause(5);
+      assert.deepEqual(idps, [], 'the sign-in went to the IdP');
+      assert.equal(ended, UNHELD);
+      assert.equal(joined, true, 'the sign-in never opened its popup');
+    } finally {
+      controller.abort();
+      stop();
+    }
+  });
 
 for (const route of ['devtools', 'extension'])
-  test(`on the ${route} route, the sign-in still finds its popup by the marker, waits for it, and leaves a leftover seven about:blank alone`, {
+  test(`on the ${route} route, a host that lists the marker is held by it alone: the sign-in waits for its popup past a seven about:blank listed first, an ask without a baseline holds only the marked popup, and a leftover is left alone`, {
     timeout: 30000,
   }, async () => {
     const id = `M-${route}`;
     const leftover = `L-${route}`;
+    const stray = `S-${route}`;
+    const agent = `A-${route}`;
     const infos = {
       seven: { type: 'page', url: `${SEVEN}/os/`, title: 'seven' },
       [leftover]: blank(leftover),
@@ -507,12 +569,27 @@ for (const route of ['devtools', 'extension'])
     const stop = owner({ route, open, listen });
     const controller = new AbortController();
     const idps = [];
+    const popup = opener(infos, open, { id, after: 2, idps });
     try {
-      start({ open: opener(infos, open, { id, after: 2, idps }), listen, controller });
+      start({
+        open: (url) => {
+          open.after(1, () => {
+            infos[stray] = blank(stray);
+          });
+          return popup(url);
+        },
+        listen,
+        controller,
+      });
       const [first] = await navigated(idps);
       assert.deepEqual(first, { id, held: true, listed: true });
       assert.equal(isHeld(leftover, undefined), false);
-      await unreachable(route, open, [id]);
+      infos[agent] = { ...blank(agent), url: `about:blank#slicc-sign-in-${agent}` };
+      assert.equal(await askHold(agent, { listen }), 'held');
+      assert.equal(isHeld(agent, undefined), true);
+      assert.equal(isHeld(leftover, undefined), false);
+      assert.equal(inFlight(Date.now, undefined, true), false);
+      await unreachable(route, open, [id, agent]);
     } finally {
       controller.abort();
       stop();
@@ -552,10 +629,20 @@ async function listedOnce(open) {
   await pause(20);
 }
 
-async function lagging({ id, other, form, watch, before, flicker = false, late = 0, after }) {
-  const infos = { seven: { type: 'page', url: `${SEVEN}/os/`, title: 'seven' } };
+async function lagging({
+  id,
+  other,
+  form,
+  watch,
+  before,
+  flicker = false,
+  late = 0,
+  after,
+  route = 'link',
+}) {
+  const infos = { seven: sevenOn(route) };
   const open = browser(infos, { redacted: true });
-  const hosts = () => browserHosts(undefined, undefined, linked(open));
+  const hosts = hostsFor(route, open);
   const { listen } = bus();
   const watcher = watch
     ? watchOpened({ hosts, own: SEVEN, storage: undefined, every: 50 })
@@ -600,10 +687,10 @@ async function lagging({ id, other, form, watch, before, flicker = false, late =
     });
     const [first] = await navigated(idps);
     assert.deepEqual(first, { id, held: false, listed: false }, 'the read’s [X],[X] shape');
-    await before({ open, hosts });
+    await before({ open, hosts, route });
     for (const url of LATER) {
       infos[id] = idpPage(url);
-      await unreachable('link', open, [id]);
+      await unreachable(route, open, [id]);
     }
     await after?.({ open, infos });
     assert.equal(isHeld(id, undefined), true, `${id} is not held`);
@@ -759,8 +846,8 @@ const quiet = async ({ open }) => {
 };
 const asClient =
   (id) =>
-  async ({ open }) => {
-    const agent = await client(guardFor('link', open));
+  async ({ open, route }) => {
+    const agent = await client(guardFor(route, open));
     try {
       const listed = (await agent.send('Target.getTargets')).result?.targetInfos ?? [];
       assert.equal(
@@ -784,38 +871,42 @@ const REDIRECTED = {
   },
 };
 
-for (const [index, [who, how]] of Object.entries(REDIRECTED).entries()) {
-  test(`on the link route, a sign-in popup whose authorize URL redirected to a landing page before any listing is held by ${who} while the sign-in is in flight, with no client id or callback in any URL`, {
-    timeout: 30000,
-  }, async () => {
-    const id = `RL${index}`;
-    await lagging({
-      id,
-      other: `XL${index}`,
-      form: landing,
-      watch: how.watch,
-      before: how.watch ? how.before : how.before(id),
+for (const route of BASELINED)
+  for (const [index, [who, how]] of Object.entries(REDIRECTED).entries()) {
+    const at = as(route);
+    test(`on the ${route} route, a sign-in popup whose authorize URL redirected to a landing page before any listing is held by ${who} while the sign-in is in flight, with no client id or callback in any URL`, {
+      timeout: 30000,
+    }, async () => {
+      const id = at(`RL${index}`);
+      await lagging({
+        id,
+        other: at(`XL${index}`),
+        form: landing,
+        watch: how.watch,
+        before: how.watch ? how.before : how.before(id),
+        route,
+      });
     });
-  });
 
-  test(`on the link route, a sign-in popup first listed only on its login page is held by ${who} while the sign-in is in flight`, {
-    timeout: 30000,
-  }, async () => {
-    const id = `RN${index}`;
-    await lagging({
-      id,
-      other: `XN${index}`,
-      form: () => LATER[0],
-      late: 3,
-      watch: how.watch,
-      before: async (seen) => {
-        await listedOnce(seen.open);
-        await listedOnce(seen.open);
-        await (how.watch ? how.before : how.before(id))(seen);
-      },
+    test(`on the ${route} route, a sign-in popup first listed only on its login page is held by ${who} while the sign-in is in flight`, {
+      timeout: 30000,
+    }, async () => {
+      const id = at(`RN${index}`);
+      await lagging({
+        id,
+        other: at(`XN${index}`),
+        form: () => LATER[0],
+        late: 3,
+        watch: how.watch,
+        before: async (seen) => {
+          await listedOnce(seen.open);
+          await listedOnce(seen.open);
+          await (how.watch ? how.before : how.before(id))(seen);
+        },
+        route,
+      });
     });
-  });
-}
+  }
 
 test('on the link route, the fake IMS flow of the sign-in rows (authorize, then landing, then its child and grandchild) stays out of reach', {
   timeout: 30000,
@@ -905,8 +996,13 @@ function noopener(id) {
   };
 }
 
-for (const route of ['extension', 'devtools'])
-  test(`on the ${route} route, with a sign-in held by its marker and a flight active on a linked host, a tab seven opened noopener stays listed and drivable, and the sign-in tab stays held`, {
+const MARKED = {
+  extension: 'which puts it in no baseline flight',
+  devtools: 'and a flight active on a linked host',
+};
+
+for (const [route, flight] of Object.entries(MARKED))
+  test(`on the ${route} route, with a sign-in held by its marker, ${flight}, a tab seven opened noopener stays listed and drivable, and the sign-in tab stays held`, {
     timeout: 30000,
   }, async () => {
     const id = `MF-${route}`;
@@ -925,7 +1021,7 @@ for (const route of ['extension', 'devtools'])
     });
     const controller = new AbortController();
     const idps = [];
-    flying(Date.now, undefined, `linked-${route}`, true);
+    if (route === 'devtools') flying(Date.now, undefined, `linked-${route}`, true);
     try {
       start({ open: opener(infos, open, { id, after: 2, idps }), listen, controller });
       const [first] = await navigated(idps);
@@ -969,7 +1065,7 @@ const FOREIGN = {
 };
 
 for (const [index, [name, value]] of Object.entries(FOREIGN).entries())
-  test(`${name} is a flight for a linked host’s watcher and sweep only, not for an extension or DevTools host’s`, {
+  test(`${name} is a flight for a linked or extension host’s watcher and sweep, not for a DevTools host’s`, {
     timeout: 30000,
   }, async () => {
     for (const route of ['extension', 'devtools', 'link:node/chrome']) {
@@ -989,7 +1085,7 @@ for (const [index, [name, value]] of Object.entries(FOREIGN).entries())
       watcher.stop();
       assert.equal(
         isHeld(free, storage),
-        route.startsWith('link:'),
+        route !== 'devtools',
         `${name} on the ${route} host: ${free}`
       );
     }
@@ -1013,34 +1109,34 @@ function borrowed() {
   };
 }
 
-const UNLINKED = {
-  devtools: {
-    name: 'a none flight',
-    write: () => flying(Date.now, undefined, 'none-devtools'),
-  },
-  extension: {
-    name: 'an old plain number',
-    write: () => globalThis.localStorage.setItem(FLIGHT_KEY, String(Date.now() + 60000)),
-  },
-};
+const GUARDED = [
+  ['devtools', 'a none flight', () => flying(Date.now, undefined, 'none-devtools')],
+  [
+    'extension',
+    'an old plain number',
+    () => globalThis.localStorage.setItem(FLIGHT_KEY, String(Date.now() + 60000)),
+  ],
+  ['extension', 'a baseline flight', () => flying(Date.now, undefined, 'baseline-extension', true)],
+];
 
-for (const [route, flight] of Object.entries(UNLINKED))
-  test(`on the ${route} route, with ${flight.name}, a client’s own guard holds a cross-origin page seven opened`, {
+for (const [index, [route, name, write]] of GUARDED.entries())
+  test(`on the ${route} route, with ${name}, a client’s own guard holds a cross-origin page seven opened`, {
     timeout: 30000,
   }, async () => {
-    const id = `UG-${route}`;
+    const id = `UG${index}-${route}`;
     const infos = {
       seven: { type: 'page', url: `${SEVEN}/os/`, title: 'seven' },
       [id]: idpPage(LATER[0]),
     };
     const open = browser(infos, { redacted: false });
     const restore = borrowed();
-    flight.write();
+    write();
     try {
       await unreachable(route, open, [id]);
       assert.equal(isHeld(id, undefined), true);
     } finally {
       landed('none-devtools');
+      landed('baseline-extension');
       landed('');
       restore();
     }
