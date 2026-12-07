@@ -160,6 +160,21 @@ test('the slicc-shared-web npm package and the pipeline ref in ci.yml move toget
   assert.doesNotMatch(JSON.stringify(config), /cert-review|release-state|ci \/ test/);
 });
 
+test('the extension attachment manager captures only the released sign-in tag and zip digest', async () => {
+  const manager = config.customManagers.find(
+    (one) => one.datasourceTemplate === 'github-release-attachments'
+  );
+  assert.equal(manager.depNameTemplate, 'ai-ecoverse/slicc-extension');
+  const file = 'test/integration/real-extension.mjs';
+  assert.deepEqual(manager.managerFilePatterns, [file]);
+  const source = await read(file);
+  const matches = [...source.matchAll(new RegExp(manager.matchStrings[0], 'g'))];
+  assert.equal(matches.length, 1);
+  assert.ok(matches[0][0].startsWith('SIGN_IN_RELEASE ='));
+  assert.match(matches[0].groups.currentValue, /^v\d+\.\d+\.\d+$/);
+  assert.match(matches[0].groups.currentDigest, /^[a-f0-9]{64}$/);
+});
+
 test('a bump of a jsDelivr pin in seven’s sources is a fix: commit, so it releases and reaches seven', async () => {
   const source = await read('src/installer.js');
   assert.match(source, /https:\/\/cdn\.jsdelivr\.net\/npm\/modern-tar@\d/);
