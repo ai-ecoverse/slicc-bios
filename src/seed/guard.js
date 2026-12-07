@@ -9303,8 +9303,8 @@ class Guard {
   detachReceived(sessionId) {
     this.quarantined.delete(sessionId);
     this.blocked.add(sessionId);
-    this.detachedSessions.add(sessionId);
     this.contextChecks.delete(sessionId);
+    this.detachedSessions.add(sessionId);
     this.discardPending(sessionId);
   }
 
