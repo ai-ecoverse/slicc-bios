@@ -136,7 +136,7 @@ test('the owner turns on developer mode, npm’s newer agent is offered as a bet
   });
 
   await t.test(
-    'when seven’s certified agent lock changes under a beta, the beta goes and a notice says so',
+    'when seven’s certified agent lock changes under a running beta, the beta goes, the notice says the certified agent is installed but not that it runs, and Restart agent switches to it',
     async () => {
       assert.equal(await installedAgent(page), BETA);
       const lock = await readFile(
@@ -151,8 +151,19 @@ test('the owner turns on developer mode, npm’s newer agent is offered as a bet
       assert.equal((await agentRow(page)).beta, null);
       assert.equal(await notice(page, 'beta:agent'), null);
       const replaced = await notice(page, 'beta:replaced');
-      assert.equal(replaced?.title, 'The agent went back to certified');
+      assert.equal(replaced?.title, `Certified agent ${PINNED} installed`);
       assert.match(replaced.body, new RegExp(`removed the beta ${BETA.replaceAll('.', '\\.')}`));
+      assert.match(
+        replaced.body,
+        /If Install \/ Update offers Restart agent, the running agent started before this install and isn’t replaced until you restart it or reload\.$/
+      );
+      const row = await agentRow(page);
+      assert.deepEqual(
+        [row.state, row.from, row.to, row.actions.includes('restart-agent')],
+        ['ready', BETA, PINNED, true]
+      );
+      await act(page, 'restart-agent');
+      await runsAgent(page, PINNED);
     }
   );
   assert.deepEqual(page.errors, []);
