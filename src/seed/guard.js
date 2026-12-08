@@ -1335,6 +1335,7 @@ class Guard {
   workerReceipts = new WeakMap();
   hiddenWorkerRemovals = new WeakSet();
   closingPages = new Map();
+  pendingCloseChecks = new WeakMap();
   readiness = new Map();
   readinessReplies = new WeakMap();
   readinessEvents = new WeakMap();
@@ -5288,7 +5289,10 @@ class Guard {
     return this.fresh(closing) ? closing : null;
   }
 
-  staleBlankClose(message) {
+  staleClose(message) {
+    if (message.method !== 'Target.closeTarget') return false;
+    const current = this.pendingCloseChecks.get(message);
+    if (current) return !current();
     const proof = this.recoveries.get(message);
     return proof?.closeState && !this.fresh(proof);
   }
@@ -12478,6 +12482,66 @@ class Guard {
     return this.reaching(method, params, sessionId, message);
   }
 
+  async confirmPendingClose(message, revision) {
+    if (message.method !== 'Target.closeTarget' || message.sessionId !== undefined) return false;
+    const targetId = message.params.targetId;
+    const nav = this.navs.get(targetId);
+    const session = nav?.session;
+    const open = this.opening.get(session);
+    const root = open?.commit;
+    const address = this.targets.get(targetId)?.reported;
+    if (
+      !session ||
+      !root ||
+      !open.guardian ||
+      !ANSWERABLE.test(address) ||
+      !this.sameDocumentOrdinary(address)
+    )
+      return false;
+    const current = () =>
+      this.revisions.get(targetId) === revision &&
+      this.targets.get(targetId)?.reported === address &&
+      this.navs.get(targetId) === nav &&
+      nav.session === session &&
+      this.navSessions.get(session) === nav &&
+      nav.admitted &&
+      !nav.held &&
+      !nav.failed &&
+      !nav.retired &&
+      !this.retiredTargets.has(targetId) &&
+      this.opening.get(session) === open &&
+      this.pendingCommit.has(session) &&
+      open.commit === root &&
+      this.mainFrame(session) === root &&
+      !this.relatedHeld(targetId) &&
+      !this.pageLocked(targetId);
+    if (!current()) return false;
+    const [info, answer] = await Promise.all([
+      this.openerInfo(targetId),
+      this.call('Page.getFrameTree', {}, session, Date.now() + ANSWER_MS),
+    ]);
+    const frames = !answer.error && this.documentFrames(answer.result?.frameTree);
+    const frame = frames?.[0];
+    if (
+      info?.type !== 'page' ||
+      info.url !== address ||
+      this.privateTarget(info) ||
+      answer.sessionId !== session ||
+      frame?.id !== root ||
+      frame.parentId ||
+      frame.unreachableUrl !== undefined ||
+      frame.unreachableURL !== undefined ||
+      !this.sameDocumentOrdinary(frame.url) ||
+      address !== frame.url + (frame.urlFragment ?? '') ||
+      frames.some((f) => this.protectedFrame(f)) ||
+      (await this.confirmHeldAncestry(info)) ||
+      !current()
+    )
+      return false;
+    this.pendingCloseChecks.set(message, current);
+    return true;
+  }
+
   async reachTarget(message) {
     const { method, params = {} } = message;
     if (params.targetId === undefined) return false;
@@ -12494,7 +12558,8 @@ class Guard {
     const guarded = await this.current(params.targetId, limit, undefined, owner);
     if (guarded && revision !== this.revisions.get(params.targetId)) return true;
     if (owner && !this.attachLive(owner)) return true;
-    if (this.pendingTarget(params.targetId) && STRANDED.has(method)) return true;
+    if (this.pendingTarget(params.targetId) && STRANDED.has(method))
+      return guarded || !(await this.confirmPendingClose(message, revision));
     const target = this.targets.get(params.targetId);
     if (target?.type === 'tab' && !this.ordinaryTab(params.targetId)) return true;
     if (method === 'Target.attachToTarget' && !guarded) {
@@ -12852,7 +12917,7 @@ class Guard {
     if (this.heldCommand(message)) return this.refuseHeld(message);
     const entry = this.sessions.get(message.sessionId);
     if (
-      this.staleBlankClose(message) ||
+      this.staleClose(message) ||
       (entry?.workerOwner && this.workerAliasLost(entry)) ||
       ((message.method === 'Target.attachToTarget' || message.method === 'Target.getTargetInfo') &&
         this.revokedReceipt(message))
