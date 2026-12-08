@@ -300,7 +300,13 @@ export function personal(hook, guard, extras) {
             reply?.cancel?.();
             return;
           }
-          resolve({ reply, check: guarded.check, stop: open.stop, cut: open.cut });
+          resolve({
+            reply,
+            check: guarded.check,
+            stop: open.stop,
+            cut: open.cut,
+            note: open.note,
+          });
         },
         (error) => {
           open.signal.removeEventListener('abort', cut);
@@ -645,6 +651,7 @@ export function captures({
       },
       ended,
       cut: entry.cut,
+      note: (text) => chip?.relabel(text ? `${capture.label} · ${text}` : capture.label),
       stop: () => entry.stop(refused(STOPPED)),
       reply: (reply) => {
         if (reply?.getReader) return watched(reply, done);
