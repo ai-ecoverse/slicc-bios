@@ -1,11 +1,28 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const PINNED = ['src/packages/package.json', 'src/packages/agent/package.json'];
 const root = new URL('../../', import.meta.url);
 const read = (path) => readFile(new URL(path, root), 'utf8');
 const config = JSON.parse(await read('renovate.json'));
+const preset = JSON.parse(await read('node_modules/@ai-ecoverse/slicc-shared-web/default.json'));
+const SIGN_IN_PIN = '.github/slicc-extension-sign-in.json';
+const HARNESS = 'test/integration/real-extension.mjs';
+const RECOMMENDED_IGNORES = [
+  '**/node_modules/**',
+  '**/bower_components/**',
+  '**/vendor/**',
+  '**/examples/**',
+  '**/__tests__/**',
+  '**/test/**',
+  '**/tests/**',
+  '**/__fixtures__/**',
+  '**/.mise/locks/**',
+  '**/.config/mise/locks/**',
+];
 const HOMESCOOP = /^@ai-ecoverse\/(wasi|wasix|wasm|py)-/;
 const PYTHON = '@ai-ecoverse/wasix-python';
 const ENGINE = '@ai-ecoverse/slicc-browsers-engine';
@@ -38,6 +55,55 @@ function effective(name, file, update = 'patch', packageName = name) {
     Object.assign(result, rest);
   }
   return result;
+}
+
+function ignoredBy(file, pattern) {
+  const literal = /^\*\*\/([^*?[\]{}()!+@]+)\/\*\*$/.exec(pattern)?.[1];
+  assert.ok(literal, `${pattern} is not a **/<path>/** ignore`);
+  return file.includes(pattern) || `/${file}`.includes(`/${literal}/`);
+}
+
+function filePattern(pattern) {
+  const regex = /^(!?)\/(.*)\/(i?)$/.exec(pattern);
+  if (regex) {
+    const compiled = new RegExp(regex[2], regex[3]);
+    return (file) => compiled.test(file) !== (regex[1] === '!');
+  }
+  assert.doesNotMatch(pattern, /[*?[\]{}()!+@]/, `${pattern} is a glob with wildcards`);
+  return (file) => file.toLowerCase() === pattern.toLowerCase();
+}
+
+function scanned() {
+  return execFileSync('git', ['ls-files', '-s', '-z'], {
+    cwd: fileURLToPath(root),
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .filter((entry) => entry.startsWith('100'))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
+    .filter((file) => !RECOMMENDED_IGNORES.some((pattern) => ignoredBy(file, pattern)));
+}
+
+async function extracted(files) {
+  const deps = [];
+  for (const manager of [...config.customManagers, ...preset.customManagers]) {
+    assert.equal(manager.customType, 'regex');
+    assert.equal(manager.matchStringsStrategy ?? 'any', 'any');
+    const patterns = manager.managerFilePatterns.map(filePattern);
+    for (const file of files.filter((one) => patterns.some((match) => match(one)))) {
+      const text = await read(file);
+      for (const source of manager.matchStrings)
+        for (const { groups } of text.matchAll(new RegExp(source, 'g')))
+          deps.push({
+            file,
+            depName: groups?.depName ?? manager.depNameTemplate,
+            datasource: groups?.datasource ?? manager.datasourceTemplate,
+            currentValue: groups?.currentValue,
+            currentDigest: groups?.currentDigest,
+          });
+    }
+  }
+  return deps;
 }
 
 async function pins() {
@@ -160,19 +226,70 @@ test('the slicc-shared-web npm package and the pipeline ref in ci.yml move toget
   assert.doesNotMatch(JSON.stringify(config), /cert-review|release-state|ci \/ test/);
 });
 
-test('the extension attachment manager captures only the released sign-in tag and zip digest', async () => {
+test('Renovate scans what config:recommended leaves it: neither renovate.json nor the shared preset changes the ignored paths, the included paths or the managers', () => {
+  assert.deepEqual(preset.extends, ['config:recommended']);
+  for (const one of [config, preset])
+    for (const key of ['ignorePaths', 'includePaths', 'ignorePresets', 'enabledManagers'])
+      assert.equal(one[key], undefined, key);
+  const files = scanned();
+  assert.ok(files.includes(SIGN_IN_PIN));
+  assert.ok(files.includes('src/installer.js'));
+  assert.ok(!files.includes(HARNESS));
+  assert.ok(!files.some((file) => file.startsWith('test/')));
+  assert.deepEqual(files.filter(filePattern(HARNESS)), []);
+});
+
+test('Renovate finds one slicc-extension pin, the released sign-in tag and zip digest in .github/slicc-extension-sign-in.json, and tracks it with github-release-attachments', async () => {
   const manager = config.customManagers.find(
     (one) => one.datasourceTemplate === 'github-release-attachments'
   );
-  assert.equal(manager.depNameTemplate, 'ai-ecoverse/slicc-extension');
-  const file = 'test/integration/real-extension.mjs';
-  assert.deepEqual(manager.managerFilePatterns, [file]);
-  const source = await read(file);
-  const matches = [...source.matchAll(new RegExp(manager.matchStrings[0], 'g'))];
-  assert.equal(matches.length, 1);
-  assert.ok(matches[0][0].startsWith('SIGN_IN_RELEASE ='));
-  assert.match(matches[0].groups.currentValue, /^v\d+\.\d+\.\d+$/);
-  assert.match(matches[0].groups.currentDigest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(manager.managerFilePatterns, [SIGN_IN_PIN]);
+  assert.equal(manager.versioningTemplate, 'semver');
+  const pin = JSON.parse(await read(SIGN_IN_PIN));
+  assert.deepEqual(Object.keys(pin), ['tag', 'sha256']);
+  assert.match(pin.tag, /^v\d+\.\d+\.\d+$/);
+  assert.match(pin.sha256, /^[a-f0-9]{64}$/);
+  const found = (await extracted(scanned())).filter(
+    (dep) =>
+      dep.depName === 'ai-ecoverse/slicc-extension' ||
+      dep.datasource === 'github-release-attachments'
+  );
+  assert.deepEqual(found, [
+    {
+      file: SIGN_IN_PIN,
+      depName: 'ai-ecoverse/slicc-extension',
+      datasource: 'github-release-attachments',
+      currentValue: pin.tag,
+      currentDigest: pin.sha256,
+    },
+  ]);
+});
+
+test('SIGN_IN_RELEASE comes only from the pin file; the fixed baseline and guard fixtures stay literal in real-extension.mjs, and Renovate reads none of them', async () => {
+  const source = await read(HARNESS);
+  assert.match(
+    source,
+    /^import signInRelease from '\.\.\/\.\.\/\.github\/slicc-extension-sign-in\.json' with \{ type: 'json' \};$/m
+  );
+  assert.match(
+    source,
+    /^export const SIGN_IN_RELEASE = tagged\(signInRelease\.tag, signInRelease\.sha256\);$/m
+  );
+  const fixed = [
+    ...source.matchAll(
+      /^export const (\w+) = (?:release|tagged)\(\s*'[^']+',\s*'[a-f0-9]{64}'\s*\);$/gm
+    ),
+  ].map((match) => match[1]);
+  assert.deepEqual(fixed, [
+    'SIGN_IN_BASELINE',
+    'CURRENT_EXTENSION',
+    'FRAME_EXTENSION',
+    'UNSUPPORTED_EXTENSION',
+  ]);
+  assert.deepEqual(await extracted([HARNESS]), []);
+  for (const manager of [...config.customManagers, ...preset.customManagers])
+    for (const pattern of manager.matchStrings)
+      assert.deepEqual([...source.matchAll(new RegExp(pattern, 'g'))], [], pattern);
 });
 
 test('a bump of a jsDelivr pin in seven’s sources is a fix: commit, so it releases and reaches seven', async () => {

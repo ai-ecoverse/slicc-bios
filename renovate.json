@@ -5,10 +5,10 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track only the released sign-in fixture. github-release-attachments matches the old asset by its SHA-256 and updates the tag and the zip digest together.",
-      "managerFilePatterns": ["test/integration/real-extension.mjs"],
+      "description": "Track only the released sign-in fixture, SIGN_IN_RELEASE, which test/integration/real-extension.mjs reads from this one file. It lives outside test/ because config:recommended ignores **/test/**. github-release-attachments matches the old asset by its SHA-256 and updates the tag and the zip digest together. The fixed baselines and guard fixtures in real-extension.mjs are not tracked.",
+      "managerFilePatterns": [".github/slicc-extension-sign-in.json"],
       "matchStrings": [
-        "SIGN_IN_RELEASE = tagged\\(\\s*'(?<currentValue>v\\d+\\.\\d+\\.\\d+)',\\s*'(?<currentDigest>[a-f0-9]{64})'"
+        "\"tag\":\\s*\"(?<currentValue>v\\d+\\.\\d+\\.\\d+)\",\\s*\"sha256\":\\s*\"(?<currentDigest>[a-f0-9]{64})\""
       ],
       "depNameTemplate": "ai-ecoverse/slicc-extension",
       "datasourceTemplate": "github-release-attachments",
