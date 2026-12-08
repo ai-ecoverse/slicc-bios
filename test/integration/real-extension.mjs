@@ -6,6 +6,7 @@ import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import signInRelease from '../../.github/slicc-extension-sign-in.json' with { type: 'json' };
 import { launch } from './chrome.mjs';
 import { fetchExtension } from './extension-download.mjs';
 
@@ -23,10 +24,7 @@ export const SIGN_IN_BASELINE = release(
   '7.17.1',
   'c191206c6aa8c1e95010d1488aa7ee1bee06b132083791e8a44014bd14867519'
 );
-export const SIGN_IN_RELEASE = tagged(
-  'v7.17.4',
-  '2b029e9296a171a4015c6df98df711c044403f20eba57bdf69bc41eb010ef082'
-);
+export const SIGN_IN_RELEASE = tagged(signInRelease.tag, signInRelease.sha256);
 export const CURRENT_EXTENSION = release(
   '7.15.8',
   '79e1c7bbf6ea0d4689a8c5326cfb29f1841852a2819fa4be05381c50f15d1e78'
