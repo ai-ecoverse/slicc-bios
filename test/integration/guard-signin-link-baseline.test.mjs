@@ -51,6 +51,7 @@ function browser(infos, { redacted }) {
   let sessions = 0;
   let listings = 0;
   let listingReplies = 0;
+  let lastListing = [];
   const own = (sessionId) => owners.get(sessionId) ?? sessionId?.split('~')[0];
   const shown = (info) =>
     redacted && info.url.startsWith('about:blank') ? { ...info, url: 'about:blank' } : info;
@@ -123,7 +124,10 @@ function browser(infos, { redacted }) {
               ...reply,
             })
           );
-          if (command.method === 'Target.getTargets') listingReplies += 1;
+          if (command.method === 'Target.getTargets') {
+            listingReplies += 1;
+            lastListing = reply.result.targetInfos;
+          }
         });
       },
     };
@@ -131,6 +135,7 @@ function browser(infos, { redacted }) {
   };
   open.after = (count, run) => later.push({ at: listings + count, run });
   open.listingReplies = () => listingReplies;
+  open.lastListedUrl = (id) => lastListing.find((info) => info.targetId === id)?.url;
   return open;
 }
 
@@ -914,16 +919,27 @@ for (const route of BASELINED)
       timeout: 30000,
     }, async () => {
       const id = at(`RN${index}`);
+      const late = 3;
       await lagging({
         id,
         other: at(`XN${index}`),
         form: () => LATER[0],
-        late: 3,
+        late,
         watch: how.watch,
         before: async (seen) => {
-          await twoListingReplies(seen.open);
-          await twoListingReplies(seen.open);
-          await (how.watch ? how.before : how.before(id))(seen);
+          if (how.watch) {
+            await quiet(seen);
+            return how.before(seen);
+          }
+          const { open } = seen;
+          assert.equal(open.lastListedUrl(id), undefined, `${id} was already listed before ${who}`);
+          const from = open.listingReplies();
+          await how.before(id)(seen);
+          assert.equal(
+            open.lastListedUrl(id),
+            LATER[0],
+            `${who} returned after ${open.listingReplies() - from} new listing replies; ${id} is due on listing ${late} after navigation`
+          );
         },
         route,
       });
