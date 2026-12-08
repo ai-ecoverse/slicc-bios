@@ -50,6 +50,8 @@ export const VAULT_CAUSES = {
     'this URL is a model or MCP endpoint, where the vault never fills in a secret',
   'endpoint-model': 'this URL is a model endpoint, where MCP sign-ins never go',
   'mcp-body-framing': 'the MCP request said it has no body but carries one, or the reverse',
+  'value-in-url':
+    "the method, the URL or a header name holds a stored value, which the vault can't scrub",
   changed:
     "the route, the credential policy or seven's vault changed while the request was prepared; send it again",
 };
@@ -82,6 +84,10 @@ export const FORWARD_CAUSES = {
   'exit-not-credentialed': "this host's network route carries no credentialed request",
   'route-inactive': "this host's network route isn't connected; try again",
   'body-too-large': 'the request body is larger than this route carries',
+  'request-invalid':
+    "the request's method, route or body isn't in a form seven's vault takes for a registered MCP call",
+  'scrub-unavailable':
+    "seven's vault can't scrub requests now: its stored values are over its size limit or don't compile",
 };
 
 export function vaultCause(cause) {
@@ -91,4 +97,30 @@ export function vaultCause(cause) {
 export function explained(cause, code) {
   const text = FORWARD_CAUSES[cause];
   return cause === 'vault-error' && ERRNO.has(code) ? `${text} (${code})` : text;
+}
+
+const SCOPED = new Set(['request-invalid', 'scrub-unavailable', 'body-too-large', 'vault-error']);
+
+export function scopedCause(cause) {
+  return vaultCause(cause) ?? (typeof cause === 'string' && SCOPED.has(cause) ? cause : undefined);
+}
+
+export const SCRUB_CAUSES = {
+  'insecure-destination': 'a registered MCP server is reached only over https on port 443',
+  'exit-follows-redirects': "a registered MCP call needs a route that doesn't follow redirects",
+  'header-unsafe': 'a scrubbed header would contain CR, LF or NUL',
+  'body-too-large': "the request body is larger than seven's vault scrubs or this route carries",
+  'destination-protected':
+    "a registered MCP call isn't sent to seven's own, loopback, reserved or protected addresses",
+  'exit-link':
+    'this host goes through a linked device, which carries no scrubbed request yet; send this host through this computer under Network',
+  'exit-tailnet':
+    'this host goes through the tailnet, which carries no scrubbed request yet; stop using the exit node, or reach this host off the tailnet',
+  'extension-outdated':
+    'slicc-extension is older than 7.11.0 and carries no scrubbed request; update it',
+  'exit-not-credentialed': "this host's network route carries no scrubbed request",
+};
+
+export function scrubExplained(cause, code) {
+  return Object.hasOwn(SCRUB_CAUSES, cause) ? SCRUB_CAUSES[cause] : explained(cause, code);
 }
