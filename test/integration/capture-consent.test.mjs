@@ -721,6 +721,42 @@ test('turning Screen off while a click item waits withdraws it at once and refus
   assert.deepEqual(page.errors, []);
 });
 
+test('turning Screen off while the agent decides refuses the request at once with the switch-off text, aborts the signal seven handed the agent with it, and the agent’s late once opens nothing', async (t) => {
+  const page = await seven(t);
+  await answer(page, 'hold');
+  await run(
+    page,
+    `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "retired $?"`
+  );
+  await page.until(() => window.faux.held.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.faux.aborted), []);
+  await page.evaluate(() =>
+    document.querySelector('slicc-app').model.switches.set('screen', false)
+  );
+  await shows(page, "screen capture is off in seven's settings");
+  await shows(page, 'retired 1');
+  assert.deepEqual(await page.evaluate(() => window.faux.aborted), [
+    "screen capture is off in seven's settings",
+  ]);
+  await page.evaluate(() => {
+    for (const resolve of window.faux.held) resolve('once');
+  });
+  await page.evaluate(() => document.querySelector('slicc-app').model.switches.set('screen', true));
+  await answer(page, { answer: 'deny', message: 'capture: after the retired wait' });
+  await run(
+    page,
+    `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "next $?"`
+  );
+  await shows(page, 'capture: after the retired wait');
+  await shows(page, 'next 1');
+  assert.equal(await page.evaluate(() => window.faux.seen.length), 2);
+  assert.equal(await page.evaluate(() => window.displays.length), 0);
+  assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
+  assert.deepEqual(await page.evaluate(() => window.chips()), []);
+  assert.equal(await page.evaluate(() => window.prompted), 0);
+  assert.deepEqual(page.errors, []);
+});
+
 test('a click nobody answers times out after 5 minutes with nobody clicked within 5 min', async (t) => {
   const page = await seven(t);
   await run(
