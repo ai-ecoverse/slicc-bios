@@ -516,6 +516,7 @@ export function captures({
   slow = SLOW_MS,
 }) {
   const open = new Set();
+  const clicking = new Set();
   const asked = async (request) => {
     const { kind, options, stamp, signal } = request;
     const owner = agent();
@@ -588,14 +589,22 @@ export function captures({
     if (answer !== 'once' && answer !== 'always')
       throw refused((typeof answer?.message === 'string' && answer.message) || CAPTURE_DENIED);
     if (!(await needsClick(request, capture))) return;
-    await clicks.ask({
-      ...clickFor(request, capture),
-      kind: 'capture',
-      asker: requesterOf(stamp),
-      signal,
-      stamp,
-      progress: (line) => request.progress?.(line),
-    });
+    switched(capture);
+    const local = new AbortController();
+    const entry = { whats: capture.whats, stop: (reason) => local.abort(reason) };
+    clicking.add(entry);
+    try {
+      await clicks.ask({
+        ...clickFor(request, capture),
+        kind: 'capture',
+        asker: requesterOf(stamp),
+        signal: AbortSignal.any([signal, local.signal].filter(Boolean)),
+        stamp,
+        progress: (line) => request.progress?.(line),
+      });
+    } finally {
+      clicking.delete(entry);
+    }
   };
   const watch = (request, capture, asker) => {
     const local = new AbortController();
@@ -677,6 +686,8 @@ export function captures({
         entry.stop(refused(switchedOff(what)));
         entry.cut();
       }
+    for (const entry of [...clicking])
+      if (entry.whats.includes(what)) entry.stop(refused(switchedOff(what)));
   };
   return guard;
 }
