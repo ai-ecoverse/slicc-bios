@@ -279,6 +279,34 @@ test('a directly attached page keeps its session across an ordinary root replace
   assert.equal(detached(wire, session, mark), false);
 });
 
+test('a late blank frame tree cannot release a refused evaluation but a fresh evaluation can run', {
+  timeout: 5000,
+}, async (t) => {
+  const id = 'late-blank-proof';
+  const { wire, session } = await wiped(t, id);
+  wire.hold(
+    (m) =>
+      m.method === 'Page.getFrameTree' &&
+      m.id >= 2 ** 30 &&
+      [session, `guard-${id}`].includes(m.sessionId)
+  );
+  const mark = wire.sent.length;
+  const first = wire.request('Runtime.evaluate', { expression: '1' }, session);
+  assert.match((await first.answer).error?.message ?? '', /^slicc: refused:/);
+  assert.ok(wire.held.length > 0, 'the private frame tree is still outstanding');
+  wire.hold(() => false);
+  for (const pending of [...wire.held]) wire.release(pending);
+  const next = wire.request('Runtime.evaluate', { expression: '2' }, session);
+  assert.equal((await next.answer).error, undefined);
+  assert.deepEqual(
+    wire
+      .clients(mark)
+      .filter((m) => m.method === 'Runtime.evaluate' && m.sessionId === session)
+      .map((m) => m.id),
+    [next.id]
+  );
+});
+
 test('residual an unshown attachment with protected fresh metadata is still detached', {
   timeout: 5000,
 }, async (t) => {

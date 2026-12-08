@@ -10234,22 +10234,6 @@ class Guard {
     return this.within(work, ANSWER_MS);
   }
 
-  racedTree(sessionId) {
-    let timer;
-    const late = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(undefined), FRAME_MS);
-    });
-    const tree = this.call('Page.getFrameTree', {}, sessionId);
-    const raced = Promise.race([
-      tree.then((value) => {
-        clearTimeout(timer);
-        return value;
-      }),
-      late,
-    ]);
-    return { tree, raced };
-  }
-
   view(info, frames, history) {
     const entries = history.result.entries ?? [];
     const index = history.result.currentIndex;
@@ -10374,16 +10358,16 @@ class Guard {
     return this.view(info, frames, history);
   }
 
-  async once(sessionId, budget) {
+  async once(sessionId, budget, treeDeadline) {
     const targetId = this.sessions.get(sessionId)?.targetId;
     const revision = this.revisions.get(targetId);
-    const { tree, raced } = this.racedTree(sessionId);
     const limit = Math.max(0, budget);
+    const tree = this.call('Page.getFrameTree', {}, sessionId);
     const [info, treeNow, history] = await Promise.all([
       targetId
         ? this.within(this.call('Target.getTargetInfo', { targetId }), Math.min(PROBE_WAIT, limit))
         : Promise.resolve(null),
-      raced,
+      this.within(tree, treeDeadline === undefined ? FRAME_MS : Math.min(FRAME_MS, limit)),
       this.within(
         this.call('Page.getNavigationHistory', {}, sessionId),
         Math.min(ANSWER_MS, limit)
@@ -10402,18 +10386,20 @@ class Guard {
     if (!info || info.error) return undefined;
     if (!historyKnown) return this.unattached(info, frames, treeNow);
     if (this.pendingHistory.has(sessionId) && !frames.length) return null;
-    if (treeNow === undefined) return this.slowTree(sessionId, info, history, tree, revision);
+    if (treeNow === undefined)
+      return this.slowTree(sessionId, info, history, tree, revision, treeDeadline);
     if (treeNow.error || !frames.length) return undefined;
     return this.checkedView(sessionId, targetId, info, frames, history, revision);
   }
 
-  async surface(sessionId) {
+  async surface(sessionId, limitTree = false) {
     const started = Date.now();
+    const treeDeadline = limitTree ? started + PROBE_BUDGET : undefined;
     let now;
     for (let attempt = 0; attempt < PROBE_TRIES; attempt += 1) {
       const left = PROBE_BUDGET - (Date.now() - started);
       if (left <= 0) break;
-      now = await this.once(sessionId, left);
+      now = await this.once(sessionId, left, treeDeadline);
       if (now !== undefined) break;
       const slot = Math.floor(((attempt + 1) * PROBE_BUDGET) / PROBE_TRIES);
       const wait = slot - (Date.now() - started);
@@ -10438,21 +10424,12 @@ class Guard {
     return null;
   }
 
-  async slowTree(sessionId, info, history, tree, revision) {
+  async slowTree(sessionId, info, history, tree, revision, deadline = Infinity) {
     const preview = this.view(info, [], history);
     if (preview.protected) return preview;
     if (this.uncommitted.has(sessionId)) return { ...preview, pendingTree: true };
-    let timer;
-    const late = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(undefined), TREE_WAIT);
-    });
-    const arrived = await Promise.race([
-      tree.then((value) => {
-        clearTimeout(timer);
-        return value;
-      }),
-      late,
-    ]);
+    const wait = Math.max(0, Math.min(TREE_WAIT, deadline - Date.now()));
+    const arrived = await this.within(tree, wait);
     const frames = arrived && !arrived.error ? framed(arrived.result?.frameTree) : [];
     if (!frames.length) return { ...preview, pendingTree: true };
     return this.checkedView(
@@ -10768,6 +10745,12 @@ class Guard {
     return painted(method) && now.painted && !(shot && this.blankFrames(now)) ? PROTECTED : null;
   }
 
+  commandSurface(sessionId, method, arrived) {
+    if (method === 'Runtime.evaluate' && this.ownedBlank(sessionId))
+      return this.surface(sessionId, true);
+    return this.reuse(`surface:${sessionId}`, arrived, () => this.surface(sessionId));
+  }
+
   async confirmed(sessionId, method, arrived) {
     const shot = method === 'Page.captureScreenshot';
     if (this.pendingHistory.has(sessionId) || this.blocked.has(sessionId)) {
@@ -10778,7 +10761,7 @@ class Guard {
     if (early !== false) return early;
     const worker = await this.workerSession(sessionId);
     if (worker !== undefined) return worker;
-    const now = await this.reuse(`surface:${sessionId}`, arrived, () => this.surface(sessionId));
+    const now = await this.commandSurface(sessionId, method, arrived);
     const navigating = NAVIGATES.has(method);
     if (!now) return navigating && (await this.openDocument(sessionId)) ? null : PROTECTED;
     if (await this.sessionReserved(now.info)) {
