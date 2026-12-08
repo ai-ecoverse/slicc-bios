@@ -257,6 +257,28 @@ for (const root of ['wiped', 'wiped-frame']) {
   });
 }
 
+test('a directly attached page keeps its session across an ordinary root replacement', {
+  timeout: 5000,
+}, async (t) => {
+  const wire = protocol(t);
+  const first = { ...plainFrame('direct-root'), loaderId: 'first-loader' };
+  const page = wire.target('direct-page', 'page', first);
+  const session = await wire.attach('direct-page');
+  const mark = wire.sent.length;
+  page.tree = { frame: { ...first, loaderId: 'next-loader' } };
+  wire.emit({
+    method: 'Page.frameNavigated',
+    sessionId: session,
+    params: { frame: page.tree.frame },
+  });
+  const answer = await wire.send('Runtime.evaluate', { expression: '1' }, session);
+  assert.equal(answer.error, undefined);
+  assert.ok(
+    wire.clients(mark).some((m) => m.method === 'Runtime.evaluate' && m.sessionId === session)
+  );
+  assert.equal(detached(wire, session, mark), false);
+});
+
 test('residual an unshown attachment with protected fresh metadata is still detached', {
   timeout: 5000,
 }, async (t) => {

@@ -7114,9 +7114,10 @@ class Guard {
     const own = !frame.parentId || frame.id === root || frame.id === targetId;
     this.documentVersion++;
     const publishedIframe = !nav && this.publishedIframeRoot(sessionId, targetId, frame);
-    const page = !nav && this.route === 'extension' && this.sessions.get(sessionId);
-    const tabRoot =
-      page?.syntheticTab &&
+    const page = !nav && this.sessions.get(sessionId);
+    const pageRoot =
+      page?.published &&
+      (page.parent === undefined || (this.route === 'extension' && page.syntheticTab)) &&
       frame.parentId === undefined &&
       frame.url !== ERROR_PAGE &&
       frame.unreachableUrl === undefined &&
@@ -7148,7 +7149,7 @@ class Guard {
     this.noteGuardianCommit(targetId, nav, root, frame);
     this.noteError(frame, sessionId, confirmed);
     if (publishedIframe) this.cutCommittedRoot(sessionId, publishedIframe, frame);
-    if (tabRoot && this.shown.has(sessionId) && this.published.has(sessionId))
+    if (pageRoot && this.shown.has(sessionId) && this.published.has(sessionId))
       this.cutCommittedRoot(sessionId, page, frame);
   }
 
