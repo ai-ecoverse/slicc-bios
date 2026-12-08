@@ -7914,6 +7914,8 @@ class Guard {
       step('Page.enable', {}),
     ]);
     const page = steps[3];
+    if (this.route === 'link' && this.historyRestoreRefused(page.error?.message))
+      nav.historyPageRefusal = session;
     if (
       this.removalKeys &&
       nav.removalAttach === session &&
@@ -12886,9 +12888,18 @@ class Guard {
       events: [],
     };
     this.readiness.set(target, state);
-    this.readinessReplies.set(command, state);
+    if (!this.historyBlankAcknowledgement(state)) this.readinessReplies.set(command, state);
     state.timer = setTimeout(() => this.endReadiness(state, false), HINT_MS);
     state.timer.unref?.();
+  }
+
+  historyBlankAcknowledgement({ command, entry, nav }) {
+    return (
+      command.params.url === BLANKED &&
+      this.currentHistorySetup(nav) &&
+      entry.historyGuardian === nav &&
+      nav.historyPageRefusal === nav.session
+    );
   }
 
   matchesReadiness(state, frame, revision) {
@@ -12939,8 +12950,9 @@ class Guard {
     state.failed = !ok || !this.readyToPublish(state);
     clearTimeout(state.timer);
     const events = state.events.splice(0);
-    if (state.failed) this.refuse(state.command);
-    else for (const publish of events) publish();
+    if (!state.failed) {
+      for (const publish of events) publish();
+    } else if (this.readinessReplies.has(state.command)) this.refuse(state.command);
     state.answer?.();
     delete state.answer;
   }
@@ -13020,11 +13032,13 @@ class Guard {
       this.readiness.delete(target);
       return queue();
     }
-    if (!state.done && was === state.command) {
-      state.answer = queue;
-      return this.observeReadiness(state, message, was);
+    if (!state.done) {
+      if (was === state.command && this.readinessReplies.has(was)) {
+        state.answer = queue;
+        return this.observeReadiness(state, message, was);
+      }
+      this.observeReadiness(state, message, was);
     }
-    if (!state.done) this.observeReadiness(state, message, was);
     const info = method === 'Target.targetInfoChanged' && params.targetInfo?.type === 'page';
     const page =
       sessionId === state.sessionId &&
