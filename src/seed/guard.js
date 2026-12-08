@@ -161,7 +161,7 @@ export const UNSEEN_CONTEXT = refusal('world.unavailable');
 export const PROFILED = refusal('world.profile');
 export const DEBUGGER = refusal('capability.debugger');
 export const EXTENSION_FRAME = refusal('extension.transport');
-const TRANSPORT_FOREIGN_FRAME =
+export const TRANSPORT_FOREIGN_FRAME =
   "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
 const FOREIGN_FRAME = /chrome-extension:\/\/ URL of different extension/i;
 const foreignFrame = (message) =>

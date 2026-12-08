@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
+import { extensionConnection } from '../../src/seed/cdp.js';
 import { EXTENSION_FRAME, PROTECTED, UNGUARDED } from '../../src/seed/guard.js';
+import { routeMemory } from './guard-route-memory.mjs';
 import { flush, ordinary, plainFrame, protectedOrigin, protocol } from './guard-state-fixture.mjs';
 
 const CHROME_REFUSAL = 'Cannot access a chrome-extension:// URL of different extension';
@@ -51,6 +53,43 @@ for (const cause of [EXTENSION_FRAME, CHROME_REFUSAL]) {
     assert.equal(privateAttaches().length, 2, 'every attach tries the private arm again');
   });
 }
+
+test('an extension reattach rejection translates only its exact foreign-frame refusal', {
+  timeout: 5000,
+}, async (t) => {
+  const legacy =
+    "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
+  const { request, extension } = routeMemory();
+  const native = extension('7.15.8').cdp;
+  const calls = [];
+  let reason;
+  const transport = extensionConnection({
+    ...native,
+    async send(method, params, sessionId) {
+      calls.push(method);
+      if (reason) throw new Error(reason);
+      return native.send(method, params, sessionId);
+    },
+  });
+  t.after(() => transport.close());
+  const method = 'Target.attachToTarget';
+  const attach = () => request(transport, method, { targetId: '1', flatten: true });
+  const first = (await attach()).result?.sessionId;
+  assert.ok(first);
+  reason = legacy;
+  const refused = await attach();
+  assert.deepEqual(refused.error, { code: -32000, message: EXTENSION_FRAME });
+  assert.equal(refused.result, undefined);
+  const other = await request(transport, 'Page.enable', {}, first);
+  assert.equal(other.sessionId, first);
+  assert.equal(other.error?.message, legacy);
+  reason = legacy + ': detail';
+  assert.equal((await attach()).error?.message, reason);
+  reason = undefined;
+  const next = (await attach()).result?.sessionId;
+  assert.ok(next && next !== first);
+  assert.deepEqual(calls, [method, method, 'Page.enable', method, method]);
+});
 
 test('once the foreign frame is gone the same tab attaches again without a reload', async (t) => {
   const { wire, state, attach, privateAttaches } = framed(t);

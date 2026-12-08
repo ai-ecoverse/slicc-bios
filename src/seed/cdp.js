@@ -3,12 +3,14 @@ import { PREVIEW_ROUTE } from './bridge-cdp.js';
 import { EXTENSION_UPDATE, extensionAutomationSupported } from './extension.js';
 import {
   admits,
+  EXTENSION_FRAME,
   forgetHostTarget,
   guardProtected,
   PROFILED,
   PROTECTED,
   TAB_ONLY,
   TAB_PREFIX,
+  TRANSPORT_FOREIGN_FRAME,
   TRANSPORT_NO_AUTO_ATTACH,
 } from './guard.js';
 import { isHeld, LINKED, MARK } from './held.js';
@@ -498,6 +500,8 @@ function settleDetach(event, attaching, retire) {
 }
 
 function extensionError(method, message) {
+  if (method === 'Target.attachToTarget' && message === TRANSPORT_FOREIGN_FRAME)
+    return EXTENSION_FRAME;
   return message === EXTENSION_PROFILED &&
     /^(?:Debugger|DOMDebugger|Profiler|HeapProfiler)\./.test(method)
     ? PROFILED
