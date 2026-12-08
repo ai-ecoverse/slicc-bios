@@ -1339,6 +1339,7 @@ class Guard {
   readiness = new Map();
   readinessReplies = new WeakMap();
   readinessEvents = new WeakMap();
+  replacementReads = new WeakMap();
   documentVersion = 0;
   bindingEvents = new WeakMap();
   bindingProofs = new WeakMap();
@@ -1766,6 +1767,7 @@ class Guard {
     const recovery = this.readinessReplies.get(caller);
     if (recovery && !this.readyToPublish(recovery)) return true;
     return (
+      this.staleReplacementRead(caller) ||
       this.heldCommand(caller) ||
       this.pendingReplyDenied(caller) ||
       this.pendingSurface(caller) ||
@@ -7316,7 +7318,7 @@ class Guard {
     const hint = { params: { targetInfo: { targetId, url: frame.url } } };
     for (const [id, entry] of this.sessions)
       if (entry.targetId === targetId && this.shown.has(id) && !this.blocked.has(id))
-        this.quarantine(id, hint);
+        this.quarantine(id, hint).replacementFrame = frame;
   }
 
   retireProof(frameId) {
@@ -7771,6 +7773,8 @@ class Guard {
   }
 
   async forward(message) {
+    const read = this.replacementReads.get(message);
+    if (read && ((await read.checking) !== true || !read.current())) return this.refuse(message);
     const subject = this.scopeTarget(message.sessionId);
     if (this.hostLive(subject)) {
       const observed = await this.replacementTree(message.sessionId, Date.now() + ANSWER_MS);
@@ -8740,6 +8744,17 @@ class Guard {
     this.quarantined.delete(sessionId);
     this.refresh(entry.targetId);
     if (recovery?.verified && !recovery.done) this.endReadiness(recovery, true);
+    return this.confirmsReplacementRead(ticket, frames[0], answer.sessionId, sessionId);
+  }
+
+  confirmsReplacementRead(ticket, root, replySession, sessionId) {
+    return Boolean(
+      ticket.replacement &&
+        replySession === sessionId &&
+        root.unreachableUrl === undefined &&
+        root.unreachableURL === undefined &&
+        ticket.replacement.url === `${root.url}${root.urlFragment ?? ''}`
+    );
   }
 
   startHint(sessionId, ticket) {
@@ -8769,8 +8784,10 @@ class Guard {
           !this.protectedFrame(frame) &&
           !this.unsafeUrl(frame.url) &&
           !inherits(frame.url)
-        )
+        ) {
           next.commit = { id: frame.id, url: frame.url, loaderId: frame.loaderId };
+          if (ticket.replacementFrame === frame) next.replacement = this.proofCommits.get(targetId);
+        }
         this.startHint(id, next);
       }
     }
@@ -12918,6 +12935,7 @@ class Guard {
     const entry = this.sessions.get(message.sessionId);
     if (
       this.staleClose(message) ||
+      this.staleReplacementRead(message) ||
       (entry?.workerOwner && this.workerAliasLost(entry)) ||
       ((message.method === 'Target.attachToTarget' || message.method === 'Target.getTargetInfo') &&
         this.revokedReceipt(message))
@@ -12983,13 +13001,58 @@ class Guard {
     );
   }
 
-  unsafeAtReceipt({ method, sessionId }) {
+  deferReplacementRead(message, ticket) {
+    const { method, sessionId } = message;
+    const commit = ticket.replacement;
+    if (method !== 'Runtime.evaluate' || !commit?.accepted || !ticket.checking) return false;
+    const entry = this.sessions.get(sessionId);
+    if (!entry?.published) return false;
+    const { targetId } = entry;
+    const nav = commit.guardian;
+    const guardian = nav.session;
+    const revision = this.revisions.get(targetId);
+    const doc = { targetId, frameId: commit.id, loaderId: commit.loader };
+    const current = () =>
+      this.publishing(sessionId, targetId, entry) &&
+      this.shown.has(sessionId) &&
+      this.published.has(sessionId) &&
+      !this.retiredTargets.has(targetId) &&
+      this.navs.get(targetId) === nav &&
+      nav.session === guardian &&
+      this.navSessions.get(guardian) === nav &&
+      nav.admitted &&
+      !nav.retired &&
+      !nav.failed &&
+      this.proofCommits.get(targetId) === commit &&
+      nav.contextCommit === commit &&
+      commit.epoch === this.proofEpoch.get(targetId) &&
+      this.revisions.get(targetId) === revision &&
+      this.mainFrame(sessionId) === commit.id &&
+      this.sameWorldDocument(sessionId, doc) &&
+      !this.readiness.has(targetId) &&
+      !this.pendingTarget(targetId) &&
+      !this.relatedHeld(targetId);
+    if (!current()) return false;
+    this.replacementReads.set(message, {
+      checking: ticket.checking,
+      current: () => current() && !this.quarantined.has(sessionId),
+    });
+    return true;
+  }
+
+  staleReplacementRead(message) {
+    const read = this.replacementReads.get(message);
+    return read && !read.current();
+  }
+
+  unsafeAtReceipt(message) {
+    const { method, sessionId } = message;
     if (sealable(method) && this.errorDocument(sessionId, method)) return true;
     if (RECOVERS.has(method)) return false;
     const state = this.readiness.size && this.readiness.get(this.scopeTarget(sessionId));
-    return (
-      this.quarantined.has(sessionId) || (state && !state.done && state.sessionId === sessionId)
-    );
+    if (state && !state.done && state.sessionId === sessionId) return true;
+    const ticket = this.quarantined.get(sessionId);
+    return ticket && !this.deferReplacementRead(message, ticket);
   }
 
   beginReadiness(command) {
