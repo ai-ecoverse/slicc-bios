@@ -1342,6 +1342,7 @@ class Guard {
   bindingProofs = new WeakMap();
   contextOwners = new WeakMap();
   subscriptionArrivals = new WeakMap();
+  noticeDocuments = new WeakMap();
   subscriptionProof = new Map();
   pendingLocations = new Set();
   shotLocations = new WeakMap();
@@ -1607,8 +1608,9 @@ class Guard {
     return safe;
   }
 
-  metadataEvent(message, proof) {
+  metadataEvent(message, proof, source) {
     const { method, sessionId, params = {} } = message;
+    const notice = method === 'Target.targetCreated' || method === 'Target.targetInfoChanged';
     const metadata = {
       method,
       ...(sessionId ? { sessionId } : {}),
@@ -1619,7 +1621,7 @@ class Guard {
           ? {
               targetInfo: {
                 ...this.eventFields(params.targetInfo),
-                ...(this.sealedTargetFields(params.targetInfo) ??
+                ...(this.sealedTargetFields(params.targetInfo, notice ? source : undefined) ??
                   (method === 'Target.attachedToTarget' &&
                   params.targetInfo.type !== 'tab' &&
                   this.fresh(proof) &&
@@ -1755,7 +1757,7 @@ class Guard {
     const binding = this.bindingProofs.get(source);
     if (binding && (!binding.confirmed || !this.currentBindingProof(source, binding))) return null;
     if (!this.unsafe.has(source) && !this.eventError(source)) return message;
-    return ERROR_METADATA.has(message.method) ? this.metadataEvent(message, proof) : null;
+    return ERROR_METADATA.has(message.method) ? this.metadataEvent(message, proof, source) : null;
   }
 
   replyLocked(caller) {
@@ -8555,6 +8557,10 @@ class Guard {
     const info = message.params?.targetInfo;
     if (!info?.targetId) return;
     this.hints.set(info.targetId, message);
+    if (info.type === 'page') {
+      const doc = this.noticeDocument(info.targetId);
+      if (doc) this.noticeDocuments.set(message, doc);
+    }
     const guarded = this.hinted(info);
     for (const [id, entry] of this.sessions)
       if (
@@ -10919,7 +10925,7 @@ class Guard {
     if (this.concealed(message.sessionId) || this.privateInfo(info, proof)) return;
     if (message.method === 'Target.attachedToTarget') this.attachmentShown(message, info);
     if (this.unsafe.has(source) || this.eventError(source)) {
-      this.deliver(this.metadataEvent(message, proof), true, source, proof);
+      this.deliver(this.metadataEvent(message, proof, source), true, source, proof);
       return;
     }
     const raw = info ?? {};
@@ -10954,7 +10960,19 @@ class Guard {
     return this.redact(this.masking(info, stranded, fresh)).params;
   }
 
-  sealedTargetFields(info) {
+  noticeDocument(targetId) {
+    const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
+    const doc = this.ownOrigins.get(root);
+    return doc?.errorPage &&
+      doc.frame === root &&
+      doc.loader &&
+      doc.failedUrl &&
+      this.currentHostFact(targetId, root)?.failed === doc.failedUrl
+      ? doc
+      : undefined;
+  }
+
+  sealedTargetFields(info, notice) {
     if (info.type !== 'page') return null;
     if (this.failedTargetOrigin(info.targetId)) return { url: '', title: '' };
     if (this.currentHistorySetup(this.navs.get(info.targetId)))
@@ -10964,6 +10982,11 @@ class Guard {
     const failed =
       record?.unreachableUrl ?? this.currentHostFact(info.targetId, observed?.frame)?.failed;
     if (!failed || !this.is.url(failed)) return null;
+    if (notice) {
+      const arrival = this.noticeDocuments.get(notice);
+      if (arrival?.failedUrl !== failed || arrival !== this.noticeDocument(info.targetId))
+        return { url: ERROR_PAGE, title: info.title === '' ? '' : ERROR_PAGE };
+    }
     const url = this.is.targetClass({ url: failed }).origin ?? '';
     return { url, title: info.title === '' ? '' : url };
   }

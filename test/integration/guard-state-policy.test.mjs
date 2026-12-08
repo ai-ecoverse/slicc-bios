@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { eventually } from './bios.mjs';
 import { errorFrame, failed, flush, ordinary, protocol } from './guard-state-fixture.mjs';
 
 for (const method of [
@@ -84,6 +85,45 @@ for (const method of ['Target.targetCreated', 'Target.targetInfoChanged']) {
     assert.equal(JSON.stringify(event).includes('synthetic-private-metadata'), false);
   });
 }
+
+test('a filtered discovery notification keeps its arrival evidence when the failed origin is confirmed later', {
+  timeout: 15000,
+}, async (t) => {
+  const wire = protocol(t);
+  const id = 'notice-evidence';
+  const page = wire.target(id);
+  const session = await wire.attach(id);
+  const frame = errorFrame(id);
+  wire.emit({ method: 'Page.frameNavigated', sessionId: 'guard-' + id, params: { frame } });
+  page.tree.frame = { ...frame, loaderId: 'confirmed' };
+  page.info = { ...page.info, url: frame.url, title: failed };
+  const method = 'Target.targetInfoChanged';
+  const nextNotice = async () => {
+    const mark = wire.delivered.length;
+    wire.emit({ method, sessionId: session, params: { targetInfo: page.info } });
+    return eventually(() => {
+      const received = wire.delivered.slice(mark);
+      const event = received.find(
+        (item) => item.method === method && item.params.targetInfo?.targetId === id
+      );
+      assert.ok(
+        event,
+        'waiting for the target notification; saw ' +
+          received.map((item) => item.method ?? 'reply').join(', ')
+      );
+      return event.params.targetInfo;
+    });
+  };
+  const early = await nextNotice();
+  assert.equal(early.url, frame.url);
+  assert.equal(early.title, frame.url);
+  const confirmed = await wire.send('Target.getTargetInfo', { targetId: id });
+  const origin = new URL(failed).origin;
+  assert.equal(confirmed.result?.targetInfo.url, origin);
+  const fresh = await nextNotice();
+  assert.equal(fresh.url, origin);
+  assert.equal(fresh.title, origin);
+});
 
 for (const reference of ['frameId', 'frame', 'parentFrameId', 'context']) {
   test(`state future event ${reference}`, async (t) => {
