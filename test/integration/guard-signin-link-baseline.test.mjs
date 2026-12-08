@@ -50,8 +50,7 @@ function browser(infos, { redacted }) {
   const later = [];
   let sessions = 0;
   let listings = 0;
-  let listingReplies = 0;
-  let lastListing = [];
+  const listingReplies = [];
   const own = (sessionId) => owners.get(sessionId) ?? sessionId?.split('~')[0];
   const shown = (info) =>
     redacted && info.url.startsWith('about:blank') ? { ...info, url: 'about:blank' } : info;
@@ -124,18 +123,16 @@ function browser(infos, { redacted }) {
               ...reply,
             })
           );
-          if (command.method === 'Target.getTargets') {
-            listingReplies += 1;
-            lastListing = reply.result.targetInfos;
-          }
+          if (command.method === 'Target.getTargets') listingReplies.push(reply.result.targetInfos);
         });
       },
     };
     return Promise.resolve(connection);
   };
   open.after = (count, run) => later.push({ at: listings + count, run });
-  open.listingReplies = () => listingReplies;
-  open.lastListedUrl = (id) => lastListing.find((info) => info.targetId === id)?.url;
+  open.listingReplies = () => listingReplies.length;
+  open.listedUrl = (id, number = listingReplies.length) =>
+    listingReplies[number - 1]?.find((info) => info.targetId === id)?.url;
   return open;
 }
 
@@ -871,30 +868,32 @@ const quiet = async ({ open }) => {
   await twoListingReplies(open);
   await twoListingReplies(open);
 };
-const asClient =
-  (id) =>
-  async ({ open, route }) => {
-    const agent = await client(guardFor(route, open));
-    try {
-      const listed = (await agent.send('Target.getTargets')).result?.targetInfos ?? [];
+
+async function clientListing({ open, route }) {
+  const agent = await client(guardFor(route, open));
+  try {
+    return (await agent.send('Target.getTargets')).result?.targetInfos;
+  } finally {
+    agent.close();
+  }
+}
+
+const REDIRECTED = {
+  'the watcher': { watch: true, observe: quiet },
+  'a client’s own guard': {
+    watch: false,
+    observe: clientListing,
+    check: (id, listed) => {
+      assert.ok(Array.isArray(listed), `expected a guarded listing for ${id}`);
       assert.equal(
         listed.some((info) => info.targetId === id),
         false
       );
-    } finally {
-      agent.close();
-    }
-  };
-
-const REDIRECTED = {
-  'the watcher': { watch: true, before: quiet },
-  'a client’s own guard': { watch: false, before: (id) => asClient(id) },
+    },
+  },
   'the sweep before a client’s connection': {
     watch: false,
-    before:
-      () =>
-      ({ hosts }) =>
-        sweep({ hosts, own: SEVEN, storage: undefined }),
+    observe: ({ hosts }) => sweep({ hosts, own: SEVEN, storage: undefined }),
   },
 };
 
@@ -910,36 +909,40 @@ for (const route of BASELINED)
         other: at(`XL${index}`),
         form: landing,
         watch: how.watch,
-        before: how.watch ? how.before : how.before(id),
+        before: async (seen) => {
+          const result = await how.observe(seen);
+          how.check?.(id, result);
+        },
         route,
       });
     });
 
-    test(`on the ${route} route, a sign-in popup first listed only on its login page is held by ${who} while the sign-in is in flight`, {
+    const ordering = how.watch ? 'third watcher listing' : 'first one-shot listing';
+    test(`on the ${route} route, a sign-in popup first listed only on its login page is held by ${who} while the sign-in is in flight (${ordering} after navigation)`, {
       timeout: 30000,
     }, async () => {
       const id = at(`RN${index}`);
-      const late = 3;
       await lagging({
         id,
         other: at(`XN${index}`),
         form: () => LATER[0],
-        late,
+        late: how.watch ? 3 : 1,
         watch: how.watch,
         before: async (seen) => {
           if (how.watch) {
             await quiet(seen);
-            return how.before(seen);
+            return how.observe(seen);
           }
           const { open } = seen;
-          assert.equal(open.lastListedUrl(id), undefined, `${id} was already listed before ${who}`);
+          assert.equal(open.listedUrl(id), undefined, `${id} was already listed before ${who}`);
           const from = open.listingReplies();
-          await how.before(id)(seen);
+          const result = await how.observe(seen);
           assert.equal(
-            open.lastListedUrl(id),
+            open.listedUrl(id, from + 1),
             LATER[0],
-            `${who} returned after ${open.listingReplies() - from} new listing replies; ${id} is due on listing ${late} after navigation`
+            `${who} returned after ${open.listingReplies() - from} new listing replies; expected ${id} on the first`
           );
+          how.check?.(id, result);
         },
         route,
       });
