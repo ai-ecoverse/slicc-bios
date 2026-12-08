@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BETAS, createBetas, digest } from '../../src/seed/beta.js';
+import { merge, readLayer, settle } from '../../src/seed/layer.js';
 import { createUpdates } from '../../src/seed/updates.js';
 
 const NAME = '@ai-ecoverse/slicc-agent';
@@ -90,13 +91,23 @@ async function seven(t) {
     restarts,
     installs,
     pinned: null,
+    saved: null,
     fails: null,
+    betaFails: null,
+    duringBeta: null,
     running: true,
     notices: () => [...shown.values()],
     drops: () => [...shown.values()].filter((notice) => DROPS.test(notice.id)),
     deploy(version) {
       deployed.manifest = manifestOf(version);
       deployed.lock = lockOf(version);
+    },
+    put(manifest) {
+      const base = JSON.parse(manifest);
+      const version =
+        world.pinned ?? merge(base, settle(readLayer(world.saved), base).layer).dependencies[NAME];
+      if (version === 'none') delete files[INSTALLED];
+      else files[INSTALLED] = JSON.stringify({ version });
     },
     async install(source) {
       installs.push({
@@ -105,19 +116,17 @@ async function seven(t) {
         drops: world.drops().map((notice) => notice.id),
       });
       if (source.read) {
+        world.duringBeta?.();
+        if (world.betaFails) throw world.betaFails;
         files[APPLIED] = await source.read('package.json');
         files[RECEIPT] = await source.read('pnpm-lock.yaml');
-        files[INSTALLED] = JSON.stringify({
-          version: JSON.parse(files[APPLIED]).dependencies[NAME],
-        });
+        world.put(files[APPLIED]);
         return true;
       }
       if (world.fails) throw world.fails;
       files[APPLIED] = deployed.manifest;
       files[RECEIPT] = deployed.lock;
-      const version = world.pinned ?? JSON.parse(deployed.manifest).dependencies[NAME];
-      if (version === 'none') delete files[INSTALLED];
-      else files[INSTALLED] = JSON.stringify({ version });
+      world.put(deployed.manifest);
       return true;
     },
     async check() {
@@ -269,6 +278,102 @@ test('a changed certified lock drops the beta at once, and only an install that 
       assert.deepEqual(world.drops(), []);
       assert.deepEqual(world.restarts, ['ready']);
       assert.equal(world.storage.getItem(BETAS), null);
+    }
+  );
+});
+
+test('a beta that fails to install or to validate falls back to the certified lock, and its failure keeps the beta’s reason and says the agent went back to certified only when /opt/agent has the certified pin that install applied', async (t) => {
+  const pnpmError = (message, to) => Object.assign(new Error(message), { log: `${message}\n`, to });
+  const NOT_FOUND = `ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/${NAME}/-/slicc-agent-${BETA}.tgz: Not Found - 404`;
+  const BETA_FAILS = pnpmError(
+    `${NOT_FOUND}\n\nThis error happened while installing a direct dependency of /opt/agent`,
+    BETA
+  );
+  const SAVED = JSON.stringify({
+    add: {},
+    pin: { [NAME]: { spec: '8.8.2', field: 'dependencies', base: CERTIFIED } },
+  });
+  const failed = (problem) => `Couldn’t install the agent’s beta ${BETA} (${problem}).`;
+  const fellBack = async (world) => {
+    const error = await world.check().then(
+      () => null,
+      (thrown) => thrown
+    );
+    assert.deepEqual(world.installs, [
+      { beta: true, record: true, drops: [] },
+      { beta: false, record: false, drops: [] },
+    ]);
+    assert.equal(world.storage.getItem(BETAS), null);
+    assert.deepEqual(world.drops(), []);
+    assert.deepEqual(world.restarts, []);
+    return error;
+  };
+  const rows = [
+    {
+      name: 'confirmed: the beta’s pnpm fails, /opt/agent then has certified 8.8.3, and the message stays as it was',
+      set: (world) => {
+        world.betaFails = BETA_FAILS;
+      },
+      problem: NOT_FOUND,
+      has: CERTIFIED,
+      back: `Seven went back to certified ${CERTIFIED}.`,
+    },
+    {
+      name: 'a user’s saved pin (kernel users report or off, where /opt/agent’s layer applies): the beta’s validation finds 8.8.2, the certified install keeps that pin, so the message names 8.8.2, not certified 8.8.3',
+      set: (world) => {
+        world.saved = SAVED;
+      },
+      problem: '/opt/agent has 8.8.2 instead',
+      has: '8.8.2',
+      back: `Seven installed its certified lock, but /opt/agent has 8.8.2 instead of ${CERTIFIED}.`,
+    },
+    {
+      name: 'no agent: the certified install leaves /opt/agent without an agent, so the message says so',
+      set: (world) => {
+        world.betaFails = BETA_FAILS;
+        world.pinned = 'none';
+      },
+      problem: NOT_FOUND,
+      has: null,
+      back: `Seven installed its certified lock, but /opt/agent has no agent instead of ${CERTIFIED}.`,
+    },
+    {
+      name: 'a changed certified pin: seven deploys 8.8.4 while the beta installs, the certified install applies 8.8.4, so the message names 8.8.4, not the record’s 8.8.3',
+      set: (world) => {
+        world.betaFails = BETA_FAILS;
+        world.duringBeta = () => world.deploy('8.8.4');
+      },
+      problem: NOT_FOUND,
+      has: '8.8.4',
+      back: 'Seven went back to certified 8.8.4.',
+    },
+  ];
+  for (const { name, set, problem, has, back } of rows) {
+    await t.test(name, async (t) => {
+      const world = await seven(t);
+      set(world);
+      const error = await fellBack(world);
+      assert.deepEqual(
+        { message: error?.message, plain: error?.plain },
+        { message: problem, plain: `${failed(problem)} ${back}` }
+      );
+      assert.equal(JSON.parse(world.files[INSTALLED] ?? '{}').version ?? null, has);
+      assert.deepEqual(marked(world), { beta: null, warning: null });
+    });
+  }
+
+  await t.test(
+    'the certified install fails too: its own error is what fails the check, and nothing says the agent went back',
+    async (t) => {
+      const world = await seven(t);
+      world.betaFails = BETA_FAILS;
+      world.fails = pnpmError(
+        'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/@ai-ecoverse%2Fslicc-agent: offline',
+        CERTIFIED
+      );
+      const error = await fellBack(world);
+      assert.equal(error, world.fails);
+      assert.equal(error.plain, undefined);
     }
   );
 });
