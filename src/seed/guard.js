@@ -3003,7 +3003,7 @@ class Guard {
     return nav?.holds === true && !nav.failed;
   }
 
-  pageLocked(targetId, seen = new Set()) {
+  pageLocked(targetId, seen = new Set(), priorRootSeal) {
     if (seen.has(targetId)) return false;
     seen.add(targetId);
     if (this.ownOrigin(targetId) || isHeld(targetId)) return true;
@@ -3022,11 +3022,12 @@ class Guard {
     }
     for (const id of this.relatedFrames(scope.frames)) {
       if (scope.extensionOwners?.has(id)) continue;
+      const seal = this.contentErrors.get(id);
       if (
         this.ownOrigin(id) ||
         this.hostLive(targetId, id) ||
         this.errorFrames.has(id) ||
-        this.contentErrors.has(id) ||
+        (seal && seal !== priorRootSeal) ||
         this.failedOriginReads.has(id) ||
         this.is.frame({
           id,
@@ -5238,7 +5239,10 @@ class Guard {
   }
 
   fresh(proof) {
-    return this.currentProof(proof) && !this.pageLocked(proof.targetId);
+    return (
+      this.currentProof(proof) &&
+      !this.pageLocked(proof.targetId, undefined, proof.closeState?.priorRootSeal)
+    );
   }
 
   currentBlankClose({ targetId, nav, closeState }) {
@@ -12956,8 +12960,12 @@ class Guard {
       events: [],
     };
     this.readiness.set(target, state);
-    if (this.historyBlankAcknowledgement(state)) state.blankExitRoot = state.nav.historySetup.frame;
-    else this.readinessReplies.set(command, state);
+    if (this.historyBlankAcknowledgement(state)) {
+      const { frame, loader } = state.nav.historySetup;
+      state.blankExitRoot = frame;
+      const seal = this.contentErrors.get(frame);
+      if (seal?.loaderId === loader) state.priorRootSeal = seal;
+    } else this.readinessReplies.set(command, state);
     state.timer = setTimeout(() => this.endReadiness(state, false), HINT_MS);
     state.timer.unref?.();
   }
