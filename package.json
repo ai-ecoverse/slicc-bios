@@ -58,7 +58,7 @@
     "@ai-ecoverse/slicc-cdp": "2.15.9",
     "@ai-ecoverse/slicc-kernel": "1.204.0",
     "@ai-ecoverse/slicc-serve-bridge": "1.5.4",
-    "@ai-ecoverse/slicc-shared-web": "3.9.2",
+    "@ai-ecoverse/slicc-shared-web": "3.10.1",
     "@ai-ecoverse/slicc-spectrum": "2.26.0",
     "@ai-ecoverse/slicc-vault": "1.30.12",
     "@biomejs/biome": "2.6.9",
