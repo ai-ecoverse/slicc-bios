@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { after, test } from 'node:test';
-import { boot, run, shows } from './bios.mjs';
+import { boot, run, shows, vaultReady } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { attach, CLI } from './cli.mjs';
 import { startFakeVault } from './fake-vault.mjs';
@@ -97,7 +97,7 @@ test('seven embeds the vault at its origin: the page hello, status and list, a l
   assert.deepEqual(page.errors, []);
 });
 
-test('vault connection diagnostics distinguish a loaded silent frame from a welcome after reload without record values', async (t) => {
+test('vault connection diagnostics distinguish a loaded silent frame from a welcome after reload without record values, and the tests’ vault wait names them without the origin', async (t) => {
   const quiet = await startFakeVault({ locked: true, mute: true });
   t.after(() => quiet.close());
   const page = await chrome.page(t);
@@ -118,6 +118,16 @@ test('vault connection diagnostics distinguish a loaded silent frame from a welc
   assert.equal(before.welcomedAt, null);
   assert.ok(before.loadedAt >= before.createdAt);
   assert.ok(before.helloAt >= before.loadedAt);
+  const silent = await vaultReady(page, { ms: 1000 }).then(
+    () => null,
+    (error) => error
+  );
+  assert.match(
+    silent?.message ?? '',
+    /^vault after \d+ s: not ready within 1 s: availability waiting; 1 core frame, 1 load; page port \d+ s old: loaded at \d+ s, hello at \d+ s, welcome never; not welcomed; no status$/
+  );
+  assert.match(silent.cause.message, /^Timed out after 1000 ms/);
+  assert.equal(silent.message.includes(new URL(quiet.origin).host), false);
   quiet.set({ mute: false });
   await page.evaluate(() => {
     const frame = document.querySelector('iframe[data-vault=core]');
@@ -139,6 +149,15 @@ test('vault connection diagnostics distinguish a loaded silent frame from a welc
   assert.ok(after.loadedAt > before.loadedAt);
   assert.ok(after.helloAt >= after.loadedAt);
   assert.ok(after.welcomedAt >= after.helloAt);
+  const locked = await vaultReady(page, { ms: 1000 }).then(
+    () => null,
+    (error) => error
+  );
+  assert.match(
+    locked?.message ?? '',
+    /^vault after \d+ s: not ready within 1 s: availability locked; 1 core frame, 2 loads; page port \d+ s old: loaded at \d+ s, hello at \d+ s, welcome at \d+ s; welcomed; status locked true, version 1\.20\.0, capabilities forward$/
+  );
+  assert.equal(locked.message.includes(new URL(quiet.origin).host), false);
   assert.deepEqual(Object.keys(after).sort(), [
     'capabilityKeys',
     'createdAt',

@@ -25,12 +25,18 @@ async function opened(url) {
   return targetInfos.filter((info) => info.type === 'page' && info.url.startsWith(url));
 }
 
-async function eventually(check, ms = 30000) {
+async function tabAt(url, ms = 30000) {
   const deadline = Date.now() + ms;
   for (;;) {
-    const value = await check();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error(`not within ${ms} ms`);
+    const [tab] = await opened(url);
+    if (tab) return tab;
+    if (Date.now() > deadline) {
+      const { targetInfos } = await chrome.cdp.send('Target.getTargets');
+      const pages = targetInfos
+        .filter((info) => info.type === 'page')
+        .map((info) => info.url.split(/[?#]/)[0] || 'no URL yet');
+      throw new Error(`no tab at ${url} within ${ms} ms; the pages: ${pages.join(', ')}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }
@@ -122,7 +128,7 @@ test('a program opens an http(s) URL in a new tab through /dev/embedder, and a j
 
   await run(page, `${ask('https://example.test/typed')}; echo "typed $?"`);
   await shows(page, 'typed 0');
-  const [tab] = await eventually(() => opened('https://example.test/typed'));
+  const tab = await tabAt('https://example.test/typed');
   assert.equal(tab.canAccessOpener, false);
   assert.equal(await page.evaluate(() => window.findConfirm()), null);
 
@@ -243,7 +249,7 @@ test('a program opens an http(s) URL in a new tab through /dev/embedder, and a j
   await page.until(() => document.querySelector('slicc-app').screen === 'desktop');
   await press(page, 'action');
   await shows(page, 'clicked 0');
-  await eventually(() => opened('https://example.test/clicked'));
+  await tabAt('https://example.test/clicked');
   await settled(page, wide);
 
   const header = (url) => `'{"kind":"open.url","url":"${url}"}'`;
@@ -288,7 +294,7 @@ test('a second tab answers its own terminal’s requests: the prompt shows there
   await b.send('Page.bringToFront');
   await run(b, `${ask('https://example.test/from-b')}; echo "b typed $?"`);
   await shows(b, 'b typed 0');
-  await eventually(() => opened('https://example.test/from-b'));
+  await tabAt('https://example.test/from-b');
   await run(b, `sleep 8; ${ask('https://example.test/b-late')}; echo "b late $?"`);
   await b.until(() => !!window.findConfirm(), undefined);
   assert.equal(await a.evaluate(() => window.findConfirm()), null);

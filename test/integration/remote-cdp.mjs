@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import WebSocket from 'ws';
 import { CLI, cliEnv } from './cli.mjs';
+import { cdpSocket } from './remote-cdp-waits.mjs';
+
+export { httpJson, within } from './remote-cdp-waits.mjs';
 
 export const NO_GRANT =
   "browser control from this device is off; turn on Browser for it in seven's Linked devices";
@@ -13,20 +16,6 @@ export const SWITCHED_OFF = "browser control from linked devices is off in seven
 export const STOPPED = 'stopped in seven';
 
 export const escaped = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-
-export async function within(promise, ms, what) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${what} unanswered after ${ms}ms`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export const items = (page) =>
   page.evaluate(() =>
@@ -108,79 +97,4 @@ export async function waitListening(run, ms = 120000) {
   }
 }
 
-export async function httpJson(url, { method = 'GET', headers = {} } = {}) {
-  const response = await fetch(url, { method, headers });
-  const text = await response.text();
-  let body = text;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    body = text;
-  }
-  return { status: response.status, body, text };
-}
-
-export function dial(url) {
-  const ws = new WebSocket(url);
-  const messages = [];
-  const waiters = [];
-  let closed = null;
-  const wake = () => {
-    for (const look of [...waiters]) look();
-  };
-  ws.on('message', (data) => {
-    messages.push(JSON.parse(data.toString()));
-    wake();
-  });
-  const opened = new Promise((resolve, reject) => {
-    ws.on('open', resolve);
-    ws.on('error', reject);
-  });
-  const done = new Promise((resolve) => {
-    ws.on('close', (code, reason) => {
-      closed = { code, reason: reason.toString() };
-      wake();
-      resolve(closed);
-    });
-  });
-  const wait = (check, ms = 60000, label = 'wait') =>
-    new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const at = waiters.indexOf(look);
-        if (at >= 0) waiters.splice(at, 1);
-        reject(
-          new Error(
-            `${label} unanswered after ${ms}ms; closed=${JSON.stringify(closed)}; last=${JSON.stringify(messages.slice(-5))}`
-          )
-        );
-      }, ms);
-      const look = () => {
-        const found = check({ messages, closed });
-        if (!found) return;
-        clearTimeout(timer);
-        const at = waiters.indexOf(look);
-        if (at >= 0) waiters.splice(at, 1);
-        resolve(found);
-      };
-      waiters.push(look);
-      look();
-    });
-  let next = 0;
-  const call = async (method, params = {}, sessionId) => {
-    next += 1;
-    const id = next;
-    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
-    const answer = await wait(
-      ({ messages: inbox, closed: gone }) => {
-        if (gone) return { closed: gone };
-        return inbox.find((message) => message.id === id);
-      },
-      60000,
-      `${method} id=${id}`
-    );
-    if (answer.closed)
-      throw new Error(`socket closed before ${method}: ${JSON.stringify(answer.closed)}`);
-    return answer;
-  };
-  return { ws, opened, done, wait, call, messages: () => messages, closed: () => closed };
-}
+export const dial = (url, step) => cdpSocket(new WebSocket(url), step);

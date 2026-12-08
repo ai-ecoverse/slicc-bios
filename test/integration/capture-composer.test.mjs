@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { NEAR } from '../../src/seed/recording.js';
 import { boot } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
@@ -126,6 +127,72 @@ const faux = () => {
     recorder: window.recorders[index]?.recorder.state ?? 'none',
     context: window.sounding() ?? 'none',
   });
+  window.feeding = (chunk, file) => {
+    window.fed = [];
+    window.limited = () => {
+      document.querySelector('slicc-app').model.agent.attachmentLimits = () => ({
+        image: file,
+        text: file,
+        file,
+        total: file,
+      });
+      return document.querySelector('slicc-app').model.agent.attachmentLimits().file;
+    };
+    window.MediaRecorder = class {
+      static isTypeSupported() {
+        return true;
+      }
+      state = 'inactive';
+      seen = { bytes: 0, read: 0, stops: 0 };
+      constructor() {
+        window.fed.push(this);
+      }
+      give() {
+        const seen = this.seen;
+        seen.bytes += chunk;
+        const data = new Blob([new Uint8Array(chunk)]);
+        const read = data.arrayBuffer.bind(data);
+        data.arrayBuffer = () =>
+          read().then((buffer) => {
+            seen.read += buffer.byteLength;
+            return buffer;
+          });
+        this.ondataavailable?.(new BlobEvent('dataavailable', { data }));
+      }
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.seen.stops += 1;
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        setTimeout(() => {
+          this.give();
+          this.onstop?.(new Event('stop'));
+        });
+      }
+    };
+    window.feed = (count) => {
+      const recorder = window.fed.at(-1);
+      for (let at = 0; at < count; at += 1) recorder.give();
+      return recorder.seen.bytes;
+    };
+    window.fedState = () => {
+      const recorder = window.fed.at(-1);
+      const label = window.deep('[data-surface="live"] [data-id] .label');
+      return {
+        ...recorder?.seen,
+        recorder: recorder?.state ?? 'none',
+        items: window.items().map(({ label, endedAt, action }) => ({
+          label,
+          ended: typeof endedAt === 'number',
+          action: action.label,
+        })),
+        shown: label?.checkVisibility() ? label.textContent.trim() : null,
+        recording: window.composer()?.recording ?? null,
+      };
+    };
+  };
   window.inComposer = (selector) => window.deep(selector, window.composer().shadowRoot);
   window.targets = {
     terminal: () => {
@@ -919,4 +986,183 @@ test('a composer take recording in one tab ends when another tab turns its switc
   assert.deepEqual(await a.evaluate(() => window.clickItems()), []);
   assert.deepEqual(a.errors, []);
   assert.deepEqual(b.errors, []);
+});
+
+const AUDIO = /recording-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.webm/;
+const LIMIT = 8 * 1024 * 1024;
+const CHUNK = 256 * 1024;
+const BELOW = Math.floor((0.9 * LIMIT - 1) / CHUNK);
+
+async function fed(page, count, what) {
+  const bytes = await page.evaluate((count) => window.feed(count), count);
+  return reaches(
+    page,
+    what,
+    (bytes) => {
+      const seen = window.fedState();
+      return seen.read === bytes ? seen : null;
+    },
+    bytes
+  );
+}
+
+async function warning(page, label, what) {
+  return reaches(
+    page,
+    what,
+    (label) => {
+      const seen = window.fedState();
+      return seen.shown === label &&
+        seen.items.length === 1 &&
+        seen.items[0].label === label &&
+        !seen.items[0].ended &&
+        seen.items[0].action === 'Stop'
+        ? seen
+        : null;
+    },
+    label
+  );
+}
+
+test('near the attachment limit the composer’s chip says so while the take keeps recording and taking chunks past the limit, only the person’s Stop ends it, and an ordinary take, cancel and a switch leave no warning', async (t) => {
+  const page = await seven(t);
+  await page.evaluate(([chunk, file]) => window.feeding(chunk, file), [CHUNK, LIMIT]);
+  await chat(page);
+  await page.evaluate(() => window.listen());
+  const near = `Recording camera · ${NEAR}`;
+
+  assert.equal(await page.evaluate(() => window.limited()), LIMIT);
+  await openMenu(page);
+  await press(page, 'record-video');
+  await reaches(
+    page,
+    'the camera take recording',
+    () => window.fedState().recorder === 'recording'
+  );
+  let seen = await fed(page, BELOW, 'the chunks below 90% read');
+  assert.equal(seen.shown, 'Recording camera');
+  await fed(page, 1, 'the chunk that passes 90% read');
+  seen = await warning(page, near, 'the chip near the attachment limit');
+  assert.equal(seen.recorder, 'recording');
+  assert.equal(seen.stops, 0);
+  seen = await fed(page, (2 * LIMIT) / CHUNK - BELOW - 1, 'the chunks up to twice the limit read');
+  assert.equal(seen.bytes, 2 * LIMIT);
+  seen = await warning(page, near, 'the chip still near the limit past it');
+  assert.equal(seen.recorder, 'recording');
+  assert.equal(seen.stops, 0);
+  assert.equal(seen.recording, 'video');
+  assert.deepEqual(await page.evaluate(() => window.composer().attachments), []);
+  await press(page, 'stop');
+  const over = await reaches(
+    page,
+    'the stopped camera take attached',
+    (pattern) => {
+      const found = window
+        .composer()
+        .attachments.find((each) => new RegExp(pattern).test(each.name));
+      const card = found && window.inComposer(`swc-upload-attachment[data-id="${found.id}"]`);
+      if (!card || window.composer().recording !== null) return null;
+      return {
+        id: found.id,
+        size: found.size,
+        title: card.getAttribute('title'),
+        error: card.hasAttribute('data-error'),
+        seen: window.fedState(),
+      };
+    },
+    VIDEO.source
+  );
+  assert.equal(over.seen.stops, 1);
+  assert.equal(over.size, 2 * LIMIT + CHUNK);
+  assert.equal(over.size, over.seen.bytes);
+  assert.equal(over.error, true);
+  assert.equal(over.title, 'Too large: attachments are limited to 8.0 MB');
+  await reaches(
+    page,
+    'the ended camera chip',
+    () => window.fedState().items[0]?.label === 'Recorded camera'
+  );
+  await reaches(page, 'the camera take’s devices released', () => window.micsLive() === 0);
+  await page.evaluate((id) => window.composer().detach(id), over.id);
+  await page.until(() => window.items().length === 0);
+
+  await page.evaluate(() => {
+    window.heard.length = 0;
+  });
+  await openMenu(page);
+  await press(page, 'record-audio');
+  await reaches(
+    page,
+    'the microphone take recording',
+    () => window.fedState().recorder === 'recording'
+  );
+  seen = await fed(page, 4, 'the small take read');
+  assert.equal(seen.shown, 'Recording microphone');
+  await press(page, 'stop');
+  const small = await reaches(
+    page,
+    'the small microphone take attached',
+    (pattern) => {
+      const found = window
+        .composer()
+        .attachments.find((each) => new RegExp(pattern).test(each.name));
+      if (!found || window.composer().recording !== null) return null;
+      return {
+        id: found.id,
+        size: found.size,
+        errors: window.attached().filter((each) => each.error),
+      };
+    },
+    AUDIO.source
+  );
+  assert.equal(small.size, 5 * CHUNK);
+  assert.deepEqual(small.errors, []);
+  await reaches(
+    page,
+    'the ended microphone chip',
+    () => window.fedState().items[0]?.label === 'Recorded microphone'
+  );
+  assert.equal(
+    await page.evaluate((near) => window.heard.some((item) => item.label.includes(near)), NEAR),
+    false
+  );
+  await page.evaluate((id) => window.composer().detach(id), small.id);
+  await page.until(() => window.items().length === 0);
+
+  await clicked(page, 'video');
+  assert.deepEqual(await outcome(page), { ok: true });
+  await fed(page, BELOW + 1, 'the take to cancel read past 90%');
+  await warning(page, near, 'the take to cancel near the limit');
+  await page.evaluate(() => window.result.cancel());
+  assert.deepEqual(await failure(page), {
+    name: 'AbortError',
+    message: 'the recording was cancelled',
+  });
+  await reaches(
+    page,
+    'no chip and no warning after cancel',
+    () => window.items().length === 0 && window.fedState().shown === null
+  );
+
+  await clicked(page, 'video');
+  assert.deepEqual(await outcome(page), { ok: true });
+  await fed(page, BELOW + 1, 'the take to switch off read past 90%');
+  await warning(page, near, 'the take to switch off near the limit');
+  await page.evaluate(() => window.switchTo('camera', false));
+  assert.deepEqual(await failure(page), OFF('camera'));
+  await reaches(
+    page,
+    'no chip and no warning after the switch',
+    () => window.items().length === 0 && window.fedState().shown === null
+  );
+  await page.evaluate(() => window.switchTo('camera', true));
+  await settled(page, 'the takes near the limit');
+  assert.equal(
+    await page.evaluate(
+      () => document.querySelector('slicc-app').model.agent.attachmentLimits?.()?.file
+    ),
+    LIMIT
+  );
+  assert.deepEqual(await page.evaluate(() => window.asked), []);
+  assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
 });

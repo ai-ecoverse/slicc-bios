@@ -338,7 +338,7 @@ function betaNotice(record) {
   };
 }
 
-async function settled(ctx, tell) {
+async function settled(ctx) {
   const record = readBeta(ctx.storage);
   if (!record) {
     if (ctx.storage.getItem(BETAS) !== null) ctx.forget();
@@ -347,20 +347,41 @@ async function settled(ctx, tell) {
   const deployed = await deployment(ctx.from);
   if (deployed.hash === record.deployment) return record;
   ctx.forget();
-  if (EXACT.test(deployed.pin ?? '') && compare(deployed.pin, record.version) >= 0) {
-    tell(
-      'caught-up',
-      'The agent is certified again',
-      `Seven now ships certified slicc-agent ${deployed.pin}, so the beta ${record.version} is no longer needed.`
-    );
-  } else {
-    tell(
-      'replaced',
-      'The agent went back to certified',
-      `Seven updated its certified agent to ${deployed.pin}, so it removed the beta ${record.version}. Install the beta again from Install / Update.`
-    );
-  }
+  ctx.dropped = record;
   return null;
+}
+
+const UNSWITCHED =
+  ' If Install / Update offers Restart agent, the running agent started before this install and isn’t replaced until you restart it or reload.';
+
+async function onDisk(ctx) {
+  const base = parse((await text(ctx.root, 'var/lib/slicc/agent/package.json')) ?? 'null');
+  return { pin: base?.dependencies?.[AGENT.name] ?? null, at: await ctx.installed() };
+}
+
+const unconfirmed = (pin, at) =>
+  `Seven installed its certified lock, but /opt/agent has ${at ?? 'no agent'} instead of ${pin}.`;
+
+async function dropNotice(ctx, record) {
+  const { pin, at } = await onDisk(ctx);
+  if (at === null || at !== pin)
+    return {
+      key: 'removed',
+      title: `Seven removed the beta ${record.version}`,
+      body: `${unconfirmed(pin, at)}${UNSWITCHED}`,
+    };
+  const title = `Certified agent ${pin} installed`;
+  if (compare(pin, record.version) >= 0)
+    return {
+      key: 'caught-up',
+      title,
+      body: `Seven now ships certified slicc-agent ${pin}, so the beta ${record.version} is no longer needed.${UNSWITCHED}`,
+    };
+  return {
+    key: 'replaced',
+    title,
+    body: `Seven updated its certified agent to ${pin}, so it removed the beta ${record.version}. Install the beta again from Install / Update.${UNSWITCHED}`,
+  };
 }
 
 async function applied(ctx, record, run) {
@@ -405,6 +426,7 @@ export function createBetas({
     certs,
     scratch: AGENT.scratch,
     previewed: null,
+    dropped: null,
     forget() {
       storage.removeItem(BETAS);
       offer = null;
@@ -427,21 +449,34 @@ export function createBetas({
   const tell = (key, title, body) =>
     notices.show({ id: `beta:${key}:${now()}`, tone: 'info', title, body, actions: [] }, () => {});
 
+  async function told() {
+    const record = ctx.dropped;
+    if (!record) return;
+    ctx.dropped = null;
+    const { key, title, body } = await dropNotice(ctx, record);
+    tell(key, title, body);
+  }
+
   async function apply(run) {
-    const record = await settled(ctx, tell);
+    const record = await settled(ctx);
     if (!record) {
       const result = await run({});
       show();
+      await told();
       return result;
     }
+    ctx.dropped = null;
     const { result, problem } = await applied(ctx, record, run);
     show();
     if (!problem) return result;
     ctx.forget();
     show();
     await run({});
+    const { pin, at } = await onDisk(ctx);
+    const back =
+      at !== null && at === pin ? `Seven went back to certified ${pin}.` : unconfirmed(pin, at);
     throw Object.assign(new Error(problem), {
-      plain: `Couldn’t install the agent’s beta ${record.version} (${problem}). Seven went back to certified ${record.certified}.`,
+      plain: `Couldn’t install the agent’s beta ${record.version} (${problem}). ${back}`,
     });
   }
 

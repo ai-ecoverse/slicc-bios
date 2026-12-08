@@ -26,7 +26,10 @@ test('CI uses the pinned shared pipeline; the cutover candidate, lease interop a
     'lease-interop.yml',
     'vault-drift.yml',
   ]);
-  assert.deepEqual(await readdir(new URL('../../.github/', import.meta.url)), ['workflows']);
+  assert.deepEqual(await readdir(new URL('../../.github/', import.meta.url)), [
+    'slicc-extension-sign-in.json',
+    'workflows',
+  ]);
   const version = pkg.devDependencies['@ai-ecoverse/slicc-shared-web'];
   assert.match(version, /^3\.\d+\.\d+$/);
   assert.ok(

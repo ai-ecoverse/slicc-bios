@@ -300,7 +300,13 @@ export function personal(hook, guard, extras) {
             reply?.cancel?.();
             return;
           }
-          resolve({ reply, check: guarded.check, stop: open.stop, cut: open.cut });
+          resolve({
+            reply,
+            check: guarded.check,
+            stop: open.stop,
+            cut: open.cut,
+            note: open.note,
+          });
         },
         (error) => {
           open.signal.removeEventListener('abort', cut);
@@ -510,29 +516,29 @@ export function captures({
   slow = SLOW_MS,
 }) {
   const open = new Set();
-  const asked = async (request) => {
+  const waiting = new Set();
+  const asked = async (request, capture) => {
     const { kind, options, stamp, signal } = request;
     const owner = agent();
     if (typeof owner?.approveCapture !== 'function') return null;
     const device = await label(deviceOf(kind, options));
     const place = where(stamp);
     if (signal?.aborted) throw signal.reason;
+    switched(capture);
     const local = new AbortController();
     const ending = signal ? AbortSignal.any([signal, local.signal]) : local.signal;
-    let over = false;
     let note;
     let late;
     let withdraw = () => {};
     const limit = new Promise((_, reject) => {
       note = timers.setTimeout(() => request.progress?.(DECIDING), slow);
-      late = timers.setTimeout(() => {
-        over = true;
-        reject(refused(UNANSWERED));
-        local.abort(refused(UNANSWERED));
-      }, wait);
+      late = timers.setTimeout(() => local.abort(refused(UNANSWERED)), wait);
       withdraw = () => reject(signal.reason);
       signal?.addEventListener('abort', withdraw, { once: true });
+      local.signal.addEventListener('abort', () => reject(local.signal.reason), { once: true });
     });
+    const entry = { whats: capture.whats, stop: (reason) => local.abort(reason) };
+    waiting.add(entry);
     const answer = (async () =>
       owner.approveCapture(
         { kind, options, stamp, ...(device ? { label: device } : {}) },
@@ -540,13 +546,15 @@ export function captures({
       ))();
     try {
       const given = await Promise.race([answer, limit]);
-      if (over) throw refused(UNANSWERED);
+      if (local.signal.aborted) throw local.signal.reason;
       return given;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      if (over || error?.code !== 'EAGAIN') throw refused(UNANSWERED);
+      if (local.signal.aborted) throw local.signal.reason;
+      if (error?.code !== 'EAGAIN') throw refused(UNANSWERED);
       return null;
     } finally {
+      waiting.delete(entry);
       timers.clearTimeout(note);
       timers.clearTimeout(late);
       signal?.removeEventListener('abort', withdraw);
@@ -573,7 +581,7 @@ export function captures({
   };
   const asking = async (request, capture, prompt, gesture) => {
     const { stamp, signal } = request;
-    const answer = capture.asks ? await asked(request) : null;
+    const answer = capture.asks ? await asked(request, capture) : null;
     if (signal?.aborted) throw signal.reason;
     if (answer === null) {
       if (prompt) await gesture(stamp, prompt, signal);
@@ -582,14 +590,22 @@ export function captures({
     if (answer !== 'once' && answer !== 'always')
       throw refused((typeof answer?.message === 'string' && answer.message) || CAPTURE_DENIED);
     if (!(await needsClick(request, capture))) return;
-    await clicks.ask({
-      ...clickFor(request, capture),
-      kind: 'capture',
-      asker: requesterOf(stamp),
-      signal,
-      stamp,
-      progress: (line) => request.progress?.(line),
-    });
+    switched(capture);
+    const local = new AbortController();
+    const entry = { whats: capture.whats, stop: (reason) => local.abort(reason) };
+    waiting.add(entry);
+    try {
+      await clicks.ask({
+        ...clickFor(request, capture),
+        kind: 'capture',
+        asker: requesterOf(stamp),
+        signal: AbortSignal.any([signal, local.signal].filter(Boolean)),
+        stamp,
+        progress: (line) => request.progress?.(line),
+      });
+    } finally {
+      waiting.delete(entry);
+    }
   };
   const watch = (request, capture, asker) => {
     const local = new AbortController();
@@ -645,6 +661,7 @@ export function captures({
       },
       ended,
       cut: entry.cut,
+      note: (text) => chip?.relabel(text ? `${capture.label} · ${text}` : capture.label),
       stop: () => entry.stop(refused(STOPPED)),
       reply: (reply) => {
         if (reply?.getReader) return watched(reply, done);
@@ -670,6 +687,8 @@ export function captures({
         entry.stop(refused(switchedOff(what)));
         entry.cut();
       }
+    for (const entry of [...waiting])
+      if (entry.whats.includes(what)) entry.stop(refused(switchedOff(what)));
   };
   return guard;
 }

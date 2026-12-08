@@ -126,7 +126,11 @@ export function createLive({
             )
         );
       };
-      return Object.assign(remove, { end });
+      const relabel = (next) => {
+        if (ended || !runs.has(id)) return;
+        shared.set(shared.mine().map((item) => (item.id === id ? { ...item, label: next } : item)));
+      };
+      return Object.assign(remove, { end, relabel });
     },
   };
 }

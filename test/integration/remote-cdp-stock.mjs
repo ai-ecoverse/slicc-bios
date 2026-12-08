@@ -28,6 +28,7 @@ import {
   waitListening,
   within,
 } from './remote-cdp.mjs';
+import { bounded, clientPages, linkedTarget, socketOpen } from './remote-cdp-waits.mjs';
 
 export const OUT_OF_REACH =
   'slicc: refused: this page or frame is protected and cannot be read or controlled.';
@@ -96,12 +97,10 @@ function fixtureServer() {
   return { server, hits };
 }
 
-async function unguarded(ws) {
-  const socket = new WebSocket(ws, { maxPayload: 256 * 1024 * 1024 });
-  await new Promise((resolve, reject) => {
-    socket.once('open', resolve);
-    socket.once('error', reject);
-  });
+const openSocket = (url, step) => socketOpen(new WebSocket(url, { maxPayload: PAYLOAD }), step);
+
+async function unguarded(ws, step) {
+  const socket = await openSocket(ws, step);
   const waiting = new Map();
   let next = 0;
   socket.on('message', (data) => {
@@ -139,12 +138,8 @@ async function until(name, found, ms = STEP_MS - 5000) {
   }
 }
 
-async function recordedTransport(url) {
-  const socket = new WebSocket(url, { maxPayload: 256 * 1024 * 1024 });
-  await new Promise((resolve, reject) => {
-    socket.once('open', resolve);
-    socket.once('error', reject);
-  });
+async function recordedTransport(url, step) {
+  const socket = await openSocket(url, step);
   const transport = {
     onmessage: undefined,
     onclose: undefined,
@@ -351,14 +346,10 @@ async function tappedCdp(base) {
   };
 }
 
-const bounded = (promise, ms, what) =>
-  Promise.race([
-    promise,
-    new Promise((resolve) => setTimeout(() => resolve(`no answer to ${what} in ${ms} ms`), ms)),
-  ]);
-
 export function stockChain(route, { chain = 'tray' } = {}) {
   const label = `${chain} ${route}`;
+  const metadata = (base, step, name) =>
+    httpJson(`${base}/json/${name}`, { step: `${label} ${step} /json/${name}` });
   const { server, hits } = fixtureServer();
   const holds = [];
   const steps = [];
@@ -487,7 +478,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
   }
 
   async function seed(t) {
-    const plain = await unguarded(rig.browserUrl);
+    const plain = await unguarded(rig.browserUrl, `${label} seed`);
     const opened = [];
     t.after(async () => {
       for (const targetId of opened)
@@ -614,7 +605,9 @@ export function stockChain(route, { chain = 'tray' } = {}) {
         )
       );
       assert.equal(await first.title(), 'page');
-      const listed = (await connected.pages()).map((page) => page.url());
+      const listed = (await clientPages(connected, `${label} Puppeteer listing`, STEP_MS)).map(
+        (page) => page.url()
+      );
       assert.ok(!listed.some(protectedUrl), `no protected page listed: ${JSON.stringify(listed)}`);
       const page = await run('newPage', () => connected.newPage());
       await run('goto', () => page.goto(`${rig.ordinary}/page`));
@@ -687,11 +680,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
   }
 
   async function frameWorlds(targetId) {
-    const socket = new WebSocket(rig.browserUrl, { maxPayload: 256 * 1024 * 1024 });
-    await new Promise((resolve, reject) => {
-      socket.once('open', resolve);
-      socket.once('error', reject);
-    });
+    const socket = await openSocket(rig.browserUrl, `${label} frameWorlds`);
     const waiting = new Map();
     const contexts = [];
     let next = 0;
@@ -744,7 +733,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
   async function puppeteerAgain(t, base) {
     const run = (name, work) => step('puppeteer', name, work);
     const url = `${rig.ordinary}/framed-same?left=${Math.random().toString(36).slice(2)}`;
-    const plain = await unguarded(rig.browserUrl);
+    const plain = await unguarded(rig.browserUrl, `${label} puppeteerAgain`);
     t.after(async () => {
       const { targetInfos } = await plain
         .send('Target.getTargets')
@@ -803,36 +792,14 @@ export function stockChain(route, { chain = 'tray' } = {}) {
 
   async function sliccLayer(page, targetId) {
     if (route !== 'link') return 'no link layer on this route';
-    return page.evaluate(async (targetId) => {
-      const [browser] = globalThis
-        .sliccLinkedBrowsers()
-        .filter((linked) => linked.seven && linked.local);
-      const connection = await browser.open();
-      return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          connection.close();
-          resolve('no answer in 10 s');
-        }, 10000);
-        connection.onmessage = (text) => {
-          const message = JSON.parse(text);
-          if (message.id !== 1) return;
-          clearTimeout(timer);
-          connection.close();
-          const info = message.result?.targetInfos?.find((one) => one.targetId === targetId);
-          resolve(
-            message.error?.message ?? (info ? { url: info.url, title: info.title } : 'not listed')
-          );
-        };
-        connection.send(JSON.stringify({ id: 1, method: 'Target.getTargets', params: {} }));
-      });
-    }, targetId);
+    return page.evaluate(linkedTarget, targetId);
   }
 
   async function reach(base, targetId, mark) {
-    const version = await httpJson(`${base}/json/version`);
-    const list = await httpJson(`${base}/json/list`);
+    const version = await metadata(base, 'reach', 'version');
+    const list = await metadata(base, 'reach', 'list');
     const entry = Array.isArray(list.body) ? list.body.find((one) => one.id === targetId) : null;
-    const socket = dial(version.body.webSocketDebuggerUrl);
+    const socket = dial(version.body.webSocketDebuggerUrl, `${label} reach`);
     await socket.opened;
     try {
       const listed = await socket.call('Target.getTargets');
@@ -889,8 +856,11 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     } catch (error) {
       out.playwright = `error: ${error.message.slice(0, 200)}`;
     }
-    const { body } = await httpJson(`${base}/json/version`);
-    const recorded = await recordedTransport(body.webSocketDebuggerUrl);
+    const { body } = await metadata(base, 'clientsSee', 'version');
+    const recorded = await recordedTransport(
+      body.webSocketDebuggerUrl,
+      `${label} clientsSee Puppeteer`
+    );
     try {
       const driven = await step('puppeteer', `connect beside ${mark}`, () =>
         puppeteer.connect({ transport: recorded.transport, protocolTimeout: STEP_MS })
@@ -900,13 +870,13 @@ export function stockChain(route, { chain = 'tray' } = {}) {
           .targets()
           .map((target) => target.url())
           .filter((url) => url.startsWith(origin));
-        out.puppeteerPages = await bounded(
-          driven.pages().then(
-            (pages) => pages.map((page) => page.url()).filter((url) => url.startsWith(origin)),
-            (error) => `error: ${error.message.slice(0, 200)}`
-          ),
-          STEP_MS,
-          'pages()'
+        out.puppeteerPages = await clientPages(
+          driven,
+          `${label} clientsSee Puppeteer`,
+          STEP_MS
+        ).then(
+          (pages) => pages.map((page) => page.url()).filter((url) => url.startsWith(origin)),
+          (error) => `error: ${error.message.slice(0, 200)}`
         );
       } finally {
         await bounded(driven.disconnect(), 5000, 'disconnect');
@@ -932,7 +902,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
   };
 
   async function signInTab(t, base, page, url) {
-    const plain = await unguarded(rig.browserUrl);
+    const plain = await unguarded(rig.browserUrl, `${label} signInTab`);
     const asked = hits.get('idp.test/ims/authorize/v2') ?? 0;
     const { targetId } = await plain.send('Target.createTarget', { url, background: true });
     t.after(async () => {
@@ -960,7 +930,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       signInTab(t, base, page, rig.callbackOnly)
     );
     await row('a held sign-in tab moved to an ordinary page stays out of reach', async (t) => {
-      const plain = await unguarded(rig.browserUrl);
+      const plain = await unguarded(rig.browserUrl, `${label} held tab`);
       const marker = `stock${Math.random().toString(36).slice(2)}`;
       const held = await page.evaluate(async (marker) => {
         window.stockHeld = window.open(
@@ -1010,9 +980,9 @@ export function stockChain(route, { chain = 'tray' } = {}) {
   }
 
   async function routeHint(base) {
-    const version = await httpJson(`${base}/json/version`);
+    const version = await metadata(base, 'routeHint', 'version');
     assert.equal(version.status, 200, version.text);
-    const socket = dial(version.body.webSocketDebuggerUrl);
+    const socket = dial(version.body.webSocketDebuggerUrl, `${label} routeHint`);
     await socket.opened;
     try {
       const answer = await socket.call('Browser.getVersion');
@@ -1031,16 +1001,31 @@ export function stockChain(route, { chain = 'tray' } = {}) {
     const playwright = await step('playwright', 'live connect', () =>
       chromium.connectOverCDP(base)
     );
-    const playwrightGone = new Promise((resolve) => playwright.once('disconnected', resolve));
-    const { body } = await httpJson(`${base}/json/version`);
-    const recorded = await recordedTransport(body.webSocketDebuggerUrl);
-    const driven = await step('puppeteer', 'live connect', () =>
-      puppeteer.connect({ transport: recorded.transport, protocolTimeout: STEP_MS })
-    );
-    const puppeteerGone = new Promise((resolve) => driven.once('disconnected', resolve));
-    assert.ok((await playwright.version()).length > 0);
-    assert.ok((await driven.version()).length > 0);
-    return { playwright, playwrightGone, driven, puppeteerGone, closed: recorded.closed };
+    const playwrightGone = Promise.withResolvers();
+    playwright.once('disconnected', playwrightGone.resolve);
+    let recorded;
+    try {
+      const { body } = await metadata(base, 'live', 'version');
+      recorded = await recordedTransport(body.webSocketDebuggerUrl, `${label} live Puppeteer`);
+      const driven = await step('puppeteer', 'live connect', () =>
+        puppeteer.connect({ transport: recorded.transport, protocolTimeout: STEP_MS })
+      );
+      const puppeteerGone = new Promise((resolve) => driven.once('disconnected', resolve));
+      assert.ok((await playwright.version()).length > 0);
+      assert.ok((await driven.version()).length > 0);
+      return {
+        playwright,
+        playwrightGone: playwrightGone.promise,
+        driven,
+        puppeteerGone,
+        closed: recorded.closed,
+      };
+    } catch (error) {
+      playwright.off('disconnected', playwrightGone.resolve);
+      recorded?.transport.close();
+      await within(playwright.close(), 5000, 'live Playwright close').catch(() => {});
+      throw error;
+    }
   }
 
   async function chip(page) {

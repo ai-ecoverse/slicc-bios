@@ -18,6 +18,7 @@ import {
   screen,
   shots,
   shows,
+  vaultReady,
 } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
@@ -2233,10 +2234,7 @@ test('on a pull request’s preview with the real vault, a CIMD sign-in in Setti
   await handedOff(page);
   await ready(page, undefined, { tools: false });
   await agentUp(page);
-  await page.within(
-    60000,
-    () => document.querySelector('slicc-app').model.vault.availability() === 'ready'
-  );
+  await vaultReady(page);
   assert.equal(
     await page.evaluate(
       () => new URL(document.querySelector('iframe[data-vault="core"]').src).origin
