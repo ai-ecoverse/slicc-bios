@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { INHERITED, PROTECTED } from '../../src/seed/guard.js';
+import { eventually } from './bios.mjs';
 import {
   errorFrame,
   failed,
@@ -191,12 +192,13 @@ test('state an unsafe receipt cannot revive when redaction changes its envelope'
 
 test('state registration filtering retains an unsafe receipt until publication', async (t) => {
   const wire = protocol(t);
-  wire.target('parity-registration');
+  const entry = wire.target('parity-registration');
   const session = await wire.attach('parity-registration');
+  entry.tree.frame = { ...errorFrame('parity-registration'), loaderId: 'failed' };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-parity-registration',
-    params: { frame: { ...errorFrame('parity-registration'), loaderId: 'failed' } },
+    params: { frame: entry.tree.frame },
   });
   await flush();
   const mark = wire.delivered.length;
@@ -210,10 +212,11 @@ test('state registration filtering retains an unsafe receipt until publication',
     },
   };
   wire.emit(event);
+  entry.tree.frame = { ...plainFrame('parity-registration'), loaderId: 'ordinary' };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-parity-registration',
-    params: { frame: { ...plainFrame('parity-registration'), loaderId: 'ordinary' } },
+    params: { frame: entry.tree.frame },
   });
   await flush();
   assert.equal(
@@ -225,9 +228,56 @@ test('state registration filtering retains an unsafe receipt until publication',
   assert.ok(wire.delivered.slice(mark).some((reply) => reply.method === event.method));
 });
 
+test('a registration update is not restored by an announced loader missing from the frame-tree reply', {
+  timeout: 10000,
+}, async (t) => {
+  const wire = protocol(t);
+  const id = 'registration-unverified';
+  const entry = wire.target(id);
+  const session = await wire.attach(id);
+  const commit = (frame) =>
+    wire.emit({ method: 'Page.frameNavigated', sessionId: `guard-${id}`, params: { frame } });
+  entry.tree.frame = { ...errorFrame(id), loaderId: 'sealed' };
+  commit(entry.tree.frame);
+  await flush();
+
+  entry.tree.frame = plainFrame(id);
+  wire.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === session);
+  commit({ ...entry.tree.frame, loaderId: 'announced' });
+  const read = await eventually(() => {
+    const request = wire.held.find(
+      (m) => m.method === 'Page.getFrameTree' && m.sessionId === session
+    );
+    assert.ok(
+      request,
+      'waiting for the replacement tree read; held: ' + wire.held.map((m) => m.method)
+    );
+    return request;
+  });
+  wire.hold(() => false);
+  wire.release(read);
+  await flush();
+  const mark = wire.delivered.length;
+  const method = 'ServiceWorker.workerRegistrationUpdated';
+  wire.emit({
+    method,
+    sessionId: session,
+    params: {
+      registrations: [
+        { registrationId: 'ordinary-registration', scopeURL: ordinary, isDeleted: false },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(
+    wire.delivered.slice(mark).some((m) => m.method === method),
+    false
+  );
+});
+
 test('state synthesized network metadata retains the original receipt', async (t) => {
   const wire = protocol(t);
-  wire.target('parity-network');
+  const entry = wire.target('parity-network');
   const session = await wire.attach('parity-network');
   const params = {
     requestId: 'parity-network-request',
@@ -247,10 +297,11 @@ test('state synthesized network metadata retains the original receipt', async (t
     },
   });
   await flush();
+  entry.tree.frame = { ...errorFrame('parity-network'), loaderId: 'failed' };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-parity-network',
-    params: { frame: { ...errorFrame('parity-network'), loaderId: 'failed' } },
+    params: { frame: entry.tree.frame },
   });
   await flush();
   const mark = wire.delivered.length;
@@ -260,10 +311,11 @@ test('state synthesized network metadata retains the original receipt', async (t
     params: { requestId: params.requestId, timestamp: 1 },
   };
   wire.emit(event);
+  entry.tree.frame = { ...plainFrame('parity-network'), loaderId: 'ordinary' };
   wire.emit({
     method: 'Page.frameNavigated',
     sessionId: 'guard-parity-network',
-    params: { frame: { ...plainFrame('parity-network'), loaderId: 'ordinary' } },
+    params: { frame: entry.tree.frame },
   });
   await flush();
   assert.equal(
