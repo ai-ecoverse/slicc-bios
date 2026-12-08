@@ -464,6 +464,31 @@ for (const route of [undefined, { kind: 'link' }]) {
     );
   });
 
+  test(`on the ${name} route, only an already published ordinary worker has a destruction notice`, {
+    timeout: 8000,
+  }, async () => {
+    const known = 'visible-worker';
+    const unseen = 'pending-worker';
+    const script = { type: 'worker', url: 'https://ordinary.invalid/worker.js', title: 'Worker' };
+    const { raw, got, send } = client({ [known]: script, [unseen]: script }, route);
+    const info = await send('Target.getTargetInfo', { targetId: known });
+    assert.equal(info.result?.targetInfo.targetId, known);
+    assert.ok((await send('Target.setDiscoverTargets', { discover: true })).result);
+    const start = got.length;
+    raw.emit({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { ...script, targetId: unseen } },
+    });
+    for (const targetId of [unseen, known, known])
+      raw.emit({ method: 'Target.targetDestroyed', params: { targetId } });
+    assert.ok((await send('Browser.getVersion')).result);
+    const notices = got.slice(start).filter((m) => m.method === 'Target.targetDestroyed');
+    assert.deepEqual(
+      notices.map((m) => m.params.targetId),
+      [known]
+    );
+  });
+
   test(`on the ${name} route, a nested worker whose parent is itself a worker turns with its root page on hold`, async () => {
     const id = Math.random().toString(36).slice(2);
     const pageId = `nest-page-${id}`;

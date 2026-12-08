@@ -1333,6 +1333,7 @@ class Guard {
   dedicatedOwners = new Map();
   workerSlots = new Map();
   workerReceipts = new WeakMap();
+  hiddenWorkerRemovals = new WeakSet();
   closingPages = new Map();
   readiness = new Map();
   readinessReplies = new WeakMap();
@@ -8783,7 +8784,7 @@ class Guard {
       this.forgetClientAttachesForTarget(params.targetId);
       this.boundClientAttached();
       if (nav?.session) this.navSessions.delete(nav.session);
-      return this.forgetTargetOrigins(params.targetId);
+      return this.forgetTargetOrigins(params.targetId, message);
     }
     if (method === 'Target.detachedFromTarget') {
       this.detachedSessions.delete(params.sessionId);
@@ -8808,7 +8809,7 @@ class Guard {
     return false;
   }
 
-  forgetTargetOrigins(targetId) {
+  forgetTargetOrigins(targetId, message) {
     this.failedOriginReads.delete(this.documentRoots.get(targetId));
     this.failedOriginReads.delete(targetId);
     this.contentErrors.delete(this.documentRoots.get(targetId));
@@ -8829,7 +8830,7 @@ class Guard {
     this.ownOrigins.delete(this.frameRoots.get(targetId));
     this.ownOrigins.delete(targetId);
     this.documentRoots.delete(targetId);
-    return hidden;
+    return hidden || this.hiddenWorkerRemovals.has(message);
   }
 
   async dispatchIframeNotice(message, notice) {
@@ -13657,7 +13658,24 @@ class Guard {
       this.refuse(was);
   }
 
-  destroyed(targetId) {
+  noteWorkerRemoval(message, targetId) {
+    const published = this.publishedInfo.get(targetId)?.info;
+    const info =
+      this.hints.get(targetId)?.params.targetInfo ?? this.targets.get(targetId)?.info ?? published;
+    if (!WORKER_TYPES.has(info?.type)) return;
+    const worker = this.workerFor(targetId);
+    if (
+      published?.type !== info.type ||
+      this.privateWorker(targetId, info) ||
+      (worker !== undefined && !(this.shown.has(worker) && this.workerOpen(worker))) ||
+      this.workerAuthority(targetId).denied
+    )
+      this.hiddenWorkerRemovals.add(message);
+  }
+
+  destroyed(message) {
+    const targetId = message.params?.targetId;
+    this.noteWorkerRemoval(message, targetId);
     for (const [id, entry] of this.sessions)
       if (entry.targetId === targetId) this.revokeWorkerOwner(id);
     for (const [id, slot] of this.workerSlots)
@@ -13828,7 +13846,7 @@ class Guard {
     this.signalProof(message);
     if (message.method === 'Target.targetCreated' || message.method === 'Target.targetInfoChanged')
       this.receiveHint(message);
-    if (message.method === 'Target.targetDestroyed') this.destroyed(message.params?.targetId);
+    if (message.method === 'Target.targetDestroyed') this.destroyed(message);
     this.updateFrameLinks(message);
     this.rememberUnsafe(message);
     if (STRUCTURE.has(message.method)) this.scopeEvent(message);
