@@ -1964,7 +1964,7 @@ class Guard {
       this.publishedTabs.delete(message.params.targetId);
   }
 
-  call(method, params, sessionId, deadline, tabRetirement, current) {
+  call(method, params, sessionId, deadline, tabRetirement, { current, unplacedTree } = {}) {
     if (this.closed || this.gone.has(sessionId))
       return Promise.resolve({ error: { code: -32000, message: UNGUARDED } });
     const placement = this.placements.get(sessionId);
@@ -1980,8 +1980,10 @@ class Guard {
         if (current && !current()) return resolve(message);
         if (!this.closed && method === 'Page.getFrameTree' && !message.error) {
           const tree = message.result?.frameTree;
-          if (!this.observeDocuments(this.scopeTarget(sessionId), tree, documentVersion))
+          if (!this.observeDocuments(this.scopeTarget(sessionId), tree, documentVersion)) {
+            unplacedTree?.(tree, message.sessionId);
             return resolve({ error: { code: -32000, message: PROTECTED } });
+          }
           if (nav?.session === sessionId) this.recordDocument(nav.targetId, tree?.frame);
         }
         const owner = this.scopes.get(placement)?.sessionId;
@@ -5230,6 +5232,7 @@ class Guard {
       proof &&
         this.navs.get(proof.targetId) === proof.nav &&
         this.revisions.get(proof.targetId) === proof.revision &&
+        (!proof.closeState || this.currentBlankClose(proof)) &&
         this.strandable(proof.targetId, proof.nav)
     );
   }
@@ -5238,13 +5241,76 @@ class Guard {
     return this.currentProof(proof) && !this.pageLocked(proof.targetId);
   }
 
-  async stranded(targetId) {
+  currentBlankClose({ targetId, nav, closeState }) {
+    return (
+      this.readiness.get(targetId) === closeState &&
+      nav === closeState.nav &&
+      nav.session === nav.historyPageRefusal &&
+      !nav.retired &&
+      this.navSessions.get(nav.session) === nav &&
+      this.publishing(closeState.sessionId, targetId, closeState.entry) &&
+      !this.ownOrigin(targetId) &&
+      !this.retiredTargets.has(targetId)
+    );
+  }
+
+  neutralCloseTree(tree, root) {
+    const frames = this.documentFrames(tree);
+    const frame = frames?.[0];
+    return (
+      frames?.length === 1 &&
+      frame.id === root &&
+      !frame.parentId &&
+      frame.loaderId === undefined &&
+      frame.url === BLANKED &&
+      !frame.urlFragment &&
+      ['null', '://'].includes(frame.securityOrigin) &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined &&
+      !this.frameLive(frame)
+    );
+  }
+
+  async confirmBlankClose(proof, closeState) {
+    const info = await this.openerInfo(proof.targetId);
+    if (
+      info?.type !== 'page' ||
+      info.url !== BLANKED ||
+      this.privateTarget(info) ||
+      (await this.confirmHeldAncestry(info))
+    )
+      return null;
+    const closing = { ...proof, closeState };
+    return this.fresh(closing) ? closing : null;
+  }
+
+  staleBlankClose(message) {
+    const proof = this.recoveries.get(message);
+    return proof?.closeState && !this.fresh(proof);
+  }
+
+  async stranded(targetId, command) {
     const nav = this.navs.get(targetId);
     if (!this.strandable(targetId, nav)) return null;
     if (!(await this.placed(nav.session)) || !this.strandable(targetId, nav)) return null;
     const proof = { targetId, nav, revision: this.revisions.get(targetId) };
-    const answer = await this.answered(this.call('Page.getFrameTree', {}, nav.session));
+    const state =
+      command?.method === 'Target.closeTarget' &&
+      command.sessionId === undefined &&
+      this.readiness.get(targetId);
+    let blank = false;
+    const observation = state?.blankExitRoot
+      ? {
+          unplacedTree: (tree, session) => {
+            blank = session === nav.session && this.neutralCloseTree(tree, state.blankExitRoot);
+          },
+        }
+      : undefined;
+    const answer = await this.answered(
+      this.call('Page.getFrameTree', {}, nav.session, undefined, undefined, observation)
+    );
     if (!this.currentProof(proof)) return null;
+    if (blank && answer?.error) return this.confirmBlankClose(proof, state);
     const frames = answer && !answer.error ? this.documentFrames(answer.result?.frameTree) : null;
     if (!frames || frames[0].parentId) return null;
     if (frames.some((frame) => this.frameLive(frame))) {
@@ -5881,8 +5947,9 @@ class Guard {
 
   async replacementTree(session, deadline, current) {
     const version = this.documentVersion;
-    const tree = (await this.call('Page.getFrameTree', {}, session, deadline, undefined, current))
-      .result?.frameTree;
+    const tree = (
+      await this.call('Page.getFrameTree', {}, session, deadline, undefined, { current })
+    ).result?.frameTree;
     return this.documentFrames(tree) ? { tree, version } : null;
   }
 
@@ -12434,7 +12501,7 @@ class Guard {
     }
     if (!guarded) return false;
     if (this.sealedChild(this.targets.get(params.targetId)?.info)) return true;
-    const proof = STRANDED.has(method) ? await this.stranded(params.targetId, owner) : null;
+    const proof = STRANDED.has(method) ? await this.stranded(params.targetId, message) : null;
     if (!proof) return true;
     this.recoveries.set(message, proof);
     return false;
@@ -12781,6 +12848,7 @@ class Guard {
     if (this.heldCommand(message)) return this.refuseHeld(message);
     const entry = this.sessions.get(message.sessionId);
     if (
+      this.staleBlankClose(message) ||
       (entry?.workerOwner && this.workerAliasLost(entry)) ||
       ((message.method === 'Target.attachToTarget' || message.method === 'Target.getTargetInfo') &&
         this.revokedReceipt(message))
@@ -12888,7 +12956,8 @@ class Guard {
       events: [],
     };
     this.readiness.set(target, state);
-    if (!this.historyBlankAcknowledgement(state)) this.readinessReplies.set(command, state);
+    if (this.historyBlankAcknowledgement(state)) state.blankExitRoot = state.nav.historySetup.frame;
+    else this.readinessReplies.set(command, state);
     state.timer = setTimeout(() => this.endReadiness(state, false), HINT_MS);
     state.timer.unref?.();
   }
