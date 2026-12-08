@@ -14,6 +14,7 @@ import {
   watchOpened,
   watchSignIns,
 } from '../../src/seed/held.js';
+import { eventually } from './bios.mjs';
 
 const SEVEN = 'https://seven.invalid';
 const MARK = 'BASELINE-IDP-BODY';
@@ -49,6 +50,7 @@ function browser(infos, { redacted }) {
   const later = [];
   let sessions = 0;
   let listings = 0;
+  let listingReplies = 0;
   const own = (sessionId) => owners.get(sessionId) ?? sessionId?.split('~')[0];
   const shown = (info) =>
     redacted && info.url.startsWith('about:blank') ? { ...info, url: 'about:blank' } : info;
@@ -112,21 +114,23 @@ function browser(infos, { redacted }) {
       send(text) {
         const command = JSON.parse(text);
         const reply = answer(command);
-        queueMicrotask(() =>
-          connection.onmessage?.(
+        queueMicrotask(() => {
+          if (!connection.onmessage) return;
+          connection.onmessage(
             JSON.stringify({
               id: command.id,
               ...(command.sessionId ? { sessionId: command.sessionId } : {}),
               ...reply,
             })
-          )
-        );
+          );
+          if (command.method === 'Target.getTargets') listingReplies += 1;
+        });
       },
     };
     return Promise.resolve(connection);
   };
   open.after = (count, run) => later.push({ at: listings + count, run });
-  open.count = () => listings;
+  open.listingReplies = () => listingReplies;
   return open;
 }
 
@@ -623,11 +627,29 @@ function idpPage(url) {
   return { type: 'page', url, title: `${MARK}-idp`, openerId: 'seven', canAccessOpener: false };
 }
 
-async function listedOnce(open) {
-  const from = open.count();
-  for (let n = 0; n < 1200 && open.count() < from + 2; n++) await pause(5);
-  await pause(20);
+function twoListingReplies(open) {
+  const from = open.listingReplies();
+  const expected = from + 2;
+  return eventually(() => {
+    const last = open.listingReplies();
+    assert.ok(
+      last >= expected,
+      `fixture Target.getTargets replies: started at ${from}, expected at least ${expected}, last observed ${last}`
+    );
+  });
 }
+
+test('the fixture wait reports a missing second listing reply', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let replies = 7;
+  const waiting = twoListingReplies({ listingReplies: () => replies });
+  replies += 1;
+  t.mock.timers.tick(6000);
+  await assert.rejects(
+    waiting,
+    /fixture Target.getTargets replies: started at 7, expected at least 9, last observed 8/
+  );
+});
 
 async function lagging({
   id,
@@ -711,7 +733,7 @@ for (const [index, [form, shape]] of Object.entries(FORMS).entries()) {
       other: `XW${index}`,
       form: shape,
       watch: true,
-      before: ({ open }) => listedOnce(open),
+      before: ({ open }) => twoListingReplies(open),
     });
   });
 
@@ -808,15 +830,15 @@ for (const [index, [name, { opener: by, kept, flight }]] of Object.entries(ORDIN
     const watcher = watchOpened({ hosts, own: SEVEN, storage: undefined, every: 50 });
     watcher.poke();
     try {
-      await listedOnce(open);
+      await twoListingReplies(open);
       infos[id] = {
         ...infos[id],
         url: 'https://ordinary.invalid/search?client_id=experience-catalyst-prod',
       };
-      await listedOnce(open);
+      await twoListingReplies(open);
       await unreachable('link', open, [id]);
       infos[id] = { ...infos[id], url: 'https://ordinary.invalid/next' };
-      await listedOnce(open);
+      await twoListingReplies(open);
       if (kept) {
         await unreachable('link', open, [id]);
         assert.equal(isHeld(id, undefined), true);
@@ -841,8 +863,8 @@ const LANDING =
   'https://ims-na1.adobelogin.com/landing?child=1#access_token=BASELINE-IDP-BODY-token';
 const landing = () => LANDING;
 const quiet = async ({ open }) => {
-  await listedOnce(open);
-  await listedOnce(open);
+  await twoListingReplies(open);
+  await twoListingReplies(open);
 };
 const asClient =
   (id) =>
@@ -899,8 +921,8 @@ for (const route of BASELINED)
         late: 3,
         watch: how.watch,
         before: async (seen) => {
-          await listedOnce(seen.open);
-          await listedOnce(seen.open);
+          await twoListingReplies(seen.open);
+          await twoListingReplies(seen.open);
           await (how.watch ? how.before : how.before(id))(seen);
         },
         route,
@@ -932,7 +954,7 @@ test('on the link route, the fake IMS flow of the sign-in rows (authorize, then 
         openerId: 'RIc',
         canAccessOpener: true,
       };
-      await listedOnce(open);
+      await twoListingReplies(open);
       await unreachable('link', open, ['RI', 'RIc', 'RIg']);
     },
   });
@@ -1027,8 +1049,8 @@ for (const [route, flight] of Object.entries(MARKED))
       const [first] = await navigated(idps);
       assert.deepEqual(first, { id, held: true, listed: true });
       infos[free] = noopener(free);
-      await listedOnce(open);
-      await listedOnce(open);
+      await twoListingReplies(open);
+      await twoListingReplies(open);
       await sweep({ hosts, own: SEVEN, storage: undefined });
       assert.equal(isHeld(free, undefined), false, `the ${route} watcher or sweep held ${free}`);
       const agent = await client(guardFor(route, open));
@@ -1080,9 +1102,12 @@ for (const [index, [name, value]] of Object.entries(FOREIGN).entries())
       await sweep({ hosts, own: SEVEN, storage });
       const watcher = watchOpened({ hosts, own: SEVEN, storage, every: 50 });
       watcher.poke();
-      await listedOnce(open);
-      await listedOnce(open);
-      watcher.stop();
+      try {
+        await twoListingReplies(open);
+        await twoListingReplies(open);
+      } finally {
+        watcher.stop();
+      }
       assert.equal(
         isHeld(free, storage),
         route !== 'devtools',
