@@ -1,7 +1,34 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { bounded, clientPages, httpJson, linkedTarget, socketOpen } from './remote-cdp-waits.mjs';
+import {
+  bounded,
+  cdpSocket,
+  clientPages,
+  httpJson,
+  linkedTarget,
+  socketOpen,
+} from './remote-cdp-waits.mjs';
+
+const MARKS = ['vault.sliccy.ai', 'VAULT-MARK', 'PLAIN-MARK', 'SESSION-MARK', 'token=', 'png'];
+const NONE = 'replies 0, error replies 0, events 0, other 0';
+
+function rawSocket(t, readyState = 1) {
+  const socket = Object.assign(new EventEmitter(), { readyState });
+  socket.send = t.mock.fn();
+  socket.hear = (message) => socket.emit('message', Buffer.from(JSON.stringify(message)));
+  return socket;
+}
+
+function unprinted(expected) {
+  return (error) => {
+    assert.equal(error.message, expected);
+    for (const mark of MARKS) assert.equal(error.message.includes(mark), false, mark);
+    return true;
+  };
+}
+
+const flushed = () => new Promise(setImmediate);
 
 test('the stock fixture terminates a stalled handshake, not a connected socket', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -138,4 +165,92 @@ test('the link fixture closes a late open without querying it and keeps the exis
   const error = new Error('link closed');
   ready = Promise.reject(error);
   await assert.rejects(linkedTarget('fixture'), (actual) => actual === error);
+});
+
+test('a raw CDP call unanswered for 60 s names its method, id, socket state and message counts, never a message', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const socket = rawSocket(t);
+  const client = cdpSocket(socket);
+  socket.hear({
+    method: 'Target.targetInfoChanged',
+    params: { targetInfo: { url: 'http://vault.sliccy.ai/?token=1', title: 'VAULT-MARK' } },
+  });
+  const title = client.call('Runtime.evaluate', { expression: 'document.title' }, 'SESSION-MARK');
+  socket.hear({ id: 1, sessionId: 'SESSION-MARK', result: { result: { value: 'PLAIN-MARK' } } });
+  assert.equal((await title).result.result.value, 'PLAIN-MARK');
+
+  const shot = client.call('Page.captureScreenshot', { format: 'png' }, 'SESSION-MARK');
+  let outcome = 'pending';
+  shot.then(
+    () => {
+      outcome = 'answered';
+    },
+    () => {
+      outcome = 'failed';
+    }
+  );
+  assert.deepEqual(JSON.parse(socket.send.mock.calls[1].arguments[0]), {
+    id: 2,
+    method: 'Page.captureScreenshot',
+    params: { format: 'png' },
+    sessionId: 'SESSION-MARK',
+  });
+  socket.hear({
+    method: 'Page.frameNavigated',
+    params: { frame: { url: 'http://vault.sliccy.ai/?token=2' } },
+    sessionId: 'SESSION-MARK',
+  });
+  socket.hear({ id: 9, error: { message: 'refused http://vault.sliccy.ai/' } });
+  socket.hear({ id: '2', result: 'VAULT-MARK' });
+  t.mock.timers.tick(59999);
+  await flushed();
+  assert.equal(outcome, 'pending');
+  t.mock.timers.tick(1);
+  await assert.rejects(
+    shot,
+    unprinted(
+      'Page.captureScreenshot id=2 unanswered after 60000ms; socket open; during the wait: replies 0, error replies 1, events 1, other 1; before it: replies 1, error replies 0, events 1, other 0'
+    )
+  );
+
+  const closing = cdpSocket(rawSocket(t, 2));
+  const odd = closing.call('http://vault.sliccy.ai/?token=3');
+  t.mock.timers.tick(60000);
+  await assert.rejects(
+    odd,
+    unprinted(
+      `a method id=1 unanswered after 60000ms; socket closing; during the wait: ${NONE}; before it: ${NONE}`
+    )
+  );
+});
+
+test('a raw CDP call whose socket closes first fails as closed, with its code and without the reason', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const socket = rawSocket(t);
+  const client = cdpSocket(socket);
+  const navigate = client.call('Page.navigate', { url: 'http://vault.sliccy.ai/?token=4' });
+  socket.hear({
+    method: 'Page.frameStartedNavigating',
+    params: { url: 'http://vault.sliccy.ai/' },
+  });
+  socket.readyState = 3;
+  socket.emit('close', 1008, Buffer.from('VAULT-MARK http://vault.sliccy.ai/?token=5'));
+  await assert.rejects(
+    navigate,
+    unprinted(
+      `socket closed before Page.navigate id=1 was answered, code 1008; during the wait: replies 0, error replies 0, events 1, other 0; before it: ${NONE}`
+    )
+  );
+  assert.deepEqual(await client.done, {
+    code: 1008,
+    reason: 'VAULT-MARK http://vault.sliccy.ai/?token=5',
+  });
+  const late = client.wait(() => false, 1000, 'late frame');
+  t.mock.timers.tick(1000);
+  await assert.rejects(
+    late,
+    unprinted(
+      `late frame unanswered after 1000ms; socket closed, code 1008; during the wait: ${NONE}; before it: replies 0, error replies 0, events 1, other 0`
+    )
+  );
 });
