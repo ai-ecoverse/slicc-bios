@@ -12,16 +12,28 @@ const ORDINARY = 'synthetic-ordinary-credential-00000000';
 const MCP = 'synthetic-mcp-credential-00000000';
 const MODEL = 'synthetic-model-credential+/00000000';
 const GRANT = 'synthetic-grant-credential+/00000000';
+const SCRUBBED = 'synthetic-scrubbed-value-00000000';
+const ECHOED = /^\/(scrub|plain|SCRUB)\//;
 const chrome = await launch({ vault: false, intercept: [] });
 const vault = await realVault(new URL(chrome.url).origin, {
   version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
 });
-const bearer = (request) =>
-  request.headers.find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+const named = (request, wanted) =>
+  request.headers.find(([name]) => name.toLowerCase() === wanted)?.[1];
+const bearer = (request) => named(request, 'authorization');
 const upstream = await fakeLlm(chrome.cdp, {
   hosts: [HOST],
   answer(request, body) {
     const path = new URL(request.url).pathname;
+    if (ECHOED.test(path))
+      return {
+        status: 200,
+        headers: [
+          ['content-type', 'application/json'],
+          ['x-echo', SCRUBBED],
+        ],
+        body: JSON.stringify({ echo: SCRUBBED, header: named(request, 'x-echo-value') ?? null }),
+      };
     const wanted = path.startsWith('/mcp') ? MCP : ORDINARY;
     if (bearer(request) !== `Bearer ${wanted}`) return { status: 401, body: 'unauthorized' };
     const headers = [
@@ -412,7 +424,7 @@ test('a Settings MCP record supplies root mcpcat directly and scrubs the complet
   }
 });
 
-test('root mcpcat started by the cone’s sudo uses the owner’s Settings sign-in from the agent’s mcp.json, and while a policy file is missing the vault decides: MCP goes on for root, a secret is refused as paused, and a scoop gets no sign-in', {
+test('root mcpcat started by the cone’s sudo uses the owner’s Settings sign-in from the agent’s mcp.json, and while a policy file is missing the vault decides: MCP goes on for root, a secret is refused as paused, and a scoop’s call to the registered server, which carries no sign-in, is refused as paused', {
   timeout: 900000,
 }, async (t) => {
   const page = await opened(t);
@@ -515,33 +527,102 @@ test('root mcpcat started by the cone’s sudo uses the owner’s Settings sign-
   const theirs = await scoop('id -un; mcpcat tools BB');
   const told = `${theirs.stdout}${theirs.stderr}`;
   assert.match(theirs.stdout, /^scoop-probe$/m);
-  assert.equal(theirs.status, 4, told);
-  assert.match(told, /This user gets no placeholder for this server/);
+  assert.notEqual(theirs.status, 0, told);
   assert.equal(told.includes(MCP), false);
   assert.equal(told.includes(placeholder), false);
-  const scoopSent = upstream.requests.slice(scoopBefore);
-  assert.ok(scoopSent.length > 0, 'the scoop’s request never reached the server');
+  const bare = await scoop(`curl -sS '${HOST}mcp'`);
+  const answered = `${bare.stdout}${bare.stderr}`;
+  assert.match(answered, /refused \(policy-paused\)/);
+  assert.equal(answered.includes(MCP), false);
+  assert.equal(answered.includes(placeholder), false);
   assert.deepEqual(
-    [...new Set(scoopSent.map((item) => item.url))],
-    [`${HOST}mcp`],
-    'the scoop’s slice holds a request that is not its mcpcat’s'
+    upstream.requests.slice(scoopBefore),
+    [],
+    'a scoop’s call to the registered server went out while the policy is paused'
   );
-  const opening = (item) => {
-    const packet = JSON.parse(item.body || '{}');
-    const meta = packet.params?._meta?.['io.modelcontextprotocol/clientInfo'];
-    const info = meta ?? packet.params?.clientInfo;
-    return item.method === 'POST' && packet.jsonrpc === '2.0' && info?.name === 'mcpcat';
-  };
-  assert.ok(scoopSent.some(opening), 'the scoop’s slice holds no mcpcat opening request');
-  for (const item of scoopSent) {
-    const whole = [
-      item.method,
-      item.url,
-      JSON.stringify(item.headers),
-      String(item.body ?? ''),
-    ].join('\n');
-    assert.equal(bearer(item), undefined, whole);
-    assert.equal(whole.includes(MCP), false, 'a scoop got the owner’s sign-in');
-    assert.equal(whole.includes(placeholder), false, 'a scoop sent the owner’s placeholder');
+});
+
+test('with the real vault offering mcpScrub 2, a root curl without a placeholder to a registered MCP server goes out scrubbed both ways and audited, to a URL near it or elsewhere as it was, and an M-SEARCH is unmatched elsewhere and refused as request-invalid on the server', {
+  timeout: 900000,
+}, async (t) => {
+  const page = await opened(t);
+  assert.equal(
+    await page.evaluate(
+      () => document.querySelector('slicc-app').model.vault.status()?.capabilities?.mcpScrub
+    ),
+    2
+  );
+  const { placeholder } = await record(page, 'SCRUB_VALUE', SCRUBBED);
+  await page.evaluate(
+    (url) =>
+      document
+        .querySelector('slicc-app')
+        .model.vault.endpoints({ add: { mcp: [{ server: 'scrub', url }] } }),
+    `${HOST}scrub`
+  );
+  const content = JSON.stringify({ jsonrpc: '2.0', id: 1, params: { value: SCRUBBED } });
+  await page.evaluate(async (content) => {
+    const client = await globalThis.sliccKernelClient();
+    try {
+      await client.fs.writeFile('/tmp/scrub-body.json', content);
+    } finally {
+      await client.close();
+    }
+  }, content);
+  const audited = async () =>
+    (await pageOp(page, 'audit', { limit: 1000 })).audit.filter(
+      (entry) => entry.type === 'mcp' && entry.scrubOnly === true
+    );
+  const auditBefore = (await audited()).length;
+  const before = upstream.requests.length;
+  const scrubbed = await shell(
+    page,
+    `curl -sS --fail-with-body -H 'X-Echo-Value: ${SCRUBBED}' -H 'Content-Type: application/json' --data-binary @/tmp/scrub-body.json '${HOST}scrub/call?q=synthetic-query'`
+  );
+  const said = `${scrubbed.stdout}${scrubbed.stderr}`;
+  assert.equal(scrubbed.status, 0, said);
+  const sent = upstream.requests.slice(before);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'POST');
+  assert.equal(sent[0].url, `${HOST}scrub/call?q=synthetic-query`);
+  assert.equal(named(sent[0], 'x-echo-value'), placeholder);
+  assert.deepEqual(JSON.parse(sent[0].body), {
+    jsonrpc: '2.0',
+    id: 1,
+    params: { value: placeholder },
+  });
+  assert.equal(bearer(sent[0]), undefined);
+  assert.equal(JSON.stringify(sent).includes(SCRUBBED), false);
+  assert.equal(said.includes(SCRUBBED), false);
+  assert.deepEqual(JSON.parse(scrubbed.stdout), { echo: placeholder, header: placeholder });
+  const entries = await audited();
+  assert.equal(entries.length, auditBefore + 1);
+  const entry = entries.find((item) => item.server === 'scrub');
+  assert.equal(entry.uid, 0);
+  assert.equal(JSON.stringify(entries).includes(SCRUBBED), false);
+  assert.equal(JSON.stringify(entries).includes('synthetic-query'), false);
+  for (const path of ['plain/call?q=synthetic-query', 'SCRUB/call?q=synthetic-query']) {
+    const plainBefore = upstream.requests.length;
+    const plain = await shell(
+      page,
+      `curl -sS --fail-with-body -H 'X-Echo-Value: ${SCRUBBED}' '${HOST}${path}'`
+    );
+    assert.equal(plain.status, 0, `${plain.stdout}${plain.stderr}`);
+    const went = upstream.requests.slice(plainBefore);
+    assert.equal(went.length, 1);
+    assert.equal(went[0].url, `${HOST}${path}`);
+    assert.equal(named(went[0], 'x-echo-value'), SCRUBBED);
+    assert.deepEqual(JSON.parse(plain.stdout), { echo: SCRUBBED, header: SCRUBBED });
   }
+  const searchBefore = upstream.requests.length;
+  const search = await shell(page, `curl -sS --fail-with-body -X M-SEARCH '${HOST}plain/search'`);
+  assert.equal(search.status, 0, `${search.stdout}${search.stderr}`);
+  assert.deepEqual(
+    upstream.requests.slice(searchBefore).map((item) => [item.method, item.url]),
+    [['M-SEARCH', `${HOST}plain/search`]]
+  );
+  const invalid = await shell(page, `curl -sS -X M-SEARCH '${HOST}scrub/search'`);
+  assert.match(`${invalid.stdout}${invalid.stderr}`, /refused \(request-invalid\)/);
+  assert.equal(upstream.requests.length, searchBefore + 1);
+  assert.equal((await audited()).length, auditBefore + 1);
 });
