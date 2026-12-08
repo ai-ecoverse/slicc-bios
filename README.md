@@ -1256,6 +1256,8 @@ On a pull request's preview, the chat test's CIMD sign-in row runs against the r
 
 Each `remote-cdp-stock-*.test.mjs` registers its own subtests so JUnit names the route file, not the shared helper. The fixture waits up to 10 s to open its raw sockets, Puppeteer recording transport or linked-browser connection. Its JSON metadata reads get 10 s for headers and body together. A timeout names the setup step and reports the socket state, whether the selected link opened, or the HTTP status if headers arrived. A stalled Puppeteer page listing outside a timed client step reports its local target count after 60 s, without asking the browser another question.
 
+The raw CDP client both remote CDP fixtures use (`dial` in `test/integration/remote-cdp.mjs`, over `cdpSocket` in `test/integration/remote-cdp-waits.mjs`) gives each call 60 s. A call with no reply by then fails as unanswered, and a socket that closes first fails as closed, with its close code. Each names the method (a name not shaped like a CDP method reads `a method`) and the request id, the socket's state, and how many replies, error replies, events and other messages arrived during the wait and before it. Neither guesses at a cause or prints a message, a parameter, a result, a URL or the close reason.
+
 Require `ci / integration` and `ci / review`. A shard can retry up to three failing files once if JUnit identifies them and time permits. A retry that passes does not excuse a new flake, a strict test or a changed test file. The separate `vault drift` workflow is not required, and neither is `Cutover candidate` (see [Storage cutover](#storage-cutover-slicc-7)), which tests seven's adapter against an unreleased kernel commit.
 
 ## Hosting
