@@ -354,15 +354,21 @@ async function settled(ctx) {
 const UNSWITCHED =
   ' If Install / Update offers Restart agent, the running agent started before this install and isn’t replaced until you restart it or reload.';
 
-async function dropNotice(ctx, record) {
+async function onDisk(ctx) {
   const base = parse((await text(ctx.root, 'var/lib/slicc/agent/package.json')) ?? 'null');
-  const pin = base?.dependencies?.[AGENT.name] ?? null;
-  const at = await ctx.installed();
+  return { pin: base?.dependencies?.[AGENT.name] ?? null, at: await ctx.installed() };
+}
+
+const unconfirmed = (pin, at) =>
+  `Seven installed its certified lock, but /opt/agent has ${at ?? 'no agent'} instead of ${pin}.`;
+
+async function dropNotice(ctx, record) {
+  const { pin, at } = await onDisk(ctx);
   if (at === null || at !== pin)
     return {
       key: 'removed',
       title: `Seven removed the beta ${record.version}`,
-      body: `Seven installed its certified lock, but /opt/agent has ${at ?? 'no agent'} instead of ${pin}.${UNSWITCHED}`,
+      body: `${unconfirmed(pin, at)}${UNSWITCHED}`,
     };
   const title = `Certified agent ${pin} installed`;
   if (compare(pin, record.version) >= 0)
@@ -466,8 +472,11 @@ export function createBetas({
     ctx.forget();
     show();
     await run({});
+    const { pin, at } = await onDisk(ctx);
+    const back =
+      at !== null && at === pin ? `Seven went back to certified ${pin}.` : unconfirmed(pin, at);
     throw Object.assign(new Error(problem), {
-      plain: `Couldn’t install the agent’s beta ${record.version} (${problem}). Seven went back to certified ${record.certified}.`,
+      plain: `Couldn’t install the agent’s beta ${record.version} (${problem}). ${back}`,
     });
   }
 
