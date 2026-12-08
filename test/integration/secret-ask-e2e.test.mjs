@@ -468,7 +468,7 @@ test('^C in the terminal withdraws the sealed ask its program was waiting on: th
   assert.deepEqual(page.errors, []);
 });
 
-test('a terminal in a second tab asks while the first tab’s terminal waits on its ask: both are root, so the vault refuses the second with EAGAIN and no request, the first stays pending until its own Deny reaches it, and the second tab’s next ask gets a fresh id whose value reaches only that terminal', async (t) => {
+test('a second tab’s terminal asks while the first tab’s waits: it gets EAGAIN and no id, the first ends only by its own Deny, and its next ask gets a fresh id and its own answer', async (t) => {
   const fake = await startFakeVault({ secrets: [] });
   t.after(() => fake.close());
   const setup = `() => { if (location.origin === ${JSON.stringify(new URL(chrome.url).origin)}) localStorage.setItem('slicc-os.vault-origin', ${JSON.stringify(fake.origin)}); }`;
