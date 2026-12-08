@@ -5,6 +5,7 @@ import {
   admits,
   forgetHostTarget,
   guardProtected,
+  PROFILED,
   PROTECTED,
   TAB_ONLY,
   TAB_PREFIX,
@@ -23,6 +24,8 @@ export const PORT_CLOSED = "this browser's DevTools port didn't answer: it may h
 export const OPEN_WAIT = 10000;
 const ANNOUNCED = -1;
 const NOT_FOUND = -32601;
+const EXTENSION_PROFILED =
+  'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them';
 
 function command(text) {
   try {
@@ -494,6 +497,13 @@ function settleDetach(event, attaching, retire) {
   retire(sessionId);
 }
 
+function extensionError(method, message) {
+  return message === EXTENSION_PROFILED &&
+    /^(?:Debugger|DOMDebugger|Profiler|HeapProfiler)\./.test(method)
+    ? PROFILED
+    : message;
+}
+
 export function extensionConnection(cdp, every) {
   const sessions = new Map();
   const attaching = new Set();
@@ -588,7 +598,10 @@ export function extensionConnection(cdp, every) {
         },
         (error) => {
           if (attachment) attaching.delete(attachment);
-          deliver({ ...envelope, error: { code: -32000, message: error.message } });
+          deliver({
+            ...envelope,
+            error: { code: -32000, message: extensionError(method, error.message) },
+          });
         }
       );
     },
