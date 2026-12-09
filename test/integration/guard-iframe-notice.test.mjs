@@ -93,11 +93,20 @@ async function subscribed(t) {
   return { p, event, parent, top, child, neighbor, arriving, publicInput };
 }
 
+function parentConfirmation(events, guardian, session) {
+  assert.ok(guardian, 'the child guardian was consulted');
+  const index = events.findIndex((m) => m.id === guardian.id && m.sessionId === guardian.session);
+  assert.notEqual(index, -1, 'the guardian returned its conflicting parent frame');
+  const reply = events.slice(index + 1).find((m) => m.sessionId === session && m.result?.frameTree);
+  return reply?.result.frameTree;
+}
+
 const confirmed = ['before placement', 'with root echo', 'with sibling update'];
 const guardianDifferences = new Map([
   ['guardian on different loader', { loaderId: 'other-ordinary-loader' }],
   ['guardian on different root', { id: 'other-ordinary-root' }],
   ['guardian on different parent frame', { parentId: 'other-ordinary-parent' }],
+  ['parent tree omits disputed child', { parentId: 'other-ordinary-parent' }],
   ['guardian on different ordinary URL', { url: other }],
   ['guardian reply on issued session', {}],
 ]);
@@ -204,6 +213,7 @@ for (const timing of [
         sessionId: parent,
         params: { sessionId: issued, targetId: 'child' },
       });
+    if (timing === 'parent tree omits disputed child') top.tree.childFrames = [neighbor.tree];
     const raw = { ...child.info, ...(timing === 'read still blank' ? { url: '' } : {}) };
     p.release(gate, {
       result: { targetInfo: raw },
@@ -225,12 +235,22 @@ for (const timing of [
       assert.equal(event(attached, 'child', parent), undefined);
       return;
     }
+    if (timing === 'parent tree omits disputed child') {
+      await wait('the guard requested detachment of the child missing from its parent’s tree', () =>
+        p.sent.find((m) => m.method === 'Target.detachFromTarget' && m.params.sessionId === issued)
+      );
+      assert.deepEqual(parentConfirmation(arriving, guardianReads.at(-1), parent), top.tree);
+      assert.equal(event(attached, 'child', parent), undefined);
+      return;
+    }
     const notice = await wait('actor received the issued child on its subscribed host', () =>
       event(attached, 'child', parent)
     );
     assert.equal(notice.params.sessionId, issued);
     assert.equal(p.sessions.get(issued), 'child');
     const before = arriving.slice(0, publicInput.get(notice));
+    if (timing === 'guardian on different parent frame')
+      assert.deepEqual(parentConfirmation(before, guardianReads.at(-1), parent), top.tree);
     assert.ok(before.some((m) => m.id === gate.id && m.result?.targetInfo?.url === raw.url));
     const initialLoader = timing === 'changed document' ? 'second' : 'first';
     assert.ok(
