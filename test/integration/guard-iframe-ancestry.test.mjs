@@ -168,6 +168,44 @@ test('a srcdoc target in an ordinary page stays visible and attachable', {
   await reachable(p, 'srcdoc-child');
 });
 
+for (const protectedPage of [false, true]) {
+  test(`iframe discovery verifies the embedding page before announcing an empty URL: protected=${protectedPage}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const p = setup(t);
+    p.target('owner', 'page', frameAt('owner', undefined, protectedPage ? SECRET : CROSS));
+    const child = frame(p, 'provisional-srcdoc', '', 'owner');
+    child.info.parentFrameId = 'owner';
+    const g = p.inner();
+    const hint = g.targetHint.bind(g);
+    let done;
+    t.mock.method(g, 'targetHint', (message) => {
+      const work = hint(message);
+      done.resolve(work);
+      return work;
+    });
+    const announce = async (method) => {
+      done = Promise.withResolvers();
+      const mark = p.delivered.length;
+      p.emit({ method, params: { targetInfo: { ...child.info } } });
+      await done.promise;
+      return p.delivered
+        .slice(mark)
+        .filter((m) => m.params?.targetInfo?.targetId === child.info.targetId)
+        .map((m) => m.method);
+    };
+    assert.deepEqual(
+      await announce('Target.targetCreated'),
+      protectedPage ? [] : ['Target.targetCreated']
+    );
+    child.info.url = child.tree.frame.url = 'about:srcdoc';
+    assert.deepEqual(
+      await announce('Target.targetInfoChanged'),
+      protectedPage ? [] : ['Target.targetInfoChanged']
+    );
+  });
+}
+
 test('an ordinary iframe with no parentId is admitted once its frame ancestry is recorded from its ordinary page', async (t) => {
   const { p, session } = await placedPage(t);
   frame(p, 'cross', CROSS, 'root', null);

@@ -2200,14 +2200,18 @@ class Guard {
     }
   }
 
-  srcdocTarget(info) {
+  needsEmbeddingOwner(info) {
     if (!info) return false;
     const known = this.targets.get(info.targetId);
     if ((info.type ?? known?.type) !== 'iframe') return false;
     const root =
       this.documentRoots.get(info.targetId) ?? this.frameRoots.get(info.targetId) ?? info.targetId;
     return (
-      SRCDOC.test(info.url) || SRCDOC.test(known?.reported) || SRCDOC.test(this.frames.get(root))
+      !info.url ||
+      known?.reported === '' ||
+      SRCDOC.test(info.url) ||
+      SRCDOC.test(known?.reported) ||
+      SRCDOC.test(this.frames.get(root))
     );
   }
 
@@ -2336,13 +2340,13 @@ class Guard {
   }
 
   hiddenSrcdoc(info) {
-    return this.srcdocTarget(info) && !this.srcdocOwners.get(info.targetId)?.current?.(info);
+    return this.needsEmbeddingOwner(info) && !this.srcdocOwners.get(info.targetId)?.current?.(info);
   }
 
   async ownerRefusal(targetId, info, limit) {
     if (info && (await this.confirmHeldAncestry(info))) return SIGNIN_HELD;
     if (
-      this.srcdocTarget(info ?? this.targets.get(targetId)?.info) &&
+      this.needsEmbeddingOwner(info ?? this.targets.get(targetId)?.info) &&
       (!info || !(await this.verifySrcdocOwners(info, limit)))
     )
       return PROTECTED;
@@ -2373,7 +2377,7 @@ class Guard {
     if (!session) return false;
     const id = info?.targetId ?? caller?.params?.targetId;
     const known = this.targets.get(id)?.info;
-    if (!this.srcdocTarget(info) && !this.srcdocTarget(known)) return false;
+    if (!this.needsEmbeddingOwner(info) && !this.needsEmbeddingOwner(known)) return false;
     const entry = this.sessions.get(session);
     if (
       entry &&
@@ -14090,7 +14094,7 @@ class Guard {
     const published = this.publishedInfo.get(targetId)?.info;
     const info =
       this.hints.get(targetId)?.params.targetInfo ?? this.targets.get(targetId)?.info ?? published;
-    if (this.srcdocTarget(info) && (!published || this.hiddenSrcdoc(info)))
+    if (this.needsEmbeddingOwner(info) && (!published || this.hiddenSrcdoc(info)))
       this.hiddenTargetRemovals.add(message);
     if (!WORKER_TYPES.has(info?.type)) return;
     const worker = this.workerFor(targetId);
