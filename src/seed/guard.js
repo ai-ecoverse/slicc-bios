@@ -6338,10 +6338,11 @@ class Guard {
 
   async replacementTree(session, deadline, current) {
     const version = this.documentVersion;
-    const tree = (
-      await this.call('Page.getFrameTree', {}, session, deadline, undefined, { current })
-    ).result?.frameTree;
-    return this.documentFrames(tree) ? { tree, version } : null;
+    const answer = await this.call('Page.getFrameTree', {}, session, deadline, undefined, {
+      current,
+    });
+    const tree = answer.result?.frameTree;
+    return this.documentFrames(tree) ? { tree, version, session: answer.sessionId } : null;
   }
 
   confirmReplacement(targetId, observation) {
@@ -8615,6 +8616,103 @@ class Guard {
     return { ...raw, url: this.frames.get(this.frameRoots.get(targetId)) || '' };
   }
 
+  withholdAttachment(session, parent, info, owner, observed, edge) {
+    if (this.retainUnconfirmedChild(session, info, owner, observed, edge))
+      return this.uncertainProof(info.targetId);
+    this.cut(session, parent);
+    return false;
+  }
+
+  unpublishedChild(session, entry) {
+    return (
+      this.publishing(session, entry.targetId, entry) &&
+      !entry.published &&
+      !this.published.has(session) &&
+      !this.shown.has(session)
+    );
+  }
+
+  retainUnconfirmedChild(session, info, owner, observed, acquired) {
+    const entry = owner?.entry;
+    const edge = entry?.unconfirmedChild?.edge ?? acquired;
+    if (
+      !entry ||
+      !edge ||
+      edge.session !== session ||
+      edge.target !== info.targetId ||
+      !this.unpublishedChild(session, entry) ||
+      observed?.session !== session ||
+      info.type !== 'iframe' ||
+      info.url !== ERROR_PAGE
+    )
+      return false;
+    const frame = observed.tree.frame,
+      record = this.errorRecord(info.targetId);
+    if (
+      frame.id !== info.targetId ||
+      frame.url !== ERROR_PAGE ||
+      frame.loaderId !== undefined ||
+      !frame.unreachableUrl ||
+      !record ||
+      record.loaderId !== undefined ||
+      record.unreachableUrl !== frame.unreachableUrl ||
+      this.frameLive(frame) ||
+      !edge.parent?.published ||
+      !frame.parentId ||
+      edge.parentFrame !== frame.parentId ||
+      edge.owner !== info.parentId ||
+      edge.parent.frameId !== frame.parentId
+    )
+      return false;
+    const ticket = entry.unconfirmedChild ?? {
+      edge,
+      failed: record.unreachableUrl,
+      revision: this.revisions.get(edge.target),
+      ownerRevision: this.revisions.get(edge.owner),
+    };
+    if (!this.unconfirmedChildCurrent(ticket, entry) || ticket.failed !== record.unreachableUrl)
+      return false;
+    entry.unconfirmedChild = ticket;
+    return true;
+  }
+
+  unconfirmedChildCurrent({ edge, revision, ownerRevision }, entry) {
+    const { target, session, parent, owner, outer, parentFrame, guardian } = edge;
+    const ownerDocument = this.aggregateDocument(owner);
+    return (
+      edge.frame === parentFrame &&
+      ownerDocument.frame === edge.frame &&
+      ownerDocument.loader === edge.loader &&
+      !edge.retired &&
+      !edge.replaced &&
+      edge.group?.edges.get(edge.key) === edge &&
+      entry.parent === outer &&
+      this.publishing(session, target, entry) &&
+      this.publishing(outer, owner, parent) &&
+      parent.frameId === parentFrame &&
+      this.published.has(outer) &&
+      this.targets.get(owner)?.type === 'page' &&
+      this.ordinarySrcdocOwner(this.targets.get(owner)?.info) &&
+      this.navs.get(owner) === guardian &&
+      this.liveGuardian(guardian, guardian?.session) &&
+      this.revisions.get(target) === revision &&
+      this.revisions.get(owner) === ownerRevision &&
+      this.documentRoots.get(target) === target &&
+      this.targets.get(target)?.type === 'iframe' &&
+      this.targets.get(target)?.info?.parentId === owner &&
+      !this.retiredTargets.has(target) &&
+      !this.relatedHeld(target) &&
+      !this.pendingTarget(target) &&
+      !this.quarantined.has(session) &&
+      !this.ownOrigin(target) &&
+      !this.failedTargetOrigin(target) &&
+      !this.errorFrames.has(target) &&
+      !this.ownOrigins.get(target)?.loader &&
+      !this.frameLoaders.get(target) &&
+      !this.hostDocuments.get(target)?.has(target)
+    );
+  }
+
   async inspect(sessionId, targetId, parent, recoverable = false, owner, notice) {
     if (this.privateSessions.has(sessionId) || this.retiredTargets.has(targetId)) return false;
     const edge = notice?.aggregate;
@@ -8638,10 +8736,8 @@ class Guard {
     }
     if (this.childErrorCandidate(info) || (NAV_TYPES.has(info.type) && this.is.target(info))) {
       const observed = await this.replacementTree(sessionId, Date.now() + ANSWER_MS);
-      if (!this.confirmReplacement(targetId, observed) || this.sealedChild(info)) {
-        this.cut(sessionId, parent);
-        return false;
-      }
+      if (!this.confirmReplacement(targetId, observed) || this.sealedChild(info))
+        return this.withholdAttachment(sessionId, parent, raw, owner, observed, edge);
     }
     const guarded = await this.target(targetId);
     const proof = await this.attachmentProof(targetId, guarded, recoverable, owner);
@@ -9717,8 +9813,11 @@ class Guard {
   }
 
   withdraw(sessionId, targetId, parent) {
+    const hiddenChild =
+      this.sessions.get(sessionId)?.unconfirmedChild && !this.publishedInfo.has(targetId);
     this.cut(sessionId, parent, false);
     if (
+      !hiddenChild &&
       ![...this.sessions].some(
         ([id, entry]) => entry.targetId === targetId && this.shown.has(id) && !this.blocked.has(id)
       )
@@ -13423,6 +13522,133 @@ class Guard {
     );
   }
 
+  liveGuardian(nav, session) {
+    return (
+      !!session &&
+      this.navSessions.get(session) === nav &&
+      nav?.session === session &&
+      nav.done &&
+      !nav.held &&
+      !nav.failed &&
+      !nav.retired &&
+      !nav.detached &&
+      this.privateSessions.has(session) &&
+      !this.gone.has(session) &&
+      !this.detachedSessions.has(session)
+    );
+  }
+
+  async childReadLocation(session, edge, deadline, current) {
+    if (!current()) return;
+    const reply = await this.call('Page.getFrameTree', {}, session, deadline, undefined, {
+      current,
+    });
+    const frames = this.documentFrames(reply.result?.frameTree),
+      root = frames?.[0];
+    if (
+      !reply.error &&
+      reply.sessionId === session &&
+      current() &&
+      frames?.length === 1 &&
+      root.id === edge.target &&
+      root.parentId === edge.parentFrame &&
+      root.loaderId === undefined &&
+      httpLocation(root.url) &&
+      this.sameDocumentOrdinary(root.url) &&
+      root.securityOrigin === URL.parse(root.url)?.origin &&
+      root.unreachableUrl === undefined &&
+      root.unreachableURL === undefined &&
+      !this.protectedFrame(root)
+    )
+      return documentLocation(root);
+  }
+
+  async confirmChildRead(ticket, deadline, current) {
+    const { edge } = ticket;
+    const url = await this.childReadLocation(edge.session, edge, deadline, current);
+    if (!url || !current()) return false;
+    const owner = this.watchOwner(edge.session);
+    this.touch(edge.target, false, owner);
+    const nav = this.navs.get(edge.target);
+    if (
+      !nav ||
+      !(await this.within(
+        nav.ready.then(() => !nav.failed),
+        Math.max(0, deadline - Date.now())
+      )) ||
+      !current()
+    )
+      return false;
+    const session = nav.session;
+    const armed = () => this.navs.get(edge.target) === nav && this.liveGuardian(nav, session);
+    if (
+      session === edge.session ||
+      this.sessions.has(session) ||
+      !armed() ||
+      (await this.childReadLocation(session, edge, deadline, current)) !== url
+    )
+      return false;
+    const seen = this.scopes.get(edge.target)?.placementDocument;
+    if (
+      !seen ||
+      seen.frame !== edge.target ||
+      seen.url !== url ||
+      seen.origin !== URL.parse(url)?.origin ||
+      seen.failed !== undefined ||
+      seen.loader !== undefined
+    )
+      return false;
+    return () =>
+      armed() &&
+      this.scopes.get(edge.target)?.placementDocument === seen &&
+      !this.linkSetupRefusalBlocks(edge.target, nav) &&
+      this.frames.get(edge.target) === url &&
+      this.parents.get(edge.target) === edge.parentFrame;
+  }
+
+  deferChildRead(message) {
+    const { sessionId } = message,
+      entry = this.sessions.get(sessionId),
+      ticket = entry?.unconfirmedChild;
+    if (
+      message.method !== 'Runtime.evaluate' ||
+      !ticket ||
+      !this.unpublishedChild(sessionId, entry)
+    )
+      return false;
+    const seal = this.errorRecord(entry.targetId);
+    if (!seal || seal.loaderId !== undefined || seal.unreachableUrl !== ticket.failed) return false;
+    const deadline = Date.now() + ANSWER_MS;
+    const epoch = this.proofEpoch.get(entry.targetId);
+    const live = () =>
+      entry.unconfirmedChild === ticket &&
+      this.proofEpoch.get(entry.targetId) === epoch &&
+      this.unconfirmedChildCurrent(ticket, entry);
+    const pinned = () =>
+      live() &&
+      this.unpublishedChild(sessionId, entry) &&
+      this.errorRecord(entry.targetId) === seal &&
+      Date.now() < deadline &&
+      this.owns(message) &&
+      !this.finished.has(message);
+    if (!pinned()) return false;
+    let confirmed;
+    const checking = this.confirmChildRead(ticket, deadline, pinned).then(
+      (matches) => {
+        if (!matches || !pinned() || this.unsafe.has(message) || !matches()) return false;
+        this.contentErrors.delete(ticket.edge.target);
+        confirmed = matches;
+        return true;
+      },
+      () => false
+    );
+    this.replacementReads.set(message, {
+      checking,
+      current: () => live() && !this.errorRecord(entry.targetId) && confirmed?.(),
+    });
+    return true;
+  }
+
   deferReplacementRead(message, ticket) {
     const { method, sessionId } = message;
     const commit = ticket.replacement;
@@ -13469,7 +13695,8 @@ class Guard {
 
   unsafeAtReceipt(message) {
     const { method, sessionId } = message;
-    if (sealable(method) && this.errorDocument(sessionId, method)) return true;
+    if (sealable(method) && this.errorDocument(sessionId, method))
+      return !this.deferChildRead(message);
     if (RECOVERS.has(method)) return false;
     const state = this.readiness.size && this.readiness.get(this.scopeTarget(sessionId));
     if (state && !state.done && state.sessionId === sessionId) return true;

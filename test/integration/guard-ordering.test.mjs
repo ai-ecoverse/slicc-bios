@@ -107,6 +107,86 @@ for (const initial of ['error', 'ordinary']) {
   });
 }
 
+for (const disagreement of ['document', 'session', 'child detached', 'parent detached']) {
+  test(`a fresh read of an unannounced error child needs the same live ordinary document: ${disagreement}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const wire = protocol(t);
+    wire.distinctSessions();
+    wire.target('parent');
+    const parent = await wire.attach('parent');
+    const entry = wire.target('child', 'iframe', errorFrame('child', 'parent'), 'parent');
+    const child = wire.attached('child', parent);
+    const read = () => wire.send('Runtime.evaluate', { expression: 'document.title' }, child);
+    await flush();
+    const mark = wire.sent.length;
+    refusal(await read());
+    assert.ok(
+      !wire.sent
+        .slice(mark)
+        .some((m) => m.method === 'Target.detachFromTarget' && m.params.sessionId === child)
+    );
+    assert.ok(
+      !wire.delivered.some(
+        (m) => m.method === 'Target.attachedToTarget' && m.params.sessionId === child
+      )
+    );
+    const ordinary = plainFrame('child', 'parent');
+    entry.tree = { frame: ordinary };
+    const seen = [];
+    wire.hold((m) => {
+      if (
+        m.method !== 'Page.getFrameTree' ||
+        wire.sessions.get(m.sessionId) !== 'child' ||
+        m.sessionId === child
+      )
+        return false;
+      seen.push(m.sessionId);
+      const frame =
+        disagreement === 'document' ? { ...ordinary, url: ordinary.url + '?different' } : ordinary;
+      const sessionId = disagreement === 'session' ? child : m.sessionId;
+      queueMicrotask(() => {
+        if (seen.length === 1 && disagreement.endsWith('detached')) {
+          wire.emit({
+            method: 'Target.detachedFromTarget',
+            params: { sessionId: disagreement === 'child detached' ? child : parent },
+          });
+        }
+        wire.release(m, { sessionId, result: { frameTree: { frame } } });
+      });
+      return true;
+    });
+    refusal(await read());
+    assert.ok(seen.length, 'the second session was asked for its child tree');
+    assert.ok(
+      !wire.clients(mark).some((m) => m.method === 'Runtime.evaluate'),
+      'neither read was forwarded'
+    );
+  });
+}
+
+test('a recovered child read loses its pending reply when its parent session detaches', {
+  timeout: 5000,
+}, async (t) => {
+  const wire = protocol(t);
+  wire.distinctSessions();
+  wire.target('parent');
+  const parent = await wire.attach('parent');
+  const entry = wire.target('child', 'iframe', errorFrame('child', 'parent'), 'parent');
+  const child = wire.attached('child', parent);
+  await flush();
+  refusal(await wire.send('Runtime.evaluate', { expression: 'document.title' }, child));
+  entry.tree = { frame: plainFrame('child', 'parent') };
+  wire.hold((m) => m.method === 'Runtime.evaluate' && m.sessionId === child && m.id < 2 ** 30);
+  const read = wire.request('Runtime.evaluate', { expression: 'document.title' }, child);
+  await flush();
+  const pending = wire.held.find((m) => m.id === read.id);
+  assert.ok(pending, 'the verified fresh read reached the issued child');
+  wire.emit({ method: 'Target.detachedFromTarget', params: { sessionId: parent } });
+  wire.release(pending);
+  refusal(await read.answer);
+});
+
 test('ordering B pixels and input: a page holding a proven seven error child keeps refusing input and MHTML', {
   timeout: 5000,
 }, async (t) => {
