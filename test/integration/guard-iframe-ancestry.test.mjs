@@ -141,7 +141,7 @@ test('an ordinary iframe nested inside a protected iframe is ordinary: shown, li
   assert.deepEqual(leaks(p, SECRET), []);
 });
 
-test("an srcdoc iframe whose TargetInfo has no parentId and whose frame tree names seven's page is ordinary while seven's page stays unreachable", async (t) => {
+test("an srcdoc iframe whose TargetInfo has no parentId and whose frame tree names seven's page is unlisted and unattachable", async (t) => {
   const p = setup(t);
   p.target('seven', 'page', {
     ...plainFrame('seven'),
@@ -150,10 +150,22 @@ test("an srcdoc iframe whose TargetInfo has no parentId and whose frame tree nam
   });
   frame(p, 'sprinkle', 'about:srcdoc', 'seven', null);
   frame(p, 'framed', 'about:srcdoc', 'seven', null).info.parentFrameId = 'seven';
-  await reachable(p, 'sprinkle');
-  await reachable(p, 'framed');
+  await unreachable(p, 'sprinkle');
+  await unreachable(p, 'framed');
+  assert.ok(
+    !p.clients().some((message) => message.method === 'Runtime.evaluate'),
+    'no command reaches the sprinkle frame'
+  );
   await unreachable(p, 'seven');
   assert.deepEqual(leaks(p, protectedOrigin), []);
+});
+
+test('a srcdoc target in an ordinary page stays visible and attachable', {
+  timeout: 5000,
+}, async (t) => {
+  const { p } = await placedPage(t);
+  frame(p, 'srcdoc-child', 'about:srcdoc', 'root');
+  await reachable(p, 'srcdoc-child');
 });
 
 test('an ordinary iframe with no parentId is admitted once its frame ancestry is recorded from its ordinary page', async (t) => {
@@ -465,7 +477,10 @@ for (const [variant, url, origin] of [
       !p.delivered.some((message) => JSON.stringify(message).includes(secret)),
       'no delivered envelope or param names the protected session'
     );
-    await reachable(p, 'nested');
+    if (url === 'about:srcdoc') {
+      assert.equal(shown(p, child), false);
+      await unreachable(p, 'nested');
+    } else await reachable(p, 'nested');
     assert.ok(child);
     assert.deepEqual(leaks(p, SECRET), []);
   });

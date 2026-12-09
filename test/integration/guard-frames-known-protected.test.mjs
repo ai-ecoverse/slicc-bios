@@ -471,15 +471,21 @@ test('an ordinary iframe whose parent page info is still unanswered is shown wit
   assert.equal(shownInfo(p, child).title, 'Cross title');
 });
 
-test('host policy: a seven sprinkle (sandboxed about:srcdoc in seven) is ordinary', async (t) => {
+test('host policy: a sandboxed srcdoc is not published through its protected owner', async (t) => {
   const { p } = await underPage(t, SEVEN);
-  frame(p, 'sprinkle', 'about:srcdoc', 'root', {
+  const child = frame(p, 'sprinkle', 'about:srcdoc', 'root', {
     securityOrigin: '://',
     sandboxFlags: ['scripts'],
   });
+  assert.equal(
+    p.inner().is.frame(child.tree.frame),
+    false,
+    'document classification uses its own fields'
+  );
+  assert.equal(await listed(p, 'sprinkle'), undefined);
   const attached = await p.send('Target.attachToTarget', { targetId: 'sprinkle', flatten: true });
-  assert.equal(attached.error, undefined);
-  assert.equal((await evaluate(p, attached.result.sessionId)).error, undefined);
+  assert.match(attached.error?.message ?? '', REFUSED);
+  assert.equal(attached.result, undefined);
 });
 
 test('host policy: an about:blank iframe with no protected opener or parent is ordinary', async (t) => {
