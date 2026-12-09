@@ -2208,10 +2208,25 @@ class Guard {
       this.documentRoots.get(info.targetId) ?? this.frameRoots.get(info.targetId) ?? info.targetId;
     return (
       !info.url ||
-      known?.reported === '' ||
+      (known?.reported === '' && !this.placedIframeAddress(info, root)) ||
       SRCDOC.test(info.url) ||
       SRCDOC.test(known?.reported) ||
       SRCDOC.test(this.frames.get(root))
+    );
+  }
+
+  placedIframeAddress(info, root) {
+    const doc = this.ownOrigins.get(root);
+    return (
+      httpLocation(info.url) &&
+      this.sameDocumentOrdinary(info.url) &&
+      this.documentRoots.get(info.targetId) === root &&
+      this.frames.get(root) === info.url &&
+      doc?.frame === root &&
+      !!doc.loader &&
+      !doc.positive &&
+      !doc.errorPage &&
+      doc.origin === URL.parse(info.url)?.origin
     );
   }
 
@@ -2225,26 +2240,93 @@ class Guard {
         this.failedOriginReads.has(frame) ||
         this.is.url(this.frames.get(frame))
       )
-        return;
+        return false;
       const owner = this.frameTarget(frame);
       if (owner) return owner;
       seen.add(frame);
       frame = this.parents.get(frame);
     }
+    if (frame) return false;
   }
 
-  srcdocParent(info) {
+  attachmentPlacement(session, entry, notice) {
+    const { read, root, childGuardian, aggregate: edge } = notice ?? {};
+    if (
+      !entry ||
+      !edge ||
+      edge.session !== session ||
+      edge.target !== entry.targetId ||
+      notice.entry !== entry ||
+      read?.targetId !== entry.targetId ||
+      read.type !== 'iframe' ||
+      !ANSWERABLE.test(read.url) ||
+      !this.sameDocumentOrdinary(read.url) ||
+      !root?.loaderId ||
+      !childGuardian?.root
+    )
+      return;
+    const { targetId, url, parentId } = read;
+    const outer = entry.parent;
+    const parent = this.sessions.get(outer);
+    if (
+      !parent?.published ||
+      !parent.frameId ||
+      parent.targetId !== parentId ||
+      entry.frameId !== root.id ||
+      childGuardian.session === session ||
+      !this.privateSessions.has(childGuardian.session) ||
+      this.targets.get(parentId)?.type !== 'page'
+    )
+      return;
+    const ownerDoc = { targetId: edge.owner, frameId: edge.frame, loaderId: edge.loader };
+    if (!ownerDoc.loaderId || edge.parent !== parent || edge.outer !== outer) return;
+    const matches = (frame) =>
+      frame.id === root.id &&
+      frame.parentId === ownerDoc.frameId &&
+      frame.loaderId === root.loaderId &&
+      documentLocation(frame) === url &&
+      frame.securityOrigin === URL.parse(url)?.origin &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined;
+    if (!matches(root) || !matches(childGuardian.root)) return;
+    const doc = { targetId, frameId: root.id, loaderId: root.loaderId };
+    return (info, id, ownerFrame) =>
+      !info.url &&
+      info.targetId === targetId &&
+      info.parentId === parentId &&
+      id === doc.frameId &&
+      ownerFrame === ownerDoc.frameId &&
+      parent.frameId === ownerDoc.frameId &&
+      !edge.retired &&
+      edge.group?.edges.get(edge.key) === edge &&
+      this.sameWorldDocument(outer, ownerDoc) &&
+      this.embeddingFrameTarget(ownerFrame) === parentId &&
+      this.targets.get(targetId)?.reported === url &&
+      this.frames.get(id) === url &&
+      this.publishing(session, targetId, entry) &&
+      entry.parent === outer &&
+      this.published.has(outer) &&
+      this.shown.has(outer) &&
+      this.publishing(outer, parentId, parent) &&
+      this.sameWorldDocument(session, doc) &&
+      this.navs.get(targetId) === childGuardian.nav &&
+      this.navSessions.get(childGuardian.session) === childGuardian.nav &&
+      childGuardian.nav.session === childGuardian.session &&
+      !childGuardian.nav.failed &&
+      !childGuardian.nav.retired;
+  }
+
+  srcdocParent(info, placement) {
     const { targetId } = info;
     const known = this.targets.get(targetId)?.info;
     const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
     const owners = new Set([info.parentId, known?.parentId].filter(Boolean));
-    for (const frame of new Set([
-      info.parentFrameId,
-      known?.parentFrameId,
-      this.parents.get(root),
-    ])) {
+    const parentFrame = this.parents.get(root);
+    for (const frame of new Set([info.parentFrameId, known?.parentFrameId, parentFrame])) {
       if (!frame) continue;
       const owner = this.embeddingFrameTarget(frame);
+      if (owner === undefined && frame !== parentFrame && placement?.(info, root, parentFrame))
+        continue;
       if (!owner) return;
       owners.add(owner);
     }
@@ -2273,14 +2355,14 @@ class Guard {
     );
   }
 
-  async verifySrcdocOwners(info, limit = ANSWER_MS) {
+  async verifySrcdocOwners(info, limit = ANSWER_MS, placement) {
     const { targetId } = info;
     if (
       info.type !== 'iframe' ||
       (!this.srcdocOwners.has(targetId) && this.srcdocOwners.size >= REMEMBERED)
     )
       return false;
-    const receipt = {};
+    const receipt = { placement };
     this.srcdocOwners.set(targetId, receipt);
     try {
       return await this.readSrcdocOwners(info, receipt, Date.now() + limit);
@@ -2297,7 +2379,7 @@ class Guard {
     const path = [];
     let child = info;
     while (child.type === 'iframe') {
-      const id = this.srcdocParent(child);
+      const id = this.srcdocParent(child, receipt.placement);
       const left = deadline - Date.now();
       if (!id || seen.has(id) || seen.size >= 64 || left <= 0) return false;
       seen.add(id);
@@ -2322,7 +2404,10 @@ class Guard {
       )
         return false;
       for (const step of path) {
-        if (this.srcdocParent(subject) !== step.id || this.revisions.get(step.id) !== step.revision)
+        if (
+          this.srcdocParent(subject, receipt.placement) !== step.id ||
+          this.revisions.get(step.id) !== step.revision
+        )
           return false;
         subject = this.targets.get(step.id)?.info;
         if (
@@ -9314,6 +9399,13 @@ class Guard {
     const outer = message.sessionId;
     if (outer !== undefined && !this.published.has(outer) && this.watching.has(outer))
       await this.watching.get(outer);
+    if (this.hiddenSrcdoc(info)) {
+      const placement = this.attachmentPlacement(sessionId, entry, notice);
+      if (!(await this.verifySrcdocOwners(info, ANSWER_MS, placement))) {
+        if (this.publishing(sessionId, info.targetId, entry)) this.cut(sessionId, outer, false);
+        return;
+      }
+    }
     if (
       !this.publishing(sessionId, info.targetId, entry) ||
       this.concealed(outer) ||
