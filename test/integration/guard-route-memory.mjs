@@ -1,6 +1,6 @@
 import { ownerSnapshot } from './guard-owner-snapshot.mjs';
 
-export function routeMemory() {
+export function routeMemory({ targetId = '1', fallback = () => ({}), announce = false } = {}) {
   const sent = [];
   let attached = 0;
   const frame = {
@@ -9,11 +9,12 @@ export function routeMemory() {
     url: 'https://ordinary.invalid/page',
     securityOrigin: 'https://ordinary.invalid',
   };
+  const targetInfo = { targetId, type: 'page', url: frame.url };
   const answer = (method, params = {}, sessionId) => {
     sent.push({ method, params, sessionId });
-    if (method === 'Target.getTargetInfo')
-      return { targetInfo: { targetId: '1', type: 'page', url: frame.url } };
-    if (method === 'Target.attachToTarget') return { sessionId: `memory-${++attached}` };
+    if (method === 'Target.getTargetInfo') return { targetInfo };
+    if (method === 'Target.attachToTarget')
+      return { sessionId: `memory-${targetId}-${++attached}` };
     if (method === 'Page.getFrameTree') return { frameTree: { frame } };
     if (method === 'DOM.getDocument') return { root: { nodeName: '#document', children: [] } };
     if (method === 'DOMSnapshot.captureSnapshot')
@@ -21,21 +22,26 @@ export function routeMemory() {
     if (method === 'Runtime.evaluate') return { result: { value: frame.url } };
     if (method === 'Page.getNavigationHistory')
       return { currentIndex: 0, entries: [{ id: 1, url: frame.url, title: 'ordinary' }] };
-    return {};
+    return fallback(method, params, sessionId);
+  };
+  const exchange = (text, deliver) => {
+    const { id, method, params, sessionId } = JSON.parse(text);
+    const envelope = { id, ...(sessionId ? { sessionId } : {}) };
+    try {
+      const result = answer(method, params, sessionId);
+      if (announce && method === 'Target.attachToTarget')
+        deliver({
+          method: 'Target.attachedToTarget',
+          params: { sessionId: result.sessionId, targetInfo, waitingForDebugger: false },
+        });
+      deliver({ ...envelope, result });
+    } catch (error) {
+      deliver({ ...envelope, error: { code: -32000, message: error.message } });
+    }
   };
   const raw = {
     send(text) {
-      const message = JSON.parse(text);
-      const result = answer(message.method, message.params, message.sessionId);
-      queueMicrotask(() =>
-        raw.onmessage?.(
-          JSON.stringify({
-            id: message.id,
-            ...(message.sessionId ? { sessionId: message.sessionId } : {}),
-            result,
-          })
-        )
-      );
+      queueMicrotask(() => exchange(text, (message) => raw.onmessage?.(JSON.stringify(message))));
     },
     close() {},
   };
@@ -65,16 +71,8 @@ export function routeMemory() {
       queueMicrotask(() => this.onopen?.());
     }
     send(text) {
-      const message = JSON.parse(text);
-      const result = answer(message.method, message.params, message.sessionId);
       queueMicrotask(() =>
-        this.onmessage?.({
-          data: JSON.stringify({
-            id: message.id,
-            ...(message.sessionId ? { sessionId: message.sessionId } : {}),
-            result,
-          }),
-        })
+        exchange(text, (message) => this.onmessage?.({ data: JSON.stringify(message) }))
       );
     }
     close() {}
@@ -84,15 +82,17 @@ export function routeMemory() {
     const reply = Promise.withResolvers();
     const current = ++id;
     let timer;
+    let last;
     connection.onmessage = (text) => {
       const message = JSON.parse(text);
+      last = message.id ?? message.method;
       if (message.id === current) {
         clearTimeout(timer);
         reply.resolve(message);
       }
     };
     timer = setTimeout(
-      () => reply.reject(new Error(`memory route did not answer ${method}`)),
+      () => reply.reject(new Error(`waiting for ${method} #${current}; last message: ${last}`)),
       3000
     );
     connection.send(

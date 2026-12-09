@@ -60,7 +60,8 @@ async function without(method) {
     load(specifier, context, next) {
       const loaded = next(specifier, context);
       if (specifier !== url.href) return loaded;
-      return { ...loaded, source: `${loaded.source}\nUNSAFE.delete(${JSON.stringify(method)});` };
+      const rules = method === 'Browser.cancelDownload' ? 'UNSAFE' : 'NEVER_FORWARD';
+      return { ...loaded, source: `${loaded.source}\n${rules}.delete(${JSON.stringify(method)});` };
     },
   });
   try {
