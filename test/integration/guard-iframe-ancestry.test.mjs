@@ -228,7 +228,7 @@ test('an iframe with no parent from any source is ordinary: listed and attachabl
   await unreachable(p, 'orphan-secret');
 });
 
-test("an iframe attached from the browser session stays drivable when its owning page's session is cut", async (t) => {
+test("an iframe attached from the browser session is cut when its owning page's session is cut", async (t) => {
   const { p, root, session } = await placedPage(t);
   frame(p, 'cross', CROSS, 'root');
   const attached = await p.send('Target.attachToTarget', { targetId: 'cross', flatten: true });
@@ -239,9 +239,8 @@ test("an iframe attached from the browser session stays drivable when its owning
   p.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: root.info } });
   await settle();
   assert.ok(detachedTo(p, session), 'the page session is cut');
-  assert.ok(!detachedTo(p, child), 'the separately attached iframe session is kept');
-  assert.ok(!cutInChrome(p, child), 'the separately attached iframe is not detached');
-  assert.equal((await evaluate(p, child)).error, undefined);
+  assert.ok(detachedTo(p, child), 'the separately attached iframe session is cut too');
+  assert.match((await evaluate(p, child)).error?.message ?? '', REFUSED);
 });
 
 test('an iframe attached from the browser session keeps taking commands once its owning page turns protected, with no event about it', async (t) => {
@@ -317,7 +316,7 @@ for (const reserved of [false, true]) {
   }
 }
 
-test('an ordinary iframe that finishes placement under a page session the guard already cut is not published on that session but stays reachable', async (t) => {
+test('an iframe that finishes placement under a page session the guard already cut is cut', async (t) => {
   const { p, root, session } = await placedPage(t);
   frame(p, 'cross', CROSS, 'root');
   root.info.url = SECRET;
@@ -326,8 +325,9 @@ test('an ordinary iframe that finishes placement under a page session the guard 
   await settle();
   assert.ok(detachedTo(p, session));
   const child = await attachUnder(p, 'cross', session);
-  assert.ok(!shown(p, child), 'the cut session carries no new attachment');
-  await reachable(p, 'cross');
+  assert.ok(!shown(p, child));
+  assert.ok(cutInChrome(p, child));
+  await unreachable(p, 'cross');
   assert.deepEqual(leaks(p, SECRET), []);
 });
 

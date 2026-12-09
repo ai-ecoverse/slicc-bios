@@ -2252,10 +2252,36 @@ class Guard {
     return (
       !info.url ||
       (known?.reported === '' && !this.placedIframeAddress(info, root)) ||
+      this.underProtectedPage(info, known) ||
       SRCDOC.test(info.url) ||
       SRCDOC.test(known?.reported) ||
       SRCDOC.test(this.frames.get(root))
     );
+  }
+
+  underProtectedPage(info, known, only) {
+    if (!httpLocation(info?.url)) return false;
+    const protectedPage = (id) => {
+      if (!id || (only && only !== id)) return false;
+      const page = this.targets.get(id);
+      return (
+        page?.type === 'page' &&
+        (this.ownOrigin(id) || this.is.target(page) || this.errorRecord(id))
+      );
+    };
+    if (protectedPage(info.parentId) || protectedPage(known?.parentId)) return true;
+    const root =
+      this.documentRoots.get(info.targetId) ?? this.frameRoots.get(info.targetId) ?? info.targetId;
+    for (const frame of [info.parentFrameId, known?.parentFrameId, this.parents.get(root)]) {
+      if (
+        frame &&
+        frame !== info.parentId &&
+        frame !== known?.parentId &&
+        protectedPage(this.frameTarget(frame))
+      )
+        return true;
+    }
+    return false;
   }
 
   placedIframeAddress(info, root) {
@@ -5805,13 +5831,16 @@ class Guard {
     const edge = this.tabPages.get(outer);
     this.retireRoute(sessionId);
     const targetId = entry?.targetId;
-    for (const [child, owned] of this.sessions)
+    for (const [child, owned] of this.sessions) {
+      const frame = this.targets.get(owned.targetId);
       if (
         child !== sessionId &&
-        this.targets.get(owned.targetId)?.type === 'iframe' &&
-        owned.parent === sessionId
+        frame?.type === 'iframe' &&
+        (owned.parent === sessionId ||
+          (targetId && this.underProtectedPage(frame.info, frame, targetId)))
       )
         this.cut(child, undefined, false);
+    }
     this.decide(targetId);
     if (targetId && guardTarget) {
       const known = this.targets.get(targetId) ?? { url: '' };
