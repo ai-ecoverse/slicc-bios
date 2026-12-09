@@ -156,28 +156,44 @@ test('real-clock smoke: settling probes recover without another frame or load ev
 });
 
 test('real-clock smoke: persistent refusal becomes hidden within one second and preserves the two-second client budget', async (t) => {
-  const { p, session, context, attempts, start } = await settling(t, () => true, { mock: false });
-  const began = performance.now();
+  const countedMs = [];
+  let began;
+  const { p, session, context, attempts, start } = await settling(
+    t,
+    (attempt) => {
+      if (attempt <= CONTEXT_SETTLE_ATTEMPTS + 1) countedMs.push(performance.now() - began);
+      return true;
+    },
+    { mock: false }
+  );
+  began = performance.now();
   await start();
   const runtime = await p.send('Runtime.enable', {}, session);
+  const runtimeReplyMs = performance.now() - began;
   assert.ok(runtime.error);
   assert.doesNotMatch(runtime.error.message, /timed out/);
   await new Promise((resolve) => setTimeout(resolve, 30));
   const answer = await p.send('Debugger.enable', {}, session);
+  const debuggerReplyMs = performance.now() - began;
   assert.match(answer.error?.message ?? '', /browser extension runs scripts/);
   assert.equal(
     p.clients().some(({ method }) => method === 'Debugger.enable'),
     false
   );
   const spent = performance.now() - began;
-  assert.ok(spent >= 900 && spent < 1600, `${spent} ms`);
+  const offsets = [
+    `fixture offsets (ms): counted attempts (${countedMs.length}/${attempts()})=[${countedMs.map((ms) => ms.toFixed(3)).join(',')}]`,
+    `Runtime.enable reply observed=${runtimeReplyMs.toFixed(3)}`,
+    `Debugger.enable reply observed=${debuggerReplyMs.toFixed(3)}`,
+  ].join('; ');
+  assert.ok(spent >= 900 && spent < 1600, `${spent} ms; ${offsets}`);
   const maxAttempts = Math.min(
     CONTEXT_SETTLE_ATTEMPTS,
     1 + Math.floor(spent / CONTEXT_SETTLE_POLL_MS)
   );
   assert.ok(
     attempts() >= 2 && attempts() <= maxAttempts,
-    `${attempts()} attempts, at most ${maxAttempts}, in ${spent} ms`
+    `${attempts()} attempts, at most ${maxAttempts}, in ${spent} ms; ${offsets}`
   );
   assert.equal(
     p.delivered.some(({ params }) => params?.context?.uniqueId === context.uniqueId),

@@ -370,3 +370,18 @@ test('a routed page token refresh reaches its selected endpoint with manual redi
     { method: 'POST', body: 'grant_type=refresh_token&refresh_token=synthetic-refresh' },
   ]);
 });
+
+test('a secret’s streamed body still goes to a streaming carrier as the stream, not collected first', {
+  timeout: 10000,
+}, async (t) => {
+  const f = fixture(t);
+  const bodyStream = (async function* () {
+    yield bytes('streamed original');
+  })();
+  const response = await f.run({ ...request, bodyStream });
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends[0].bodyStream, bodyStream);
+  assert.equal(Object.hasOwn(f.sends[0], 'body'), false);
+  assert.equal(f.sends[0].redirect, 'manual');
+  await response.cancel();
+});

@@ -174,6 +174,24 @@ function credentialedSelection(
   };
 }
 
+function scrubRoute(url, base, protectedUrl, context) {
+  const carrier = context.httpCarrier(bareHost(new URL(url).hostname).replace(/\.$/, ''));
+  const sender = carrier ? carrier.credentialed : base;
+  let why = 'exit-not-credentialed';
+  const selected = credentialedSelection(url, base, protectedUrl, context, (cause) => {
+    why = cause;
+  });
+  return {
+    exit: carrier ? (carrier.exitName?.() ?? null) : 'page',
+    rawTraits: {
+      manualRedirects: sender?.traits?.manualRedirects === true,
+      encodedBodies: sender?.traits?.encodedBodies !== false,
+    },
+    selected,
+    why,
+  };
+}
+
 function honorsRedirect(traits, mode) {
   return (
     traits.redirectPolicy === true ||
@@ -181,6 +199,38 @@ function honorsRedirect(traits, mode) {
       traits.manualRedirects === true &&
       (traits.redirectHops === undefined || traits.redirectHops === false))
   );
+}
+
+async function routedFetch(request, stamp, context) {
+  const { base, credentialed, protectedUrl, httpCarrier, scrubbing } = context;
+  if (hasPlaceholder(request))
+    throw Object.assign(new TypeError('the request carries an unfilled placeholder'), {
+      status: 403,
+      code: 'EACCES',
+    });
+  const mode = redirectMode(request);
+  if (mode !== 'follow' && protectedUrl(request.url))
+    throw Object.assign(new TypeError('the request names a protected origin'), {
+      status: 403,
+      code: 'EACCES',
+    });
+  const exit = httpCarrier(new URL(request.url).hostname);
+  if (mode !== 'follow' && !honorsRedirect(exit ?? base.traits, mode))
+    throw Object.assign(new TypeError('the selected exit cannot honor this redirect policy'), {
+      status: 502,
+      code: 'EACCES',
+    });
+  const send = () => (exit ? exit.fetch(request) : base.fetch(request));
+  const response =
+    scrubbing && stamp?.users === 'enforce'
+      ? await scrubbing(
+          request,
+          stamp,
+          scrubRoute(request.url, credentialed, protectedUrl, context),
+          send
+        )
+      : await send();
+  return checkRedirect(request, response);
 }
 
 export function createExitRouter({ protectedUrl = () => false } = {}) {
@@ -191,6 +241,7 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
   const asked = [];
   const forwarded = [];
   let kernel = null;
+  let scrubbing = null;
   let pushed = JSON.stringify({ prefixes: [], exit: false });
   const remember = (list, name) => {
     list.push(name);
@@ -248,6 +299,9 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
       );
     },
     defaultExit: fallback,
+    scrubWith(hook) {
+      scrubbing = hook;
+    },
     chosen: () => chosen,
     choose(id) {
       chosen = id ?? null;
@@ -278,7 +332,7 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
     routes: (url) => {
       return Boolean(httpCarrier(new URL(url).hostname));
     },
-    transport(base) {
+    transport(base, credentialed = null) {
       return {
         get traits() {
           const exit = fallback();
@@ -290,27 +344,17 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
             ...(about ? { exit: about } : {}),
           };
         },
-        async fetch(request) {
-          if (hasPlaceholder(request))
-            throw Object.assign(new TypeError('the request carries an unfilled placeholder'), {
-              status: 403,
-              code: 'EACCES',
-            });
-          const mode = redirectMode(request);
-          if (mode !== 'follow' && protectedUrl(request.url))
-            throw Object.assign(new TypeError('the request names a protected origin'), {
-              status: 403,
-              code: 'EACCES',
-            });
-          const exit = httpCarrier(new URL(request.url).hostname);
-          if (mode !== 'follow' && !honorsRedirect(exit ?? base.traits, mode))
-            throw Object.assign(
-              new TypeError('the selected exit cannot honor this redirect policy'),
-              { status: 502, code: 'EACCES' }
-            );
-          const response = await (exit ? exit.fetch(request) : base.fetch(request));
-          return checkRedirect(request, response);
-        },
+        fetch: (request, owner, stamp) =>
+          routedFetch(request, stamp, {
+            base,
+            credentialed,
+            protectedUrl,
+            httpCarrier,
+            scrubbing,
+            own,
+            exits,
+            onChange: router.onChange,
+          }),
         async websocket(request) {
           if (sealed(request))
             throw Object.assign(new Error(NO_SEALED_WEBSOCKET), { code: 'EACCES', status: 502 });
