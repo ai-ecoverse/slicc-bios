@@ -608,6 +608,7 @@ test('slicc-agent holds output until its own vault port welcomes, and a worker w
       await reboot(page);
       await ready(page, undefined, { tools: false });
       await agentUp(page, { label: 'agent before the refused restart' });
+      await page.within(UPDATE, () => Number.isFinite(window.agentRow()?.checkedAt));
       const lock = await readFile(
         new URL('../../src/packages/agent/pnpm-lock.yaml', import.meta.url),
         'utf8'
