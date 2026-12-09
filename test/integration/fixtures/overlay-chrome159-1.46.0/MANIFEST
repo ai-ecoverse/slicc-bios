@@ -1,0 +1,7 @@
+base package: @ai-ecoverse/slicc-browsers 1.46.0
+source of fix: ai-ecoverse/slicc-browsers df082ee01099a4a57108d88c9db23fa7b2d7640a (PR 583)
+51c7f86dad22b33648a3d633b436ae9c9974f321c363171fad7a0c6776e5b022  base guard-runner.mjs
+0a82455fe3cd24194c17f24778167f274b6c94cdecedd7c9de43fe0b3b828ea7  result guard-runner.mjs
+edba59b9a85a71f8c47871e6b1b7782315575a17ae02c93d84b2258c194ed30c  base unparseable-url.mjs
+ee65b731481aae5743bcc3d10c2153d68161326cca3e864cfd415915649e3021  result unparseable-url.mjs
+f1bdfdabdc824b10991e27b6172c8e0643ba44e136fa3a5924b57eab4c7ea89d  guard-runner.patch
