@@ -7206,7 +7206,8 @@ class Guard {
       this.targets.get(targetId)?.type === 'page';
     const confirmed = nav || !this.changedErrorLoader(frame) || this.protectedFrame(frame);
     if (nav) this.checkReplacementSessions(targetId, frame);
-    this.ownDocument(
+    const rememberRestore = this.callerRestoreReceipt(sessionId, page, params);
+    const observed = this.ownDocument(
       own ? targetId : undefined,
       frame,
       confirmed && this.documentFrames({ frame }, true),
@@ -7223,6 +7224,7 @@ class Guard {
         commit.url !== this.framed(frame))
     )
       this.proofCommits.delete(targetId);
+    rememberRestore?.(observed);
     this.noteGuardianCommit(targetId, nav, root, frame);
     this.noteError(frame, sessionId, confirmed);
     if (publishedIframe) this.cutCommittedRoot(sessionId, publishedIframe, frame);
@@ -7302,6 +7304,31 @@ class Guard {
     );
   }
 
+  callerRestoreReceipt(sessionId, entry, { type, frame }) {
+    if (
+      type !== 'BackForwardCacheRestore' ||
+      !entry?.published ||
+      !this.shown.has(sessionId) ||
+      !this.published.has(sessionId) ||
+      !this.publishing(sessionId, entry.targetId, entry) ||
+      this.quarantined.has(sessionId) ||
+      this.targets.get(entry.targetId)?.type !== 'page' ||
+      frame.parentId ||
+      frame.id !== entry.frameId ||
+      frame.id !== this.frameRoots.get(entry.targetId) ||
+      frame.url !== ERROR_PAGE ||
+      typeof frame.loaderId !== 'string' ||
+      !frame.loaderId ||
+      !this.is.url(frame.unreachableUrl ?? frame.unreachableURL) ||
+      this.contentErrors.has(frame.id) ||
+      this.savedDocument(entry.targetId, frame)?.failed
+    )
+      return;
+    return (observed) => {
+      if (observed) entry.restoreSeal = this.contentErrors.get(frame.id);
+    };
+  }
+
   checkReplacementSessions(targetId, frame) {
     const prior = this.errorRecord(targetId);
     if (
@@ -7316,9 +7343,12 @@ class Guard {
     )
       return;
     const hint = { params: { targetInfo: { targetId, url: frame.url } } };
-    for (const [id, entry] of this.sessions)
-      if (entry.targetId === targetId && this.shown.has(id) && !this.blocked.has(id))
-        this.quarantine(id, hint).replacementFrame = frame;
+    for (const [id, entry] of this.sessions) {
+      if (entry.targetId !== targetId || !this.shown.has(id) || this.blocked.has(id)) continue;
+      const ticket = this.quarantine(id, hint);
+      if (entry.restoreSeal === prior) ticket.replacementFrame = frame;
+      delete entry.restoreSeal;
+    }
   }
 
   retireProof(frameId) {
