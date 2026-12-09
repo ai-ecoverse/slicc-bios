@@ -66,6 +66,91 @@ const rows = (page) =>
       }))
   );
 
+const SHOWN = 8;
+const CAP = 15 * 60 * 1000;
+const CODE = /^(?:net::)?[A-Z][A-Za-z0-9_]{1,39}$/;
+const WITHHELD = [
+  ['deprecated', /^\S+ \S+ is deprecated on npm: /],
+  ['no-provenance', /no record of where/],
+  ['not-our-build', /didn't come from SLICC's own build/],
+  ['no-checksum', /lists no checksum/],
+  ['withdrawn', /^\S+ \S+ was withdrawn/],
+  ['not-on-npm', /^npm (?:doesn't have|has no) /],
+  ['integrity-mismatch', /doesn't match npm's build/],
+  ['placeholder', /^npm has only a placeholder/],
+  ['needs', /^(?:\S+ \S+ )?needs /],
+];
+
+const bounded = (ms) => (ms > CAP ? `more than ${CAP} ms` : `${Math.max(0, Math.round(ms))} ms`);
+const coded = (text) => (typeof text === 'string' && CODE.test(text) ? text : 'other');
+
+function kindOf(url, name) {
+  let path;
+  try {
+    const at = new URL(url);
+    if (at.hostname !== 'registry.npmjs.org') return null;
+    path = decodeURIComponent(at.pathname);
+  } catch {
+    return null;
+  }
+  if (path.startsWith(`/-/npm/v1/attestations/${name}@`)) return 'attestation';
+  if (path === `/${name}`) return 'packument';
+  if (!path.startsWith(`/${name}/`)) return null;
+  const rest = path.slice(name.length + 2);
+  if (rest === 'latest') return 'latest';
+  if (/^-\/[^/]+\.tgz$/.test(rest)) return 'tarball';
+  return /^[\w.+-]+$/.test(rest) ? 'version' : null;
+}
+
+function traced(kind, request) {
+  const status = Number.isInteger(request.status) ? request.status : 'no status';
+  const handed = request.paused ? '' : ', not handed to the harness';
+  const head = `${kind} ${status}${handed}`;
+  if (request.finished)
+    return `${head}, finished after ${bounded(request.finished - request.sent)}`;
+  if (!request.failed) return `${head}, still open`;
+  const how = `${coded(request.error)}${request.canceled ? ' canceled' : ''}`;
+  return `${head}, ${how} after ${bounded(request.failed - request.sent)}`;
+}
+
+async function lookups(page, row) {
+  const seen = await page
+    .evaluate((id) => {
+      const found = document
+        .querySelector('slicc-app')
+        .model.updates.packages()
+        .find((one) => one.id === id);
+      return { unreachable: found?.registry === 'unreachable', withheld: found?.withheld ?? null };
+    }, row.id)
+    .catch(() => ({ unread: true }));
+  const why = typeof seen.withheld === 'string' ? seen.withheld : '';
+  const kind = WITHHELD.find(([, test]) => test.test(why))?.[0] ?? 'other';
+  const lookup = seen.unread
+    ? 'unreadable'
+    : seen.unreachable
+      ? 'unreachable'
+      : seen.withheld
+        ? `withheld (${kind})`
+        : 'neither unreachable nor withheld';
+  const all = page.trace?.requests();
+  const mine = (all ?? []).map((one) => [kindOf(one.url, row.name), one]).filter(([at]) => at);
+  const shown = mine.slice(-SHOWN).map(([at, one]) => traced(at, one));
+  const asked = all
+    ? `${shown.join('; ') || 'none'} (${mine.length} for this tool of ${all.length} traced)`
+    : 'not traced';
+  const missed = registry.upstream
+    .map((one) => [kindOf(one.url, row.name), one])
+    .filter(([at]) => at)
+    .slice(-SHOWN)
+    .map(([at, one]) => `${at} ${one.status ?? coded(one.code)} after ${bounded(one.ms)}`);
+  return [
+    '',
+    `${row.id} npm lookup: ${lookup}`,
+    `${row.id} requests: ${asked}`,
+    `${row.id} upstream misses in the fake registry: ${missed.join('; ') || 'none'}`,
+  ].join('\n');
+}
+
 const jqRow = async (page) => (await rows(page)).find((row) => row.name === JQ);
 
 async function act(page, id, action) {
@@ -108,7 +193,8 @@ test('a fresh profile gets every tool after boot, from npm, into /opt/slicc/tool
     'one row per tool, in tools.json’s order'
   );
   for (const row of found) {
-    assert.equal(row.state, 'installed', JSON.stringify(row));
+    const seen = row.state === 'installed' ? '' : await lookups(page, row);
+    assert.equal(row.state, 'installed', `${JSON.stringify(row)}${seen}`);
     assert.ok(row.version, row.name);
   }
   t.diagnostic(

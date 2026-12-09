@@ -577,7 +577,7 @@ function verdict(reply) {
   return registered(reply);
 }
 
-async function classified(ask, signal, wait) {
+async function answered(ask, signal, wait) {
   let timer;
   const late = new Promise((resolve) => {
     timer = setTimeout(() => resolve(UNANSWERED), wait);
@@ -585,7 +585,49 @@ async function classified(ask, signal, wait) {
   });
   const reply = await Promise.race([ask().catch(() => UNANSWERED), late]);
   clearTimeout(timer);
+  return reply;
+}
+
+async function classified(ask, signal, wait) {
+  const reply = await answered(ask, signal, wait);
   return reply === UNANSWERED ? { plain: true } : verdict(reply);
+}
+
+export function destinationOf(raw) {
+  const cut = String(raw).split(/[?#]/, 1)[0];
+  const parts = /^([a-z][a-z0-9+.-]*:[/\\]*)([^/\\]*)(.*)$/is.exec(cut);
+  if (!parts) return cut;
+  const [, scheme, authority, path] = parts;
+  return `${scheme}${authority.slice(authority.lastIndexOf('@') + 1)}${path}`;
+}
+
+function destined(reply) {
+  if (reply === UNANSWERED || Object.hasOwn(reply, 'error')) return { plain: true };
+  const { v, id, op, ...fields } = reply;
+  if (v !== 1 || op !== 'classify' || fields.scope !== 'registered') return { plain: true };
+  return keys(fields, 'scope') ? { registered: true } : { deny: 'vault-reply' };
+}
+
+async function scrubbedFirst(context, wait) {
+  const { vault, epoch, request, flow, ask } = context;
+  if (vault.classifyEpoch?.() !== epoch) return classified(ask, flow.controller.signal, wait);
+  const url = destinationOf(request.url);
+  const destination = destined(
+    await answered(
+      () => vault.classifyDestination(url, { signal: flow.controller.signal }),
+      flow.controller.signal,
+      wait
+    )
+  );
+  return destination.plain ? destination : { classified: destination };
+}
+
+async function afterClassify(first, { vault, epoch, route, flow, ask }) {
+  if (!first.classified) return first;
+  if (first.classified.deny) throw deny(first.classified.deny);
+  scrubSelected(route);
+  if (vault.scrubEpoch() !== epoch) throw deny('changed');
+  return bound(ask, flow);
 }
 
 function scrubSelected(route) {
@@ -595,11 +637,7 @@ function scrubSelected(route) {
   return selected;
 }
 
-async function scrubbedBody(first, { request, present, max, flow, ask }) {
-  if (!first.needsBody) return first.scrubbed;
-  flow.relay.close();
-  if (!present) throw deny('vault-reply');
-  const body = await collected(request, max, flow.controller.signal, SCRUBBED);
+async function bound(ask, flow, body) {
   const reply = await within(
     ask(body).catch((error) => {
       throw deny('vault-error', error?.code);
@@ -609,7 +647,15 @@ async function scrubbedBody(first, { request, present, max, flow, ask }) {
     SCRUBBED
   );
   if (reclassified(reply)) throw deny('changed');
-  const again = registered(reply);
+  return registered(reply);
+}
+
+async function scrubbedBody(first, { request, present, max, flow, ask }) {
+  if (!first.needsBody) return first.scrubbed;
+  flow.relay.close();
+  if (!present) throw deny('vault-reply');
+  const body = await collected(request, max, flow.controller.signal, SCRUBBED);
+  const again = await bound(ask, flow, body);
   if (again.deny) throw deny(again.deny, again.code);
   if (!again.scrubbed) throw deny('vault-reply');
   return again.scrubbed;
@@ -664,23 +710,15 @@ export function createScrubForwarder({ vault, wait = SCRUB_ASK_MS }) {
       vault.scrubForward(body === undefined ? fields : { ...fields, body }, flow.open().port, {
         signal: flow.controller.signal,
       });
-    const first = await classified(ask, flow.controller.signal, wait);
+    const context = { vault, epoch, route, request, original, present, flow, ask };
+    const first = await scrubbedFirst(context, wait);
     if (first.plain) {
       await flow.cancel();
       signal.throwIfAborted();
       return plain();
     }
     try {
-      return await scrubbedSend(first, {
-        vault,
-        epoch,
-        route,
-        request,
-        original,
-        present,
-        flow,
-        ask,
-      });
+      return await scrubbedSend(await afterClassify(first, context), context);
     } catch (error) {
       await flow.cancel();
       throw error?.[LOCAL] ? error : failure(`${SCRUBBED.transport} failed`);

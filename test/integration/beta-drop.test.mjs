@@ -76,9 +76,16 @@ async function seven(t) {
     globalThis.fetch = FETCH;
   });
   const shown = new Map();
+  const handlers = new Map();
   const notices = {
-    show: (notice) => shown.set(notice.id, notice),
-    remove: (id) => shown.delete(id),
+    show: (notice, handler) => {
+      shown.set(notice.id, notice);
+      handlers.set(notice.id, handler);
+    },
+    remove: (id) => {
+      shown.delete(id);
+      handlers.delete(id);
+    },
   };
   const updates = createUpdates({ developer: true });
   const restarts = [];
@@ -93,10 +100,12 @@ async function seven(t) {
     pinned: null,
     saved: null,
     fails: null,
+    during: null,
     betaFails: null,
     duringBeta: null,
     running: true,
     notices: () => [...shown.values()],
+    press: async (id) => handlers.get(id)(),
     drops: () => [...shown.values()].filter((notice) => DROPS.test(notice.id)),
     deploy(version) {
       deployed.manifest = manifestOf(version);
@@ -123,6 +132,7 @@ async function seven(t) {
         world.put(files[APPLIED]);
         return true;
       }
+      world.during?.();
       if (world.fails) throw world.fails;
       files[APPLIED] = deployed.manifest;
       files[RECEIPT] = deployed.lock;
@@ -134,7 +144,15 @@ async function seven(t) {
       if (world.running)
         updates.checked('agent', { state: 'ready', progress: null, actions: ['restart-agent'] });
     },
+    async offer() {
+      try {
+        await world.check();
+      } catch (error) {
+        updates.fail('agent', error);
+      }
+    },
   };
+  updates.handle('retry', () => world.offer());
   world.betas = createBetas({
     storage,
     root: directory(files),
@@ -231,6 +249,98 @@ test('a changed certified lock drops the beta at once, and only an install that 
       assert.deepEqual(marked(world), { beta: null, warning: null });
       await world.check();
       assert.equal(world.drops().length, 1);
+      assert.deepEqual(world.restarts, []);
+    }
+  );
+
+  await t.test(
+    'failed in the open owner tab: the check that follows keeps the Beta mark and warning, Back to certified installs nothing and fails with the row’s own failure while the row keeps Retry, and the owner’s Retry installs the certified agent and only then says so, without a restart',
+    async (t) => {
+      const world = await seven(t);
+      world.deploy('8.8.4');
+      const offline =
+        'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/@ai-ecoverse%2Fslicc-agent: offline';
+      world.fails = Object.assign(new Error(offline), { log: `${offline}\n`, to: '8.8.4' });
+      await world.offer();
+      await world.betas.check();
+      const failure =
+        "Couldn't download the agent 8.8.4: the registry wasn't reachable. Retry, or check the network.";
+      const failed = {
+        row: { state: 'failed', error: failure, actions: ['retry', 'back-to-certified'] },
+        beta: { version: BETA, certified: CERTIFIED },
+        warning: 'The agent runs a beta',
+        disk: BETA,
+        drops: [],
+        installs: 1,
+        restarts: [],
+      };
+      const seen = () => {
+        const { state, error, actions } = world.updates.get('agent');
+        return {
+          row: { state, error, actions },
+          ...marked(world),
+          disk: JSON.parse(world.files[INSTALLED]).version,
+          drops: world.drops(),
+          installs: world.installs.length,
+          restarts: world.restarts,
+        };
+      };
+      assert.deepEqual(seen(), failed);
+      const refused = `Seven already dropped the beta ${BETA} and installs its certified lock instead. ${failure}`;
+      await assert.rejects(world.updates.act('agent', 'back-to-certified'), { message: refused });
+      await assert.rejects(world.press(`beta:agent:${BETA}`), { message: refused });
+      await world.betas.check();
+      assert.deepEqual(seen(), failed);
+      world.fails = null;
+      await world.updates.act('agent', 'retry');
+      assert.deepEqual(world.installs, [
+        { beta: false, record: false, drops: [] },
+        { beta: false, record: false, drops: [] },
+      ]);
+      assert.deepEqual(
+        world.drops().map(({ title }) => title),
+        ['Certified agent 8.8.4 installed']
+      );
+      assert.deepEqual(marked(world), { beta: null, warning: null });
+      assert.equal(JSON.parse(world.files[INSTALLED]).version, '8.8.4');
+      assert.deepEqual(world.updates.get('agent').actions, ['restart-agent']);
+      await world.betas.check();
+      assert.equal(world.drops().length, 1);
+      assert.deepEqual(marked(world), { beta: null, warning: null });
+      assert.deepEqual(world.restarts, []);
+    }
+  );
+
+  await t.test(
+    'Back to certified while the certified install is still running installs nothing more, says the beta was dropped, and the beta stays marked until that install succeeds',
+    async (t) => {
+      const world = await seven(t);
+      world.deploy('8.8.4');
+      let pressed = null;
+      let during = null;
+      world.during = () => {
+        world.during = null;
+        pressed = world.press(`beta:agent:${BETA}`).then(
+          () => null,
+          (error) => error.message
+        );
+        during = marked(world);
+      };
+      await world.check();
+      assert.equal(
+        await pressed,
+        `Seven already dropped the beta ${BETA} and installs its certified lock instead.`
+      );
+      assert.deepEqual(during, {
+        beta: { version: BETA, certified: CERTIFIED },
+        warning: 'The agent runs a beta',
+      });
+      assert.deepEqual(world.installs, [{ beta: false, record: false, drops: [] }]);
+      assert.deepEqual(
+        world.drops().map(({ title }) => title),
+        ['Certified agent 8.8.4 installed']
+      );
+      assert.deepEqual(marked(world), { beta: null, warning: null });
       assert.deepEqual(world.restarts, []);
     }
   );
