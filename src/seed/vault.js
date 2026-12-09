@@ -717,6 +717,12 @@ export function forwardState(view, epoch) {
     forwardBlocked: () =>
       view.welcomed && view.status?.locked === true ? 'vault-locked' : 'vault-unavailable',
     scrubEpoch: () => (view.welcomed && view.status?.capabilities?.mcpScrub === 2 ? epoch() : null),
+    classifyEpoch: () =>
+      view.welcomed &&
+      view.status?.capabilities?.mcpScrub === 2 &&
+      view.status.capabilities.mcpClassify === 1
+        ? epoch()
+        : null,
   };
 }
 
@@ -759,6 +765,11 @@ function forwardingPort(call, view) {
         ...maybe('body', body),
       };
       return call('forward', fields, { signal, transfer: [port], raw: true });
+    },
+    classifyDestination(url, { signal } = {}) {
+      if (!view.welcomed)
+        return Promise.reject(failure({ code: 'ENOTCONN', message: NOT_CONNECTED }));
+      return call('classify', { url }, { signal, raw: true });
     },
   };
 }

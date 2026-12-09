@@ -102,7 +102,7 @@ test('vault connection diagnostics distinguish a loaded silent frame from a welc
   t.after(() => quiet.close());
   const page = await chrome.page(t);
   await page.init(override(quiet.origin));
-  await page.goto('/');
+  await boot(page, undefined, { tools: false });
   await page.until(
     () => document.querySelector('slicc-app')?.model?.vault?.availability() === 'waiting'
   );

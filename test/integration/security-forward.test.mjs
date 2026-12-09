@@ -100,10 +100,32 @@ function traceVault(t) {
   return () => [...requests.values()];
 }
 
-async function opened(t) {
+async function opened(t, { calls = false } = {}) {
   const page = await chrome.page(t);
   const network = traceVault(t);
   t.after(() => t.diagnostic(JSON.stringify(vault.evidence())));
+  if (calls)
+    await page.init(`() => {
+      if (location.origin !== ${JSON.stringify(new URL(chrome.url).origin)}) return;
+      const seen = [];
+      globalThis.sliccVaultCalls = seen;
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (message, ...rest) {
+        if (message?.v === 1 && (message.op === 'classify' || message.op === 'forward')) {
+          const url = String(message.url ?? message.head?.url ?? '');
+          seen.push({
+            op: message.op,
+            keys: Object.keys(message).sort().join(','),
+            host: URL.parse(url)?.host ?? null,
+            path: URL.parse(url)?.pathname ?? null,
+            query: url.includes('?'),
+            headers: Array.isArray(message.head?.headers),
+            body: Object.hasOwn(message, 'body'),
+          });
+        }
+        return post.call(this, message, ...rest);
+      };
+    }`);
   await page.init(`() => {
     if (location.origin === ${JSON.stringify(new URL(chrome.url).origin)}) {
       localStorage.setItem('slicc-os.vault-origin', ${JSON.stringify(vault.origin)});
@@ -542,16 +564,23 @@ test('root mcpcat started by the cone’s sudo uses the owner’s Settings sign-
   );
 });
 
-test('with the real vault offering mcpScrub 2, a root curl without a placeholder to a registered MCP server goes out scrubbed both ways and audited, to a URL near it or elsewhere as it was, and an M-SEARCH is unmatched elsewhere and refused as request-invalid on the server', {
+test('with the real vault offering mcpScrub 2 and mcpClassify 1, a root curl without a placeholder is classified by its destination alone: to a registered MCP server it then goes to forward and out scrubbed both ways and audited, to a URL near it or elsewhere it goes out as it was with nothing more asked, and an M-SEARCH is unmatched elsewhere and refused as request-invalid on the server', {
   timeout: 900000,
 }, async (t) => {
-  const page = await opened(t);
-  assert.equal(
-    await page.evaluate(
-      () => document.querySelector('slicc-app').model.vault.status()?.capabilities?.mcpScrub
-    ),
-    2
+  const page = await opened(t, { calls: true });
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const { mcpScrub, mcpClassify } =
+        document.querySelector('slicc-app').model.vault.status()?.capabilities ?? {};
+      return { mcpScrub, mcpClassify };
+    }),
+    { mcpScrub: 2, mcpClassify: 1 }
   );
+  const asked = async (from) =>
+    (await page.evaluate(() => globalThis.sliccVaultCalls))
+      .filter((item) => item.host === new URL(HOST).host)
+      .slice(from);
+  const DESTINATION = 'id,op,url,v';
   const { placeholder } = await record(page, 'SCRUB_VALUE', SCRUBBED);
   await page.evaluate(
     (url) =>
@@ -575,6 +604,7 @@ test('with the real vault offering mcpScrub 2, a root curl without a placeholder
     );
   const auditBefore = (await audited()).length;
   const before = upstream.requests.length;
+  const callsBefore = (await asked(0)).length;
   const scrubbed = await shell(
     page,
     `curl -sS --fail-with-body -H 'X-Echo-Value: ${SCRUBBED}' -H 'Content-Type: application/json' --data-binary @/tmp/scrub-body.json '${HOST}scrub/call?q=synthetic-query'`
@@ -595,6 +625,20 @@ test('with the real vault offering mcpScrub 2, a root curl without a placeholder
   assert.equal(JSON.stringify(sent).includes(SCRUBBED), false);
   assert.equal(said.includes(SCRUBBED), false);
   assert.deepEqual(JSON.parse(scrubbed.stdout), { echo: placeholder, header: placeholder });
+  assert.deepEqual(
+    (await asked(callsBefore)).map(({ op, keys, path, query, headers, body }) => [
+      op,
+      op === 'classify' ? keys : headers,
+      path,
+      query,
+      body,
+    ]),
+    [
+      ['classify', DESTINATION, '/scrub/call', false, false],
+      ['forward', true, '/scrub/call', true, false],
+      ['forward', true, '/scrub/call', true, true],
+    ]
+  );
   const entries = await audited();
   assert.equal(entries.length, auditBefore + 1);
   const entry = entries.find((item) => item.server === 'scrub');
@@ -603,6 +647,7 @@ test('with the real vault offering mcpScrub 2, a root curl without a placeholder
   assert.equal(JSON.stringify(entries).includes('synthetic-query'), false);
   for (const path of ['plain/call?q=synthetic-query', 'SCRUB/call?q=synthetic-query']) {
     const plainBefore = upstream.requests.length;
+    const plainCalls = (await asked(0)).length;
     const plain = await shell(
       page,
       `curl -sS --fail-with-body -H 'X-Echo-Value: ${SCRUBBED}' '${HOST}${path}'`
@@ -613,8 +658,13 @@ test('with the real vault offering mcpScrub 2, a root curl without a placeholder
     assert.equal(went[0].url, `${HOST}${path}`);
     assert.equal(named(went[0], 'x-echo-value'), SCRUBBED);
     assert.deepEqual(JSON.parse(plain.stdout), { echo: SCRUBBED, header: SCRUBBED });
+    assert.deepEqual(
+      (await asked(plainCalls)).map(({ op, keys, path, query }) => [op, keys, path, query]),
+      [['classify', DESTINATION, `/${path.split('?')[0]}`, false]]
+    );
   }
   const searchBefore = upstream.requests.length;
+  const searchCalls = (await asked(0)).length;
   const search = await shell(page, `curl -sS --fail-with-body -X M-SEARCH '${HOST}plain/search'`);
   assert.equal(search.status, 0, `${search.stdout}${search.stderr}`);
   assert.deepEqual(
@@ -624,5 +674,13 @@ test('with the real vault offering mcpScrub 2, a root curl without a placeholder
   const invalid = await shell(page, `curl -sS -X M-SEARCH '${HOST}scrub/search'`);
   assert.match(`${invalid.stdout}${invalid.stderr}`, /refused \(request-invalid\)/);
   assert.equal(upstream.requests.length, searchBefore + 1);
+  assert.deepEqual(
+    (await asked(searchCalls)).map(({ op, path }) => [op, path]),
+    [
+      ['classify', '/plain/search'],
+      ['classify', '/scrub/search'],
+      ['forward', '/scrub/search'],
+    ]
+  );
   assert.equal((await audited()).length, auditBefore + 1);
 });
