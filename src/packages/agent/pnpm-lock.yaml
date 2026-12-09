@@ -14,8 +14,8 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/slicc-agent':
-        specifier: 8.9.0
-        version: 8.9.0(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)
+        specifier: 8.10.0
+        version: 8.10.0(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.204.0
         version: 1.204.0
@@ -28,8 +28,8 @@ packages:
     peerDependencies:
       '@earendil-works/pi-durable': ^1.6.1
 
-  '@ai-ecoverse/slicc-agent@8.9.0':
-    resolution: {integrity: sha512-xsedvnfMJDbodyO9lW74bbE9OPZb5NTZ+Ku5kLCLDWlAIirVrMa0b1ff+hufWMF1adVzGIawrHz9Uef2aEHIXA==}
+  '@ai-ecoverse/slicc-agent@8.10.0':
+    resolution: {integrity: sha512-aep/2GSo5cwfUe2aD4oKwUQl0iwcRL6b5h0jjc8R4YFjYjJu5Yj5iK9P5Dyvq3xkeb0pVh9biLi/ZKVsU56f5A==}
     engines: {node: '>=24'}
     peerDependencies:
       '@ai-ecoverse/slicc-kernel': '>=1.172.2 <2'
@@ -349,6 +349,10 @@ packages:
   typebox@1.4.7:
     resolution: {integrity: sha512-KonYdBj3gOgG/rH96TlUs/f+eaEDqiKRW7KU4/LE/tEjEnRCcfpYLofBfHfNMBAiBosmY55e4YeCPuE+NXmJtg==}
 
+  unbash@6.0.6:
+    resolution: {integrity: sha512-1PnNuUgmJofwJNBuwpzV2EbopxyF+Y2lx25oQQ/PnVHGXLrWKUOQKrZXK7es5eg1vPjprbpu7NBDSegtfryHdw==}
+    engines: {node: '>=14'}
+
   which@2.0.2:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
     engines: {node: '>= 8'}
@@ -365,7 +369,7 @@ snapshots:
     dependencies:
       '@earendil-works/pi-durable': 1.6.1(@smithy/signature-v4@5.7.4)
 
-  '@ai-ecoverse/slicc-agent@8.9.0(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)':
+  '@ai-ecoverse/slicc-agent@8.10.0(@ai-ecoverse/slicc-kernel@1.204.0)(@smithy/signature-v4@5.7.4)':
     dependencies:
       '@ai-ecoverse/pi-durable-extras': 1.2.0(@earendil-works/pi-durable@1.6.1(@smithy/signature-v4@5.7.4))
       '@ai-ecoverse/slicc-kernel': 1.204.0
@@ -381,6 +385,7 @@ snapshots:
       es-module-lexer: 3.0.5
       syntaxase-wasm: 0.1.8
       typebox: 1.4.7
+      unbash: 6.0.6
       yaml: 2.9.1
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
@@ -779,6 +784,8 @@ snapshots:
   tslib@2.8.1: {}
 
   typebox@1.4.7: {}
+
+  unbash@6.0.6: {}
 
   which@2.0.2:
     dependencies:
