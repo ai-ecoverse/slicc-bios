@@ -435,7 +435,7 @@ export function createBetas({
   };
 
   const show = () => {
-    const record = readBeta(storage);
+    const record = readBeta(storage) ?? ctx.dropped;
     updates.setBeta(AGENT.id, {
       beta: record ? { version: record.version, certified: record.certified } : null,
       npm: developerOn(storage) ? npm : null,
@@ -451,8 +451,9 @@ export function createBetas({
 
   async function told() {
     const record = ctx.dropped;
-    if (!record) return;
     ctx.dropped = null;
+    show();
+    if (!record) return;
     const { key, title, body } = await dropNotice(ctx, record);
     tell(key, title, body);
   }
@@ -461,7 +462,6 @@ export function createBetas({
     const record = await settled(ctx);
     if (!record) {
       const result = await run({});
-      show();
       await told();
       return result;
     }
@@ -535,6 +535,13 @@ export function createBetas({
 
   async function leave() {
     const had = readBeta(storage);
+    if (!had && ctx.dropped) {
+      const { state, error } = updates.get(AGENT.id);
+      const why = state === 'failed' ? ` ${error}` : '';
+      throw new Error(
+        `Seven already dropped the beta ${ctx.dropped.version} and installs its certified lock instead.${why}`
+      );
+    }
     ctx.forget();
     show();
     if (!had) return;
