@@ -9,6 +9,8 @@ export const REMOTES = [
 const REGISTRY = 'https://registry.npmjs.org/';
 const TARBALL = /\/-\/[^/]+\.tgz$/;
 const cors = { name: 'access-control-allow-origin', value: '*' };
+const KEPT = 50;
+const CODE = /^[A-Z][A-Za-z0-9_]{1,39}$/;
 
 function metadataOf(url, names) {
   const { hostname, pathname } = new URL(url);
@@ -30,6 +32,7 @@ export async function fakeCatalog(cdp) {
     hold: null,
     missing: null,
     asked: [],
+    upstream: [],
     names: new Set(),
     reset() {
       state.latest.clear();
@@ -42,6 +45,7 @@ export async function fakeCatalog(cdp) {
       state.hold = null;
       state.missing = null;
       state.asked.length = 0;
+      state.upstream.length = 0;
     },
   };
 
@@ -75,8 +79,16 @@ export async function fakeCatalog(cdp) {
         .catch(() => {});
     }
     let refused = 0;
+    const started = Date.now();
     const found = await body(request.url).catch((error) => {
       refused = Number(/^(4\d\d) /.exec(error.message)?.[1] ?? 0);
+      const status = Number(/^(\d{3}) /.exec(error.message)?.[1] ?? 0) || null;
+      const named = [error.cause?.code, error.code, error.name].find(
+        (one) => typeof one === 'string' && CODE.test(one)
+      );
+      const code = status ? null : (named ?? 'other');
+      state.upstream.push({ url: request.url, ms: Date.now() - started, status, code });
+      state.upstream.splice(0, state.upstream.length - KEPT);
       return null;
     });
     if (refused)
