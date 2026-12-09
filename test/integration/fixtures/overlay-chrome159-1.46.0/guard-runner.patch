@@ -1,0 +1,48 @@
+--- a/guard-runner.mjs
++++ b/guard-runner.mjs
+@@ -928,12 +928,11 @@
+   }
+ 
+   async seed() {
+-    if (JSON.stringify([this.vector.setup, this.vector.trigger]).includes('{browserUi}')) {
+-      const listed = await (this.reader ?? this.client).send('Target.getTargets', {});
+-      const ui = listed.targetInfos?.find((info) => info.type === 'browser_ui');
+-      if (!ui) throw new Error('no browser_ui target to use as {browserUi}');
+-      this.vars.browserUi = ui.targetId;
+-    }
++    if (
++      JSON.stringify([this.vector.setup, this.vector.trigger]).includes('{browserUi}') ||
++      JSON.stringify(this.vector.observe ?? {}).includes('"type":"browser_ui"')
++    )
++      this.vars.browserUi = (await this.browserUiTarget()).targetId;
+     if (supported(['browserContexts'], this.options.capabilities) && !this.vector.defaultContext) {
+       const browserContextId = await this.createContext();
+       this.vars.context = browserContextId;
+@@ -1278,6 +1277,27 @@
+     return last;
+   }
+ 
++  async browserUiTarget() {
++    const reader = this.reader ?? this.client;
++    const listed = await reader.send('Target.getTargets', {});
++    let ui = listed.targetInfos?.find((info) => info.type === 'browser_ui');
++    if (ui) return ui;
++    const opened = await outcome(
++      reader.send('Browser.executeBrowserCommand', { commandId: 'openTabSearch' })
++    );
++    await this.poll(async () => {
++      const out = await outcome(reader.send('Target.getTargets', {}));
++      ui = out.result?.targetInfos?.find((info) => info.type === 'browser_ui');
++      return Boolean(ui);
++    }, browserUiMs);
++    if (!ui)
++      throw new Error(
++        `no browser_ui target to use as {browserUi}, even after Browser.executeBrowserCommand openTabSearch ${opened.ok ? 'answered' : `failed: ${opened.error?.message}`}`
++      );
++    this.note(`{browserUi}: none was listed, so the runner opened Chrome's tab search: ${ui.url}`);
++    return ui;
++  }
++
+   async replacementUi(step, out, tried) {
+     const vanished = step.params?.targetId;
+     if (out.ok || !vanished || vanished !== this.vars.browserUi || refusedOut(step, out))
