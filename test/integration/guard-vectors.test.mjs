@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer as createHttp } from 'node:http';
 import { after, test } from 'node:test';
 import { DEBUGGER_ROUTE_UPDATE } from '../../src/seed/debugger.js';
@@ -2478,12 +2480,6 @@ once(
     timeout: 5 * 60 * 1000,
   },
   async (t) => {
-    const listed = (await own.send('Target.getTargets')).result.targetInfos;
-    const ui = listed.filter((info) => info.type === 'browser_ui').map((info) => info.targetId);
-    assert.ok(
-      ui.length > 0,
-      `Chrome lists a browser_ui target: ${JSON.stringify(listed.map((info) => info.type))}`
-    );
     const NTP_FRAME = 'chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=';
     const newTabs = new Map();
     const web = (info) => {
@@ -2522,6 +2518,24 @@ once(
       return message;
     };
     const guard = await guardPage(t, 0, null, lens);
+    const fixture = new URL('./fixtures/browser-ui-target.mjs', import.meta.url);
+    assert.equal(
+      createHash('sha256').update(readFileSync(fixture)).digest('hex'),
+      '5439881f9d4fa17f2cfa63a2bcb5449b34ce2c2b20e73570a17afb34d194b07b',
+      'slicc-browsers standalone browser_ui fixture SHA-256'
+    );
+    const { browserUiTarget } = await import(fixture);
+    await browserUiTarget(async (method, params) => {
+      const { result, error } = await own.send(method, params);
+      if (error) throw new Error(error.message);
+      return result;
+    });
+    const listed = (await own.send('Target.getTargets')).result.targetInfos;
+    const ui = listed.filter((info) => info.type === 'browser_ui').map((info) => info.targetId);
+    assert.ok(
+      ui.length > 0,
+      `Chrome lists a browser_ui target: ${JSON.stringify(listed.map((info) => info.type))}`
+    );
     const shown = (await guard.send('Target.getTargets')).result.targetInfos;
     assert.deepEqual(
       shown.filter((info) => ui.includes(info.targetId)),
@@ -2536,6 +2550,13 @@ once(
           `${method} on browser_ui ${targetId}`
         );
       }
+    }
+    const stillListed = (await own.send('Target.getTargets')).result.targetInfos;
+    for (const targetId of ui) {
+      assert.ok(
+        stillListed.some((info) => info.targetId === targetId && info.type === 'browser_ui'),
+        `Chrome still lists browser_ui ${targetId} after the guard refused it`
+      );
     }
     const opened = [];
     try {

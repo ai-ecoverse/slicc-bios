@@ -716,10 +716,11 @@ export function forwardState(view, epoch) {
         : null,
     forwardBlocked: () =>
       view.welcomed && view.status?.locked === true ? 'vault-locked' : 'vault-unavailable',
+    scrubEpoch: () => (view.welcomed && view.status?.capabilities?.mcpScrub === 2 ? epoch() : null),
   };
 }
 
-function forwardingPort(call) {
+function forwardingPort(call, view) {
   return {
     async seal(fields) {
       return data(await call('seal', fields, { value: fields.value }));
@@ -740,6 +741,24 @@ function forwardingPort(call) {
         ...maybe('body', body),
       };
       return data(await call('forward', fields, { signal, transfer: [port], dropAway: true }));
+    },
+    scrubForward(
+      { head, body, owner, exit, rawTraits, bodyPresent, streamCredit },
+      port,
+      { signal } = {}
+    ) {
+      if (!view.welcomed)
+        return Promise.reject(failure({ code: 'ENOTCONN', message: NOT_CONNECTED }));
+      const fields = {
+        head,
+        owner,
+        exit,
+        rawTraits,
+        bodyPresent,
+        streamCredit,
+        ...maybe('body', body),
+      };
+      return call('forward', fields, { signal, transfer: [port], raw: true });
     },
   };
 }
@@ -996,7 +1015,7 @@ export function createVault({
     placeholders: () => [...view.placeholders],
     scrub: pair,
     scrubText: vaultScrubber({ frame, origin, pair }),
-    ...forwardingPort(call),
+    ...forwardingPort(call, view),
     attach: (worker) => workers.attach(worker, agent),
     reconnect: () => (timings.loads ? hello() : Promise.resolve()),
     sudoGid(gid) {

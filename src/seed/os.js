@@ -39,7 +39,7 @@ import { createExitRouter } from './exits.js';
 import { LINK_PORT, LINK_URL, linkFacade, permitted, trayRequests } from './facade.js';
 import { certificate, deviceName, dropCertificate, hubClient } from './follow.js';
 import { createFollowers } from './followers.js';
-import { createForwarder } from './forward.js';
+import { createForwarder, createScrubForwarder } from './forward.js';
 import { clearHandOff } from './handoff.js';
 import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
 import { createJerk } from './jerk.js';
@@ -382,7 +382,7 @@ const reach = createNetwork(network, {
     eject: (source) => folders.ejectLinked(source),
   },
 });
-const transport = exits.transport(reach.transport);
+const transport = exits.transport(reach.transport, reach.credentialed);
 let policy = null;
 const vault = createVault({
   origin: vaultOrigin(),
@@ -407,6 +407,7 @@ const forwarder = createForwarder({
   policyEpoch: () => policy?.epoch() ?? 0,
   onPolicyChange: (listener) => policy?.onChange(listener) ?? (() => {}),
 });
+exits.scrubWith(createScrubForwarder({ vault }));
 const jerk = createJerk({ links: () => links, vault });
 useVault(vault);
 const adobe = signIn({
