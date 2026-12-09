@@ -136,6 +136,86 @@ export async function ready(page, prompts = [prompt], { tools = true } = {}) {
   if (left.length) console.log(`seven's tools settled with ${left.join(', ')}`);
 }
 
+export const BOOT_PROBE = 5000;
+const STEP_STATES = ['pending', 'active', 'done', 'failed', 'absent'];
+const DOCUMENT_STATES = ['loading', 'interactive', 'complete'];
+
+export function bootStage(names) {
+  try {
+    const loaded = document.readyState;
+    if (location.href === 'about:blank') return { at: 'blank', loaded };
+    if (location.pathname === '/' && document.querySelector('[data-step]')) {
+      const states = names.map((name) => {
+        const item = document.querySelector(`[data-step="${name}"]`);
+        return item ? (item.dataset.state ?? 'pending') : 'absent';
+      });
+      return { at: 'bios', loaded, steps: states };
+    }
+    if (location.pathname !== '/os/') return { at: 'other', loaded };
+    const app = document.querySelector('slicc-app');
+    const panels = app?.dock?.api?.panels;
+    const list = Array.isArray(panels) ? panels : null;
+    return {
+      at: 'os',
+      loaded,
+      defined: Boolean(customElements.get('slicc-app')),
+      app: Boolean(app),
+      dock: Boolean(app?.dock),
+      panels: list ? list.length : null,
+      terminals: list
+        ? list.filter((panel) => typeof panel?.id === 'string' && panel.id.startsWith('terminal:'))
+            .length
+        : null,
+      refused: Boolean(document.querySelector('[data-refused]')),
+    };
+  } catch {
+    return { at: 'unreadable' };
+  }
+}
+
+const known = (value, list) => (list.includes(value) ? value : 'unknown');
+const counted = (value, noun) =>
+  Number.isSafeInteger(value) && value >= 0
+    ? `${value} ${noun}${value === 1 ? '' : 's'}`
+    : `${noun}s unknown`;
+
+export function describeStage(seen) {
+  if (!seen) return 'unknown, the page did not answer the probe';
+  const loaded = `document ${known(seen.loaded, DOCUMENT_STATES)}`;
+  if (seen.at === 'blank') return `about:blank, ${loaded}`;
+  if (seen.at === 'other') return `another page, ${loaded}`;
+  if (seen.at === 'bios') {
+    const states = Array.isArray(seen.steps) ? seen.steps : [];
+    return `the BIOS page, ${loaded}, ${steps.map((step, i) => `${step} ${known(states[i], STEP_STATES)}`).join(', ')}`;
+  }
+  if (seen.at !== 'os') return 'unknown, the probe could not read the page';
+  return [
+    `/os/, ${loaded}`,
+    `slicc-app ${seen.defined === true ? 'defined' : 'not defined'} and ${seen.app === true ? 'present' : 'absent'}`,
+    seen.dock === true ? 'a dock' : 'no dock',
+    counted(seen.panels, 'panel'),
+    counted(seen.terminals, 'terminal panel'),
+    ...(seen.refused === true ? ['showing Seven couldn’t start'] : []),
+  ].join(', ');
+}
+
+export async function booting(pages, who, phase, wait, ms = BOOT_PROBE) {
+  try {
+    return await wait();
+  } catch (error) {
+    const seen = await Promise.all(
+      Object.entries(pages).map(async ([role, page]) => {
+        const stage = await page.within(ms, bootStage, steps).catch(() => null);
+        return `${role}${role === who ? ' (booting)' : ''}: ${describeStage(stage)}`;
+      })
+    );
+    throw new Error(
+      `${who} ${phase} failed: ${error.message}\nafter it, one probe of up to ${ms / 1000} s per page saw:\n${seen.join('\n')}`,
+      { cause: error }
+    );
+  }
+}
+
 export async function toolsSettled(page, ms = 10 * 60 * 1000) {
   try {
     await page.within(ms, () => {

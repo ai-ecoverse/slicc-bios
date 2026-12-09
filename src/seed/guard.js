@@ -324,34 +324,77 @@ const PENDING_STYLE_HOLDS = new Set([
 ]);
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const UNSAFE = new Set([
-  'Target.sendMessageToTarget',
-  'Target.attachToBrowserTarget',
-  'Target.exposeDevToolsProtocol',
-  'Tracing.start',
+export const NEVER_FORWARD_1_72_2 = Object.freeze([
+  'BackgroundService.clearEvents',
+  'Emulation.addScreen',
+  'Emulation.getScreenInfos',
+  'Emulation.removeScreen',
+  'Emulation.setPrimaryScreen',
+  'Emulation.updateScreen',
+  'Network.deleteDeviceBoundSession',
+  'Network.enableDeviceBoundSessions',
+  'ServiceWorker.stopAllWorkers',
+  'Storage.getPrivateVerificationTokens',
+  'Storage.getTrustTokens',
+  'Browser.addMockCamera',
+  'Browser.addPrivacySandboxEnrollmentOverride',
   'Browser.close',
   'Browser.crash',
   'Browser.crashGpuProcess',
   'Browser.executeBrowserCommand',
-  'Browser.setGlobalPrivacyControl',
-  'Browser.getGlobalPrivacyControl',
-  'Browser.addPrivacySandboxEnrollmentOverride',
-  'Browser.addMockCamera',
   'Browser.getBrowserCommandLine',
+  'Browser.setDockTile',
+  'Browser.setGlobalPrivacyControl',
+  'Cast.*',
+  'Extensions.*',
+  'Memory.forciblyPurgeJavaScriptMemory',
+  'Memory.getAllTimeSamplingProfile',
+  'Memory.getDOMCountersForLeakDetection',
+  'Memory.getBrowserSamplingProfile',
+  'Memory.getSamplingProfile',
+  'Memory.prepareForLeakDetection',
+  'Memory.setPressureNotificationsSuppressed',
+  'Memory.simulatePressureNotification',
+  'Memory.startSampling',
+  'Memory.stopSampling',
+  'Network.clearBrowserCache',
+  'PWA.changeAppUserSettings',
+  'PWA.install',
+  'PWA.launch',
+  'PWA.launchFilesInApp',
+  'PWA.openCurrentPageInApp',
+  'PWA.uninstall',
+  'Page.setDownloadBehavior',
+  'Security.setIgnoreCertificateErrors',
+  'Security.setOverrideCertificateErrors',
+  'SystemInfo.getInfo',
+  'SystemInfo.getProcessInfo',
+  'Target.exposeDevToolsProtocol',
+  'Target.getDevToolsTarget',
+  'Target.openDevTools',
+  'Target.sendMessageToTarget',
+  'Target.setRemoteLocations',
+  'Tethering.*',
+  'Tracing.*',
+]);
+const NEVER_FORWARD = new Set(NEVER_FORWARD_1_72_2);
+NEVER_FORWARD.delete('Emulation.getScreenInfos');
+function neverForward(method) {
+  if (typeof method !== 'string') return false;
+  const dot = method.indexOf('.');
+  return NEVER_FORWARD.has(method) || (dot >= 0 && NEVER_FORWARD.has(`${method.slice(0, dot)}.*`));
+}
+
+const UNSAFE = new Set([
+  'Target.attachToBrowserTarget',
+  'Browser.getGlobalPrivacyControl',
   'Browser.getHistograms',
   'Browser.getHistogram',
-  'Browser.setDockTile',
   'Browser.setContentsSize',
   'Browser.cancelDownload',
-  'Page.setDownloadBehavior',
-  'Network.clearBrowserCache',
   'Network.clearBrowserCookies',
   'Storage.clearCookies',
-  'ServiceWorker.stopAllWorkers',
-  'BackgroundService.clearEvents',
   'Network.loadNetworkResource',
-  'Storage.getPrivateVerificationTokens',
-  'Storage.getTrustTokens',
 ]);
 const WINDOW_COMMANDS = new Set([
   'Browser.getWindowForTarget',
@@ -9756,7 +9799,13 @@ class Guard {
         `send:${message.sessionId ?? ''}`,
         async () => {
           if (this.finished.has(message) || !this.owns(message)) return;
-          if (this.tabSessions.has(message.sessionId)) return this.tabCommand(message);
+          const tab = this.tabSessions.has(message.sessionId);
+          if (neverForward(message.method))
+            return this.refuse(
+              message,
+              tab ? TAB_ONLY : sticky(message.method) ? HEADERS : PROTECTED
+            );
+          if (tab) return this.tabCommand(message);
           if (reviving(message) && (await this.revive(message))) return;
           return this.forward(message);
         },
