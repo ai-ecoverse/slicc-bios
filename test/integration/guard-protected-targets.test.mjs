@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
-import { PROTECTED, protection } from '../../src/seed/guard.js';
+import { protection } from '../../src/seed/guard.js';
 import { ordinary, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 for (const route of ['devtools', 'extension', 'link']) {
@@ -72,10 +72,7 @@ for (const relation of ['openerId', 'parentId']) {
           targetId: child.info.targetId,
           flatten: true,
         });
-        if (type === 'iframe' && relation === 'parentId') {
-          assert.equal(attached.error?.message, PROTECTED);
-          assert.equal(attached.result, undefined);
-        } else assert.equal(attached.error, undefined, JSON.stringify(attached));
+        assert.equal(attached.error, undefined, JSON.stringify(attached));
       }
       const root = plainFrame('non-held-child');
       assert.equal(guard.is.frame({ ...root, parentId: 'non-held-vault' }), false);

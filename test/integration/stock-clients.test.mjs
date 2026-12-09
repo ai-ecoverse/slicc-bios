@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, errors as playwrightErrors } from 'playwright-core';
 import puppeteer, { TimeoutError as PuppeteerTimeoutError } from 'puppeteer-core';
 import { WebSocket, WebSocketServer } from 'ws';
-import { boot } from './bios.mjs';
+import { boot, eventually } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
 import { closeSummary, observeClose, stockCloseStages } from './stock-close-stages.mjs';
@@ -1050,7 +1050,7 @@ async function unreachableFrame(client, frame, ...secrets) {
   assert.deepEqual(client.leaked(...secrets), []);
 }
 
-test('a raw client on the devtools route gets no listing, discovery, target info or attach of an ordinary frame nested in the vault, or of a sandboxed srcdoc frame in seven', {
+test('a raw devtools client can read a cross-site ordinary iframe in the vault, but not its protected page or a sandboxed srcdoc in seven', {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const opened = await bridge(t, 'devtools');
@@ -1066,12 +1066,12 @@ test('a raw client on the devtools route gets no listing, discovery, target info
       (info) => info.type === 'iframe' && match(info)
     );
 
-  await t.test('an ordinary cross-site frame nested in a vault page', async () => {
+  await t.test('an ordinary cross-site frame nested in a vault page', async (subtest) => {
     const { targetId } = await plain.send('Target.createTarget', {
       url: `${VAULT_ORIGIN}/vault-nest`,
       background: true,
     });
-    t.after(() => plain.send('Target.closeTarget', { targetId }).catch(() => {}));
+    subtest.after(() => plain.send('Target.closeTarget', { targetId }).catch(() => {}));
     await until('the nested frame loading', () => hits.has('frame.test/inner?n=nested-in-vault'));
     const nested = await until('the nested frame as its own target', () =>
       frames((info) => info.url.startsWith(`${FRAME}/inner?n=nested-in-vault`))
@@ -1079,7 +1079,61 @@ test('a raw client on the devtools route gets no listing, discovery, target info
     console.log(
       `STOCK-FRAME nested: ${JSON.stringify({ url: nested.url, parentId: nested.parentId, vault: targetId })}`
     );
-    await unreachableFrame(client, nested, 'nested-in-vault', 'vault-nest', 'vault.sliccy.ai');
+    assert.equal(nested.parentId, targetId, 'the ordinary iframe belongs to this vault page');
+    const listing = await client.send('Target.getTargets', {});
+    assert.equal(listing.error, undefined);
+    const listed = listing.result.targetInfos.find((item) => item.targetId === nested.targetId);
+    assert.equal(listed?.type, 'iframe');
+    assert.equal(listed.url, nested.url);
+    assert.ok(
+      !listing.result.targetInfos.some((item) => item.targetId === targetId),
+      'the vault page is not listed'
+    );
+    const info = await client.send('Target.getTargetInfo', { targetId: nested.targetId });
+    assert.equal(info.error, undefined);
+    assert.equal(info.result.targetInfo.targetId, nested.targetId);
+    assert.equal(info.result.targetInfo.url, nested.url);
+    const attached = await client.send('Target.attachToTarget', {
+      targetId: nested.targetId,
+      flatten: true,
+    });
+    assert.equal(attached.error, undefined);
+    const session = attached.result.sessionId;
+    assert.ok(
+      typeof session === 'string' && session.length,
+      'the client received an iframe session'
+    );
+    const read = await client.send(
+      'Runtime.evaluate',
+      { expression: 'location.href', returnByValue: true },
+      session
+    );
+    assert.equal(read.error, undefined);
+    assert.equal(
+      read.result.result.value,
+      nested.url,
+      'the session reads the ordinary child document'
+    );
+    await eventually(() => {
+      const notices = client.received.filter(
+        ({ method, params }) =>
+          (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') &&
+          params?.targetInfo?.targetId === nested.targetId
+      );
+      assert.ok(
+        notices.some(({ params }) => params.targetInfo.url === nested.url),
+        `expected ordinary iframe discovery; saw ${notices.length} matching target notices without its address`
+      );
+    });
+    for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
+      const reply = await client.send(
+        method,
+        method === 'Target.attachToTarget' ? { targetId, flatten: true } : { targetId }
+      );
+      assert.match(reply.error?.message ?? '', /^slicc: refused:/, `${method} on the vault page`);
+      assert.equal(reply.result, undefined);
+    }
+    assert.deepEqual(client.leaked('vault-nest', 'vault.sliccy.ai'), []);
   });
 
   await t.test("a sandboxed srcdoc frame in seven's page, the shape of a sprinkle", async () => {

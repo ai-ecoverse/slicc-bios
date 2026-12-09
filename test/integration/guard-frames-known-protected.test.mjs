@@ -420,21 +420,18 @@ for (const [name, parent] of [
   ['seven', SEVEN],
   ['the vault', VAULT],
 ]) {
-  test(`host policy: an ordinary HTTP iframe directly under ${name} is not published`, async (t) => {
+  test(`an ordinary iframe whose parent page is ${name} is ordinary: shown, listed, drivable, title visible`, async (t) => {
     const { p } = await underPage(t, parent);
-    const child = frame(p, 'cross', CROSS, 'root', {}, 'Cross title');
-    assert.equal(
-      p.inner().is.frame(child.tree.frame),
-      false,
-      'the child document itself is ordinary'
-    );
-    assert.equal(await listed(p, 'cross'), undefined);
-    const info = await p.send('Target.getTargetInfo', { targetId: 'cross' });
-    assert.match(info.error?.message ?? '', REFUSED);
-    assert.equal(info.result, undefined);
+    frame(p, 'cross', CROSS, 'root', {}, 'Cross title');
     const attached = await p.send('Target.attachToTarget', { targetId: 'cross', flatten: true });
-    assert.match(attached.error?.message ?? '', REFUSED);
-    assert.equal(attached.result, undefined);
+    assert.equal(attached.error, undefined);
+    const child = attached.result.sessionId;
+    assert.equal((await evaluate(p, child)).error, undefined);
+    assert.equal((await listed(p, 'cross'))?.title, 'Cross title');
+    assert.equal(
+      (await p.send('Target.getTargetInfo', { targetId: 'cross' })).result?.targetInfo.title,
+      'Cross title'
+    );
   });
 
   test(`an iframe whose own URL is seven under a ${name} page stays protected`, async (t) => {
