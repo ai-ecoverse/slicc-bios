@@ -29,7 +29,7 @@ function wait(job, key, value) {
   });
 }
 
-async function issuer(jkt) {
+async function issuer(jkt, now = Date.now) {
   const signer = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
   const pack = (v) => b64(new TextEncoder().encode(JSON.stringify(v)));
   const claims = {
@@ -40,7 +40,7 @@ async function issuer(jkt) {
     allow,
   };
   return async () => {
-    const input = `${pack({ typ: 'slicc-cdp-lease+jwt', alg: 'Ed25519' })}.${pack({ ...claims, jti: crypto.randomUUID(), exp: Math.floor(Date.now() / 1000) + 60 })}`;
+    const input = `${pack({ typ: 'slicc-cdp-lease+jwt', alg: 'Ed25519' })}.${pack({ ...claims, jti: crypto.randomUUID(), exp: Math.floor(now() / 1000) + 60 })}`;
     return `${input}.${b64(await crypto.subtle.sign('Ed25519', signer.privateKey, new TextEncoder().encode(input)))}`;
   };
 }
@@ -474,12 +474,13 @@ test('a job subscriber that throws when the job expires its lease refuses the ne
   const job = await createLeaseJob('one', { now: () => clock });
   t.after(() => job.close());
   const request = await job.adapter.request(initial, ctx);
-  const sign = await issuer(request.jkt);
+  const sign = await issuer(request.jkt, () => clock);
   const broker = peer();
   job.attach(broker.session);
   await eventually(() => assert.equal(job.status().pending, 'R'));
   broker.approve(await sign());
   await eventually(() => assert.equal(job.status().active, request.lease));
+  assert.equal(job.status().ended, null);
   const seen = [];
   job.on(broke);
   job.on(() => seen.push(job.status().ended));
@@ -490,6 +491,8 @@ test('a job subscriber that throws when the job expires its lease refuses the ne
   );
   assert.deepEqual(seen, ['E_EXPIRED']);
   assert.equal(job.status().active, null);
+  assert.deepEqual(broker.modes, ['request']);
+  assert.deepEqual(broker.actions, []);
   assert.deepEqual(warnings(warned), ['lease: the panel broke']);
 });
 

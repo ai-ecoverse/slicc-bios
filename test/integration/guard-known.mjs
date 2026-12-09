@@ -5,35 +5,7 @@ const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
-const errorPages = [
-  'C8.protected-error-page',
-  'C8.protected-error-page.query',
-  'C8.protected-error-page.fragment',
-];
-const historyWhy = (close) =>
-  ['infoRedacted', 'listRedacted', 'reload', 'blank', ...(close ? ['close'] : []), 'attachRedacted']
-    .map((check) => `${check}: got false, want true`)
-    .join('; ');
-export const LINK = {
-  'slicc-cli#914 (fail-closed)': {
-    ids: [
-      ...errorPages,
-      'C8.protected-document-restore',
-      'C8.protected-error-page-sticky',
-      'C8.protected-error-page-sticky.query',
-      'C8.protected-error-page-sticky.fragment',
-    ],
-    accepts: (row, bundledCli) =>
-      bundledCli === '1.85.0' &&
-      row.target === 'seven' &&
-      ['prompt', 'lagging'].includes(row.variant) &&
-      row.control === 'pass' &&
-      row.live === 'pass' &&
-      row.errors?.length === 0 &&
-      row.observations?.guarded?.fullURL === false &&
-      row.why === historyWhy(errorPages.includes(row.id)),
-  },
-};
+export const LINK = {};
 
 function titleDisclosesUrl(title) {
   if (typeof title !== 'string') return false;

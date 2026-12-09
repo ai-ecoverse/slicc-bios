@@ -5,6 +5,7 @@ import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harne
 import {
   agentState,
   agentUp,
+  booting,
   connectAccount,
   listsAccount,
   ready,
@@ -154,13 +155,20 @@ test("a follower on the pinned 8.x agent of a SLICC on 7.x shows the agent's sen
   const owner = await owners.page(t);
   const page = await followers.page(t);
   for (const [path, body] of Object.entries(OLD_AGENT)) owners.overrides.set(path, body);
-  await owner.goto('/');
-  await ready(owner);
+  const roles = { owner, follower: page };
+  await booting(roles, 'owner', 'cold boot', async () => {
+    await owner.goto('/');
+    await ready(owner);
+  });
   await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
-  await owner.reload();
-  await ready(owner);
-  await page.goto('/');
-  await ready(page);
+  await booting(roles, 'owner', 'reload', async () => {
+    await owner.reload();
+    await ready(owner);
+  });
+  await booting(roles, 'follower', 'cold boot', async () => {
+    await page.goto('/');
+    await ready(page);
+  });
   await Promise.all([
     agentUp(owner, { label: 'owner agent' }),
     agentUp(page, { label: 'follower agent' }),
@@ -309,8 +317,10 @@ test("a follower on the pinned 8.x agent of a SLICC on 7.x shows the agent's sen
     5 * 60 * 1000,
     () => document.querySelector('slicc-app').model.updates.get('agent')?.state === 'current'
   );
-  await owner.reload();
-  await ready(owner);
+  await booting(roles, 'owner', 'reload after the upgrade', async () => {
+    await owner.reload();
+    await ready(owner);
+  });
   await agentUp(owner, { label: 'owner agent after the upgrade' });
   assert.match(await agentVersion(owner), /^8\./);
   const following = await page
