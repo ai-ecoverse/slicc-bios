@@ -811,6 +811,103 @@ function packageEvidence([id, lockDir]) {
   })();
 }
 
+export const PACKAGE_PROBE = 5000;
+const ROW_STATES = [
+  'available',
+  'queued',
+  'installing',
+  'updating',
+  'removing',
+  'failed',
+  'installed',
+  'outdated',
+];
+const PNPM_CODE = /^ERR_PNPM_[A-Z0-9_]{1,48}$/;
+const ERRNOS = [
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'EINTEGRITY',
+  'ENOENT',
+  'EACCES',
+  'EPERM',
+  'ENOSPC',
+  'EBUSY',
+];
+const RELEASE = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,32})?$/;
+
+export function packageFacts(id) {
+  const row =
+    document
+      .querySelector('slicc-app')
+      ?.model?.updates?.packages?.()
+      .find((item) => item.id === id) ?? null;
+  if (!row) return { row: false };
+  const log = typeof row.log === 'string' ? row.log : '';
+  const first = log.split('\n', 1)[0];
+  const counts = [
+    ...log.matchAll(/resolved (\d+), reused (\d+), downloaded (\d+), added (\d+)(, done)?/g),
+  ].at(-1);
+  const found = (pattern) => [...new Set(Array.from(log.matchAll(pattern), ([code]) => code))];
+  const exit = /\bpnpm exited with (\d+)/.exec(log);
+  return {
+    row: true,
+    state: row.state,
+    began:
+      typeof row.package === 'string' && first.startsWith(`${row.package}@`) && !/\s/.test(first),
+    counts: counts ? counts.slice(1, 5).map(Number) : null,
+    done: Boolean(counts?.[5]),
+    codes: found(/\bERR_PNPM_[A-Z0-9_]+/g),
+    errnos: found(
+      /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EINTEGRITY|ENOENT|EACCES|EPERM|ENOSPC|EBUSY)\b/g
+    ),
+    exit: exit ? Number(exit[1]) : null,
+    warnings: log.split('\n').filter((line) => /\bWARN\b/.test(line)).length,
+    version: row.version,
+  };
+}
+
+const whole = (value) => Number.isSafeInteger(value) && value >= 0;
+const listed = (list, keep) => (Array.isArray(list) ? list.filter(keep).slice(0, 4) : []);
+
+export function describePackage(seen) {
+  if (!seen) return `unknown, the page did not answer within ${PACKAGE_PROBE / 1000} s`;
+  if (seen.row !== true) return 'the page lists no row for it';
+  const counts =
+    Array.isArray(seen.counts) && seen.counts.length === 4 && seen.counts.every(whole)
+      ? seen.counts
+      : null;
+  const codes = listed(seen.codes, (code) => typeof code === 'string' && PNPM_CODE.test(code));
+  const errnos = listed(seen.errnos, (code) => ERRNOS.includes(code));
+  const version =
+    seen.version === null
+      ? 'not listed as installed'
+      : typeof seen.version === 'string' && RELEASE.test(seen.version)
+        ? `listed as installed at ${seen.version}`
+        : 'listed with an unreadable version';
+  return [
+    `row ${ROW_STATES.includes(seen.state) ? seen.state : 'in an unknown state'}`,
+    seen.began === true ? 'pnpm started' : 'no sign pnpm started',
+    counts
+      ? `pnpm last counted resolved ${counts[0]}, reused ${counts[1]}, downloaded ${counts[2]}, added ${counts[3]}${seen.done === true ? ', done' : ''}`
+      : 'no pnpm progress count',
+    codes.length ? `pnpm codes ${codes.join(' ')}` : 'no pnpm error code',
+    whole(seen.exit) ? `pnpm exited with ${seen.exit}` : 'no pnpm exit status stated',
+    errnos.length ? `error codes ${errnos.join(' ')}` : 'no system error code',
+    whole(seen.warnings)
+      ? `${seen.warnings} WARN line${seen.warnings === 1 ? '' : 's'}`
+      : 'WARN lines unknown',
+    version,
+  ].join('; ');
+}
+
+export async function failedPackage(page, id, ms = PACKAGE_PROBE) {
+  const seen = await page.within(ms, packageFacts, id).catch(() => null);
+  return describePackage(seen);
+}
+
 export async function actPackage(
   page,
   id,
