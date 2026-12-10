@@ -68,6 +68,10 @@ test('the optional catalog lists packages and pins none: no package.json or lock
       repo: 'ai-ecoverse/gh-upskill',
       workflow: ['.github/workflows/ci.yml'],
     },
+    '@ai-ecoverse/slicc-man': {
+      repo: 'ai-ecoverse/slicc-man',
+      workflow: ['.github/workflows/ci.yml'],
+    },
     ...Object.fromEntries(
       ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'].map(
         (platform) => [

@@ -476,7 +476,7 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
     [...needed].sort()
   );
   const tools = JSON.parse(await read('tools.json'));
-  assert.equal(Object.keys(tools).length, 22);
+  assert.equal(Object.keys(tools).length, 23);
   assert.deepEqual(
     Object.entries(tools)
       .filter(([, entry]) => entry.first)
