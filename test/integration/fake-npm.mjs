@@ -182,7 +182,7 @@ export async function fakeRegistry(cdp, releases, remotes = REMOTES, { large = n
     body ??= await download(request.url).catch(() => null);
     if (body === null)
       return cdp.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
-    const { status = 200, body: answer = body } = body.status ? body : {};
+    const { status = 200, body: answer = body, headers = [] } = body.status ? body : {};
     const bytes = Buffer.from(answer);
     if (large && bytes.length > LARGE)
       return cdp
@@ -200,6 +200,7 @@ export async function fakeRegistry(cdp, releases, remotes = REMOTES, { large = n
             value: json ? 'application/json' : type(new URL(request.url).pathname),
           },
           { name: 'content-length', value: String(bytes.length) },
+          ...headers.map(([name, value]) => ({ name, value })),
         ],
         body: bytes.toString('base64'),
       })
