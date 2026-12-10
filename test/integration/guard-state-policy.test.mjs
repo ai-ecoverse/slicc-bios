@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { eventually } from './bios.mjs';
 import { errorFrame, failed, flush, ordinary, protocol } from './guard-state-fixture.mjs';
 
 for (const method of [
@@ -9,14 +10,14 @@ for (const method of [
   'Page.frameStoppedLoading',
   'Page.frameDetached',
 ]) {
-  test(`state permitted lifecycle ${method}`, async (t) => {
+  test(`a lifecycle event attributed to a sealed child is withheld: ${method}`, async (t) => {
     const wire = protocol(t);
     wire.target('policy-owner');
     const session = await wire.attach('policy-owner');
     await wire.send('Page.enable', {}, session);
     const frame = {
       ...errorFrame('policy-child', 'policy-owner'),
-      unreachableUrl: 'synthetic-private-metadata',
+      unreachableUrl: failed,
       name: 'synthetic-private-metadata',
       urlFragment: '#synthetic-private-metadata',
     };
@@ -40,13 +41,12 @@ for (const method of [
     wire.emit({ method, sessionId: session, params });
     await flush();
     const event = wire.delivered.slice(mark).find((message) => message.method === method);
-    assert.ok(event);
-    assert.equal(JSON.stringify(event).includes(failed), false);
-    assert.equal(JSON.stringify(event).includes('synthetic-private-metadata'), false);
-    if (method === 'Page.frameNavigated')
-      assert.equal(event.params.frame.unreachableUrl, 'chrome-error://chromewebdata/');
-    else assert.equal(event.params.url, new URL(ordinary).origin);
-    assert.equal(JSON.stringify(event).includes(new URL(failed).origin), false);
+    assert.equal(
+      event,
+      undefined,
+      'a child error is presented in the parent tree, not offered via child-attributed events'
+    );
+    assert.ok(!JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-private-metadata'));
   });
 }
 
@@ -85,6 +85,45 @@ for (const method of ['Target.targetCreated', 'Target.targetInfoChanged']) {
     assert.equal(JSON.stringify(event).includes('synthetic-private-metadata'), false);
   });
 }
+
+test('a filtered discovery notification keeps its arrival evidence when the failed origin is confirmed later', {
+  timeout: 15000,
+}, async (t) => {
+  const wire = protocol(t);
+  const id = 'notice-evidence';
+  const page = wire.target(id);
+  const session = await wire.attach(id);
+  const frame = errorFrame(id);
+  wire.emit({ method: 'Page.frameNavigated', sessionId: 'guard-' + id, params: { frame } });
+  page.tree.frame = { ...frame, loaderId: 'confirmed' };
+  page.info = { ...page.info, url: frame.url, title: failed };
+  const method = 'Target.targetInfoChanged';
+  const nextNotice = async () => {
+    const mark = wire.delivered.length;
+    wire.emit({ method, sessionId: session, params: { targetInfo: page.info } });
+    return eventually(() => {
+      const received = wire.delivered.slice(mark);
+      const event = received.find(
+        (item) => item.method === method && item.params.targetInfo?.targetId === id
+      );
+      assert.ok(
+        event,
+        'waiting for the target notification; saw ' +
+          received.map((item) => item.method ?? 'reply').join(', ')
+      );
+      return event.params.targetInfo;
+    });
+  };
+  const early = await nextNotice();
+  assert.equal(early.url, frame.url);
+  assert.equal(early.title, frame.url);
+  const confirmed = await wire.send('Target.getTargetInfo', { targetId: id });
+  const origin = new URL(failed).origin;
+  assert.equal(confirmed.result?.targetInfo.url, origin);
+  const fresh = await nextNotice();
+  assert.equal(fresh.url, origin);
+  assert.equal(fresh.title, origin);
+});
 
 for (const reference of ['frameId', 'frame', 'parentFrameId', 'context']) {
   test(`state future event ${reference}`, async (t) => {

@@ -237,6 +237,24 @@ async function assertPageLocked(wire, targetId) {
   assert.equal(shot.error?.message, PROTECTED);
 }
 
+async function assertPageDrivable(wire, targetId) {
+  const session = await wire.attach(targetId);
+  const shot = await wire.request('Page.captureScreenshot', {}, session);
+  assert.equal(shot.error, undefined, JSON.stringify(shot));
+  const read = await wire.request('Runtime.evaluate', { expression: '1' }, session);
+  assert.equal(read.error, undefined, JSON.stringify(read));
+}
+
+async function assertMarkerIgnored(wire, targetId) {
+  const session = await wire.attach(targetId);
+  const shot = await wire.request('Page.captureScreenshot', {}, session);
+  assert.equal(shot.error, undefined, JSON.stringify(shot));
+  for (const method of whilePresent) {
+    const answer = await wire.request(method, {}, session);
+    assert.equal(answer.error, undefined, method);
+  }
+}
+
 test('a marked foreign extension frame does not lock an ordinary tab', async (t) => {
   const wire = protocol(t);
   wire.answers.set('Runtime.callFunctionOn', () => ({
@@ -259,29 +277,29 @@ test('without a marker a raw chrome-extension frame locks like main', async (t) 
   await assertPageLocked(wire, 'raw-ext');
 });
 
-test('without a marker an empty remote frame still locks', async (t) => {
+test('without a marker an empty frame leaves the tab drivable', async (t) => {
   const wire = protocol(t);
   wire.target('no-marker', ordinary, { child: true, childUrl: '' });
-  await assertPageLocked(wire, 'no-marker');
+  await assertPageDrivable(wire, 'no-marker');
 });
 
-test('marker version 2 is ignored and the tab stays locked', async (t) => {
+test('marker version 2 is ignored and an empty frame leaves the tab drivable', async (t) => {
   const wire = protocol(t);
   wire.target('bad-version', ordinary, {
     marker: { version: 2, kind: 'extensionFrame', hidden: true, focused: false },
     childUrl: '',
   });
-  await assertPageLocked(wire, 'bad-version');
+  await assertPageDrivable(wire, 'bad-version');
 });
 
-test('a forged DOM attribute does not unlock the tab', async (t) => {
+test('a forged DOM attribute is ignored and an empty frame leaves the tab drivable', async (t) => {
   const wire = protocol(t);
   wire.target('forged-attr', ordinary, {
     child: true,
     childUrl: '',
     attributes: ['data-slicc-extension-frame', '1', 'src', ''],
   });
-  await assertPageLocked(wire, 'forged-attr');
+  await assertPageDrivable(wire, 'forged-attr');
 });
 
 test('a marker on a non-IFRAME node is ignored', async (t) => {
@@ -291,7 +309,7 @@ test('a marker on a non-IFRAME node is ignored', async (t) => {
     nodeName: 'DIV',
     childUrl: '',
   });
-  await assertPageLocked(wire, 'non-iframe');
+  await assertMarkerIgnored(wire, 'non-iframe');
 });
 
 test('a marker on the scope root is ignored', async (t) => {
@@ -324,16 +342,17 @@ test('a marker on the scope root is ignored', async (t) => {
       },
     ],
   };
-  await assertPageLocked(wire, 'root-mark');
+  await assertMarkerIgnored(wire, 'root-mark');
 });
 
-test("seven's own extension frame without a marker still locks the tab", async (t) => {
-  const wire = protocol(t, [
-    'https://protected.invalid',
-    'chrome-extension://ownextensionid000000000000000000',
-  ]);
-  wire.target('own-lock', ordinary, { child: true, childUrl: '', src: ownExt });
-  await assertPageLocked(wire, 'own-lock');
+test("a frame whose own url is seven's own extension locks the tab, and one whose src alone names it does not", async (t) => {
+  const own = ['https://protected.invalid', 'chrome-extension://ownextensionid000000000000000000'];
+  const locked = protocol(t, own);
+  locked.target('own-lock', ordinary, { childUrl: ownExt, src: ownExt });
+  await assertPageLocked(locked, 'own-lock');
+  const open = protocol(t, own);
+  open.target('own-src', ordinary, { child: true, childUrl: '', src: ownExt });
+  await assertPageDrivable(open, 'own-src');
 });
 
 test('seven, vault and another protected scheme still lock', async (t) => {
@@ -388,7 +407,7 @@ test('a marked frame that is an error page for an unsafe url still locks', async
   assert.equal(shot.error?.message, PROTECTED);
 });
 
-test('an unmarked unknown remote next to a marked frame still locks', async (t) => {
+test('an unmarked empty frame next to a marked frame leaves the tab drivable', async (t) => {
   const wire = protocol(t);
   const entry = wire.target('pair-mark', ordinary, { marker: MARKER_HIDDEN, childUrl: '' });
   entry.owners.push({
@@ -405,10 +424,10 @@ test('an unmarked unknown remote next to a marked frame still locks', async (t) 
       securityOrigin: '://',
     },
   });
-  await assertPageLocked(wire, 'pair-mark');
+  await assertPageDrivable(wire, 'pair-mark');
 });
 
-test('a snapshot remote backend owner without a frameId locks like main', async (t) => {
+test('a snapshot remote backend owner without a frameId leaves the tab drivable', async (t) => {
   const wire = protocol(t, 'https://protected.invalid', { kind: 'extension' });
   const strings = ['snap-remote', ordinary, '#document', 'IFRAME', 'src', '', 'snap-remote-ext'];
   wire.answers.set('DOMSnapshot.captureSnapshot', () => ({
@@ -439,7 +458,7 @@ test('a snapshot remote backend owner without a frameId locks like main', async 
     },
   }));
   wire.target('snap-remote', ordinary, { childUrl: '', src: '' });
-  await assertPageLocked(wire, 'snap-remote');
+  await assertPageDrivable(wire, 'snap-remote');
 });
 
 test('marker with absent fields admits whenShown after a live hidden check', async (t) => {
@@ -828,7 +847,7 @@ test('Runtime evaluate and callFunctionOn results never ingest extension frame m
   assert.equal(answer.error, undefined, JSON.stringify(answer));
 });
 
-test('a detached then re-attached unmarked frame id stays locked', async (t) => {
+test('a detached then re-attached unmarked empty frame leaves the tab drivable', async (t) => {
   const wire = protocol(t);
   wire.answers.set('Runtime.callFunctionOn', () => ({
     result: { result: { type: 'boolean', value: false } },
@@ -876,10 +895,10 @@ test('a detached then re-attached unmarked frame id stays locked', async (t) => 
   });
   await flush();
   const shot = await wire.request('Page.captureScreenshot', {}, session);
-  assert.equal(shot.error?.message, PROTECTED);
+  assert.equal(shot.error, undefined, JSON.stringify(shot));
 });
 
-test('a root navigation clears extension markers so a later unmarked child locks', async (t) => {
+test('a root navigation clears extension markers and a later unmarked empty child leaves the tab drivable', async (t) => {
   const wire = protocol(t);
   wire.answers.set('Runtime.callFunctionOn', () => ({
     result: { result: { type: 'boolean', value: false } },
@@ -930,7 +949,7 @@ test('a root navigation clears extension markers so a later unmarked child locks
   });
   await flush();
   const shot = await wire.request('Page.captureScreenshot', {}, session);
-  assert.equal(shot.error?.message, PROTECTED);
+  assert.equal(shot.error, undefined, JSON.stringify(shot));
 });
 
 test('a top-level protected navigation cuts the session like main', async (t) => {
@@ -967,7 +986,7 @@ test('a top-level protected navigation cuts the session like main', async (t) =>
   assert.ok(read.error, JSON.stringify(read));
 });
 
-test('getFrameTree redacts a protected child frame url like main', async (t) => {
+test('getFrameTree refuses a newly protected child absent from the private observation', async (t) => {
   const wire = protocol(t);
   wire.answers.set('Runtime.callFunctionOn', () => ({
     result: { result: { type: 'boolean', value: false } },
@@ -1013,9 +1032,9 @@ test('getFrameTree redacts a protected child frame url like main', async (t) => 
   const tree = await wire.request('Page.getFrameTree', {}, session);
   wire.answers.delete('Page.getFrameTree');
   await flush();
-  assert.equal(tree.error, undefined, JSON.stringify(tree));
-  assert.equal(JSON.stringify(tree.result).includes('seven.sliccy.ai'), false);
-  assert.equal(tree.result.frameTree.childFrames[0].frame.url, 'chrome-error://chromewebdata/');
+  assert.equal(tree.error?.message, PROTECTED);
+  assert.equal(tree.result, undefined);
+  assert.equal(JSON.stringify(tree).includes('seven.sliccy.ai'), false);
 });
 
 test('an unarmed session cuts on a protected document request like main', async (t) => {
@@ -1046,7 +1065,7 @@ test('an unarmed session cuts on a protected document request like main', async 
   assert.ok(read.error, JSON.stringify(read));
 });
 
-test('frameNavigated records a protected child frame url like main', async (t) => {
+test('frameNavigated records a protected child frame url: the child is refused, the ordinary root stays drivable', async (t) => {
   const wire = protocol(t);
   wire.target('pf-child', ordinary);
   const session = await wire.attach('pf-child');
@@ -1069,7 +1088,9 @@ test('frameNavigated records a protected child frame url like main', async (t) =
     { expression: '1', returnByValue: true },
     session
   );
-  assert.ok(read.error, JSON.stringify(read));
+  assert.equal(read.error, undefined, JSON.stringify(read));
+  for (const method of ['DOM.getDocument', 'Page.captureScreenshot'])
+    assert.equal((await wire.request(method, {}, session)).error?.message, PROTECTED, method);
 });
 
 test('frameNavigated records a chrome-error frame with a protected unreachable url', async (t) => {

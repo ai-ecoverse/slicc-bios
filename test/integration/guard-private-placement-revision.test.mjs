@@ -51,6 +51,83 @@ function fixture(t, reader) {
   return { p, root };
 }
 
+for (const method of ['Page.captureScreenshot', 'Page.startScreencast', 'Input.dispatchKeyEvent']) {
+  for (const next of ['ordinary', 'unknown', 'protected']) {
+    test(`${method} requires a fresh ordinary owner after a revision changes to ${next}`, {
+      timeout: 5000,
+    }, async (t) => {
+      let current = snapshot(['remote'], 'ordinary');
+      let reads = 0;
+      const { p, root } = fixture(t, () => {
+        reads++;
+        return structuredClone(current);
+      });
+      root.dom = dom(['remote']);
+      const session = await p.attach('root');
+      const guard = p.inner();
+      const scope = guard.scopes.get('root');
+      assert.equal(scope.privatePlaced, true);
+      assert.equal(scope.privatePlacement.tabRevision, guard.revisions.get('root'));
+      current = snapshot(['remote'], next, 1);
+      bump(p);
+      assert.notEqual(scope.privatePlacement.tabRevision, guard.revisions.get('root'));
+      const before = reads;
+      const start = p.sent.length;
+      const answer = await p.send(
+        method,
+        method.startsWith('Input.') ? { type: 'keyUp' } : {},
+        session
+      );
+      assert.ok(reads > before, 'placement was read again, not promoted to a new revision');
+      assert.equal(scope.privatePlacement.tabRevision, guard.revisions.get('root'));
+      assert.equal(
+        p.clients(start).some(({ id }) => id === answer.id),
+        next === 'ordinary'
+      );
+      if (next === 'ordinary') assert.equal(answer.error, undefined);
+      else assert.equal(answer.error?.message, PROTECTED);
+    });
+  }
+}
+
+for (const method of ['Input.dispatchMouseEvent', 'Page.captureScreenshot']) {
+  test(`${method} works on the ordinary root but cannot reach its protected remote child`, {
+    timeout: 5000,
+  }, async (t) => {
+    let kind = 'ordinary';
+    const { p, root } = fixture(t, () => snapshot(['remote'], kind));
+    const session = await p.attach('root');
+    const params = method === 'Input.dispatchMouseEvent' ? { type: 'mouseMoved', x: 1, y: 1 } : {};
+    const check = async (id, allowed) => {
+      const start = p.sent.length;
+      const answer = await p.send(method, params, id);
+      assert.equal(
+        p.clients(start).some((m) => m.id === answer.id && m.sessionId === id),
+        allowed
+      );
+      if (!allowed) {
+        assert.equal(answer.error?.message, PROTECTED);
+        assert.equal(answer.result, undefined);
+      } else {
+        assert.equal(answer.error, undefined);
+        if (method === 'Page.captureScreenshot') assert.ok(answer.result.data);
+      }
+    };
+    await check(session, true);
+    kind = 'protected';
+    root.dom = dom(['remote']);
+    p.emit({
+      sessionId: session,
+      method: 'Page.frameAttached',
+      params: { frameId: 'remote', parentFrameId: 'root' },
+    });
+    await check(session, false);
+    assert.equal(p.inner().scopes.get('root').privateProtected, true);
+    p.target('other', 'page', { ...plainFrame('other'), loaderId: 'independent' });
+    await check(await p.attach('other'), true);
+  });
+}
+
 async function openLate(t, entry) {
   let resolve;
   let hold = false;
@@ -125,7 +202,7 @@ test('when frames() settles just before the page read, the read gets #document a
   assert.ok(reads() >= 2, 'frames() must run again after the revision moved');
 });
 
-test('the same revision race with a protected iframe still refuses the page read', async (t) => {
+test('the same revision race with a confirmed protected iframe refuses the whole-page read after placement', async (t) => {
   const { p, session, release } = await openLate(t, snapshot(['remote'], 'protected', 1));
   const pending = p.request('DOM.getDocument', { depth: 1 }, session);
   await settle();
@@ -137,10 +214,12 @@ test('the same revision race with a protected iframe still refuses the page read
   bump(p);
   release();
   await settle();
-  assert.equal((await pending.answer).error?.message, PROTECTED);
+  const answer = await pending.answer;
+  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(answer.result, undefined);
 });
 
-test('the same revision race with an unproven iframe still refuses the page read', async (t) => {
+test('the same revision race with an unproven iframe answers the page read after placement', async (t) => {
   const { p, session, release } = await openLate(t, snapshot(['remote'], 'unknown', 1));
   const pending = p.request('DOM.getDocument', { depth: 1 }, session);
   await settle();
@@ -152,7 +231,9 @@ test('the same revision race with an unproven iframe still refuses the page read
   bump(p);
   release();
   await settle();
-  assert.equal((await pending.answer).error?.message, PROTECTED);
+  const answer = await pending.answer;
+  assert.equal(answer.error, undefined, JSON.stringify(answer));
+  assert.equal(answer.result?.root?.nodeName, '#document');
 });
 
 test('when every frames() answers after the PROBE_WAIT envelope the page read is refused inside the bound', async (t) => {
@@ -206,5 +287,55 @@ test('when every frames() answers after the PROBE_WAIT envelope the page read is
   assert.ok(
     reads - placedReads <= 3,
     `at most three placeOne attempts inside the envelope, got ${reads - placedReads}`
+  );
+});
+
+test('a debugger lease taken before a protected cross-process frame appears is revoked while its ordinary page stays readable', async (t) => {
+  let list = snapshot([]);
+  const { p, root } = fixture(t, async () => structuredClone(list));
+  const session = await p.attach('root');
+  await settle();
+  assert.equal((await p.send('Debugger.enable', {}, session)).error, undefined);
+  list = snapshot(['remote'], 'protected', 1);
+  root.dom = dom(['remote']);
+  p.emit({
+    sessionId: session,
+    method: 'Page.frameAttached',
+    params: { frameId: 'remote', parentFrameId: 'root' },
+  });
+  await settle();
+  bump(p);
+  await settle();
+  const before = p.clients().filter(({ method }) => method === 'Debugger.enable').length;
+  const answer = await p.send('Debugger.enable', {}, session);
+  assert.equal(answer.error?.message, PROTECTED);
+  assert.equal(
+    p.clients().filter(({ method }) => method === 'Debugger.enable').length,
+    before,
+    'the revoked lease keeps the debugger command off the page'
+  );
+  const read = await p.send('DOM.getDocument', { depth: 1 }, session);
+  assert.equal(read.error?.message, PROTECTED);
+  assert.equal(read.result, undefined);
+  list = snapshot(['remote'], 'ordinary', 2);
+  p.emit({
+    sessionId: session,
+    method: 'Page.frameNavigated',
+    params: {
+      frame: {
+        id: 'remote',
+        parentId: 'root',
+        loaderId: 'child-loader',
+        url: 'https://ordinary-cross.test/',
+        securityOrigin: 'https://ordinary-cross.test',
+      },
+    },
+  });
+  await settle();
+  assert.equal((await p.send('Debugger.enable', {}, session)).error?.message, PROTECTED);
+  assert.equal(
+    p.clients().filter(({ method }) => method === 'Debugger.enable').length,
+    before,
+    'an ordinary re-placement of the same document does not lift a revoked lease'
   );
 });

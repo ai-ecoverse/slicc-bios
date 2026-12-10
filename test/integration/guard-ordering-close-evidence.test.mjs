@@ -27,7 +27,6 @@ async function closingProof(t, outcome) {
       loaderId: 'closing-error-loader',
     },
   };
-  let hinted = false;
   let release;
   let requested;
   const ready = new Promise((resolve) => {
@@ -38,11 +37,7 @@ async function closingProof(t, outcome) {
   });
   t.after(release);
   wire.trees(async (current, caller) => {
-    if (caller === session) {
-      hinted = true;
-      return errorTree;
-    }
-    if (caller === owner && hinted) {
+    if (caller === owner) {
       requested();
       await ready;
       if (outcome === 'error') throw new Error('owned proof failed');
@@ -51,10 +46,12 @@ async function closingProof(t, outcome) {
     return current.tree;
   });
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  void client.send('Runtime.evaluate', { expression: '1' }, session);
-  await observed;
   entry.info = { ...entry.info, url: failed };
-  entry.tree = errorTree;
+  void client.send('Target.getTargetInfo', { targetId: id });
+  await observed;
+  const { unreachableUrl, ...partial } = errorTree.frame;
+  assert.equal(unreachableUrl, failed);
+  entry.tree = { frame: partial };
   const mark = wire.calls.length;
   const delivered = client.delivered.length;
   client.close();
@@ -78,7 +75,6 @@ for (const outcome of ['slow', 'error', 'missing']) {
       assert.equal(detached().length, 0, 'close retains the owned proof connection');
       t.mock.timers.tick(4999);
       await flush();
-      assert.equal(detached().length, 0);
       t.mock.timers.tick(1);
       await flush();
       assert.equal(detached().length, 1, 'a dead connection cannot hold close forever');

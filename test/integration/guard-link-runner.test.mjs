@@ -249,13 +249,21 @@ test('a contextless input with no confirmed pair cannot create a default-context
   assert.deepEqual(calls, []);
 });
 
-test('each context-enabled exit leg asks for its own confirmed exclusive launch', async () => {
+test('each context-enabled exit leg gets its own confirmed exclusive launch, not an exit receipt', async () => {
   const { row, calls, launches } = await fixture(undefined, false, { exit: true });
-  assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'pass', 'pass'], row.why);
   assert.deepEqual(launches, [true, true]);
+  assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'fail', 'fail'], row.why);
+  assert.deepEqual(row.errorLegs, ['guarded']);
+  assert.deepEqual(row.errors, [
+    'link fixture setup unmet: no isolated per-leg teardown for owner exit',
+  ]);
   assert.deepEqual(
     calls.filter(([, method]) => method === 'close'),
-    [['subject', 'close']]
+    []
+  );
+  assert.deepEqual(
+    calls.filter(([, method]) => method === 'Target.createBrowserContext'),
+    [['reader', 'Target.createBrowserContext', { disposeOnDetach: false }]]
   );
   assert.deepEqual(
     calls.filter(([, method]) => method === 'Target.disposeBrowserContext'),

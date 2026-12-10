@@ -53,11 +53,14 @@ test('sealed error root recovers through guardian evidence without opening docum
     flatten: true,
   });
   assert.equal(answer.error, undefined);
-  assert.equal((await wire.send('Page.navigate', { url: ordinary }, session)).error, undefined);
+  assert.equal(
+    (await wire.navigate(session, { ...plainFrame('sealed-root'), loaderId: 'replacement' })).error,
+    undefined
+  );
 });
 
 for (const boundary of ['frame', 'target', 'remote owner', 'Page.enable']) {
-  test(`sealed error root keeps its ${boundary} boundary closed`, async (t) => {
+  test(`a sealed top keeps recovery open without exposing page data when placement reports ${boundary}`, async (t) => {
     const { wire, session } = await sealed(t, (wire, entry) => {
       if (boundary === 'frame')
         entry.tree.childFrames = [{ frame: plainFrame('sealed-child', 'sealed-root') }];
@@ -85,18 +88,20 @@ for (const boundary of ['frame', 'target', 'remote owner', 'Page.enable']) {
           return true;
         });
     });
-    assert.equal((await wire.send('Page.reload', {}, session)).error?.message, PROTECTED);
+    assert.equal((await wire.send('Page.reload', {}, session)).error, undefined);
+    const attached = await wire.attach('sealed-root');
+    assert.equal((await wire.send('DOM.getDocument', {}, attached)).error?.message, PROTECTED);
     assert.equal(
-      (await wire.send('Target.attachToTarget', { targetId: 'sealed-root', flatten: true })).error
-        ?.message,
+      (await wire.send('Page.captureScreenshot', {}, session)).error?.message,
       PROTECTED
     );
   });
 }
 
-test('sealed error root does not excuse failed descendant discovery', async (t) => {
+test('failed descendant discovery never exposes top-level error content or blocks its verified recovery', async (t) => {
   const { wire, session } = await sealed(t, () => {}, true);
-  assert.equal((await wire.send('Page.reload', {}, session)).error?.message, PROTECTED);
+  assert.equal((await wire.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
+  assert.equal((await wire.send('Page.reload', {}, session)).error, undefined);
 });
 
 test('sealed ordinary document still requires a ready placement for page content', async (t) => {
@@ -114,7 +119,7 @@ test('sealed ordinary document still requires a ready placement for page content
   assert.equal((await wire.send('Page.captureScreenshot', {}, session)).error?.message, PROTECTED);
 });
 
-test('recovery navigation uses its own proof while a client hint check is in flight', async (t) => {
+test('an unverified protected target hint does not authorize recovery navigation', async (t) => {
   const wire = protocol(t);
   const entry = wire.target('hint-exit');
   const session = await wire.attach('hint-exit');
@@ -130,8 +135,9 @@ test('recovery navigation uses its own proof while a client hint check is in fli
   assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
   const attempt = wire.request('Page.navigate', { url: ordinary }, session);
   await flush();
-  assert.ok(wire.clients().some((message) => message.id === attempt.id));
+  assert.ok(!wire.clients().some((message) => message.id === attempt.id));
   wire.hold(() => false);
   for (const message of [...wire.held]) wire.release(message);
-  assert.equal((await attempt.answer).error, undefined);
+  assert.equal((await attempt.answer).error?.message, PROTECTED);
+  assert.ok(!wire.clients().some((message) => message.id === attempt.id));
 });

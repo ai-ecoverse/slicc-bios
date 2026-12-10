@@ -9,7 +9,7 @@ import {
   requireRunnerPin,
 } from './guard-runner-inputs.mjs';
 
-test('the 1.46.0 fixture inputs match the published runner export and its helper', () => {
+test('the 1.60.0 fixture inputs match the published runner export and its helper', () => {
   const inputs = readRunnerInputs();
   const runner = new URL(import.meta.resolve('@ai-ecoverse/slicc-browsers/guard-runner'));
   assert.ok(inputs['guard-runner.mjs'].equals(readFileSync(runner)), 'runner export differs');
@@ -19,8 +19,8 @@ test('the 1.46.0 fixture inputs match the published runner export and its helper
 
 test('another release of the same package is not the fixture pin', () => {
   assert.throws(
-    () => requireRunnerPin({ name: '@ai-ecoverse/slicc-browsers', version: '1.46.1' }),
-    /requires .*@1\.46\.0, got .*@1\.46\.1/
+    () => requireRunnerPin({ name: '@ai-ecoverse/slicc-browsers', version: '1.46.0' }),
+    /requires .*@1\.60\.0, got .*@1\.46\.0/
   );
 });
 

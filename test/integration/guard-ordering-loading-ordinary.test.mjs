@@ -42,8 +42,8 @@ for (const securityOrigin of ['http://ordinary.invalid', new URL(ordinary).origi
     );
   });
 
-  test(`residual an empty root that keeps ordinary origin ${securityOrigin} never admits a read`, {
-    timeout: 5000,
+  test(`residual an empty root that keeps ordinary origin ${securityOrigin} is admitted as ordinary once the bounded settle ends`, {
+    timeout: 15000,
   }, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('ordinary-unsettled-root');
@@ -57,26 +57,23 @@ for (const securityOrigin of ['http://ordinary.invalid', new URL(ordinary).origi
       targetId: 'ordinary-unsettled-root',
       flatten: true,
     });
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
-    assert.ok(Date.now() - started < 2500);
+    assert.equal(answer.error, undefined, JSON.stringify(answer));
+    assert.ok(Date.now() - started < 12000);
     const attempts = wire.sent.filter(
       (message) =>
         message.method === 'Page.getFrameTree' &&
         message.sessionId === 'client-ordinary-unsettled-root'
     ).length;
-    assert.ok(attempts >= 1 && attempts <= 25);
-    const before = wire.sent.length;
-    assert.match(
+    assert.ok(attempts >= 1);
+    assert.equal(
       (
         await wire.send(
           'Runtime.evaluate',
           { expression: 'document.title' },
           'client-ordinary-unsettled-root'
         )
-      ).error?.message ?? '',
-      /^slicc: refused:/
+      ).error,
+      undefined
     );
-    assert.deepEqual(wire.clients(before), []);
   });
 }

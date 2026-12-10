@@ -13,37 +13,6 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 const SEED = new URL('../../src/seed/', import.meta.url);
 
 const MUTANTS = {
-  'rejudge-every-creator-event': [
-    'guard.js',
-    `  creatorChainRejudge(method, params, targetId) {
-    if (method !== 'Target.targetInfoChanged') return true;
-    const known = this.targets.get(targetId)?.info;
-    const next = params.targetInfo;
-    if (!known || !next) return true;
-    return !this.onlySkippableTargetChange(known, next);
-  }`,
-    `  creatorChainRejudge() {
-    return true;
-  }`,
-  ],
-  'skip-url-rejudge': [
-    'guard.js',
-    `  creatorChainRejudge(method, params, targetId) {
-    if (method !== 'Target.targetInfoChanged') return true;
-    const known = this.targets.get(targetId)?.info;
-    const next = params.targetInfo;
-    if (!known || !next) return true;
-    return !this.onlySkippableTargetChange(known, next);
-  }`,
-    `  creatorChainRejudge(method) {
-    return method !== 'Target.targetInfoChanged';
-  }`,
-  ],
-  'skip-can-access-opener': [
-    'guard.js',
-    `const SKIPPABLE_TARGET_INFO = new Set(['title']);`,
-    `const SKIPPABLE_TARGET_INFO = new Set(['title', 'canAccessOpener']);`,
-  ],
   'refresh-at-on-skip': [
     'guard.js',
     `  learnTargetHint(info) {
@@ -59,11 +28,6 @@ const MUTANTS = {
     `  learnTargetHint(info) {
     this.learn(info);
   }`,
-  ],
-  'keep-at-on-live-read': [
-    'guard.js',
-    `      at: Date.now(),`,
-    `      at: known?.info && this.onlySkippableTargetChange(known.info, info) ? known.at : Date.now(),`,
   ],
 };
 
@@ -302,7 +266,7 @@ const detachesOf = (raw, session) =>
   ).length;
 
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link' }],
 ];
 
@@ -333,10 +297,10 @@ for (const [name, route] of routes) {
     ['seven', SEVEN_PAGE],
     ['vault', VAULT],
   ]) {
-    test(`on the ${name} route, a creator move onto ${label} still cuts the worker`, async () => {
+    test(`on the ${name} route, a creator move onto ${label} cuts the worker only with its creator's session`, async () => {
       const harness = popupWithWorker(`${name}-${label}`, route);
       const { raw, got, settle, infos, pageId } = harness;
-      const { worker } = await shownWorker(harness);
+      const { page, worker } = await shownWorker(harness);
       said(raw, worker, `BEFORE-${label}-${name}`);
       await settle(() => JSON.stringify(got).includes(`BEFORE-${label}-${name}`), 100);
       infos[pageId] = { ...infos[pageId], url, title: label };
@@ -347,16 +311,17 @@ for (const [name, route] of routes) {
       said(raw, worker, `AFTER-${label}-${name}`);
       await settle(() => detachesOf(raw, worker) > 0, 200);
       assert.ok(
-        !JSON.stringify(got).includes(`AFTER-${label}-${name}`),
-        `no worker event after the creator moved onto ${label}`
+        raw.sent.some((c) => c.method === 'Target.detachFromTarget' && c.params.sessionId === page),
+        'the creator session is cut'
       );
       assert.equal(detachesOf(raw, worker), 1, 'one real detach');
       const evaluate = await harness.send('Runtime.evaluate', { expression: '1' }, worker);
       assert.equal(evaluate.error?.message, PROTECTED, JSON.stringify(evaluate));
+      assert.ok(!JSON.stringify(got).includes(url), `the ${label} address is not delivered`);
     });
   }
 
-  test(`on the ${name} route, a creator URL change still re-judges the worker`, async () => {
+  test(`on the ${name} route, a creator URL change does not park the worker`, async () => {
     const harness = popupWithWorker(`${name}-url`, route);
     const { raw, got, settle, infos, slow, pageId } = harness;
     const { worker } = await shownWorker(harness);
@@ -369,18 +334,15 @@ for (const [name, route] of routes) {
     said(raw, worker, `URL-PARK-${name}`);
     await settle(() => JSON.stringify(got).includes(`URL-PARK-${name}`), 40);
     assert.ok(
-      !JSON.stringify(got).includes(`URL-PARK-${name}`),
-      'a creator URL change must re-judge and park worker events until the verdict settles'
+      JSON.stringify(got).includes(`URL-PARK-${name}`),
+      'no creator re-judge parks worker events'
     );
     await settle(() => JSON.stringify(got).includes(`URL-PARK-${name}`), 200);
-    assert.ok(
-      JSON.stringify(got).includes(`URL-PARK-${name}`),
-      'the event lands once the ordinary URL re-judge finishes'
-    );
+    assert.ok(JSON.stringify(got).includes(`URL-PARK-${name}`), 'the event lands');
     assert.equal(detachesOf(raw, worker), 0, 'an ordinary URL change does not cut the worker');
   });
 
-  test(`on the ${name} route, a canAccessOpener flip still re-judges the worker`, async () => {
+  test(`on the ${name} route, a canAccessOpener flip does not park the worker`, async () => {
     const harness = popupWithWorker(`${name}-opener`, route);
     const { raw, got, settle, infos, slow, pageId } = harness;
     const { worker } = await shownWorker(harness);
@@ -393,18 +355,15 @@ for (const [name, route] of routes) {
     said(raw, worker, `OPENER-PARK-${name}`);
     await settle(() => JSON.stringify(got).includes(`OPENER-PARK-${name}`), 40);
     assert.ok(
-      !JSON.stringify(got).includes(`OPENER-PARK-${name}`),
-      'a canAccessOpener flip must re-judge and park worker events until the verdict settles'
+      JSON.stringify(got).includes(`OPENER-PARK-${name}`),
+      'no creator re-judge parks worker events'
     );
     await settle(() => JSON.stringify(got).includes(`OPENER-PARK-${name}`), 200);
-    assert.ok(
-      JSON.stringify(got).includes(`OPENER-PARK-${name}`),
-      'the event lands once the ordinary opener flip re-judge finishes'
-    );
+    assert.ok(JSON.stringify(got).includes(`OPENER-PARK-${name}`), 'the event lands');
     assert.equal(detachesOf(raw, worker), 0);
   });
 
-  test(`on the ${name} route, a live re-read of an unchanged stale creator refreshes freshness`, async () => {
+  test(`on the ${name} route, worker events never re-read a stale creator`, async () => {
     const harness = popupWithWorker(`${name}-fresh`, route);
     const { raw, got, settle, pageId } = harness;
     const { worker } = await shownWorker(harness);
@@ -418,15 +377,10 @@ for (const [name, route] of routes) {
     await settle(() => JSON.stringify(got).includes(`FRESH-FIRST-${name}`), 200);
     assert.ok(JSON.stringify(got).includes(`FRESH-FIRST-${name}`));
     const afterFirst = readsOf();
-    assert.ok(afterFirst > 0, 'the stale creator is re-read once');
     for (let i = 0; i < 20; i++) said(raw, worker, `FRESH-BURST-${name}-${i}`);
     await settle(() => JSON.stringify(got).includes(`FRESH-BURST-${name}-19`), 200);
     assert.ok(JSON.stringify(got).includes(`FRESH-BURST-${name}-19`));
-    assert.equal(
-      readsOf(),
-      afterFirst,
-      'a live re-read refreshes freshness so the next events do not re-read'
-    );
+    assert.equal(readsOf(), afterFirst, 'worker events do not re-read their creator');
   });
 
   test(`on the ${name} route, a title-only change on a stale creator still re-reads it`, async () => {
@@ -475,69 +429,6 @@ for (const [name, route] of routes) {
   });
 }
 
-test('mutant: re-judging on every creator event parks the title-only row', {
-  concurrency: false,
-}, async () => {
-  const guardProtected = await loadGuard('rejudge-every-creator-event');
-  const harness = popupWithWorker('mutant-every', undefined, {}, guardProtected);
-  const { raw, got, settle, infos, slow, pageId } = harness;
-  const { worker } = await shownWorker(harness);
-  slow.set('Target.getTargetInfo:shop-opener', 5000);
-  infos[pageId] = { ...infos[pageId], title: 'Popup, renamed' };
-  raw.emit({
-    method: 'Target.targetInfoChanged',
-    params: { targetInfo: { targetId: pageId, attached: true, ...infos[pageId] } },
-  });
-  said(raw, worker, 'MUTANT-EVERY-TITLE');
-  await settle(() => JSON.stringify(got).includes('MUTANT-EVERY-TITLE'), 40);
-  assert.ok(
-    !JSON.stringify(got).includes('MUTANT-EVERY-TITLE'),
-    'mutant must turn the title-only row red'
-  );
-});
-
-test('mutant: skipping re-judge on URL changes fails to park the URL twin', {
-  concurrency: false,
-}, async () => {
-  const guardProtected = await loadGuard('skip-url-rejudge');
-  const harness = popupWithWorker('mutant-url', undefined, {}, guardProtected);
-  const { raw, got, settle, infos, slow, pageId } = harness;
-  const { worker } = await shownWorker(harness);
-  slow.set('Target.getTargetInfo:shop-opener', 5000);
-  infos[pageId] = { ...infos[pageId], url: `${ORDINARY}?next`, title: 'Popup' };
-  raw.emit({
-    method: 'Target.targetInfoChanged',
-    params: { targetInfo: { targetId: pageId, attached: true, ...infos[pageId] } },
-  });
-  said(raw, worker, 'MUTANT-URL-PARK');
-  await settle(() => JSON.stringify(got).includes('MUTANT-URL-PARK'), 40);
-  assert.ok(
-    JSON.stringify(got).includes('MUTANT-URL-PARK'),
-    'mutant must turn the creator-URL re-judge twin red'
-  );
-});
-
-test('mutant: skipping canAccessOpener fails to park the opener flip row', {
-  concurrency: false,
-}, async () => {
-  const guardProtected = await loadGuard('skip-can-access-opener');
-  const harness = popupWithWorker('mutant-opener', undefined, {}, guardProtected);
-  const { raw, got, settle, infos, slow, pageId } = harness;
-  const { worker } = await shownWorker(harness);
-  slow.set('Target.getTargetInfo:shop-opener', 5000);
-  infos[pageId] = { ...infos[pageId], canAccessOpener: true };
-  raw.emit({
-    method: 'Target.targetInfoChanged',
-    params: { targetInfo: { targetId: pageId, ...infos[pageId] } },
-  });
-  said(raw, worker, 'MUTANT-OPENER-PARK');
-  await settle(() => JSON.stringify(got).includes('MUTANT-OPENER-PARK'), 40);
-  assert.ok(
-    JSON.stringify(got).includes('MUTANT-OPENER-PARK'),
-    'mutant must turn the canAccessOpener flip row red'
-  );
-});
-
 test('mutant: refreshing at on a title-only skip skips the stale re-read', {
   concurrency: false,
 }, async () => {
@@ -562,24 +453,4 @@ test('mutant: refreshing at on a title-only skip skips the stale re-read', {
   }
   assert.equal(entry?.info?.title, 'Popup, renamed');
   assert.notEqual(entry.at, stamped, 'mutant must turn the title-only freshness row red');
-});
-
-test('mutant: keeping at on a live read re-reads every worker event', {
-  concurrency: false,
-}, async () => {
-  const guardProtected = await loadGuard('keep-at-on-live-read');
-  const harness = popupWithWorker('mutant-live', undefined, {}, guardProtected);
-  const { raw, got, settle, pageId } = harness;
-  const { worker } = await shownWorker(harness);
-  await new Promise((resolve) => setTimeout(resolve, CREATOR_FRESH_MS + 100));
-  const readsOf = () =>
-    raw.sent.filter(
-      (command) => command.method === 'Target.getTargetInfo' && command.params?.targetId === pageId
-    ).length;
-  said(raw, worker, 'MUTANT-LIVE-FIRST');
-  await settle(() => JSON.stringify(got).includes('MUTANT-LIVE-FIRST'), 200);
-  const afterFirst = readsOf();
-  for (let i = 0; i < 20; i++) said(raw, worker, `MUTANT-LIVE-BURST-${i}`);
-  await settle(() => JSON.stringify(got).includes('MUTANT-LIVE-BURST-19'), 200);
-  assert.ok(readsOf() > afterFirst, 'mutant must turn the live-read freshness row red');
 });

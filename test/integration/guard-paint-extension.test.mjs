@@ -1,3 +1,4 @@
+import { test } from 'node:test';
 import { paint } from './guard-paint.mjs';
 
-paint('extension');
+paint('extension', (...row) => test(...row));

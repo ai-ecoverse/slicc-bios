@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const { guardProtected } = await import(process.env.GUARD_SOURCE ?? '../../src/seed/guard.js');
@@ -120,7 +121,7 @@ test('a permanently refused ready default context stays terminal within the same
   await advance(t, CONTEXT_SETTLE_POLL_MS);
   assert.equal(Date.now(), CONTEXT_SETTLE_MS);
   assert.equal(settled, true);
-  assert.ok((await runtime.answer).error);
+  assert.equal((await runtime.answer).error?.message, catalog.refusals['surface.protected']);
   assert.equal(
     p
       .clients()
@@ -132,9 +133,9 @@ test('a permanently refused ready default context stays terminal within the same
   await advance(t, CONTEXT_SETTLE_POLL_MS);
   assert.equal(attempts(), CONTEXT_SETTLE_ATTEMPTS);
   assert.equal(Date.now(), CONTEXT_SETTLE_MS + CONTEXT_SETTLE_POLL_MS);
-  assert.match(
-    (await p.send('Debugger.enable', {}, session)).error?.message ?? '',
-    /browser extension runs scripts/
+  assert.equal(
+    (await p.send('Debugger.enable', {}, session)).error?.message,
+    catalog.refusals['world.profile']
   );
 });
 
@@ -147,7 +148,7 @@ test('real-clock smoke: a permanently refused ready default context stays termin
   const began = performance.now();
   start();
   const runtime = await p.send('Runtime.enable', {}, session);
-  assert.match(runtime.error?.message ?? '', /out of reach of browser automation/);
+  assert.equal(runtime.error?.message, catalog.refusals['surface.protected']);
   const runtimeMs = performance.now() - began;
   assert.ok(
     runtimeMs >= CONTEXT_SETTLE_MS - CONTEXT_SETTLE_POLL_MS,
@@ -156,9 +157,9 @@ test('real-clock smoke: a permanently refused ready default context stays termin
   await t
     .waitFor(
       async () =>
-        assert.match(
-          (await p.send('Debugger.enable', {}, session)).error?.message ?? '',
-          /browser extension runs scripts/
+        assert.equal(
+          (await p.send('Debugger.enable', {}, session)).error?.message,
+          catalog.refusals['world.profile']
         ),
       { interval: CONTEXT_SETTLE_POLL_MS, timeout: RUNNER_SCHEDULING_TOLERANCE_MS }
     )

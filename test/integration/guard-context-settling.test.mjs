@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const { guardProtected } = await import(process.env.GUARD_SOURCE ?? '../../src/seed/guard.js');
@@ -117,7 +118,7 @@ test('persistent refusal becomes hidden within one second and preserves the two-
   await advance(t, 30);
   assert.equal(attempts(), CONTEXT_SETTLE_ATTEMPTS);
   const answer = await p.send('Debugger.enable', {}, session);
-  assert.match(answer.error?.message ?? '', /browser extension runs scripts/);
+  assert.equal(answer.error?.message, catalog.refusals['world.profile']);
   assert.equal(
     p.clients().some(({ method }) => method === 'Debugger.enable'),
     false
@@ -131,9 +132,9 @@ test('persistent refusal becomes hidden within one second and preserves the two-
   await advance(t, 120);
   assert.equal(attempts(), before);
   assert.equal(Date.now(), 1150);
-  assert.match(
-    (await p.send('Debugger.enable', {}, session)).error?.message ?? '',
-    /browser extension runs scripts/
+  assert.equal(
+    (await p.send('Debugger.enable', {}, session)).error?.message,
+    catalog.refusals['world.profile']
   );
 });
 
@@ -175,7 +176,7 @@ test('real-clock smoke: persistent refusal becomes hidden within one second and 
   await new Promise((resolve) => setTimeout(resolve, 30));
   const answer = await p.send('Debugger.enable', {}, session);
   const debuggerReplyMs = performance.now() - began;
-  assert.match(answer.error?.message ?? '', /browser extension runs scripts/);
+  assert.equal(answer.error?.message, catalog.refusals['world.profile']);
   assert.equal(
     p.clients().some(({ method }) => method === 'Debugger.enable'),
     false
@@ -203,8 +204,8 @@ test('real-clock smoke: persistent refusal becomes hidden within one second and 
   p.emit({ sessionId: session, method: 'Page.loadEventFired', params: { timestamp: 1 } });
   await new Promise((resolve) => setTimeout(resolve, 120));
   assert.equal(attempts(), before);
-  assert.match(
-    (await p.send('Debugger.enable', {}, session)).error?.message ?? '',
-    /browser extension runs scripts/
+  assert.equal(
+    (await p.send('Debugger.enable', {}, session)).error?.message,
+    catalog.refusals['world.profile']
   );
 });

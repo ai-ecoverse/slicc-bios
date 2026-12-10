@@ -72,7 +72,10 @@ for (const method of ['Page.getFrameTree', 'Page.getResourceTree']) {
     );
     const answer = await read.answer;
     assert.equal(answer.error, undefined);
-    assert.deepEqual(answer.result.frameTree.childFrames[0].resources, []);
+    assert.deepEqual(answer.result.frameTree.childFrames[0].resources, [
+      { url: '://', type: 'Document' },
+      { url: ordinary, type: 'Script' },
+    ]);
   });
 }
 
@@ -157,24 +160,15 @@ for (const [method, params] of [
     wire.emit({ method, sessionId: session, params });
     await flush();
     const metadata = wire.delivered.slice(mark).find((message) => message.method === method);
-    if (method === 'Page.frameAttached') {
-      assert.ok(metadata);
-      assert.deepEqual(metadata.params, { frameId: 'named-safe', parentFrameId: 'named-unsafe' });
-    } else if (
-      method === 'Page.windowOpen' ||
-      method === 'Page.javascriptDialogOpening' ||
-      method === 'Page.javascriptDialogClosed' ||
-      method === 'Page.downloadWillBegin'
-    ) {
-      assert.ok(metadata, `${method} is scrubbed metadata on an error document`);
-      if (metadata.params.windowName !== undefined) assert.equal(metadata.params.windowName, '');
-      if (metadata.params.message !== undefined) assert.equal(metadata.params.message, '');
-      if (metadata.params.suggestedFilename !== undefined)
-        assert.equal(metadata.params.suggestedFilename, '');
-    } else assert.equal(metadata, undefined);
-    assert.equal(
-      JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-unsafe-event'),
-      false
-    );
+    if (method === 'Runtime.executionContextCreated') {
+      assert.equal(metadata, undefined);
+      assert.equal(
+        JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-unsafe-event'),
+        false
+      );
+    } else {
+      assert.ok(metadata, `${method} on an error document with an unknown failed url is ordinary`);
+      assert.deepEqual(metadata.params, params);
+    }
   });
 }

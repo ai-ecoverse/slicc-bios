@@ -66,7 +66,7 @@ for (const method of [
   'Page.navigateToHistoryEntry',
   'Target.closeTarget',
 ]) {
-  test(`state closing cancels an already-checking client ${method} without cancelling the protected scrub`, async (t) => {
+  test(`state closing cancels an already-checking client ${method} and leaves the sealed top document untouched`, async (t) => {
     const id = `close-client-${method.replaceAll('.', '-')}`;
     const state = await pendingScrub(t, id);
     state.entry.history = {
@@ -77,7 +77,10 @@ for (const method of [
       ],
     };
     state.wire.hold(
-      (message) => message.method === 'Page.getFrameTree' && message.sessionId === `guard-${id}`
+      (message) =>
+        message.method === 'Page.getFrameTree' &&
+        message.id >= 2 ** 30 &&
+        [state.client, `guard-${id}`].includes(message.sessionId)
     );
     const params =
       method === 'Page.navigate'
@@ -96,7 +99,7 @@ for (const method of [
     const closeProof = state.wire.held.find(
       (message) => message !== callerProof && message.method === 'Page.getFrameTree'
     );
-    assert.ok(closeProof);
+    assert.equal(closeProof, undefined, 'closing cannot start a new private scrub');
     state.wire.release(callerProof, { result: { frameTree: state.entry.tree } });
     await flush();
     assert.equal(
@@ -104,9 +107,9 @@ for (const method of [
       0,
       'the departed client command is never written'
     );
-    state.wire.release(closeProof, { result: { frameTree: state.entry.tree } });
+    t.mock.timers.tick(5000);
     await flush();
-    assert.equal(state.blanks().length, 1);
+    assert.equal(state.blanks().length, 0);
     assert.equal(state.closed(), 1);
   });
 }
@@ -140,7 +143,7 @@ test('state closing cancels the private destination of an already-created client
   state.connection.close();
   await flush();
   const closeProof = state.wire.held.find((message) => message.method === 'Page.getFrameTree');
-  assert.ok(closeProof);
+  assert.equal(closeProof, undefined, 'closing never starts a wipe');
   state.wire.release(arming);
   await flush();
   assert.equal(
@@ -149,9 +152,9 @@ test('state closing cancels the private destination of an already-created client
     ).length,
     0
   );
-  state.wire.release(closeProof, { result: { frameTree: state.entry.tree } });
+  t.mock.timers.tick(5000);
   await flush();
-  assert.equal(state.blanks().length, 1);
+  assert.equal(state.blanks().length, 0);
   assert.equal(state.closed(), 1);
 });
 

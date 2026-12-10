@@ -9,7 +9,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const SEED = new URL('../../src/seed/', import.meta.url);
 
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link', version: '1.60.0' }],
   ['extension', { kind: 'extension', version: '7.12.0' }],
 ];
@@ -22,7 +22,7 @@ const MUTANTS = {
   ],
   'skip-started-hold': [
     'guard.js',
-    '    if (NAVIGATED.has(method)) return !this.armed(sessionId) && this.is.url(params.url);',
+    '    if (NAVIGATED.has(method)) return this.topNavigation(sessionId, params.frameId, params.url);',
     '    if (NAVIGATED.has(method)) return false;',
     '    if (sessionId && this.naming({ ...message, method })) return;\n',
     '    if (false && sessionId && this.naming({ ...message, method })) return;\n',

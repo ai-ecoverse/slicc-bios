@@ -63,9 +63,11 @@ for (const [url, refresh] of [
     if (refresh !== 'omits the child') root.tree.childFrames = [{ frame }];
     if (refresh === 'finishes too late') t.mock.timers.enable({ apis: ['setTimeout'] });
     wire.hold((message) => {
-      if (message.method === 'Runtime.evaluate' && message.params.expression === 'location.href') {
+      if (message.method === 'Runtime.evaluate' && message.params.expression === 'self.origin') {
         queueMicrotask(() =>
-          wire.release(message, { result: { result: { type: 'string', value: url } } })
+          wire.release(message, {
+            result: { result: { type: 'string', value: new URL(ordinary).origin } },
+          })
         );
         return true;
       }

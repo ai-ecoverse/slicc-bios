@@ -15,17 +15,12 @@ async function admitted(t) {
 }
 
 for (const authoritative of [false, true]) {
-  test(`a public protected error tree records only an owned private re-read ${authoritative}`, {
+  test(`a client error-tree observation cannot grant a later connection recovery without a fresh matching document: ${authoritative}`, {
     timeout: 5000,
   }, async (t) => {
-    const { wire, client, session, owner } = await admitted(t);
+    const { wire, client, session } = await admitted(t);
     const ordinaryTree = structuredClone(wire.targets.get('proof').tree);
-    let hinted = false;
-    let release;
-    const ready = new Promise((resolve) => {
-      release = resolve;
-    });
-    t.after(release);
+    let confirmed = false;
     const errorTree = {
       frame: {
         ...ordinaryTree.frame,
@@ -35,15 +30,7 @@ for (const authoritative of [false, true]) {
       },
     };
     wire.trees(async (entry, caller) => {
-      if (caller === session) {
-        hinted = true;
-        return errorTree;
-      }
-      if (caller === owner && hinted) {
-        await ready;
-        return authoritative ? errorTree : ordinaryTree;
-      }
-      return ordinaryTree;
+      return caller === session || confirmed ? errorTree : ordinaryTree;
     });
     const mark = wire.calls.length;
     const pending = client.send('Runtime.evaluate', { expression: '1' }, session);
@@ -54,11 +41,10 @@ for (const authoritative of [false, true]) {
         .slice(mark)
         .some((call) => call.method === 'Page.getFrameTree' && call.sessionId === session)
     );
-    assert.ok(
-      wire.calls
-        .slice(mark)
-        .some((call) => call.method === 'Page.getFrameTree' && call.sessionId === owner),
-      'a public hint requires an existing own-session re-read'
+    assert.equal(
+      (await pending).error?.message,
+      PROTECTED,
+      'the identified error document cannot serve content'
     );
     const entry = wire.targets.get('proof');
     entry.info = { ...entry.info, url: `${protectedOrigin}/private` };
@@ -70,14 +56,20 @@ for (const authoritative of [false, true]) {
       'the public tree alone cannot record recovery evidence'
     );
     before.close();
-    release();
-    assert.equal((await pending).error?.message, PROTECTED);
+    confirmed = authoritative;
     await flush();
     await flush();
     client.close();
     await flush();
     const after = await wire.connect();
+    const start = wire.calls.length;
     const identified = await after.send('Target.getTargetInfo', { targetId: 'proof' });
+    assert.ok(
+      wire.calls
+        .slice(start)
+        .some((call) => call.method === 'Page.getFrameTree' && call.sessionId !== session),
+      'the new connection verifies its own current document'
+    );
     if (authoritative) {
       assert.equal(identified.error, undefined);
       assert.equal(identified.result.targetInfo.url, protectedOrigin);
@@ -298,14 +290,21 @@ test('an ordinary own commit with a protected unreachable URL cannot accept reco
   const { unreachableUrl, ...ordinaryHint } = frame;
   entry.tree = { frame: ordinaryHint };
   const fresh = await wire.connect();
+  for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
+    const same = await fresh.send(method, { targetId: 'proof', flatten: true });
+    assert.equal(
+      same.error?.message,
+      PROTECTED,
+      'omitting a positive field on the same document does not grant a fresh client access'
+    );
+    assert.equal(same.result, undefined);
+  }
+  wire.commit('proof', ordinary + '?replacement', { loader: 'new-ordinary-document' });
   const attached = await fresh.attach('proof');
-  const content = await fresh.send('Runtime.evaluate', { expression: 'document.title' }, attached);
-  assert.match(
-    content.error?.message ?? '',
-    /^slicc: refused:/,
-    'the rejected commit cannot clear the recorded error, even after a clean backend hint'
+  assert.equal(
+    (await fresh.send('Runtime.evaluate', { expression: 'document.title' }, attached)).error,
+    undefined
   );
-  assert.equal(content.result, undefined);
   assert.equal(
     client.delivered.slice(mark).some((message) => message.method === 'Page.loadEventFired'),
     false,

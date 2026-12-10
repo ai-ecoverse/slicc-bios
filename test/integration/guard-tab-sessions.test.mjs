@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { extensionConnection } from '../../src/seed/cdp.js';
-import { guardProtected, NO_AUTO_ATTACH, PROTECTED, TAB_FOREIGN } from '../../src/seed/guard.js';
+import {
+  guardProtected,
+  PROTECTED,
+  SIGNIN_HELD,
+  TAB_FOREIGN,
+  TRANSPORT_NO_AUTO_ATTACH,
+} from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 
 const SEVEN = 'https://seven.invalid';
@@ -30,7 +36,7 @@ function extension(pages) {
   const info = (targetId) => ({ targetId, attached: false, ...pages[targetId] });
   const answers = {
     'Target.setAutoAttach': () => {
-      throw new Error(NO_AUTO_ATTACH);
+      throw new Error(TRANSPORT_NO_AUTO_ATTACH);
     },
     'Target.getTargets': () => ({ targetInfos: Object.keys(pages).map(info) }),
     'Target.getTargetInfo': ({ targetId }, sessionId) => ({
@@ -192,6 +198,10 @@ test('on the extension route, Puppeteer-shaped tab auto-attach with a held sign-
   const tab = attachedTabs()[0].params.sessionId;
   assert.equal(
     (await send('Target.getTargetInfo', { targetId: 'popup' }, tab)).error.message,
+    SIGNIN_HELD
+  );
+  assert.equal(
+    (await send('Target.getTargetInfo', { targetId: 'unrelated' }, tab)).error.message,
     TAB_FOREIGN
   );
   const own = await send('Target.getTargetInfo', {}, tab);
@@ -248,7 +258,7 @@ test('over the DevTools port, a raw client without discovery never learns a held
   assert.equal(
     (await send('Target.getTargetInfo', { targetId: 'devtools-popup' }, 'tab-session')).error
       .message,
-    TAB_FOREIGN
+    SIGNIN_HELD
   );
   assert.equal(
     (await send('Target.closeTarget', { targetId: 'devtools-tab' })).error.message,

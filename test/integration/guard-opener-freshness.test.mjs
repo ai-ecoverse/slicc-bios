@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { guardProtected, PROTECTED } from '../../src/seed/guard.js';
-import { hold, isHeld } from '../../src/seed/held.js';
+import { guardProtected, PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
+import { explicitlyHeld, flying, hold, isHeld, landed } from '../../src/seed/held.js';
 import { flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 
 const first = 'https://first-idp.invalid/page';
@@ -10,6 +10,7 @@ const other = 'https://other.invalid/page';
 const page = (wire, id, url, openerId) => {
   const entry = wire.target(id, 'page', {
     ...plainFrame(id),
+    loaderId: id + ':' + url,
     url,
     securityOrigin: URL.parse(url)?.origin ?? '://',
   });
@@ -18,11 +19,20 @@ const page = (wire, id, url, openerId) => {
 };
 const move = (entry, url) => {
   entry.info.url = url;
-  entry.tree.frame = { ...entry.tree.frame, url, securityOrigin: URL.parse(url)?.origin ?? '://' };
+  entry.tree.frame = {
+    ...entry.tree.frame,
+    loaderId: entry.tree.frame.id + ':' + url,
+    url,
+    securityOrigin: URL.parse(url)?.origin ?? '://',
+  };
 };
 const attach = (wire, targetId) => wire.send('Target.attachToTarget', { targetId, flatten: true });
-const denied = (answer) => {
-  assert.equal(answer.error?.message, PROTECTED);
+function flight(t, id) {
+  flying(Date.now, undefined, id);
+  t.after(() => landed(id));
+}
+const denied = (answer, reason = PROTECTED) => {
+  assert.equal(answer.error?.message, reason);
   assert.equal(answer.result, undefined);
 };
 async function setup(t, name, url = other, own = 'https://seven.sliccy.ai') {
@@ -38,7 +48,7 @@ async function heldSetup(t, name, url = other) {
   const root = page(wire, `${name}-seven`, 'https://seven.sliccy.ai/page');
   const parent = page(wire, `${name}-parent`, first, root.info.targetId);
   hold(parent.info.targetId);
-  denied(await attach(wire, parent.info.targetId));
+  denied(await attach(wire, parent.info.targetId), SIGNIN_HELD);
   const child = page(wire, `${name}-child`, url, parent.info.targetId);
   return { wire, parent, child };
 }
@@ -54,7 +64,7 @@ for (const event of [false, true]) {
     if (event)
       wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: parent.info } });
     const mark = wire.clients().length;
-    denied(await attach(wire, child.info.targetId));
+    denied(await attach(wire, child.info.targetId), SIGNIN_HELD);
     assert.equal(isHeld(child.info.targetId), true);
     assert.equal(
       wire
@@ -80,8 +90,9 @@ for (const event of [false, true]) {
 }
 
 for (const mutate of ['opener', 'child', 'opener hint']) {
-  test(`opener freshness rejects a ${mutate} mutation during lookup`, async (t) => {
+  test(`flight admission rechecks the document after a ${mutate} mutation during lookup`, async (t) => {
     const { wire, parent, child } = await setup(t, `mutation-${mutate}`);
+    flight(t, mutate);
     let delaying = true;
     wire.hold(
       (message) =>
@@ -98,19 +109,25 @@ for (const mutate of ['opener', 'child', 'opener hint']) {
     assert.ok(held);
     const snapshot = structuredClone(parent.info);
     if (mutate === 'child') move(child, first);
-    else move(parent, other);
+    else if (mutate === 'opener') move(parent, other);
+    else parent.info.url = other;
     if (mutate === 'opener hint')
       wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: parent.info } });
     delaying = false;
     for (const message of wire.held.slice())
       wire.release(message, { result: { targetInfo: snapshot } });
-    denied(await pending.answer);
-    assert.equal(isHeld(child.info.targetId), true);
+    const answer = await pending.answer;
+    if (mutate === 'opener') assert.equal(answer.error, undefined);
+    else denied(answer, SIGNIN_HELD);
+    assert.equal(isHeld(child.info.targetId), mutate !== 'opener');
+    assert.equal(explicitlyHeld(child.info.targetId), false);
   });
 }
 
 test('opener freshness waits for a delayed positive response before forwarding an attach', async (t) => {
   const { wire, parent, child } = await setup(t, 'delayed');
+  flight(t, 'delayed');
+  move(parent, other);
   let delaying = true;
   wire.hold(
     (message) =>
@@ -148,26 +165,27 @@ for (const invalid of [
   'missing type',
   'wrong target',
   'protocol error',
-  'second read empty',
-  'child read empty',
+  'opener tree empty',
+  'opener loader missing',
 ]) {
   test(`opener freshness fails closed for ${invalid}`, async (t) => {
     const { wire, parent, child } = await setup(t, `invalid-${invalid}`);
-    let parents = 0;
-    let children = 0;
+    flight(t, invalid);
     wire.hold((message) => {
-      if (message.method !== 'Target.getTargetInfo') return false;
-      let intercept = false;
-      if (message.params.targetId === parent.info.targetId) {
-        parents += 1;
-        intercept =
-          invalid !== 'child read empty' && (invalid !== 'second read empty' || parents === 2);
+      if (invalid.startsWith('opener ')) {
+        if (message.method !== 'Page.getFrameTree') return false;
+        const result =
+          invalid === 'opener tree empty'
+            ? {}
+            : { frameTree: { frame: { ...parent.tree.frame, loaderId: '' } } };
+        queueMicrotask(() => wire.release(message, { result }));
+        return true;
       }
-      if (message.params.targetId === child.info.targetId) {
-        children += 1;
-        intercept = invalid === 'child read empty' && parents > 0;
-      }
-      if (!intercept) return false;
+      if (
+        message.method !== 'Target.getTargetInfo' ||
+        message.params.targetId !== parent.info.targetId
+      )
+        return false;
       const info = structuredClone(parent.info);
       if (invalid === 'missing URL') delete info.url;
       if (invalid === 'missing type') delete info.type;
@@ -175,19 +193,23 @@ for (const invalid of [
       const payload =
         invalid === 'protocol error'
           ? { error: { code: -32000, message: 'synthetic metadata failure' } }
-          : ['empty', 'second read empty', 'child read empty'].includes(invalid)
+          : invalid === 'empty'
             ? { result: {} }
             : { result: { targetInfo: info } };
       queueMicrotask(() => wire.release(message, payload));
       return true;
     });
-    denied(await attach(wire, child.info.targetId));
-    assert.equal(isHeld(child.info.targetId), true);
+    denied(await attach(wire, child.info.targetId), SIGNIN_HELD);
+    assert.equal(explicitlyHeld(child.info.targetId), false);
+    landed(invalid);
+    wire.hold(() => false);
+    assert.equal((await attach(wire, child.info.targetId)).error, undefined);
   });
 }
 
 test('opener freshness has a bounded wait for an unanswered opener lookup', async (t) => {
   const { wire, parent, child } = await setup(t, 'unanswered');
+  flight(t, 'unanswered');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   wire.hold(
     (message) =>
@@ -200,7 +222,8 @@ test('opener freshness has a bounded wait for an unanswered opener lookup', asyn
   await flush();
   t.mock.timers.tick(1001);
   await flush();
-  denied(await pending.answer);
+  denied(await pending.answer, SIGNIN_HELD);
+  assert.equal(explicitlyHeld(child.info.targetId), false);
   wire.hold(() => false);
   for (const message of wire.held.slice()) wire.release(message);
 });
@@ -214,24 +237,24 @@ for (const initial of ['same-origin', 'about:blank', 'about:srcdoc', 'empty']) {
     move(child, other);
     wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: child.info } });
     await flush();
-    denied(await attach(wire, child.info.targetId));
+    denied(await attach(wire, child.info.targetId), SIGNIN_HELD);
   });
 }
 
 test('opener freshness retains a proven same-origin ordinary hold across navigation and later opener loss', async (t) => {
   const { wire, parent, child } = await heldSetup(t, 'proven-hold', first);
-  denied(await attach(wire, child.info.targetId));
+  denied(await attach(wire, child.info.targetId), SIGNIN_HELD);
   await flush();
   assert.equal(isHeld(child.info.targetId), true);
   move(child, other);
   wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: child.info } });
   await flush();
-  denied(await attach(wire, child.info.targetId));
+  denied(await attach(wire, child.info.targetId), SIGNIN_HELD);
   wire.emit({ method: 'Target.targetDestroyed', params: { targetId: parent.info.targetId } });
   delete child.info.openerId;
   child.info.canAccessOpener = false;
   await flush();
-  denied(await attach(wire, child.info.targetId));
+  denied(await attach(wire, child.info.targetId), SIGNIN_HELD);
   assert.equal(isHeld(child.info.targetId), true);
 });
 
@@ -245,8 +268,8 @@ for (const url of [
   'filesystem:https://foreign.invalid/temporary/page',
 ]) {
   test(`opener freshness never waives an opener hold for ${url.split(':')[0]}`, async (t) => {
-    const { wire, child } = await setup(t, `scheme-${url}`, url);
-    denied(await attach(wire, child.info.targetId));
+    const { wire, child } = await heldSetup(t, `scheme-${url}`, url);
+    denied(await attach(wire, child.info.targetId), SIGNIN_HELD);
     assert.equal(isHeld(child.info.targetId), true);
   });
 }
@@ -270,7 +293,7 @@ for (const [name, url, opener, admitted] of [
   });
 }
 
-test('opener freshness rechecks an already attached child before reading its opener', async (t) => {
+test('a formerly protected opener does not reserve an attached ordinary child outside a flight', async (t) => {
   const { wire, parent, child } = await setup(t, 'live-session');
   const attached = await attach(wire, child.info.targetId);
   assert.equal(attached.error, undefined);
@@ -278,18 +301,18 @@ test('opener freshness rechecks an already attached child before reading its ope
   const mark = wire.clients().length;
   const answer = await wire.send(
     'Runtime.evaluate',
-    { expression: 'window.opener.document.body.textContent' },
+    { expression: 'document.title' },
     attached.result.sessionId
   );
-  denied(answer);
+  assert.equal(answer.error, undefined);
   assert.equal(
     wire
       .clients()
       .slice(mark)
       .some((message) => message.method === 'Runtime.evaluate'),
-    false
+    true
   );
-  assert.equal(isHeld(child.info.targetId), true);
+  assert.equal(isHeld(child.info.targetId), false);
 });
 
 test('opener freshness accepts concurrent checks when fresh metadata agrees', async (t) => {
@@ -316,12 +339,13 @@ for (const relation of [
     const root = page(wire, `reparent-root-${relation}`, 'https://seven.sliccy.ai/page');
     const parent = page(wire, `reparent-parent-${relation}`, other, root.info.targetId);
     hold(parent.info.targetId);
-    denied(await attach(wire, parent.info.targetId));
+    denied(await attach(wire, parent.info.targetId), SIGNIN_HELD);
     const child = page(wire, `reparent-child-${relation}`, other);
     child.info.canAccessOpener = false;
     const attached = await attach(wire, child.info.targetId);
     assert.equal(attached.error, undefined, JSON.stringify(attached));
     if (relation === 'held opener') child.info.openerId = parent.info.targetId;
+    if (relation === 'unknown opener') child.info.openerId = 'unavailable-opener';
     if (relation === 'seven opener') child.info.openerId = root.info.targetId;
     if (relation === 'unheld ordinary opener') {
       const ordinary = page(wire, 'reparent-unheld-ordinary', other);
@@ -332,11 +356,11 @@ for (const relation of [
     const mark = wire.clients().length;
     const answer = await wire.send(
       'Runtime.evaluate',
-      { expression: 'window.opener.document.body.textContent' },
+      { expression: 'document.title' },
       attached.result.sessionId
     );
-    if (relation === 'held opener' || relation === 'unknown opener') {
-      denied(answer);
+    if (relation === 'held opener') {
+      denied(answer, SIGNIN_HELD);
       assert.equal(
         wire
           .clients()
@@ -349,7 +373,8 @@ for (const relation of [
           'Runtime.evaluate',
           { expression: 'location.href' },
           attached.result.sessionId
-        )
+        ),
+        SIGNIN_HELD
       );
     } else assert.equal(answer.error, undefined, JSON.stringify(answer));
   });
@@ -367,7 +392,7 @@ for (const method of ['Page.getFrameTree', 'Page.getNavigationHistory', 'DOM.get
     child.info.openerId = parent.info.targetId;
     child.info.canAccessOpener = true;
     const mark = wire.clients().length;
-    denied(await wire.send(method, {}, attached.result.sessionId));
+    denied(await wire.send(method, {}, attached.result.sessionId), SIGNIN_HELD);
     assert.equal(
       wire
         .clients()

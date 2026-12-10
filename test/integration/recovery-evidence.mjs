@@ -1,14 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 const CAP = 1024;
-const PROTECTED =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
-const ORIGIN = "slicc: refused: target is on seven's origin";
 
-export function recoveryBridge(connection, side) {
-  const state = (globalThis.sliccRecoveryEvidence ??= { next: 0, channels: 0, rows: [] });
-  const channel = side === 'extension' ? ++state.channels : state.channels;
-  const methods = new Map();
+function recoveryRecorder(token, destination, cap) {
+  const state = { token, channels: 0, pairs: 0, next: 0, rows: [], incomplete: false };
+  globalThis.sliccRecoveryEvidence = state;
   const selected = new Set([
     'Target.getTargets',
     'Target.getTargetInfo',
@@ -24,88 +21,192 @@ export function recoveryBridge(connection, side) {
     'Page.loadEventFired',
     'Network.loadingFailed',
   ]);
-  const record = (direction, text) => {
-    let message;
-    try {
-      message = JSON.parse(text);
-    } catch {
-      return;
-    }
-    if (!message || typeof message !== 'object') return;
-    if (direction === 'send') methods.set(message.id, message.method);
-    const method = message.method ?? methods.get(message.id);
-    if (direction === 'receive' && message.id !== undefined) methods.delete(message.id);
-    if (!selected.has(method) && !message.error) return;
-    const params = message.params ?? {};
-    const result = message.result ?? {};
-    const info = result.targetInfo ?? params.targetInfo;
-    const frame = result.frameTree?.frame ?? params.frame;
-    const seq = state.next++;
-    state.rows[seq % 1024] = {
-      seq,
-      at: Date.now(),
-      side,
-      channel,
-      direction,
-      id: message.id,
-      method,
-      sessionId: message.sessionId,
-      targetId: params.targetId ?? info?.targetId,
-      type: info?.type,
-      url: params.url ?? info?.url,
-      frame: frame && {
-        id: frame.id,
-        parentId: frame.parentId,
-        loaderId: frame.loaderId,
-        url: frame.url,
-        securityOrigin: frame.securityOrigin,
-        unreachableUrl: frame.unreachableUrl,
-      },
-      targets: Array.isArray(result.targetInfos)
-        ? result.targetInfos.map((target) => ({
-            targetId: target.targetId,
-            type: target.type,
-            url: target.url,
-            active: target.active,
-          }))
-        : undefined,
-      attached: result.sessionId,
-      frameId: result.frameId,
-      loaderId: result.loaderId,
-      errorText: result.errorText ?? params.errorText,
-      isDownload: result.isDownload,
-      error: message.error && { code: message.error.code, message: message.error.message },
+  const reasons = new Map([
+    ["slicc: refused: target is on seven's origin", 'origin-refusal'],
+    [
+      'slicc: refused: this page or frame is protected and cannot be read or controlled.',
+      'bios-protected',
+    ],
+  ]);
+  function tap(connection, side, channel, sessions) {
+    const send = Object.getOwnPropertyDescriptor(connection, 'send');
+    const incoming = Object.getOwnPropertyDescriptor(connection, 'onmessage');
+    if (
+      !send?.writable ||
+      typeof send.value !== 'function' ||
+      !incoming?.configurable ||
+      !incoming.writable
+    )
+      return false;
+    const pending = new Map();
+    const record = (direction, text) => {
+      try {
+        const m = JSON.parse(text);
+        if (!m || typeof m !== 'object') return;
+        const hasId = Number.isSafeInteger(m.id);
+        const reply = direction === 'receive' && !m.method && hasId;
+        if (m.sessionId !== undefined && typeof m.sessionId !== 'string') return;
+        const key = JSON.stringify([m.sessionId, m.id]);
+        const sent = reply && pending.get(key);
+        if (reply) pending.delete(key);
+        if (direction === 'send') {
+          if (!hasId) return;
+          if (pending.has(key) || pending.size >= cap) state.incomplete = true;
+          if (pending.size < cap)
+            pending.set(key, selected.has(m.method) ? { seq: state.next, method: m.method } : null);
+        }
+        if (!selected.has(sent ? sent.method : m.method)) return;
+        if (m.sessionId !== undefined && !sessions.has(m.sessionId)) {
+          if (sessions.size >= cap) return void (state.incomplete = true);
+          sessions.set(m.sessionId, sessions.size + 1);
+        }
+        const method = sent ? sent.method : m.method;
+        const seq = state.next++;
+        const result = m.result;
+        state.rows[seq % cap] = {
+          seq,
+          at: Date.now(),
+          side,
+          channel,
+          direction,
+          method,
+          session: sessions.get(m.sessionId) ?? 0,
+          id: Number.isSafeInteger(m.id) ? m.id : undefined,
+          request: sent ? sent.seq : undefined,
+          destination:
+            direction === 'send' && method === 'Page.navigate' && m.params?.url === destination,
+          error: m.error ? (reasons.get(m.error.message) ?? 'other-error') : undefined,
+          target:
+            reply && method === 'Target.getTargetInfo' && !m.error
+              ? {
+                  page: result?.targetInfo?.type === 'page',
+                  errorPage: result?.targetInfo?.url === 'chrome-error://chromewebdata/',
+                }
+              : undefined,
+          tree:
+            reply && method === 'Page.getFrameTree' && !m.error
+              ? {
+                  root: !!result?.frameTree?.frame?.id,
+                  loader: !!result?.frameTree?.frame?.loaderId,
+                  errorPage: result?.frameTree?.frame?.url === 'chrome-error://chromewebdata/',
+                  failedUrl: !!result?.frameTree?.frame?.unreachableUrl,
+                }
+              : undefined,
+          navigation:
+            reply && method === 'Page.navigate' && !m.error
+              ? {
+                  frame: !!result?.frameId,
+                  loader: !!result?.loaderId,
+                  errorText: !!result?.errorText,
+                  download: result?.isDownload === true,
+                }
+              : undefined,
+        };
+      } catch {
+        state.incomplete = true;
+      }
     };
+    const observe = (callback) =>
+      typeof callback !== 'function'
+        ? callback
+        : function (...args) {
+            record('receive', args[0]);
+            return Reflect.apply(callback, this, args);
+          };
+    let receive = observe(incoming.value);
+    Object.defineProperty(connection, 'onmessage', {
+      configurable: true,
+      enumerable: incoming.enumerable,
+      get() {
+        return receive;
+      },
+      set(callback) {
+        receive = observe(callback);
+      },
+    });
+    connection.send = function (...args) {
+      record('send', args[0]);
+      return Reflect.apply(send.value, this, args);
+    };
+    return true;
+  }
+  return (guard, connection, ...options) => {
+    if (options[2]?.kind !== 'extension') return guard(connection, ...options);
+    const channel = ++state.channels;
+    const sessions = new Map();
+    const observe = (object, side) => {
+      try {
+        return tap(object, side, channel, sessions);
+      } catch {
+        return false;
+      }
+    };
+    const tapped = observe(connection, 'extension');
+    const guarded = guard(connection, ...options);
+    if (tapped && observe(guarded, 'cli')) state.pairs++;
+    else state.incomplete = true;
+    return guarded;
   };
-  const closed = (direction) => {
-    const seq = state.next++;
-    state.rows[seq % 1024] = { seq, at: Date.now(), side, channel, direction };
+}
+
+export function recoverySource(source, token, destination) {
+  const site = 'return guardProtected(\n      await open(),';
+  if (source.includes('recordRecovery') || source.split(site).length !== 2) return null;
+  return (
+    source.replace(site, site.replace('guardProtected(', 'recordRecovery(guardProtected,')) +
+    '\nconst recordRecovery = (' +
+    recoveryRecorder.toString() +
+    ')(' +
+    JSON.stringify(token) +
+    ',' +
+    JSON.stringify(destination) +
+    ',' +
+    CAP +
+    ');\n'
+  );
+}
+
+export function recoveryBranch(rows, incomplete) {
+  if (incomplete) return { branch: 'incomplete recovery trace' };
+  const matches = rows.filter((r) => r.side === 'cli' && r.destination);
+  if (!matches.length) return { branch: 'recovery destination request not observed' };
+  if (matches.length !== 1) return { branch: 'ambiguous recovery destination request' };
+  const [call] = matches;
+  const reply = rows.find((r) => r.request === call.seq);
+  const sends = rows.filter(
+    (r) =>
+      r.channel === call.channel &&
+      r.side === 'extension' &&
+      r.destination &&
+      r.session === call.session &&
+      r.id === call.id &&
+      r.seq > call.seq &&
+      (!reply || r.seq < reply.seq)
+  );
+  if (sends.length > 1) return { branch: 'ambiguous extension navigation' };
+  const backend = sends.length ? rows.find((r) => r.request === sends[0].seq) : undefined;
+  const outcome = (r) =>
+    !r
+      ? 'not observed'
+      : (r.error ??
+        (r.navigation?.frame &&
+        r.navigation.loader &&
+        !r.navigation.errorText &&
+        !r.navigation.download
+          ? 'frame and loader'
+          : 'other reply'));
+  return {
+    branch: 'matched recovery navigation',
+    channel: call.channel,
+    extensionSendEntered: !!sends.length,
+    extensionReply: outcome(backend),
+    publicReply: outcome(reply),
   };
-  const outer = {
-    onmessage: null,
-    onclose: null,
-    send(text) {
-      record('send', text);
-      connection.send(text);
-    },
-    close() {
-      closed('close');
-      connection.close();
-    },
-  };
-  connection.onmessage = (text) => {
-    record('receive', text);
-    outer.onmessage?.(text);
-  };
-  connection.onclose = (...args) => {
-    closed('closed');
-    outer.onclose?.(...args);
-  };
-  return outer;
 }
 
 export function recoveryUrl(value) {
-  if (typeof value !== 'string' || !value) return value;
+  if (typeof value !== 'string') return undefined;
+  if (!value) return value;
   try {
     const url = new URL(value);
     if (url.origin === 'null') return `${url.protocol}//`;
@@ -115,101 +216,7 @@ export function recoveryUrl(value) {
   }
 }
 
-function reason(message) {
-  if (message === PROTECTED) return 'bios-protected';
-  if (message === ORIGIN) return 'origin-refusal';
-  if (message?.startsWith('slicc: refused:')) return 'other-refusal';
-  return message ? 'other-error' : undefined;
-}
-
-function clean(row) {
-  return {
-    ...row,
-    url: recoveryUrl(row.url),
-    frame: row.frame && {
-      ...row.frame,
-      url: recoveryUrl(row.frame.url),
-      securityOrigin: recoveryUrl(row.frame.securityOrigin),
-      unreachableUrl: recoveryUrl(row.frame.unreachableUrl),
-    },
-    targets: row.targets?.map((target) => ({ ...target, url: recoveryUrl(target.url) })),
-    errorText: row.errorText
-      ? /^net::ERR_[A-Z_]+$/.test(row.errorText)
-        ? row.errorText
-        : 'navigation-error'
-      : undefined,
-    error: row.error && { code: row.error.code, reason: reason(row.error.message) },
-  };
-}
-
-export function recoveryBranch(rows) {
-  const recovery = rows.filter((row) => row.side === 'cli' && row.channel === 4);
-  const replies = recovery.filter((row) => row.direction === 'receive' && row.id !== undefined);
-  const info = replies.find((row) => row.method === 'Target.getTargetInfo');
-  const navigation = replies.find((row) => row.method === 'Page.navigate');
-  const normal = recovery.some(
-    (row) => row.direction === 'send' && row.method === 'Target.getTargets'
-  );
-  const tree = replies.find((row) => row.method === 'Page.getFrameTree');
-  const failed = replies.find(
-    (row) => row.error && !(row.method === 'Page.getFrameTree' && row.error.message === PROTECTED)
-  );
-  if (!recovery.length) return { branch: 'recovery connection not observed' };
-  let branch;
-  if (navigation?.frameId && navigation.loaderId && !navigation.errorText && !navigation.isDownload)
-    branch = 'after accepted navigation reply';
-  else if (failed?.method === 'Target.getTargetInfo') branch = 'before navigation-away operation';
-  else if (normal) branch = 'normal goto after navigation-away eligibility declined';
-  else if (failed) branch = `refused ${failed.method}`;
-  else if (tree && !recovery.some((row) => row.method === 'Page.enable'))
-    branch = 'navigation-away frame-tree precondition';
-  else if (info && !recovery.some((row) => row.method === 'Page.navigate'))
-    branch = 'navigation-away eligibility or pre-navigation proof';
-  else branch = 'navigation reply or later proof';
-  if (!failed)
-    return { branch, layer: 'CLI decision or later proof', targetInfo: info && clean(info) };
-  const forwarded = rows.find(
-    (row) =>
-      row.side === 'extension' &&
-      row.channel === failed.channel &&
-      row.direction === 'send' &&
-      row.id === failed.id &&
-      row.method === failed.method
-  );
-  const backend = rows.find(
-    (row) =>
-      row.side === 'extension' &&
-      row.channel === failed.channel &&
-      row.direction === 'receive' &&
-      row.id === failed.id
-  );
-  const request = recovery.find((row) => row.direction === 'send' && row.id === failed.id);
-  const proofRefusals = rows
-    .filter(
-      (row) =>
-        row.side === 'extension' &&
-        row.channel === failed.channel &&
-        row.direction === 'receive' &&
-        row.error &&
-        row.seq >= (request?.seq ?? 0) &&
-        row.seq <= failed.seq
-    )
-    .map(clean);
-  return {
-    branch,
-    layer: backend?.error
-      ? 'extension reply'
-      : forwarded
-        ? 'BIOS answer check'
-        : 'BIOS preflight check',
-    proofRefusals,
-    refusal: clean(failed),
-    extensionReply: backend && clean(backend),
-    targetInfo: info && clean(info),
-  };
-}
-
-export async function recoveryEvidence(real, page) {
+export async function recoveryEvidence(real, page, destination) {
   const raw = [];
   const workers = new Set();
   const stop = real.cdp.on(({ method, params = {} }) => {
@@ -221,62 +228,93 @@ export async function recoveryEvidence(real, page) {
     }
     if (method === 'Target.targetDestroyed' && workers.has(params.targetId))
       raw.push({ at: Date.now(), method, targetId: params.targetId });
-    if (method === 'Page.frameNavigated' && !params.frame?.parentId)
-      raw.push({ at: Date.now(), method, frame: params.frame });
-    if (method === 'Network.loadingFailed' && params.type === 'Document')
-      raw.push({ at: Date.now(), method, errorText: params.errorText });
+    if (method === 'Page.frameNavigated' && params.frame && !params.frame.parentId) {
+      const { id, loaderId, url, securityOrigin, unreachableUrl } = params.frame;
+      raw.push({
+        at: Date.now(),
+        method,
+        frame: {
+          id,
+          loaderId,
+          url: recoveryUrl(url),
+          securityOrigin: recoveryUrl(securityOrigin),
+          unreachableUrl: recoveryUrl(unreachableUrl),
+        },
+      });
+    }
+    if (method === 'Network.loadingFailed' && params.type === 'Document') {
+      const { errorText } = params;
+      raw.push({
+        at: Date.now(),
+        method,
+        errorText:
+          errorText && (/^net::ERR_[A-Z_]+$/.test(errorText) ? errorText : 'navigation-error'),
+      });
+    }
   });
-  const source = await readFile(new URL('../../src/seed/cdp.js', import.meta.url), 'utf8');
-  const marker =
-    'return observe(guardProtected(await open(), own, browser ? tabs.get(browser) : undefined));';
-  const installed = source.split(marker).length === 2;
-  if (installed)
-    real.overrides.set(
-      '/seed/cdp.js',
-      source.replace(
-        marker,
-        `return observe((${recoveryBridge.toString()})(guardProtected((${recoveryBridge.toString()})(await open(), 'extension'), own, browser ? tabs.get(browser) : undefined), 'cli'));`
-      )
-    );
+  const token = randomUUID();
+  let setup = 'source unavailable';
+  try {
+    const source = await readFile(new URL('../../src/seed/cdp.js', import.meta.url), 'utf8');
+    const patched = recoverySource(source, token, destination);
+    setup = 'guard construction not unique';
+    if (patched) {
+      setup = 'override unavailable';
+      real.overrides.set('/seed/cdp.js', patched);
+      setup = 'configured';
+    }
+  } catch {}
   return {
     stop,
     async report(scenario) {
       stop();
-      const state = await page.evaluate(() => {
-        const state = globalThis.sliccRecoveryEvidence;
+      const state = await page.evaluate((token) => {
+        const observed = globalThis.sliccRecoveryEvidence;
+        const state = observed?.token === token ? observed : null;
         const cdp = (document.querySelector('slicc-app')?.model?.updates?.packages?.() ?? []).find(
           (row) => row.package === '@ai-ecoverse/slicc-cdp'
         );
         return {
+          loaded: !!state,
+          pairs: state?.pairs,
+          incomplete: state?.incomplete,
           next: state?.next,
           channels: state?.channels,
           rows: state?.rows ?? [],
           reportedCdpVersion: cdp?.version,
         };
-      });
+      }, token);
       const rows = (state?.rows ?? []).sort((a, b) => a.seq - b.seq);
+      const installed =
+        setup === 'configured' && state?.pairs > 0 && state.pairs === state.channels;
+      const truncated = (state?.next ?? 0) > CAP;
       const report = {
         scenario,
         observedAt: Date.now(),
         installed,
+        configured: setup === 'configured',
+        loaded: state?.loaded === true,
+        observedPairs: state?.pairs ?? 0,
+        installation:
+          setup !== 'configured'
+            ? setup
+            : !state?.loaded
+              ? 'override not loaded'
+              : !installed
+                ? state.channels
+                  ? 'extension transport not instrumentable'
+                  : 'extension pair not observed'
+                : 'observed extension pair',
         channels: state?.channels,
         reportedCdpVersion: state?.reportedCdpVersion,
-        truncated: (state?.next ?? 0) > CAP,
-        summary: recoveryBranch(rows),
+        truncated,
+        incomplete: !!state?.incomplete,
+        summary: installed
+          ? recoveryBranch(rows, state.incomplete || truncated)
+          : { branch: 'recovery recorder unavailable' },
         rawCapped: raw.length === 64,
-        raw: raw.map((row) =>
-          clean({
-            ...row,
-            frame: row.frame && {
-              id: row.frame.id,
-              loaderId: row.frame.loaderId,
-              url: row.frame.url,
-              securityOrigin: row.frame.securityOrigin,
-              unreachableUrl: row.frame.unreachableUrl,
-            },
-          })
-        ),
-        rows: rows.map(clean),
+        raw,
+        rows,
       };
       const { targetInfos } = await real.cdp.send('Target.getTargets');
       report.targetsAfterFailure = targetInfos

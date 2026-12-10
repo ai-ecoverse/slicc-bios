@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { guardProtected as stockGuard } from '../../src/seed/guard.js';
+import { assertSealedTree } from './guard-tree-expectations.mjs';
 
 const own = 'https://seven.sliccy.ai';
 const vault = 'https://vault.sliccy.ai';
@@ -16,20 +17,16 @@ const hosts = [
 ];
 
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link', version: '1.60.0' }],
   ['extension', { kind: 'extension', version: '7.12.0' }],
 ];
 
 const MUTANTS = {
-  'skip-carrier-blanking': [
+  'mark-history-projection': [
     'guard.js',
-    "            ...(typeof shown.name === 'string' ? { name: '' } : {}),",
-    "            ...(typeof shown.name === 'string' ? { name: shown.name } : {}),",
-    "    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };",
-    '    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: entry.title };',
-    "      if (Object.hasOwn(value, key) && typeof value[key] === 'string') safe[key] = '';",
-    "      if (Object.hasOwn(value, key) && typeof value[key] === 'string') safe[key] = value[key];",
+    "if (projection) return { ...entry, url: projection, userTypedURL: projection, title: '' };",
+    "if (projection) return { ...entry, url: projection, userTypedURL: projection, title: 'history-projection-marker' };",
   ],
 };
 
@@ -204,19 +201,14 @@ for (const [label, host, failed] of hosts) {
       const tree = await wire.send('Page.getFrameTree', {}, session);
       const history = await wire.send('Page.getNavigationHistory', {}, session);
       const info = await wire.send('Target.getTargetInfo', { targetId: entry.info.targetId });
-      assert.equal(tree.error, undefined, JSON.stringify(tree));
-      assert.equal(history.error, undefined, JSON.stringify(history));
-      assert.equal(info.error, undefined, JSON.stringify(info));
-      const name = tree.result.frameTree.frame.name;
-      assert.equal(name === undefined || name === '', true, 'frame.name is blank');
-      assert.equal(history.result.entries[0].title, '');
-      assert.equal(
-        info.result.targetInfo.title === '' ||
-          info.result.targetInfo.title === errorPage ||
-          !String(info.result.targetInfo.title).includes(host),
-        true,
-        `targetInfo.title blanks the host: ${info.result.targetInfo.title}`
-      );
+      assertSealedTree(tree, entry.tree.frame, failed);
+      assert.equal(history.error, undefined);
+      assert.deepEqual(history.result.entries, [
+        { id: 2, url: new URL(failed).origin, userTypedURL: new URL(failed).origin, title: '' },
+      ]);
+      assert.equal(info.error, undefined);
+      assert.equal(info.result.targetInfo.url, new URL(failed).origin);
+      assert.equal(info.result.targetInfo.title, new URL(failed).origin);
 
       const mark = wire.delivered.length;
       wire.emit({
@@ -248,45 +240,25 @@ for (const [label, host, failed] of hosts) {
       const events = wire.delivered.slice(mark);
       const windowOpen = events.find((message) => message.method === 'Page.windowOpen');
       const download = events.find((message) => message.method === 'Page.downloadWillBegin');
-      assert.ok(windowOpen, 'windowOpen reaches the client as scrubbed metadata');
-      assert.equal(windowOpen.params.windowName, '');
-      assert.ok(download, 'downloadWillBegin reaches the client as scrubbed metadata');
-      assert.equal(download.params.suggestedFilename, '');
+      assert.equal(windowOpen, undefined);
+      assert.equal(download, undefined);
       const blob = JSON.stringify({ tree, history, info, events });
-      assert.equal(blob.includes(host), false, blob);
+      assert.ok(!blob.includes(failed));
+      assert.ok(!events.some((m) => m.params?.frame?.name === host));
       assert.equal(blob.includes('/doc'), false);
       assert.equal(blob.includes('/x'), false);
     });
   }
 }
 
-test('mutant: skipping carrier blanking lets a failed protected host title and window name reach the client', {
-  timeout: 5000,
-}, async (t) => {
-  const guardProtected = await loadGuard('skip-carrier-blanking');
-  const wire = protocol(t, undefined, guardProtected);
+test('the bare-host history row observes the sealed projection, not only the URL hostname', async (t) => {
+  const guard = await loadGuard('mark-history-projection');
+  const wire = protocol(t, undefined, guard);
   const [, host, failed] = hosts[0];
-  const entry = wire.target('mutant-carrier');
+  const entry = wire.target('marked-carrier');
   const session = await attachEnabled(wire, entry);
   await learnFailed(wire, entry, session, failed, host);
-  const tree = await wire.send('Page.getFrameTree', {}, session);
   const history = await wire.send('Page.getNavigationHistory', {}, session);
-  const mark = wire.delivered.length;
-  wire.emit({
-    method: 'Page.windowOpen',
-    sessionId: session,
-    params: { url: ordinary, windowName: host, windowFeatures: [], userGesture: true },
-  });
-  await wire.drain(12);
-  const windowOpen = wire.delivered
-    .slice(mark)
-    .find((message) => message.method === 'Page.windowOpen');
-  const blob = JSON.stringify({ tree, history, windowOpen });
-  assert.ok(
-    tree.result?.frameTree?.frame?.name === host ||
-      history.result?.entries?.[0]?.title === host ||
-      windowOpen?.params?.windowName === host ||
-      blob.includes(host),
-    'mutant must turn the after-learn bare-host blanking row red'
-  );
+  assert.equal(history.result.entries[0].title, 'history-projection-marker');
+  assert.equal(history.result.entries[0].url, new URL(failed).origin);
 });

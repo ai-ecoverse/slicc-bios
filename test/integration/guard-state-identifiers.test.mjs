@@ -47,7 +47,7 @@ for (const kind of ['command', 'screencast', 'css-event', 'layer-event']) {
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-parent',
-      params: { frame: errorFrame('child', 'parent') },
+      params: { frame: { ...errorFrame('child', 'parent'), loaderId: 'sealed-loader' } },
     });
     const mark = wire.delivered.length;
     const request =
@@ -115,7 +115,7 @@ for (const kind of ['command', 'screencast', 'css-event', 'layer-event']) {
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-parent',
-      params: { frame: plainFrame('child', 'parent') },
+      params: { frame: { ...plainFrame('child', 'parent'), loaderId: 'ordinary-loader' } },
     });
     await flush();
     if (request) assert.match((await request.answer).error?.message ?? '', /^slicc: refused:/);
@@ -138,6 +138,11 @@ for (const kind of ['command', 'screencast', 'css-event', 'layer-event']) {
       (await wire.send('Runtime.evaluate', { expression: '1' }, session)).error,
       undefined,
       'fresh ordinary commands stay live'
+    );
+    assert.equal(
+      (await wire.send('DOM.getDocument', {}, session)).error,
+      undefined,
+      'fresh page-wide reads recover after the new ordinary child loader'
     );
   });
 }

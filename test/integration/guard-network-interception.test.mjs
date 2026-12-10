@@ -7,7 +7,7 @@ const { guardProtected, INTERCEPTION } = await import(
 );
 
 const ROUTES = [
-  ['devtools', undefined, undefined],
+  ['devtools', { kind: 'devtools' }, undefined],
   ['link', { kind: 'link', version: '1.60.0' }, undefined],
   ['extension', { kind: 'extension', version: '7.12.0' }, undefined],
   ['device', undefined, { kind: 'device', id: 'device-1', name: 'phone' }],
@@ -71,7 +71,7 @@ for (const [name, route, caller] of ROUTES) {
       const { wire, session } = await open(t, route, caller);
       const answer = await wire.send(method, params, session);
       assert.equal(answer.error?.message, INTERCEPTION);
-      assert.match(answer.error.message, /Fetch instead/);
+      assert.match(answer.error.message, /Use Fetch on a page session/);
       assert.equal(
         wire.sent.some((message) => message.method === method),
         false

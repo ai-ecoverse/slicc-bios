@@ -163,7 +163,7 @@ async function check(t) {
     vaultChild: `http://vault.sliccy.ai:${port}/child`,
   });
   assert.equal(out.leaked, false, JSON.stringify(out));
-  assert.match(out.attach, /^slicc: refused:/, 'the tab holding the vault frame is refused whole');
+  assert.equal(out.attach, 'attached', 'the ordinary tab holding the vault frame stays drivable');
   assert.equal(
     out.granted,
     true,
@@ -179,7 +179,7 @@ async function check(t) {
 }
 
 test(
-  'a tab with a same-process vault frame that committed before the client attached is refused whole, on the extension path',
+  'a tab with a same-process vault frame that committed before the client attached stays drivable and its vault frame is refused, on the extension path',
   { timeout: 3 * 60 * 1000 },
   (t) => check(t)
 );
@@ -298,7 +298,11 @@ async function freshCheck(t) {
   const out = await page.evaluate(fresh, {
     port,
   });
-  assert.match(out.unknown, /^slicc: refused:/, 'a frame id the guard never saw is refused');
+  assert.doesNotMatch(
+    out.unknown,
+    /^slicc: refused:/,
+    'a frame id the guard never saw is ordinary: Chrome answers it'
+  );
   assert.deepEqual(
     { attached: out.attached, navigated: out.navigated, world: out.world, read: out.read },
     { attached: true, navigated: true, world: 'answered', read: 'INNER-OK' },
@@ -307,7 +311,7 @@ async function freshCheck(t) {
 }
 
 test(
-  'a frame id the guard never saw is refused, and a new ordinary frame is readable once it commits, on the extension path',
+  'a frame id the guard never saw is forwarded, and a new ordinary frame is readable once it commits, on the extension path',
   { timeout: 3 * 60 * 1000 },
   (t) => freshCheck(t)
 );

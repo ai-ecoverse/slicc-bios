@@ -24,7 +24,7 @@ const SETUP = new Set([
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const link = { kind: 'link', version: '1.60.0' };
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['extension', { kind: 'extension', version: '1.60.0' }],
   ['link', link],
 ];
@@ -88,8 +88,11 @@ function protocol(
   const pending = new Map();
   let next = 0;
   let setupDelayLeft = setupDelayMs;
-  let afterTree;
+  let inner;
   const raw = {
+    captureGuard(g) {
+      inner = g;
+    },
     send(text) {
       const message = JSON.parse(text);
       sent.push(message);
@@ -135,18 +138,6 @@ function protocol(
       result = { targetInfos: [...targets.values()].map((entry) => entry.info) };
     if (method === 'Page.getFrameTree') {
       result = { frameTree: target.tree };
-      if (
-        afterTree &&
-        typeof target?.tree?.frame?.url === 'string' &&
-        target.tree.frame.url.startsWith('chrome-error:')
-      ) {
-        afterTree.seen += 1;
-        if (afterTree.seen >= 2) {
-          const leave = afterTree.work;
-          afterTree = undefined;
-          leave();
-        }
-      }
     }
     if (method === 'Page.getNavigationHistory')
       result = {
@@ -290,10 +281,8 @@ function protocol(
     moveOn,
     changeTarget,
     navigateFrame,
+    inner,
     plantErrorTree,
-    afterTree: (work) => {
-      afterTree = { work, seen: 0 };
-    },
     send,
     delivered,
     sent,
@@ -307,10 +296,19 @@ async function proofWaitDocumentCommit(t, order, guardProtected = stockGuard) {
   const wire = protocol(t, { refuseSetup: true, error: false, guardProtected });
   wire.target('moved', { asError: false });
   for (let turn = 0; turn < 4; turn += 1) await flush();
-  const attaching = wire.send('Target.attachToTarget', { targetId: 'moved', flatten: true });
-  await untilSetup(wire);
-  wire.plantErrorTree('moved');
-  wire.afterTree(() => {
+  const soft = [];
+  const g = wire.inner;
+  const check = g.markSetupRefusal.bind(g);
+  t.mock.method(g, 'markSetupRefusal', async (id, errors) => {
+    const revision = g.revisions.get(id);
+    const result = await check(id, errors);
+    if (g.revisions.get(id) !== revision && errors.length) soft.push(result.soft);
+    return result;
+  });
+  const wait = g.waitErrorPageProof.bind(g);
+  t.mock.method(g, 'waitErrorPageProof', async (...args) => {
+    const proven = await wait(...args);
+    assert.equal(proven, true);
     if (order === 'target-then-frame') {
       wire.changeTarget('moved', nextOrdinary);
       wire.navigateFrame('moved', nextOrdinary);
@@ -318,7 +316,11 @@ async function proofWaitDocumentCommit(t, order, guardProtected = stockGuard) {
       wire.navigateFrame('moved', nextOrdinary);
       wire.changeTarget('moved', nextOrdinary);
     }
+    return proven;
   });
+  const attaching = wire.send('Target.attachToTarget', { targetId: 'moved', flatten: true });
+  await untilSetup(wire);
+  wire.plantErrorTree('moved');
   for (let turn = 0; turn < 8; turn += 1) await flush();
   const attached = await attaching;
   const session = attached.result?.sessionId;
@@ -331,7 +333,7 @@ async function proofWaitDocumentCommit(t, order, guardProtected = stockGuard) {
   const document = session
     ? await wire.send('DOM.getDocument', {}, session)
     : { error: attached.error };
-  return { wire, attached, session, evaluate, enable, document };
+  return { wire, attached, session, evaluate, enable, document, soft };
 }
 
 function contentRefused(evaluate, enable, document) {
@@ -463,10 +465,11 @@ for (const order of ['target-then-frame', 'frame-then-target']) {
   test(`link: a document commit during the history proof wait (${order}) keeps the scope unready and content refused`, {
     timeout: 12000,
   }, async (t) => {
-    const { attached, session, evaluate, enable, document } = await proofWaitDocumentCommit(
+    const { attached, session, evaluate, enable, document, soft } = await proofWaitDocumentCommit(
       t,
       order
     );
+    assert.deepEqual([...new Set(soft)], [false]);
     const row = {
       id: `F1.proof-wait-document-commit-${order}`,
       order,
@@ -503,7 +506,7 @@ for (const order of ['target-then-frame', 'frame-then-target']) {
 }
 
 for (const [name, route] of [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', link],
 ]) {
   test(`${name}: an ordinary setup that takes over 5 s still places as on main`, {
@@ -557,12 +560,14 @@ test('mutant: skipping moved in the soft path is the twin for F1.proof-wait-docu
   const guardProtected = await loadGuard('soft-skip-moved');
   const results = [];
   for (const order of ['target-then-frame', 'frame-then-target']) {
-    const { attached, evaluate, enable, document } = await proofWaitDocumentCommit(
+    const { attached, evaluate, enable, document, soft } = await proofWaitDocumentCommit(
       t,
       order,
       guardProtected
     );
-    const holds = stockCommitRowHolds({ attached, evaluate, enable, document });
+    assert.ok(soft.length > 0);
+    const holds =
+      !soft.includes(true) && stockCommitRowHolds({ attached, evaluate, enable, document });
     results.push({
       id: `F1.proof-wait-document-commit-${order}`,
       order,
@@ -697,3 +702,33 @@ for (const [name, route] of routes) {
     });
   }
 }
+
+test('link: a history-refused setup belongs to the verified loader even when both error documents have the same URL', {
+  timeout: 12000,
+}, async (t) => {
+  const wire = protocol(t);
+  const entry = wire.target('same-url');
+  const attach = () => wire.send('Target.attachToTarget', { targetId: 'same-url', flatten: true });
+  const initial = await attach();
+  assert.ok(initial.result?.sessionId, initial.error?.message);
+  const before = entry.tree.frame;
+  entry.tree.frame = { ...before, loaderId: before.loaderId + '-replacement' };
+  const result = await attach();
+  assert.equal(result.result, undefined);
+  assert.ok(
+    [UNGUARDED, PROTECTED].includes(result.error?.message),
+    'the previous loader cannot authorize this attachment'
+  );
+});
+
+test('link: a fully armed sealed document still projects the failed origin rather than the history-recovery placeholder', {
+  timeout: 5000,
+}, async (t) => {
+  const wire = protocol(t, { refuseSetup: false });
+  wire.target('armed');
+  const attached = await wire.send('Target.attachToTarget', { targetId: 'armed', flatten: true });
+  assert.ok(attached.result?.sessionId, attached.error?.message);
+  const info = await wire.send('Target.getTargetInfo', { targetId: 'armed' });
+  assert.equal(info.result?.targetInfo.url, origin);
+  assert.equal(info.result?.targetInfo.title, origin);
+});

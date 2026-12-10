@@ -1,0 +1,283 @@
+[
+  {
+    "op": "unparseable",
+    "reason": "Rust parser: rejected URL; read-only checks retain protection for a protected scheme or authority.",
+    "rows": [
+      "file://xn--a.example.com/x",
+      "https://xn--a.%73liccy.ai/",
+      "https://xn--a.sliccy%2eai/",
+      "http://xn--1ug.sliccy.ai/",
+      "http://xn--a.sliccy.ai/",
+      "https://aࡳ.sliccy.ai/",
+      "https://xn--a-lld.sliccy.ai/",
+      "https://xn--a-7w4i.sliccy.ai/",
+      "https://xn--a.example.com/",
+      "https://xn--1ug.example/",
+      "view-source:ftp://xn--.example/",
+      "filesystem:https://xn--sliccy-9ra.example/temporary/x"
+    ]
+  },
+  {
+    "op": "readOnly",
+    "reason": "Rust parser: rejected URL; read-only checks retain protection for a protected scheme or authority.",
+    "rows": [
+      "chrome://[bad/x",
+      "chrome-extension://[bad/x",
+      "blob:filesystem:view-source:ChRoMe://[bad/x",
+      "devtools://[bad/x",
+      "http://exa mple.sliccy.ai/",
+      "http://exa%20mple.sliccy.ai/",
+      "http://‍.sliccy.ai/"
+    ]
+  },
+  {
+    "op": "url",
+    "reason": "Rust parser: rejected URL; read-only checks retain protection for a protected scheme or authority.",
+    "rows": [
+      "https://xn--a.example.com/",
+      "https://xn--1ug.example/",
+      "view-source:ftp://xn--.example/",
+      "filesystem:https://xn--sliccy-9ra.example/temporary/x"
+    ]
+  },
+  {
+    "op": "target",
+    "reason": "Lars: own origin; a dedicated worker with no script URL inherits the confirmed origin of its owning document.",
+    "rows": [{ "url": "", "type": "worker", "contextOrigin": "https://seven.sliccy.ai" }]
+  },
+  {
+    "op": "target",
+    "reason": "Lars: own origin; an error document without its own protected origin is ordinary.",
+    "rows": [
+      {
+        "url": "https://seven.sliccy.ai/path?secret=query#fragment",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai/path?secret=query#fragment",
+        "navigating": true
+      },
+      {
+        "url": "https://seven.sliccy.ai/path?secret=query#fragment",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai/path?secret=query#fragment",
+        "previous": true
+      },
+      {
+        "url": "https://get.sliccy.ai/path?secret=query#fragment",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://get.sliccy.ai/path?secret=query#fragment",
+        "previous": true
+      },
+      {
+        "url": "https://main--seven.sliccy.ai/path?secret=query#fragment",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://main--seven.sliccy.ai/path?secret=query#fragment",
+        "navigating": true
+      }
+    ]
+  },
+  {
+    "op": "target",
+    "reason": "Lars: own origin; no known protected document, irrespective of opener, previous document, or an opaque about: context.",
+    "rows": [
+      {
+        "url": "about:blank",
+        "opener": "protected"
+      },
+      {
+        "url": "about:blank",
+        "opener": "unknown"
+      },
+      {
+        "url": "about:blank",
+        "previous": true
+      },
+      {
+        "url": "about:blank",
+        "previous": true,
+        "opener": "unprotected"
+      },
+      {
+        "url": "about:blank#top",
+        "previous": true
+      },
+      {
+        "url": "about:blank?x=1",
+        "opener": "protected"
+      },
+      {
+        "url": "about:srcdoc",
+        "previous": true
+      },
+      {
+        "url": "",
+        "opener": "protected"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://",
+        "opener": "protected"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://",
+        "opener": "unknown"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://",
+        "previous": true
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "ABOUT://"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://x"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about:blank"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "https://example.test",
+        "opener": "protected"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "AbOuT:blank"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about:"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "abouT:"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about:\n"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://\n"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://\r"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://\t"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about:blank "
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://x\u0000"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "about:%20"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "https://get.sliccy.ai",
+        "opener": "protected"
+      },
+      {
+        "url": "about:blank",
+        "contextOrigin": "https://sliccy.ai",
+        "previous": true
+      }
+    ]
+  },
+  {
+    "op": "frame",
+    "reason": "Lars: own origin; no known protected document, irrespective of opener, previous document, or an opaque about: context.",
+    "rows": [
+      {
+        "url": "about:blank",
+        "contextOrigin": "about://seven.sliccy.ai"
+      },
+      {
+        "url": "about:srcdoc",
+        "contextOrigin": "about://seven.sliccy.ai"
+      }
+    ]
+  },
+  {
+    "op": "frame",
+    "reason": "Lars: own origin; positive type or failed-URL evidence belongs to this document.",
+    "rows": [
+      {
+        "url": "about:blank",
+        "type": "browser_ui"
+      },
+      {
+        "url": "https://other.example/x",
+        "unreachableURL": "https://seven.sliccy.ai/a"
+      },
+      {
+        "url": "https://other.example/x",
+        "unreachableURL": "http://["
+      },
+      {
+        "url": "https://other.example/x",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai/a"
+      }
+    ]
+  },
+  {
+    "op": "frame",
+    "reason": "Lars: own origin; an error document without its own protected origin is ordinary.",
+    "rows": [
+      {
+        "url": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai",
+        "previous": true
+      },
+      {
+        "url": "chrome-error://chromewebdata/"
+      },
+      {
+        "url": "https://seven.sliccy.ai",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai",
+        "navigating": true
+      },
+      {
+        "url": "https://seven.sliccy.ai/a",
+        "documentURL": "chrome-error://chromewebdata/",
+        "unreachableURL": "https://seven.sliccy.ai/a"
+      }
+    ]
+  },
+  {
+    "op": "storageKey",
+    "reason": "Zones and own origins: the protected HTTP installation also protects its matching WebSocket origin.",
+    "rows": ["ws://127.0.0.1:5710/"]
+  },
+  {
+    "op": "storageKey",
+    "reason": "Rust parser: rejected URL; read-only checks retain protection for a protected scheme or authority.",
+    "rows": [
+      "https://ordinary.example/^0chrome://[bad/x",
+      "chrome-extension://[bad/x",
+      "https://ordinary.example/^0blob:filesystem:view-source:CHROME-EXTENSION://[bad/x",
+      "view-source:filesystem:https://first@user@bad host.SLICCY.AI.:99999/path",
+      "https://seven.example.test:99999\\path",
+      "view-source:view-source:view-source:view-source:view-source:view-source:view-source:view-source:view-source:https://seven.sliccy.ai/"
+    ]
+  },
+  {
+    "op": "foreignWorld",
+    "reason": "Rust parser: a malformed isolated-world origin cannot establish that the world is ordinary.",
+    "rows": ["https://[bad", "not an origin"]
+  }
+]

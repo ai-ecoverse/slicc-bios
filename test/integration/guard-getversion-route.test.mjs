@@ -15,7 +15,7 @@ const chrome = {
 const routes = [
   ['extension', { kind: 'extension', version: '7.12.0' }, 'extension'],
   ['link', { kind: 'link', version: '1.60.0' }, 'link'],
-  ['devtools', undefined, 'devtools'],
+  ['devtools', { kind: 'devtools' }, 'devtools'],
 ];
 
 function versionWire(t, route) {

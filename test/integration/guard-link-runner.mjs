@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 
 import { traceJarReads } from './guard-jar-reads.mjs';
+import { linkContexts } from './guard-link-contexts.mjs';
 import { requireLinkPair } from './guard-link-launch.mjs';
 import { loadFixtureRunner } from './guard-runner-inputs.mjs';
 
-assert.equal(set.setVersion, '1.46.0', 'recheck the link fixture patch when the runner changes');
+assert.equal(set.setVersion, '1.60.0', 'recheck the link fixture patch when the runner changes');
 const { run: execute } = await loadFixtureRunner('link');
 
 export function run(vectors, { jarReads, ...options }) {
@@ -13,6 +14,7 @@ export function run(vectors, { jarReads, ...options }) {
   const contexts = Array.isArray(caps) ? caps.includes('browserContexts') : caps?.browserContexts;
   return execute(vectors, {
     ...options,
+    linkContexts,
     async clientFactory(configuration) {
       const { vector } = configuration;
       const exclusiveLink =

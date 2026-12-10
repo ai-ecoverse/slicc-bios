@@ -87,7 +87,9 @@ for (const [method, ordinaryParams, field] of dialogs) {
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-dialog-owner',
-      params: { frame: errorFrame('dialog-unsafe', 'dialog-owner') },
+      params: {
+        frame: { ...errorFrame('dialog-unsafe', 'dialog-owner'), unreachableUrl: ordinary },
+      },
     });
     await flush();
     const mark = wire.delivered.length;
@@ -98,39 +100,30 @@ for (const [method, ordinaryParams, field] of dialogs) {
     assert.deepEqual(event.params, ordinaryParams);
   });
 
-  test(`state frameless failed receipt ${method}`, async (t) => {
+  test(`state root-attributed metadata of an ordinary page beside a sealed child ${method}`, async (t) => {
     const wire = protocol(t);
     wire.target('receipt-dialog-owner');
     const session = await wire.attach('receipt-dialog-owner');
     await wire.send('Page.enable', {}, session);
-    const unreachableUrl = 'synthetic-receipt-failed-url';
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-receipt-dialog-owner',
       params: {
-        frame: { ...errorFrame('receipt-dialog-unsafe', 'receipt-dialog-owner'), unreachableUrl },
+        frame: {
+          ...errorFrame('receipt-dialog-unsafe', 'receipt-dialog-owner'),
+          unreachableUrl: failed,
+        },
       },
     });
     await flush();
     const mark = wire.delivered.length;
-    const params = { ...ordinaryParams, [field]: unreachableUrl };
-    wire.emit({ method, sessionId: session, params });
+    const rooted = { ...ordinaryParams, frameId: 'receipt-dialog-owner' };
+    wire.emit({ method, sessionId: session, params: rooted });
     await flush();
-    const scrubbed = wire.delivered.slice(mark).find((message) => message.method === method);
-    assert.ok(scrubbed, `${method} is scrubbed metadata while the document is an error page`);
-    assert.equal(JSON.stringify(scrubbed).includes(unreachableUrl), false);
-    wire.emit({
-      method: 'Page.frameNavigated',
-      sessionId: 'guard-receipt-dialog-owner',
-      params: { frame: plainFrame('receipt-dialog-unsafe', 'receipt-dialog-owner') },
-    });
-    await flush();
-    const after = wire.delivered.length;
-    wire.emit({ method, sessionId: session, params });
-    await flush();
-    const event = wire.delivered.slice(after).find((message) => message.method === method);
+    const event = wire.delivered.slice(mark).find((message) => message.method === method);
     assert.ok(event);
-    assert.deepEqual(event.params, params);
+    assert.deepEqual(event.params, rooted);
+    assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes(failed), false);
   });
 
   for (const unreachableUrl of [failed, 'synthetic-unknown-failed-url']) {
@@ -155,12 +148,8 @@ for (const [method, ordinaryParams, field] of dialogs) {
       });
       await flush();
       const event = wire.delivered.slice(mark).find((message) => message.method === method);
-      assert.ok(event, `${method} is kept as scrubbed metadata on an error document`);
-      assert.equal(JSON.stringify(event).includes(unreachableUrl), false);
-      if (field === 'windowName') assert.equal(event.params.windowName, '');
-      if (field === 'message') assert.equal(event.params.message, '');
-      if (field === 'userInput') assert.equal(event.params.userInput, '');
-      if (field === 'suggestedFilename') assert.equal(event.params.suggestedFilename, '');
+      assert.equal(event, undefined, 'unattributed data is withheld when a child is sealed');
+      assert.ok(!JSON.stringify(wire.delivered.slice(mark)).includes(unreachableUrl));
     });
   }
 }
@@ -234,7 +223,7 @@ test('state containing window open withholds protected URLs and keeps ordinary U
   assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-query'), false);
   assert.equal(JSON.stringify(wire.delivered.slice(mark)).includes('synthetic-fragment'), false);
   const after = wire.delivered.length;
-  const ordinaryParams = { ...params, url: ordinary };
+  const ordinaryParams = { ...params, url: ordinary, frameId: 'window-url-owner' };
   wire.emit({ method: 'Page.windowOpen', sessionId: session, params: ordinaryParams });
   await flush();
   const event = wire.delivered.slice(after).find((message) => message.method === 'Page.windowOpen');

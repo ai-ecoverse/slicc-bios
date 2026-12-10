@@ -4,25 +4,35 @@ import { extensionConnection } from '../../src/seed/cdp.js';
 import { BLANKED, INHERITED, PROTECTED } from '../../src/seed/guard.js';
 import { ownerSnapshot, treeDocument } from './guard-owner-snapshot.mjs';
 import { guardRoute } from './guard-route.mjs';
-import { errorFrame, flush, guardProtected, ordinary, plainFrame } from './guard-state-fixture.mjs';
+import {
+  errorFrame,
+  flush,
+  guardProtected,
+  ordinary,
+  plainFrame,
+  protectedOrigin,
+} from './guard-state-fixture.mjs';
 
 function catalogProtocol(t) {
   const sessions = new Map();
   const observers = new Set();
   const calls = [];
-  const events = [];
   const connections = new Set();
   const targetId = '37';
   let serial = 0;
-  let frame = plainFrame('physical-catalog-root');
+  let loader = 0;
+  let frame = { ...plainFrame('physical-catalog-root'), loaderId: 'initial' };
   let info = { targetId, type: 'page', url: ordinary, title: 'ordinary' };
-  let wipeHeld = false;
   const emit = (message) => {
-    events.push(message);
     for (const observer of observers) observer(message);
   };
   const commit = (url) => {
-    frame = { ...plainFrame('physical-catalog-root'), url, securityOrigin: new URL(url).origin };
+    frame = {
+      ...plainFrame('physical-catalog-root'),
+      url,
+      securityOrigin: new URL(url).origin,
+      loaderId: 'document-' + ++loader,
+    };
     info = { ...info, url, title: url === BLANKED ? 'blocked' : 'recovered' };
     for (const sessionId of sessions.keys())
       emit({ method: 'Page.frameNavigated', sessionId, params: { frame } });
@@ -51,8 +61,8 @@ function catalogProtocol(t) {
       if (method === 'DOM.getDocument')
         return { root: { nodeId: 1, nodeName: '#document', children: [] } };
       if (method === 'Page.navigate') {
-        if (!(wipeHeld && params.url === BLANKED)) commit(params.url);
-        return { frameId: frame.id };
+        commit(params.url);
+        return { frameId: frame.id, loaderId: frame.loaderId };
       }
       if (method === 'Runtime.evaluate')
         return { result: { type: 'string', value: `${info.url} ${info.title}` } };
@@ -105,13 +115,14 @@ function catalogProtocol(t) {
   return {
     connect,
     calls,
-    events,
-    commit,
     targetId,
-    block(held = false) {
-      wipeHeld = held;
-      frame = errorFrame('physical-catalog-root');
-      info = { ...info, url: frame.url, title: '' };
+    sessions,
+    block({ failure, reported } = {}) {
+      frame = { ...errorFrame('physical-catalog-root'), loaderId: 'document-' + ++loader };
+      if (failure) frame.unreachableUrl = failure;
+      info = { ...info, url: reported ?? frame.url, title: '' };
+      for (const sessionId of sessions.keys())
+        emit({ method: 'Page.frameNavigated', sessionId, params: { frame } });
       emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
     },
   };
@@ -133,13 +144,22 @@ test('state catalog reconnect after an internally blocked hop retains ordinary r
   const listed = (await hopped.send('Target.getTargets')).result.targetInfos[0];
   assert.deepEqual(
     { type: listed.type, url: listed.url, origin: new URL(listed.url).origin, title: listed.title },
-    { type: 'page', url: 'chrome-error://chromewebdata/', origin: 'null', title: '' }
+    {
+      type: 'page',
+      url: protectedOrigin,
+      origin: protectedOrigin,
+      title: '',
+    }
   );
   const attachment = await hopped.send('Target.attachToTarget', {
     targetId: wire.targetId,
     flatten: true,
   });
-  if (attachment.error) assert.equal(attachment.error.message, PROTECTED);
+  assert.equal(attachment.error, undefined);
+  assert.equal(
+    (await hopped.send('DOM.getDocument', {}, attachment.result.sessionId)).error?.message,
+    PROTECTED
+  );
   t.mock.timers.tick(5000);
   await flush();
   hopped.close();
@@ -181,42 +201,100 @@ test('state catalog reconnect after an internally blocked hop retains ordinary r
     url: destination,
     title: 'recovered',
   });
-  if (
-    wire.calls.some(({ method, params }) => method === 'Page.navigate' && params.url === BLANKED)
-  ) {
-    assert.ok(
-      wire.events.some(
-        ({ method, params }) =>
-          method === 'Target.targetInfoChanged' && params.targetInfo.url === BLANKED
-      )
-    );
-  }
+  assert.ok(
+    !wire.calls.some(({ method, params }) => method === 'Page.navigate' && params.url === BLANKED)
+  );
 });
 
-test('state catalog error reads remain refused until the private wipe commits', async (t) => {
+for (const changed of [false, true])
+  test(`a retained top does not navigate itself, and closing its client releases the guardian: new ordinary failed document ${changed}`, async (t) => {
+    const wire = catalogProtocol(t);
+    wire.block();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = wire.connect();
+    const answer = await client.send('Target.attachToTarget', {
+      targetId: wire.targetId,
+      flatten: true,
+    });
+    assert.equal(answer.error, undefined);
+    const session = answer.result.sessionId;
+    assert.equal((await client.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
+    const guard = wire.calls.find((m) => m.method === 'Fetch.enable').sessionId;
+    assert.ok(wire.sessions.has(guard));
+    if (changed) wire.block({ failure: ordinary });
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(
+      wire.calls.filter((m) => m.method === 'Page.navigate' && m.params.url === BLANKED).length,
+      0
+    );
+    assert.equal(
+      (await client.send('Runtime.evaluate', {}, session)).error?.message,
+      changed ? undefined : PROTECTED
+    );
+    client.close();
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(wire.sessions.has(guard), false);
+  });
+
+test('state a speculative attach on an ordinary descriptor does not own an error scrub', async (t) => {
   const wire = catalogProtocol(t);
-  wire.block(true);
+  wire.block({ reported: ordinary });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const client = wire.connect();
+  const reply = await client.send('Target.attachToTarget', {
+    targetId: wire.targetId,
+    flatten: true,
+  });
+  assert.equal(reply.error, undefined);
+  assert.equal(
+    (await client.send('DOM.getDocument', {}, reply.result.sessionId)).error?.message,
+    PROTECTED
+  );
+  const guard = wire.calls.find((call) => call.method === 'Fetch.enable').sessionId;
+  client.close();
+  await flush();
+  assert.equal(wire.sessions.has(guard), false);
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(
+    wire.calls.some((call) => call.method === 'Page.navigate'),
+    false
+  );
+});
+
+test('a catalog error is readable only after an explicitly requested ordinary document commits', async (t) => {
+  const wire = catalogProtocol(t);
+  wire.block();
   const connection = wire.connect();
   const attachment = await connection.send('Target.attachToTarget', {
     targetId: wire.targetId,
     flatten: true,
   });
-  assert.equal(attachment.error.message, PROTECTED);
+  assert.equal(attachment.error, undefined);
   const wipes = wire.calls.filter(
     ({ method, params }) => method === 'Page.navigate' && params.url === BLANKED
   );
   assert.equal(wipes.length, 0);
-  const client = wire.calls.filter(({ method }) => method === 'Target.attachToTarget')[1];
-  assert.ok(client);
-  const read = await connection.send('Runtime.evaluate', {}, 'catalog-session-2');
+  const session = attachment.result.sessionId;
+  const read = await connection.send('Runtime.evaluate', {}, session);
   assert.equal(read.error.message, PROTECTED);
   assert.equal(
     wire.calls.some(({ method }) => method === 'Runtime.evaluate'),
     false
   );
-  wire.commit(BLANKED);
+  assert.equal(
+    (await connection.send('Page.navigate', { url: BLANKED }, session)).error,
+    undefined
+  );
   await flush();
   const listing = await connection.send('Target.getTargets');
   assert.equal(listing.result.targetInfos[0].url, BLANKED);
   assert.equal(listing.result.targetInfos[0].title, 'blocked');
+  assert.equal((await connection.send('Runtime.evaluate', {}, session)).error, undefined);
+  assert.equal(
+    wire.calls.filter((m) => m.method === 'Page.navigate' && m.params.url === BLANKED).length,
+    1
+  );
 });

@@ -87,7 +87,9 @@ async function rig({ browser }) {
       raw,
       self.origin,
       new Map(),
-      route === 'devtools' ? undefined : { kind: 'extension', version: extension.version },
+      route === 'devtools'
+        ? { kind: 'devtools' }
+        : { kind: 'extension', version: extension.version },
       route !== 'devtools' && typeof extension.frames === 'function'
         ? (targetId) => extension.frames(Number(targetId))
         : undefined

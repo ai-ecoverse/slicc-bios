@@ -13,7 +13,7 @@ const VAULT = 'https://vault.sliccy.ai/landing';
 const binary = (text) => Buffer.from(text, 'latin1').toString('base64');
 
 const routes = [
-  ['devtools', undefined, undefined],
+  ['devtools', { kind: 'devtools' }, undefined],
   ['link', { kind: 'link', version: '1.60.0' }, undefined],
   ['extension', { kind: 'extension', version: '7.12.0' }, undefined],
   [

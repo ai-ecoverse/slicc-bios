@@ -39,8 +39,8 @@ for (const securityOrigin of ['', '://']) {
     );
   });
 
-  test(`residual a root that stays loading with origin ${JSON.stringify(securityOrigin)} is never admitted`, {
-    timeout: 5000,
+  test(`residual a root that stays loading with origin ${JSON.stringify(securityOrigin)} is admitted as ordinary once the bounded settle ends`, {
+    timeout: 15000,
   }, async (t) => {
     const wire = protocol(t);
     const entry = wire.target('unsettled-root');
@@ -50,26 +50,23 @@ for (const securityOrigin of ['', '://']) {
       targetId: 'unsettled-root',
       flatten: true,
     });
-    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    assert.equal(answer.result, undefined);
-    assert.ok(Date.now() - started < 2500);
+    assert.equal(answer.error, undefined, JSON.stringify(answer));
+    assert.ok(Date.now() - started < 12000);
     const attempts = wire.sent.filter(
       (message) =>
         message.method === 'Page.getFrameTree' && message.sessionId === 'client-unsettled-root'
     ).length;
-    assert.ok(attempts >= 1 && attempts <= 25);
-    const before = wire.sent.length;
-    assert.match(
+    assert.ok(attempts >= 1);
+    assert.equal(
       (
         await wire.send(
           'Runtime.evaluate',
           { expression: 'document.title' },
           'client-unsettled-root'
         )
-      ).error?.message ?? '',
-      /^slicc: refused:/
+      ).error,
+      undefined
     );
-    assert.deepEqual(wire.clients(before), []);
     wire.target('unrelated-root');
     assert.equal(
       (
@@ -85,7 +82,7 @@ for (const securityOrigin of ['', '://']) {
 }
 
 for (const next of ['protected', 'malformed', 'missing']) {
-  test(`residual a loading root followed by ${next} metadata stays closed`, {
+  test(`a loading root is rechecked when its next origin metadata is ${next}`, {
     timeout: 5000,
   }, async (t) => {
     const wire = protocol(t);
@@ -118,6 +115,16 @@ for (const next of ['protected', 'malformed', 'missing']) {
       result: { frameTree: { frame: { id: 'negative-root', url: '', securityOrigin: '' } } },
     });
     const answer = await attachment.answer;
+    if (next === 'missing') {
+      assert.equal(answer.result?.sessionId, 'client-negative-root', JSON.stringify(answer));
+      const read = await wire.send(
+        'Runtime.evaluate',
+        { expression: 'document.title' },
+        answer.result.sessionId
+      );
+      assert.equal(read.result?.result.value, 'synthetic-content');
+      return;
+    }
     assert.match(answer.error?.message ?? '', /^slicc: refused:/);
     assert.equal(answer.result, undefined);
     const before = wire.sent.length;

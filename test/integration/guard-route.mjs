@@ -6,14 +6,14 @@ export const ROUTES = ['devtools', 'extension', 'link'];
 export function guardRoute(kind, { version } = {}) {
   if (!ROUTES.includes(kind))
     throw new Error(`a test guard needs its route (devtools, extension or link), got ${kind}`);
-  if (kind === 'devtools') return undefined;
+  if (kind === 'devtools') return { kind };
   const stated = version ?? (kind === 'extension' ? MIN_EXTENSION_VERSION : undefined);
   if (typeof stated !== 'string' || !stated)
     throw new Error(`the ${kind} route needs the version its host states`);
   return { kind, version: stated };
 }
 
-const TRANSPORT = /extensionConnection\(|sliccLinkedBrowsers|\blinked\b|\.open\(\)/;
+const TRANSPORT = /(?:devtools|extension)Connection\(|sliccLinkedBrowsers|\blinked\b|\.open\(\)/;
 
 function calls(source) {
   const found = [];

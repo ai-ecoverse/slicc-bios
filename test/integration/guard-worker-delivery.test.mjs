@@ -205,7 +205,7 @@ const detachesOf = (raw, session) =>
 for (const route of [undefined, { kind: 'link' }]) {
   const name = route?.kind ?? 'devtools';
 
-  test(`on the ${name} route, a worker event parked on a slow opener read is dropped when the page is held during the wait`, async () => {
+  test(`on the ${name} route, a worker event is not parked on a slow opener read, and the worker is cut once its page is held`, async () => {
     const harness = popupWithWorker(name, route);
     const { raw, got, settle, infos, slow, pageId } = harness;
     const { worker } = await shownWorker(harness);
@@ -217,10 +217,12 @@ for (const route of [undefined, { kind: 'link' }]) {
     });
     said(raw, worker, `IN-FLIGHT-${name}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(JSON.stringify(got).includes(`IN-FLIGHT-${name}`), 'no opener read parks the event');
     hold(pageId);
+    said(raw, worker, `HELD-${name}`);
     await settle(() => detachesOf(raw, worker) > 0, 200);
     await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.ok(!JSON.stringify(got).includes(`IN-FLIGHT-${name}`), 'the parked event was dropped');
+    assert.ok(!JSON.stringify(got).includes(`HELD-${name}`), 'no event after the hold');
     assert.equal(detachesOf(raw, worker), 1, 'one real detach for the worker');
     assert.ok((await harness.send('Runtime.evaluate', { expression: '1' }, worker)).error);
   });
@@ -320,7 +322,7 @@ for (const route of [undefined, { kind: 'link' }]) {
   });
 
   for (const turn of ['grand', 'mid', 'mid-to-vault']) {
-    test(`on the ${name} route, a worker is cut when an ancestor of its creator turns (${turn})`, async () => {
+    test(`on the ${name} route, an ordinary worker is not cut when an ancestor of its creator turns (${turn})`, async () => {
       const id = Math.random().toString(36).slice(2);
       const grand = `grand-${id}`;
       const mid = `mid-${id}`;
@@ -349,18 +351,19 @@ for (const route of [undefined, { kind: 'link' }]) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       said(raw, worker, `AFTER-${name}-${turn}`);
-      await settle(() => detachesOf(raw, worker) > 0, 200);
+      await settle(() => JSON.stringify(got).includes(`AFTER-${name}-${turn}`), 200);
       assert.ok(
-        !JSON.stringify(got).includes(`AFTER-${name}-${turn}`),
-        'no worker event after the turn'
+        JSON.stringify(got).includes(`AFTER-${name}-${turn}`),
+        'the worker keeps its events'
       );
-      assert.equal(detachesOf(raw, worker), 1, 'one real detach');
-      assert.ok((await harness.send('Runtime.evaluate', { expression: '1' }, worker)).error);
+      assert.equal(detachesOf(raw, worker), 0, 'the worker is not cut');
+      const evaluated = await harness.send('Runtime.evaluate', { expression: '1' }, worker);
+      assert.equal(evaluated.error, undefined, JSON.stringify(evaluated));
       assert.ok(!JSON.stringify(got).includes('vault.sliccy.ai'));
     });
   }
 
-  test(`on the ${name} route, a rejected verdict cuts the worker with no unhandled rejection`, async () => {
+  test(`on the ${name} route, a broken read of the creator's opener neither cuts an ordinary worker nor rejects unhandled`, async () => {
     const unhandled = [];
     const record = (reason) => unhandled.push(reason);
     process.on('unhandledRejection', record);
@@ -393,11 +396,10 @@ for (const route of [undefined, { kind: 'link' }]) {
           },
         },
       });
-      await settle(() => detachesOf(raw, worker) > 0, 200);
-      assert.ok(!JSON.stringify(got).includes('reject-worker-title'));
-      assert.equal(detachesOf(raw, worker), 1, 'one real detach');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(detachesOf(raw, worker), 0, 'the worker is not cut');
       const evaluated = await harness.send('Runtime.evaluate', { expression: '1' }, worker);
-      assert.equal(evaluated.error?.message, PROTECTED, JSON.stringify(evaluated));
+      assert.equal(evaluated.error, undefined, JSON.stringify(evaluated));
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.deepEqual(unhandled, []);
     } finally {
@@ -459,6 +461,31 @@ for (const route of [undefined, { kind: 'link' }]) {
         (message) =>
           message.params?.targetInfo?.targetId === workerId || message.params?.targetId === workerId
       )
+    );
+  });
+
+  test(`on the ${name} route, only an already published ordinary worker has a destruction notice`, {
+    timeout: 8000,
+  }, async () => {
+    const known = 'visible-worker';
+    const unseen = 'pending-worker';
+    const script = { type: 'worker', url: 'https://ordinary.invalid/worker.js', title: 'Worker' };
+    const { raw, got, send } = client({ [known]: script, [unseen]: script }, route);
+    const info = await send('Target.getTargetInfo', { targetId: known });
+    assert.equal(info.result?.targetInfo.targetId, known);
+    assert.ok((await send('Target.setDiscoverTargets', { discover: true })).result);
+    const start = got.length;
+    raw.emit({
+      method: 'Target.targetCreated',
+      params: { targetInfo: { ...script, targetId: unseen } },
+    });
+    for (const targetId of [unseen, known, known])
+      raw.emit({ method: 'Target.targetDestroyed', params: { targetId } });
+    assert.ok((await send('Browser.getVersion')).result);
+    const notices = got.slice(start).filter((m) => m.method === 'Target.targetDestroyed');
+    assert.deepEqual(
+      notices.map((m) => m.params.targetId),
+      [known]
     );
   });
 

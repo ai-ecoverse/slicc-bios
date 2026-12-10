@@ -3,7 +3,14 @@ import { test } from 'node:test';
 import { extensionConnection } from '../../src/seed/cdp.js';
 import { BLANKED, guardProtected, PROTECTED } from '../../src/seed/guard.js';
 import { guardRoute } from './guard-route.mjs';
-import { flush, ordinary, plainFrame, protectedOrigin, protocol } from './guard-state-fixture.mjs';
+import {
+  errorFrame,
+  flush,
+  ordinary,
+  plainFrame,
+  protectedOrigin,
+  protocol,
+} from './guard-state-fixture.mjs';
 
 for (const method of ['Input.dispatchKeyEvent', 'Runtime.evaluate']) {
   test(`restored boundary a different frame cannot settle the pending main restore ${method}`, async (t) => {
@@ -49,7 +56,7 @@ for (const method of ['Input.dispatchKeyEvent', 'Runtime.evaluate']) {
 for (const kind of ['origin', 'target', 'both']) {
   test(
     kind === 'target'
-      ? 'restored boundary a target hint alone permits only an ordinary blank screenshot'
+      ? 'restored boundary a blank root on a live protected target cuts the session before capture'
       : `restored boundary a protected ${kind} is not a blank screenshot`,
     async (t) => {
       const wire = protocol(t);
@@ -65,13 +72,21 @@ for (const kind of ['origin', 'target', 'both']) {
       const mark = wire.sent.length;
       const shot = await wire.send('Page.captureScreenshot', {}, session);
       if (kind === 'target') {
-        assert.equal(shot.error, undefined);
-        assert.equal(shot.result.data, 'c3ludGhldGlj');
+        assert.equal(shot.error?.message, PROTECTED);
+        assert.equal(shot.result, undefined);
+        assert.deepEqual(wire.clients(mark), []);
+        assert.equal(
+          wire.delivered.filter(
+            (m) => m.method === 'Target.detachedFromTarget' && m.params?.sessionId === session
+          ).length,
+          1
+        );
         assert.equal(
           (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
             ?.message,
           PROTECTED
         );
+        assert.deepEqual(wire.clients(mark), []);
       } else {
         assert.equal(shot.error?.message, PROTECTED);
         assert.equal(wire.clients(mark).length, 0);
@@ -140,12 +155,14 @@ test('restored boundary equal screenshot ids in two sessions cannot share blank 
   await flush();
   const two = wire.request('Page.captureScreenshot', {}, second, 77);
   await flush();
-  other.info.url = BLANKED;
-  other.tree.frame = { id: 'shot-other', url: BLANKED, securityOrigin: 'null' };
-  other.history = {
-    currentIndex: 0,
-    entries: [{ id: 1, url: BLANKED, userTypedURL: `${protectedOrigin}/private` }],
-  };
+  other.tree.frame = { ...errorFrame('shot-other'), loaderId: 'sealed' };
+  other.info.url = other.tree.frame.url;
+  wire.emit({
+    method: 'Page.frameNavigated',
+    sessionId: 'guard-shot-other',
+    params: { frame: other.tree.frame },
+  });
+  await flush();
   wire.release(wire.held.find((message) => message.sessionId === second));
   assert.equal((await two.answer).error?.message, PROTECTED);
   wire.release(wire.held.find((message) => message.sessionId === first));

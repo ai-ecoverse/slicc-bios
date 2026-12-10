@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { browserHook } from '../../src/seed/cdp.js';
-import { guardProtected } from '../../src/seed/guard.js';
+import { browserHook, extensionConnection } from '../../src/seed/cdp.js';
+import { guardProtected, PROFILED } from '../../src/seed/guard.js';
 import { flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 import { routeGlobals, routeMemory } from './guard-route-memory.mjs';
 
@@ -131,6 +131,36 @@ for (const version of ['1.59.99', undefined]) {
     }
   });
 }
+
+test('the extension adapter translates only its exact legacy profiling refusal', {
+  timeout: 5000,
+}, async (t) => {
+  const legacy =
+    'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them';
+  const { request } = routeMemory();
+  let reason;
+  const connection = extensionConnection({
+    on: () => () => {},
+    async send() {
+      throw new Error(reason);
+    },
+  });
+  t.after(() => connection.close());
+  for (const [method, message, expected] of [
+    ['Debugger.enable', legacy, PROFILED],
+    ['DOMDebugger.getEventListeners', legacy, PROFILED],
+    ['Profiler.enable', legacy, PROFILED],
+    ['HeapProfiler.enable', legacy, PROFILED],
+    ['Page.enable', legacy, legacy],
+    ['DebuggerExtra.enable', legacy, legacy],
+    ['Debugger.enable', legacy + ': detail', legacy + ': detail'],
+  ]) {
+    reason = message;
+    const reply = await request(connection, method, {}, 'ordinary');
+    assert.equal(reply.sessionId, 'ordinary', method);
+    assert.deepEqual(reply.error, { code: -32000, message: expected }, method);
+  }
+});
 
 test('caller-supplied versions cannot replace the frozen old extension bridge version', async (t) => {
   const m = routeMemory();

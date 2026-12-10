@@ -9,12 +9,14 @@ for (const method of [
 ]) {
   test(`state unsafe issue ${method}`, async (t) => {
     const wire = protocol(t);
-    wire.target('unsafe-issue');
+    const entry = wire.target('unsafe-issue');
     const session = await wire.attach('unsafe-issue');
+    entry.tree.frame = { ...errorFrame('unsafe-issue'), loaderId: 'error' };
+    entry.info.url = entry.tree.frame.url;
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-unsafe-issue',
-      params: { frame: errorFrame('unsafe-issue') },
+      params: { frame: entry.tree.frame },
     });
     wire.hold((message) => message.id < 2 ** 30 && message.method === method);
     const mark = wire.sent.length;
@@ -23,10 +25,12 @@ for (const method of [
       method === 'Runtime.evaluate' ? { expression: '1' } : {},
       session
     );
+    entry.tree.frame = { ...plainFrame('unsafe-issue'), loaderId: 'ordinary' };
+    entry.info.url = entry.tree.frame.url;
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-unsafe-issue',
-      params: { frame: plainFrame('unsafe-issue') },
+      params: { frame: entry.tree.frame },
     });
     await flush();
     const held = wire.held.find((message) => message.id === read.id);

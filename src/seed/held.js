@@ -16,6 +16,66 @@ export const UNHELD =
 const EVERY = 200;
 
 const held = new Set();
+const flightHolds = new Map();
+
+export const flightHold = (targetId) => flightHolds.get(targetId);
+
+export function flightTickets(linked = false, storage = globalThis.localStorage, now = Date.now) {
+  return Object.entries(flights(storage, now)).filter(([, f]) => linked || !f.linked);
+}
+
+export function reserveFlight(
+  targetId,
+  openerId,
+  loaderId,
+  linked = false,
+  storage = globalThis.localStorage,
+  now = Date.now,
+  tickets = flightTickets(linked, storage, now)
+) {
+  const prior = flightHold(targetId);
+  if (prior) {
+    if (prior.active && !prior.loaderId) prior.loaderId = loaderId;
+    return prior.active;
+  }
+  if (!tickets.length) return false;
+  const claim = {
+    targetId,
+    openerId,
+    loaderId,
+    released: false,
+    get active() {
+      if (!this.released) {
+        const current = flights(storage, now);
+        this.released = !tickets.some(([marker, f]) => current[marker]?.until === f.until);
+      }
+      return !this.released;
+    },
+  };
+  if (!claim.active) return false;
+  flightHolds.set(targetId, claim);
+  return true;
+}
+
+export function flightDocument(openerId, loaderId) {
+  for (const claim of flightHolds.values())
+    if (
+      claim.openerId === openerId &&
+      (!loaderId || (claim.loaderId && claim.loaderId !== loaderId))
+    )
+      claim.released = true;
+}
+
+export function forgetFlight(targetId) {
+  flightHolds.delete(targetId);
+  flightDocument(targetId);
+}
+
+export function inheritHold(targetId, parentId, storage = globalThis.localStorage) {
+  const claim = flightHold(parentId);
+  if (explicitlyHeld(parentId, storage)) hold(targetId, storage);
+  else if (claim?.active) flightHolds.set(targetId, claim);
+}
 export const FLIGHT_KEY = 'slicc-os.sign-in-flight';
 const memory = new Map();
 const kept = {
@@ -70,7 +130,8 @@ export function inFlight(now = Date.now, storage = globalThis.localStorage, link
   return Object.values(flights(storage, now)).some((entry) => linked || !entry.linked);
 }
 
-export const guardOf = (own) => protectedOrigins(catalog.protectedOrigins, own ? [own] : []);
+export const guardOf = (own) =>
+  protectedOrigins(catalog.protectedOrigins, own === undefined ? [] : [own]);
 export const emptyNoAccess = (info) => info.url === '' && info.canAccessOpener === false;
 
 export function crossOriginPage(info, openerUrl) {
@@ -96,6 +157,10 @@ function stored(storage) {
 }
 
 export function isHeld(targetId, storage = globalThis.localStorage) {
+  return flightHold(targetId)?.active === true || explicitlyHeld(targetId, storage);
+}
+
+export function explicitlyHeld(targetId, storage = globalThis.localStorage) {
   if (typeof targetId !== 'string') return false;
   return held.has(targetId) || stored(storage).includes(targetId);
 }
@@ -116,7 +181,7 @@ export function markerUrl(marker) {
 
 export const ASK = 10000;
 
-function ask(connection, method, params = {}, timers = globalThis) {
+function ask(connection, method, params = {}, timers = globalThis, sessionId) {
   return new Promise((resolve) => {
     const id = 1;
     const timer = timers.setTimeout(() => resolve(null), ASK);
@@ -135,7 +200,7 @@ function ask(connection, method, params = {}, timers = globalThis) {
       timers.clearTimeout(timer);
       resolve(null);
     };
-    connection.send(JSON.stringify({ id, method, params }));
+    connection.send(JSON.stringify({ id, method, params, sessionId }));
   });
 }
 
@@ -366,43 +431,109 @@ export function askHold(
   });
 }
 
-function considering({ is, storage, now }) {
-  const targets = new Map();
-  const holds = (info, all, fresh) => {
-    if (isHeld(info.targetId, storage)) return false;
-    if (isHeld(info.parentId, storage) || isHeld(info.openerId, storage)) return true;
-    if (info.type !== 'page' || !info.openerId) return false;
-    if (!all && !info.canAccessOpener && !/^about:(?:blank|srcdoc)(?:#|$)/.test(info.url ?? ''))
-      return false;
-    const opener = targets.get(info.openerId);
-    const current = fresh.get(info.openerId);
-    const cross =
-      current?.type === 'page' &&
-      /^https?:/i.test(current.url) &&
-      is.url(current.url) &&
-      crossOriginPage(info, current.url);
-    if (!all && cross) return false;
-    return opener !== undefined && is.url(opener.url);
-  };
-  return (infos, linked = false) => {
-    const known = infos.filter((info) => info?.targetId);
-    const fresh = new Map(known.map((info) => [info.targetId, info]));
-    for (const info of known)
-      targets.set(info.targetId, { ...targets.get(info.targetId), ...info });
-    const all = inFlight(now, storage, linked);
-    for (let added = true; added; ) {
-      added = false;
-      for (const info of known) {
-        if (!holds(info, all, fresh)) continue;
-        hold(info.targetId, storage);
-        added = true;
-      }
+async function openerDocument(open, targetId) {
+  let connection, session;
+  try {
+    connection = await open();
+    const info = (await ask(connection, 'Target.getTargetInfo', { targetId }))?.targetInfo;
+    if (!info || info.targetId !== targetId) return null;
+    if (info.type !== 'page') return false;
+    session = (await ask(connection, 'Target.attachToTarget', { targetId, flatten: true }))
+      ?.sessionId;
+    if (!session) return null;
+    const frame = (await ask(connection, 'Page.getFrameTree', {}, globalThis, session))?.frameTree
+      ?.frame;
+    return frame?.loaderId && !frame.parentId ? frame : null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      if (session)
+        await ask(connection, 'Target.detachFromTarget', { sessionId: session }).catch(() => null);
+    } finally {
+      connection?.close();
     }
+  }
+}
+
+export function observeFlight(info, frame, is, linked, storage, now, tickets) {
+  const claim = flightHold(info.targetId);
+  if (claim && !claim.active) return false;
+  if (frame === false) {
+    flightDocument(info.openerId);
+    return false;
+  }
+  if (frame) flightDocument(info.openerId, frame.loaderId);
+  if (claim?.loaderId) return claim.active;
+  let reserve = frame === null;
+  if (frame) {
+    try {
+      reserve = ['seven', 'extra'].includes(is.frameClass(frame).role);
+    } catch {
+      reserve = true;
+    }
+  }
+  if (!reserve) {
+    if (claim) claim.released = true;
+    return false;
+  }
+  return reserveFlight(
+    info.targetId,
+    info.openerId,
+    frame?.loaderId,
+    linked,
+    storage,
+    now,
+    tickets
+  );
+}
+
+function inheritKnown(infos, storage) {
+  for (let added = true; added; ) {
+    added = false;
+    for (const info of infos) {
+      const parents = [info.openerId, info.parentId];
+      const explicit = parents.find((id) => explicitlyHeld(id, storage));
+      const parent = explicit ?? parents.find((id) => isHeld(id, storage));
+      if (
+        !parent ||
+        explicitlyHeld(info.targetId, storage) ||
+        (!explicit && isHeld(info.targetId, storage))
+      )
+        continue;
+      inheritHold(info.targetId, parent, storage);
+      added = true;
+    }
+  }
+}
+
+function considering({ is, storage, now }) {
+  const pending = new Map();
+  return async (infos, linked, open) => {
+    const known = infos.filter((info) => info?.targetId);
+    inheritKnown(known, storage);
+    const tickets = flightTickets(linked, storage, now);
+    if (!tickets.length) return;
+    const reads = new Map();
+    for (const info of known) {
+      if (info.type !== 'page' || !info.openerId || explicitlyHeld(info.targetId, storage))
+        continue;
+      const claim = flightHold(info.targetId);
+      if (claim && (!claim.active || claim.openerId !== info.openerId)) continue;
+      const opener = info.openerId;
+      let reading = reads.get(opener) ?? pending.get(opener);
+      if (!reading) {
+        reading = openerDocument(open, opener).finally(() => pending.delete(opener));
+        pending.set(opener, reading);
+      }
+      reads.set(opener, reading);
+      observeFlight(info, await reading, is, linked, storage, now, tickets);
+    }
+    inheritKnown(known, storage);
   };
 }
 
 export async function sweep({ hosts, own, is = guardOf(own), storage, now = Date.now }) {
-  const consider = considering({ is, storage, now });
   for (const [name, open] of Object.entries(hosts() ?? {})) {
     if (typeof open !== 'function') continue;
     let connection;
@@ -414,14 +545,14 @@ export async function sweep({ hosts, own, is = guardOf(own), storage, now = Date
     try {
       const listed = await ask(connection, 'Target.getTargets');
       if (!Array.isArray(listed?.targetInfos)) throw new Error(UNSWEPT);
-      consider(listed.targetInfos, baselined(name));
+      await considering({ is, storage, now })(listed.targetInfos, baselined(name), open);
     } finally {
       connection.close();
     }
   }
 }
 
-function opened(connection, { is, storage, now, linked }) {
+function opened(connection, { is, storage, now, linked, open }) {
   const consider = considering({ is, storage, now });
   let next = 0;
   connection.onmessage = (text) => {
@@ -431,7 +562,8 @@ function opened(connection, { is, storage, now, linked }) {
     } catch {
       return;
     }
-    consider(message.result?.targetInfos ?? [message.params?.targetInfo], linked);
+    if (message.method === 'Target.targetDestroyed') forgetFlight(message.params?.targetId);
+    void consider(message.result?.targetInfos ?? [message.params?.targetInfo], linked, open);
   };
   const send = (method, params = {}) => {
     next += 1;
@@ -466,7 +598,13 @@ export function watchOpened({
       live.set(name, null);
       try {
         const connection = await open();
-        const poll = opened(connection, { is, storage, now, linked: baselined(name) });
+        const poll = opened(connection, {
+          is,
+          storage,
+          now,
+          linked: baselined(name),
+          open,
+        });
         live.set(name, { connection, poll });
         connection.onclose = () => {
           live.delete(name);

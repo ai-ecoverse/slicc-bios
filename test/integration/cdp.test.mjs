@@ -279,8 +279,14 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
       }
     });
     const page = await real.page(t);
+    const address = (path) => {
+      const url = new URL(path, real.url);
+      url.hostname = 'localhost';
+      return url.href;
+    };
+    const destination = address('/recovery-destination.html');
     try {
-      evidence = await recoveryEvidence(real, page);
+      evidence = await recoveryEvidence(real, page, destination);
     } catch {}
     await page.goto(SEVEN);
     await ready(page);
@@ -296,11 +302,6 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
       '/recovery-destination.html',
       '<!doctype html><title>' + title + '</title><h1>' + title + '</h1>'
     );
-    const address = (path) => {
-      const url = new URL(path, real.url);
-      url.hostname = 'localhost';
-      return url.href;
-    };
     hits.length = 0;
     await run(
       page,
@@ -317,7 +318,6 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
       !hits.some((hit) => hit.startsWith('vault.sliccy.ai')),
       'the protected document was not served'
     );
-    const destination = address('/recovery-destination.html');
     await run(
       page,
       'playwright-cli goto ' +
@@ -1363,11 +1363,11 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
     page.evaluate(([m, p, s]) => window.guarded.send(m, p, s), [method, params, sessionId]);
   const events = () => page.evaluate(() => window.guarded.events);
   const REFUSAL =
-    'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+    'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 
   assert.equal(
     (await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })).error?.message,
-    'slicc: refused: Fetch needs a tab session; it can’t pause the whole browser'
+    'slicc: refused: this session cannot run the command. Use a session for the target the command addresses.'
   );
   assert.equal(
     await page.evaluate(() => fetch(location.href).then((response) => response.status)),
@@ -1486,7 +1486,8 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
   for (const method of ['Page.enable', 'Network.enable', 'Runtime.enable']) {
     assert.deepEqual((await send(method, {}, walking)).error, undefined, method);
   }
-  const SESSION_WIDE = /settings for a whole session/;
+  const SESSION_WIDE =
+    /slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\./;
   for (const [method, params] of [
     ['Network.setExtraHTTPHeaders', { headers: { 'X-Agent': 'set-by-agent' } }],
     ['Network.setUserAgentOverride', { userAgent: 'agent-set-ua/1' }],

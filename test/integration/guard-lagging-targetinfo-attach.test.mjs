@@ -12,7 +12,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 const SEED = new URL('../../src/seed/', import.meta.url);
 
 const routes = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link' }],
   ['extension', { kind: 'extension' }],
 ];

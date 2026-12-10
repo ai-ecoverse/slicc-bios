@@ -1,37 +1,39 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
-import { protectedOrigins as engineOrigins } from '@ai-ecoverse/slicc-browsers-engine/protected.mjs';
+import { engine, protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
-import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
+import {
+  explicitlyHeld,
+  flightDocument,
+  flightHold,
+  flightTickets,
+  forgetFlight,
+  inFlight,
+  inheritHold,
+  isHeld,
+  observeFlight,
+} from './held.js';
 
-export const PROTECTED =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
-const TAINTED = Symbol('tainted');
-export const UNSEEN =
-  'slicc: refused: this request wasn’t seen, so it could be seven’s or the vault’s';
-export const FETCH = 'slicc: refused: Fetch needs a tab session; it can’t pause the whole browser';
-export const STREAM =
-  'slicc: refused: this stream wasn’t handed out by the guard, so it could be seven’s or the vault’s';
-export const FAILED =
-  'slicc: refused: the CDP guard couldn’t check this answer, so it held it back';
-export const SCRIPTS =
-  'slicc: refused: scripts and bindings for later documents could run in seven’s pages or the vault, so the guard doesn’t allow them; run a script in the page you see with Runtime.evaluate instead';
-export const INHERITED =
-  'slicc: refused: a browser-side navigation to about: gives the page the origin of whatever drives the browser, so the guard doesn’t send it; open a new tab on about:blank instead';
-export const INTERCEPTION =
-  'slicc: refused: the deprecated Network interception commands skip the guard’s request checks, so the guard doesn’t allow them; intercept requests through Fetch instead';
-export const UNFLAT =
-  'slicc: refused: the guard only hands out flattened sessions, so attach with flatten: true and send commands with a sessionId';
-export const UNGUARDED =
-  'slicc: refused: the guard couldn’t keep seven’s pages and the vault out of this tab, so it refuses commands there';
-export const UNANSWERED = `${UNGUARDED}: the page isn’t answering, and a dialog may be waiting in it`;
+const { refusal, foreignWorld } = engine();
+export const PROTECTED = refusal('surface.protected');
+export const SIGNIN_HELD = refusal('signin.held');
+export const INVALID_URL = refusal('url.invalid');
+const ENGINE_FAILURE = refusal('engine.failure');
+export const UNSEEN = refusal('request.unseen');
+export const FETCH = refusal('session.pageOnly');
+export const STREAM = refusal('stream.unissued');
+export const FAILED = refusal('reply.unprojectable');
+export const SCRIPTS = refusal('capability.persistence');
+export const INHERITED = refusal('url.navigation');
+export const INTERCEPTION = refusal('request.legacy');
+export const REDIRECT = refusal('request.redirect');
+export const UNFLAT = refusal('session.flatten');
+export const UNGUARDED = refusal('session.unguarded');
+export const UNANSWERED = refusal('session.unguarded');
 const EXTENSION_UNANSWERED =
   "slicc: refused: this tab's page isn't answering, so the guard couldn't check its frames; a dialog may be waiting in the tab";
-export const DIALOG_GONE =
-  'slicc: refused: the dialog this answer was meant for may be gone: the tab started loading another page, or another answer or dialog came first; wait for the next Page.javascriptDialogOpening and answer that one';
-export const DIALOG_UNSEEN =
-  'slicc: refused: this session wasn’t shown a dialog that is still open in this tab, so the guard doesn’t answer one';
+export const DIALOG_GONE = refusal('dialog.unavailable');
+export const DIALOG_UNSEEN = refusal('dialog.unavailable');
 export const TURN_MS = 5000;
 export const TURNS_KEPT = 1024;
 const DIALOG_OWNER = /^(?:https?:|data:|blob:|about:(?:blank|srcdoc)(?:[?#]|$))/i;
@@ -44,6 +46,9 @@ export const RELOAD_MS = 30000;
 export const RELOADED = 'slicc: refused: a reload of this tab was already requested';
 const REVIVES = new Set(['targetId', 'ignoreCache']);
 const ANSWERABLE = /^https?:/i;
+const SRCDOC = /^about:srcdoc(?:[?#]|$)/i;
+const opaqueSrcdoc = (frame) =>
+  SRCDOC.test(frame.url) && ['null', '://', ''].includes(frame.securityOrigin);
 const TIMEOUTS = new WeakSet();
 export const RELOADS_FULL =
   'slicc: refused: the guard is reloading too many tabs at once; wait a few seconds before another reload';
@@ -153,29 +158,29 @@ export async function quietTurn(targetId, ms = TURN_MS, except) {
   return true;
 }
 
-export const HEADERS =
-  'slicc: refused: settings for a whole session (headers, user agent, locale, time zone, cache, network conditions, blocked URLs, emulation) could reach seven’s pages or the vault, so the guard doesn’t allow them; change a request through Fetch instead';
-export const WORLD = 'slicc: refused: that execution context belongs to a browser extension';
-export const UNSEEN_CONTEXT =
-  'slicc: refused: that execution context or object is not exposed to browser automation';
-export const PROFILED =
-  'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them';
-export const DEBUGGER =
-  'slicc: refused: breakpoints could run in seven’s pages or the vault, so the guard doesn’t offer the Debugger domains';
-export const EXTENSION_FRAME =
+export const HEADERS = refusal('capability.persistence');
+export const WORLD = refusal('world.foreign');
+export const UNSEEN_CONTEXT = refusal('world.unavailable');
+export const PROFILED = refusal('world.profile');
+export const DEBUGGER = refusal('capability.debugger');
+export const EXTENSION_FRAME = refusal('extension.transport');
+export const TRANSPORT_FOREIGN_FRAME =
   "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
 const FOREIGN_FRAME = /chrome-extension:\/\/ URL of different extension/i;
 const foreignFrame = (message) =>
-  message === EXTENSION_FRAME || FOREIGN_FRAME.test(typeof message === 'string' ? message : '');
+  message === EXTENSION_FRAME ||
+  message === TRANSPORT_FOREIGN_FRAME ||
+  FOREIGN_FRAME.test(typeof message === 'string' ? message : '');
 const KEPT_CAUSES = new Set([
   PROTECTED,
+  INVALID_URL,
   catalog.protectedOrigins.refusal,
   catalog.protectedOrigins.unparseableRefusal,
 ]);
 
 const EXTENSION_FRAMES = catalog.protectedOrigins.extensionFrames;
-export const SHOWN_REFUSAL = EXTENSION_FRAMES.shownRefusal;
-export const PRESENT_REFUSAL = EXTENSION_FRAMES.presentRefusal;
+export const SHOWN_REFUSAL = refusal('extension.shown');
+export const PRESENT_REFUSAL = refusal('extension.present');
 const WHEN_SHOWN = new Set(EXTENSION_FRAMES.whenShown);
 const WHILE_PRESENT = new Set(EXTENSION_FRAMES.whilePresent);
 const EXTENSION_WORLD = 'slicc-extension-frames';
@@ -187,16 +192,8 @@ const EXTENSION_MARKER_KIND = 'extensionFrame';
 const GUARD_IDS = 2 ** 30;
 const HOLD_MS = 2000;
 const BLANK_MS = 10000;
-const ERROR_PAGE = 'chrome-error://chromewebdata/';
+const ERROR_PAGE = catalog.protectedOrigins.errorPage.url;
 const bare = (url) => url.split('#')[0];
-const unanswered = (answer) =>
-  !answer
-    ? 'timeout'
-    : answer.error
-      ? `error ${answer.error.message}`
-      : answer.result?.exceptionDetails
-        ? 'exception'
-        : 'verdict';
 const SCRUB_MS = 5000;
 const CLOSE_MS = 5000;
 export const BLANKED = 'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E';
@@ -226,7 +223,6 @@ export const DROP_LOG_MS = 60_000;
 export const DROP_LOG_CAP = 20;
 const LISTED_CHECKS = 8;
 const LISTED_FRESH_MS = 100;
-const CREATOR_FRESH_MS = 1000;
 const SKIPPABLE_TARGET_INFO = new Set(['title']);
 const SHARE_MS = 100;
 const QUIET = new Set([
@@ -475,8 +471,7 @@ const wide = (params, device) =>
     (device &&
       WORKER_FAMILY.some((type) => admits(params.filter, type)) &&
       othersIn(params.filter).some((type) => admits(params.filter, type))));
-export const NO_WORKERS =
-  'slicc: refused: workers are out of reach of browser automation through slicc; auto-attach pages or frames instead';
+export const NO_WORKERS = refusal('session.unsupported');
 const WORKERLESS_DEFAULT = [
   ...WORKER_FAMILY.map((type) => ({ type, exclude: true })),
   ...DEFAULT_FILTER,
@@ -490,10 +485,9 @@ const omitted = (params) =>
   params?.filter === undefined ||
   JSON.stringify(params.filter) === JSON.stringify(WORKERLESS_DEFAULT);
 export const TAB_PREFIX = 'tab-';
-export const TAB_FOREIGN =
-  'slicc: refused: a tab session reads only its own target; ask the browser session about other targets';
-export const TAB_ONLY =
-  'slicc: refused: a tab session only takes Target.setAutoAttach, Runtime.runIfWaitingForDebugger and Target.getTargetInfo; send the rest on the page session under it';
+const TAB_ACQUISITION = Symbol();
+export const TAB_FOREIGN = refusal('session.pageOnly');
+export const TAB_ONLY = refusal('session.pageOnly');
 const NAVIGATED = new Set([
   'Page.frameStartedNavigating',
   'Page.frameRequestedNavigation',
@@ -674,12 +668,63 @@ const ERROR_METADATA = new Set([
   'Page.downloadWillBegin',
 ]);
 const requestKey = ({ id, sessionId }) => JSON.stringify([sessionId ?? null, id]);
+const LOAD_SIGNALS = new Set([
+  'Page.lifecycleEvent',
+  'Page.loadEventFired',
+  'Page.domContentEventFired',
+]);
+const LOAD_NAMES = new Set([
+  'init',
+  'DOMContentLoaded',
+  'load',
+  'networkIdle',
+  'networkAlmostIdle',
+]);
 const RENDERED = new Set([
   'Page.printToPDF',
   'Page.startScreencast',
   'Page.screencastFrame',
   'HeadlessExperimental.beginFrame',
 ]);
+const PLACEHOLDER = {
+  loaderId: '',
+  domainAndRegistry: '',
+  mimeType: 'text/html',
+  secureContextType: 'InsecureScheme',
+  crossOriginIsolatedContextType: 'NotIsolated',
+  gatedAPIFeatures: [],
+};
+
+const placeholder = (frame) => ({
+  id: frame.id,
+  parentId: frame.parentId,
+  ...Object.fromEntries(Object.entries(PLACEHOLDER).filter(([key]) => key in frame)),
+  url: ERROR_PAGE,
+  securityOrigin: '://',
+});
+
+const AGGREGATE_EDGE = Symbol();
+const aggregateMethods = new Set([
+  ...RENDERED,
+  'Page.captureSnapshot',
+  'Page.captureScreenshot',
+  'LayerTree.makeSnapshot',
+  'LayerTree.replaySnapshot',
+  'LayerTree.profileSnapshot',
+  'LayerTree.snapshotCommandLog',
+]);
+const LEASE_LOST = 'slicc.framesLeaseLost';
+const aggregateEvents = new Set([
+  'Page.screencastFrame',
+  'LayerTree.layerTreeDidChange',
+  'LayerTree.layerPainted',
+]);
+
+const painted = (method = '') =>
+  RENDERED.has(method) ||
+  method.startsWith('Input.') ||
+  method === 'Page.captureScreenshot' ||
+  method === 'Page.captureSnapshot';
 const contentRead = (method = '') =>
   debuggerAdmitted(method) ||
   method.startsWith('Debugger.') ||
@@ -687,6 +732,19 @@ const contentRead = (method = '') =>
   TREED.has(method) ||
   RENDERED.has(method) ||
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
+const sealedAllowed = new Set(catalog.protectedOrigins.sealedAllowed);
+const sealable = (method = '') => Boolean(method) && !sealedAllowed.has(method);
+const subscriptionAck = (method = '') =>
+  sealedAllowed.has(method) &&
+  ((method.endsWith('.enable') && method !== 'Fetch.enable') ||
+    DISPLAY.has(method) ||
+    method === 'Runtime.runIfWaitingForDebugger' ||
+    method === 'Target.setAutoAttach');
+const invalidAck = (result) =>
+  !result ||
+  typeof result !== 'object' ||
+  Array.isArray(result) ||
+  Object.keys(result).length !== 0;
 const STREAMED = new Set([
   'Network.streamResourceContent',
   'Fetch.takeResponseBodyAsStream',
@@ -696,8 +754,7 @@ const SEARCHES = {
   'Network.searchInResponseBody': ({ requestId }) => ['Network.getResponseBody', { requestId }],
   'Page.searchInResource': ({ frameId, url }) => ['Page.getResourceContent', { frameId, url }],
 };
-export const STREAMING =
-  'slicc: refused: a streamed body can’t be checked for seven’s or the vault’s URLs, so the guard doesn’t stream bodies; read the whole body instead';
+export const STREAMING = refusal('stream.unsupported');
 const CLOSED = new Set(['url', 'scopeURL', 'scriptURL']);
 const FREE = new Set([
   'expression',
@@ -725,14 +782,12 @@ const STORED = [
 ];
 const WORKERS = ['registrationId', 'versionId'];
 const PAUSES = new Set(['Fetch.requestPaused', 'Fetch.authRequired']);
-const EXTENSIONS = /^(chrome-extension|moz-extension|safari-web-extension|ms-browser-extension):/i;
 const CONTEXT_KEYS = new Set(['contextId', 'executionContextId']);
 const UNIQUE_KEYS = new Set(['uniqueContextId', 'executionContextUniqueId']);
 const objectKey = (key) => key === 'objectId' || key.endsWith('ObjectId');
 const PROBE =
   "typeof chrome === 'object' && chrome !== null && Boolean(chrome.runtime && chrome.runtime.id)";
 const OBJECT_ID = /^-?\d+\.(\d+)\.\d+$/;
-const LISTED_FRAME = /^(?:https?:\/\/[^/?#]|about:(?:blank|srcdoc)(?:[?#]|$))/i;
 const PROFILERS = ['HeapProfiler.', 'Profiler.'];
 const PAGE_PAINT = new Set([
   'Page.captureScreenshot',
@@ -757,7 +812,8 @@ const pageScoped = (method = '') =>
   PAGE_PAINT.has(method) ||
   PAGE_DOMAINS.some((domain) => method.startsWith(domain));
 const FRAME_CHILDREN = [{ type: 'iframe', exclude: false }, { exclude: true }];
-export const NO_AUTO_ATTACH =
+export const NO_AUTO_ATTACH = refusal('session.unsupported');
+export const TRANSPORT_NO_AUTO_ATTACH =
   'slicc: refused: Target.setAutoAttach is not supported: attach to each target';
 const STRUCTURE = new Set([
   'Page.navigatedWithinDocument',
@@ -792,6 +848,38 @@ function selected(method, params) {
   if (Array.isArray(params.arguments))
     for (const item of params.arguments) objectIds(item?.objectId, found);
   return found;
+}
+
+function sameWorldDocument(a, b) {
+  return (
+    a && b && a.targetId === b.targetId && a.frameId === b.frameId && a.loaderId === b.loaderId
+  );
+}
+
+function forgetWorld(world, id) {
+  const entry = world.ids.get(id);
+  world.ids.delete(id);
+  world.isolated.delete(id);
+  if (entry?.uniqueId !== undefined) {
+    world.uniques.delete(entry.uniqueId);
+    if (world.main === entry.uniqueId) delete world.main;
+  }
+}
+
+function rememberWorld(world, context, doc, hidden) {
+  const { id, uniqueId } = context;
+  const prior = world.ids.get(id);
+  if (sameWorldDocument(prior, doc) && prior.uniqueId === uniqueId && prior.hidden === hidden)
+    return;
+  forgetWorld(world, id);
+  const entry = {
+    ...doc,
+    uniqueId,
+    hidden,
+    unplaced: !doc.loaderId && context.auxData ? context : undefined,
+  };
+  world.ids.set(id, entry);
+  if (uniqueId !== undefined) world.uniques.set(uniqueId, entry);
 }
 
 function mentioned(value, found = []) {
@@ -833,7 +921,7 @@ const inherits = (url) => {
   }
 };
 
-const owned = (own) => [own ?? []].flat().filter(Boolean);
+const owned = (own) => (own === undefined ? [] : Array.isArray(own) ? own : [own]);
 
 const STARTS = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\//gi;
 const STOPS = /[\s"'<>`]/g;
@@ -979,9 +1067,13 @@ function boundedEntry(cache, key, value, max) {
 
 export function redacting(is) {
   let webs = 0;
-  const checked = new Map();
-  const check = (url) =>
-    checked.has(url) ? checked.get(url) : boundedEntry(checked, url, is.url(url), 128);
+  const checked = [new Map(), new Map()];
+  const check = (url, readOnly = false) => {
+    const cache = checked[readOnly ? 1 : 0];
+    return cache.has(url)
+      ? cache.get(url)
+      : boundedEntry(cache, url, is.url(url, { readOnly }), 128);
+  };
   const past = (text, shown) => {
     if (/^(?:https?|wss?):/i.test(text) && text.length > shown.length && !readable(text)) {
       webs += 1;
@@ -998,7 +1090,7 @@ export function redacting(is) {
     if (token.length > AUTHORITY) return false;
     const http = `http://${token}/`;
     const https = `https://${token}/`;
-    return (URL.canParse(http) && check(http)) || (URL.canParse(https) && check(https));
+    return check(http, true) || check(https, true);
   };
   const scrub = (value) => {
     const raw = scanned(value, STARTS, STOPS, origin);
@@ -1099,7 +1191,7 @@ export function redacting(is) {
         answered: changed.some((path) => path.length > 0),
       };
     } finally {
-      checked.clear();
+      for (const cache of checked) cache.clear();
     }
   };
 }
@@ -1109,7 +1201,6 @@ const kept = (set, value) => {
   if (set.size > REMEMBERED) set.delete(set.values().next().value);
 };
 
-const INHERITING = /^(?:$|about:|javascript:)/i;
 const ORDINARY = /^(?:https?|data):/i;
 
 export const ARM = [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }];
@@ -1155,11 +1246,15 @@ export function signsIn(url, { cut = false } = {}) {
 }
 
 const SIMPLE_AUTHORITY = /^(https?:\/\/[a-z0-9.-]+(?::[0-9]+)?)(?:[/?#]|$)/;
-const SIMPLE_EXTRA = /^(?:https?|chrome-extension|moz-extension):\/\/[a-z0-9.-]+(?::[0-9]+)?\/?$/;
-const SIMPLE_DOMAIN = /^\.?(?:[a-z0-9-]+\.)*[a-z0-9-]+\.?$/i;
 
 const bindings = new WeakMap();
+function createBinding(rules, origins) {
+  return { matcher: protectedOrigins(rules, origins), url: [new Map(), new Map()] };
+}
+
 function sharedBinding(rules, origins) {
+  if (origins.length > 32 || origins.some((s) => typeof s !== 'string' || s.length > AUTHORITY))
+    return createBinding(rules, origins);
   let configs = bindings.get(rules);
   if (!configs) {
     configs = new Map();
@@ -1167,12 +1262,7 @@ function sharedBinding(rules, origins) {
   }
   const key = JSON.stringify(origins);
   if (configs.has(key)) return configs.get(key);
-  return boundedEntry(
-    configs,
-    key,
-    { matcher: engineOrigins(rules, origins), url: [new Map(), new Map()] },
-    8
-  );
+  return boundedEntry(configs, key, createBinding(rules, origins), 8);
 }
 
 function sharedOrigin(text, cache) {
@@ -1183,114 +1273,156 @@ function sharedOrigin(text, cache) {
   return canonical === origin ? canonical : null;
 }
 
-export function protection(own, { cut = false } = {}) {
-  const origins = owned(own);
-  const matcher = protectedOrigins(catalog.protectedOrigins, origins);
-  const compatible =
-    origins.length <= 32 &&
-    origins.every(
-      (origin) =>
-        typeof origin === 'string' &&
-        origin.length <= AUTHORITY &&
-        SIMPLE_EXTRA.test(origin) &&
-        !origin.includes('xn--') &&
-        URL.canParse(origin)
-    );
-  let shared;
-  if (compatible) {
-    try {
-      shared = sharedBinding(catalog.protectedOrigins, origins);
-    } catch {}
-  }
-  const matched = (method, input, original = input, options, cache) => {
-    if (cache?.has(input)) return cache.get(input);
-    if (shared) {
-      try {
-        const answer = shared.matcher[method](input, options);
-        if (typeof answer === 'boolean')
-          return cache ? boundedEntry(cache, input, answer, 128) : answer;
-      } catch {}
+function memoizedProtection(classify, revision) {
+  const cache = new Map();
+  let previous;
+  return (facts) => {
+    const current = revision?.(facts);
+    if (previous !== current) {
+      cache.clear();
+      previous = current;
     }
-    try {
-      return matcher[method](original, options) !== false;
-    } catch {
-      return true;
-    }
-  };
-  const web = (url, options) => {
-    if (typeof url !== 'string') return false;
-    const text = url.replace(/^ws(s?):/i, 'http$1:');
-    const cache = text.length <= AUTHORITY ? shared?.url[options?.readOnly ? 1 : 0] : undefined;
-    const origin = sharedOrigin(text, cache);
-    return (
-      (origin ? matched('url', origin, text, options, cache) : matcher.url(text, options)) ||
-      signsIn(url, { cut })
-    );
-  };
-  const target = (info) =>
-    matcher.target(info) || (!info.type?.endsWith('worker') && signsIn(info.url, { cut }));
-  const contextOrigin = (origin) => {
-    if (origin === '://' || origin === 'about://') return false;
-    if (typeof origin === 'string' && origin.toLowerCase().startsWith('about:')) return true;
-    return web(origin);
-  };
-  const cookieDomain = (domain) =>
-    typeof domain === 'string' && SIMPLE_DOMAIN.test(domain)
-      ? matched('cookieDomain', domain)
-      : matcher.cookieDomain(domain);
-  const siteDomain = (text) =>
-    typeof text === 'string' && cookieDomain(URL.parse(text)?.hostname ?? '');
-  const site = (text, options) => web(text, options) || siteDomain(text);
-  const storageKey = (key) => {
-    const origin = !key.includes('^') && sharedOrigin(key);
-    if (origin) return matched('storageKey', origin, key);
-    return (
-      matcher.storageKey(key) ||
-      key
-        .split('^')
-        .slice(1)
-        .some((part) => part.startsWith('0') && siteDomain(part.slice(1)))
-    );
-  };
-  return {
-    ...matcher,
-    url: web,
-    target,
-    contextOrigin,
-    site,
-    cookieDomain,
-    storageKey,
-    extensionFrame: (value) => matched('extensionFrame', value),
+    const { url, type, documentURL, securityOrigin, contextOrigin, id, targetId, loaderId } =
+      facts ?? {};
+    if (
+      current === undefined ||
+      (!id && !targetId) ||
+      facts.sealed !== undefined ||
+      typeof url !== 'string' ||
+      !(url.startsWith('https://') || url.startsWith('http://')) ||
+      (type !== undefined && type !== 'page') ||
+      (documentURL !== undefined && documentURL !== url) ||
+      facts.originRead !== undefined ||
+      facts.unreachableUrl !== undefined ||
+      facts.unreachableURL !== undefined
+    )
+      return classify(facts).protected;
+    const fields = [id, targetId, loaderId, url, type, documentURL, securityOrigin, contextOrigin];
+    if (
+      fields.some(
+        (field) => field !== undefined && (typeof field !== 'string' || field.length > 512)
+      )
+    )
+      return classify(facts).protected;
+    const key = JSON.stringify(fields);
+    if (cache.has(key)) return cache.get(key);
+    const verdict = classify({ url, type, documentURL, securityOrigin, contextOrigin }).protected;
+    return boundedEntry(cache, key, verdict, 32);
   };
 }
 
-export function ordinaryFailedUrl(failed, is) {
-  if (typeof failed !== 'string' || !failed) return false;
-  if (/[\t\n\r\\]/.test(failed)) return false;
-  if (!URL.canParse(failed)) return false;
-  const parsed = new URL(failed);
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  if (!parsed.hostname) return false;
-  if (parsed.username || parsed.password) return false;
-  return !is.url(failed);
+export function protection(own, { cut = false, onError, documentRevision } = {}) {
+  const shared = sharedBinding(catalog.protectedOrigins, owned(own));
+  let matcher = { ...shared.matcher, foreignWorld };
+  if (onError) {
+    matcher = Object.fromEntries(
+      Object.entries(matcher).map(([name, decide]) => [
+        name,
+        (...facts) => {
+          try {
+            return decide(...facts);
+          } catch (error) {
+            onError();
+            throw error;
+          }
+        },
+      ])
+    );
+  }
+  const web = (url, options) => {
+    if (typeof url !== 'string') return false;
+    const cache = url.length <= AUTHORITY ? shared.url[options?.readOnly ? 1 : 0] : undefined;
+    const origin = sharedOrigin(url, cache);
+    const verdict =
+      origin && cache
+        ? cache.has(origin)
+          ? cache.get(origin)
+          : boundedEntry(cache, origin, matcher.url(origin, options), 128)
+        : matcher.url(origin ?? url, options);
+    return verdict || signsIn(url, { cut });
+  };
+  const targetProtected = memoizedProtection(matcher.targetClass, documentRevision);
+  const frameProtected = memoizedProtection(matcher.frameClass, documentRevision);
+  const target = (facts) =>
+    targetProtected(facts) || (!WORKER_TYPES.has(facts?.type) && signsIn(facts?.url, { cut }));
+  const frame = (facts) =>
+    frameProtected(facts) || signsIn(facts.url, { cut }) || signsIn(facts.securityOrigin, { cut });
+  const contextOrigin = (origin) =>
+    matcher.frameClass({ contextOrigin: origin }).protected || signsIn(origin, { cut });
+  const siteDomain = (text) =>
+    typeof text === 'string' && matcher.cookieDomain(URL.parse(text)?.hostname ?? '');
+  const site = (text, options) => web(text, options) || siteDomain(text);
+  const storageKey = (key) =>
+    matcher.storageKey(key) ||
+    key
+      .split('^')
+      .slice(1)
+      .some((part) => part.startsWith('0') && siteDomain(part.slice(1)));
+  return { ...matcher, url: web, target, frame, contextOrigin, site, storageKey };
+}
+
+const documentHosts = new WeakMap();
+export function forgetHostTarget(host, targetId) {
+  documentHosts.get(host)?.delete(targetId);
+}
+
+function documentStore(host) {
+  if (!documentHosts.has(host)) documentHosts.set(host, new Map());
+  return documentHosts.get(host);
 }
 
 class Guard {
-  constructor(connection, own, tabs, route, privateFrames, caller) {
+  worldDocuments = new WeakMap();
+  selectedWorlds = new WeakMap();
+  treeReads = new WeakMap();
+  inventoryNotices = new WeakMap();
+  dedicatedOwners = new Map();
+  workerSlots = new Map();
+  workerReceipts = new WeakMap();
+  hiddenTargetRemovals = new WeakSet();
+  srcdocOwners = new Map();
+  srcdocInspections = new WeakMap();
+  closingPages = new Map();
+  pendingCloseChecks = new WeakMap();
+  readiness = new Map();
+  readinessReplies = new WeakMap();
+  readinessEvents = new WeakMap();
+  replacementReads = new WeakMap();
+  documentVersion = 0;
+  bindingEvents = new WeakMap();
+  bindingProofs = new WeakMap();
+  contextOwners = new WeakMap();
+  subscriptionArrivals = new WeakMap();
+  noticeDocuments = new WeakMap();
+  subscriptionProof = new Map();
+  pendingLocations = new Set();
+  shotLocations = new WeakMap();
+  pendingCompositeReplies = new WeakMap();
+  privateCompositeReads = new WeakMap();
+  privateCompositeCasts = new Map();
+  leasedComposites = new WeakMap();
+  leasedCasts = new Map();
+
+  get framesLease() {
+    return this.extensionFrames && this.leaseMarker && typeof this.privateFrames === 'function';
+  }
+
+  constructor(connection, own, tabs, route, privateFrames, caller, documentHost = tabs) {
     this.device = caller?.kind === 'device';
     this.privateFrames = route?.kind === 'extension' ? privateFrames : undefined;
     this.extensionFrames = route?.kind === 'extension';
+    this.leaseMarker = route?.framesLease === true;
+    if (route?.kind === 'devtools') this.removalKeys = new Map();
     this.route = typeof route?.kind === 'string' && route.kind ? route.kind : 'devtools';
     this.debuggerLeases = new Map();
     this.debuggerSupported = debuggerRouteSupported(route);
     this.connection = connection;
     this.tabs = tabs;
-    this.recalled = new Set();
+    this.hostDocuments = documentStore(documentHost);
+    this.issuedDocuments = new WeakMap();
     this.closing = false;
     this.closed = false;
-    this.is = protection(own, { cut: this.route === 'link' });
-    this.ownUrl = protectedOrigins(catalog.protectedOrigins, owned(own)).url;
-    this.redact = redacting(this.is);
+    this.initProtection(connection, own);
     this.cookieUrls = new Set();
     this.redirected = new Set();
     this.continued = new Set();
@@ -1301,8 +1433,18 @@ class Guard {
     this.navs = new Map();
     this.navSessions = new Map();
     this.pendingAttachments = new Set();
+    this.attachmentChecks = new WeakMap();
+    this.attachments = new Map();
+    this.wireAttaches = new Map();
+    this.reloadCandidates = new Map();
+    this.refusedSetups = new Map();
     this.privateSessions = new Set();
     this.retiredTargets = new Set();
+    this.aggregateParents = new Map();
+    this.aggregateBranches = new Map();
+    this.aggregateByChild = new Map();
+    this.aggregateTaint = new WeakSet();
+    this.aggregateArrivals = new WeakMap();
     this.failedProof = new Map();
     this.proofNeeded = new Set();
     this.dropLogSeen = new Set();
@@ -1310,15 +1452,12 @@ class Guard {
     this.dropLogLines = 0;
     this.dropLogHeld = 0;
     this.contextChecks = new Map();
-    this.contextOwners = new WeakMap();
-    this.subscriptionArrivals = new WeakMap();
     this.proofCommits = new Map();
     this.proofEpoch = new Map();
     this.errored = new Map();
-    this.offered = new Set();
+    this.offered = new Map();
     this.contexts = new Set();
     this.worlds = new Map();
-    this.bindingEvents = new WeakMap();
     this.probeContexts = new Map();
     this.frameLoaders = new Map();
     this.runtimes = new Set();
@@ -1326,21 +1465,34 @@ class Guard {
     this.targets = new Map();
     this.sessions = new Map();
     this.shown = new Set();
+    this.published = new Set();
+    this.publishedTabs = new Set();
     this.clientAttached = new Set();
     this.pendingClientAttaches = new Map();
     this.blocked = new Set();
     this.quarantined = new Map();
     this.hints = new Map();
+    this.publishedInfo = new Map();
+    this.infoOrder = new WeakMap();
+    this.infoClock = 0;
+    this.mixedEvents = new WeakSet();
     this.shots = new Set();
     this.gone = new Set();
     this.detachedSessions = new Set();
     this.pages = new Set();
     this.frames = new Map();
     this.errorFrames = new Set();
+    this.blankErrors = new Set();
+    this.contentErrors = new Map();
+    this.historyEntries = new Map();
+    this.failedOriginReads = new Map();
     this.errorUrls = new Map();
     this.errorUrlLoaders = new Map();
     this.frameRoots = new Map();
-    this.estimated = new Set();
+    this.ownOrigins = new Map();
+    this.documentRoots = new Map();
+    this.replacedLoaders = new Map();
+    this.treeVersions = new WeakMap();
     this.unsafe = new WeakSet();
     this.blankReads = new Set();
     this.pendingContent = new Set();
@@ -1355,11 +1507,14 @@ class Guard {
     this.tabTargets = new Map();
     this.pausedSessions = new Set();
     this.workerCreators = new Map();
-    this.creatorReads = new Map();
-    this.creatorFailed = new Map();
+    this.workerHosts = new Map();
+    this.workerBindings = new Map();
+    this.workerOrigins = new Set();
+    this.workerOwnerOrigins = new Map();
+    this.workerOwnerFrames = new Map();
+    this.workerSubjects = new Map();
     this.workerVerdicts = new Map();
     this.workerStates = new Map();
-    this.workerTargetsCut = new Set();
     this.freshReads = new WeakSet();
     this.tabPages = new Map();
     this.initScripts = new Map();
@@ -1370,11 +1525,6 @@ class Guard {
     this.casts = new Set();
     this.requests = new Map();
     this.held = new Map();
-    this.destroyedTargets = new Set();
-    this.listedCache = { at: 0, infos: null };
-    this.listedBag = undefined;
-    this._listedInfos = undefined;
-    this._listing = false;
     this.internal = new Map();
     this.evidence = new Set();
     this.asked = new Map();
@@ -1408,6 +1558,20 @@ class Guard {
     this.guarded = { onmessage: null, onclose: null };
     this.turnFlights = new Map();
     this.documentHolds = new Map();
+  }
+
+  initProtection(connection, own) {
+    try {
+      this.is = protection(own, {
+        cut: this.route === 'link',
+        documentRevision: (facts) => this.classificationRevision(facts),
+        onError: () => this.disconnect(ENGINE_FAILURE, true),
+      });
+    } catch (cause) {
+      connection.close();
+      throw new Error(ENGINE_FAILURE, { cause });
+    }
+    this.redact = redacting(this.is);
   }
 
   redacted(message, source = message) {
@@ -1495,8 +1659,9 @@ class Guard {
     return safe;
   }
 
-  metadataEvent(message, proof) {
+  metadataEvent(message, proof, source) {
     const { method, sessionId, params = {} } = message;
+    const notice = method === 'Target.targetCreated' || method === 'Target.targetInfoChanged';
     const metadata = {
       method,
       ...(sessionId ? { sessionId } : {}),
@@ -1507,15 +1672,16 @@ class Guard {
           ? {
               targetInfo: {
                 ...this.eventFields(params.targetInfo),
-                ...(method === 'Target.attachedToTarget' &&
-                params.targetInfo.type !== 'tab' &&
-                this.fresh(proof) &&
-                this.is.url(params.targetInfo.url)
-                  ? {
-                      url: new URL(params.targetInfo.url).origin,
-                      title: new URL(params.targetInfo.url).origin,
-                    }
-                  : {}),
+                ...(this.sealedTargetFields(params.targetInfo, notice ? source : undefined) ??
+                  (method === 'Target.attachedToTarget' &&
+                  params.targetInfo.type !== 'tab' &&
+                  this.fresh(proof) &&
+                  this.is.url(params.targetInfo.url)
+                    ? {
+                        url: new URL(params.targetInfo.url).origin,
+                        title: new URL(params.targetInfo.url).origin,
+                      }
+                    : {})),
               },
             }
           : {}),
@@ -1550,6 +1716,21 @@ class Guard {
     return metadata;
   }
 
+  deferCompositeReply(caller, message, release, source, proof) {
+    const pending = this.pendingCompositeReplies.get(caller);
+    if (!pending || message.error || pending.confirmed) return false;
+    if (this.checkPendingComposite(caller, false)) {
+      this.refuse(caller);
+      return true;
+    }
+    if (!pending.check) return false;
+    pending.check.then((ok) => {
+      if (ok && this.owns(caller) && !this.finished.has(caller))
+        this.deliver(message, release, source, proof);
+    });
+    return true;
+  }
+
   deliver(message, release = true, source = message, proof) {
     if (
       message.id === undefined &&
@@ -1559,8 +1740,11 @@ class Guard {
     )
       return this.discardEvent(message);
     const caller = this.callerIds.get(requestKey(message));
-    if (message.id !== undefined && !message.error && caller && this.finished.has(caller)) return;
-    if (message.id !== undefined && !message.error && caller?.locked) return this.refuse(caller);
+    if (caller && !message.error && this.finished.has(caller)) return;
+    if (this.deferCompositeReply(caller, message, release, source, proof)) return;
+    if (caller && !message.error && this.replyLocked(caller)) return this.refuse(caller);
+    if (!message.error && subscriptionAck(caller?.method) && invalidAck(message.result))
+      return this.refuse(caller, FAILED);
     if (
       message.id !== undefined &&
       !message.error &&
@@ -1573,9 +1757,10 @@ class Guard {
         sessionId: message.sessionId,
         error: { code: -32000, message: PROTECTED },
       };
-    if (message.id === undefined && (this.unsafe.has(source) || this.eventError(source))) {
-      if (!ERROR_METADATA.has(message.method)) return this.discardEvent(message);
-      message = this.metadataEvent(message, proof);
+    if (message.id === undefined) {
+      const event = this.deliveryEvent(message, source, proof);
+      if (!event) return this.discardEvent(message);
+      message = event;
     }
     message = this.workerless(message);
     if (message === null) return;
@@ -1585,6 +1770,7 @@ class Guard {
       message = this.workerGate(message);
       if (message === null) return;
     }
+    if (message.method === 'Target.attachedToTarget') this.firstWorkerPlacement(message, source);
     if (release && message.id !== undefined) {
       const key = requestKey(message);
       const command = this.commands.get(key);
@@ -1597,12 +1783,137 @@ class Guard {
       this.moved.delete(key);
       this.shots.delete(key);
     }
-    this.publish(message, caller, source);
+    return this.publish(message, caller, source);
   }
 
-  publish(message, caller, source) {
+  deliveryEvent(message, source, proof) {
+    const tag = this.readinessEvents.get(source);
+    if (tag && !this.readyEvent(tag)) return null;
+    if (tag && LOAD_SIGNALS.has(message.method)) {
+      const { method, sessionId, params = {} } = message;
+      if (!this.pages.has(sessionId) || !Number.isFinite(params.timestamp)) return null;
+      const signal = { timestamp: params.timestamp };
+      if (method === 'Page.lifecycleEvent') {
+        if (
+          !LOAD_NAMES.has(params.name) ||
+          params.frameId !== tag.frame ||
+          params.loaderId !== tag.loader
+        )
+          return null;
+        Object.assign(signal, { name: params.name, frameId: tag.frame, loaderId: tag.loader });
+      }
+      return { method, sessionId, params: signal };
+    }
+    if (this.privateFrameNavigation(source)) return null;
+    const binding = this.bindingProofs.get(source);
+    if (binding && (!binding.confirmed || !this.currentBindingProof(source, binding))) return null;
+    if (!this.unsafe.has(source) && !this.eventError(source)) return message;
+    return ERROR_METADATA.has(message.method) ? this.metadataEvent(message, proof, source) : null;
+  }
+
+  replyLocked(caller) {
+    const recovery = this.readinessReplies.get(caller);
+    if (recovery && !this.readyToPublish(recovery)) return true;
+    return (
+      this.staleReplacementRead(caller) ||
+      this.srcdocCommandHidden(caller) ||
+      this.heldCommand(caller) ||
+      this.pendingReplyDenied(caller) ||
+      this.pendingSurface(caller) ||
+      (caller.method === 'Page.captureScreenshot' && this.lostShotLocation(caller)) ||
+      this.issuedProtected(caller) ||
+      (this.worldDocuments.has(caller) &&
+        !this.sameWorldDocument(caller.sessionId, this.worldDocuments.get(caller))) ||
+      this.staleSelectors(caller) ||
+      this.hostLive(this.scopeTarget(caller.sessionId)) ||
+      this.sealedErrorContent(caller.sessionId, caller.method) ||
+      this.mixedRead(caller) ||
+      this.lockedWorld(caller.sessionId, caller.method) ||
+      caller.locked ||
+      this.debuggerReplyLocked(caller)
+    );
+  }
+
+  historyPublication(message, caller) {
+    if (this.route !== 'link') return;
+    const session =
+      message.method === 'Target.attachedToTarget'
+        ? message.params?.sessionId
+        : caller?.method === 'Target.attachToTarget' && message.result?.sessionId;
+    const entry = session && this.sessions.get(session);
+    const nav = entry?.historyGuardian;
+    if (!nav) return;
+    return () => {
+      if (!this.publishing(session, nav.targetId, entry)) return false;
+      if (!this.linkSetupRefusalBlocks(nav.targetId, nav)) return true;
+      this.cut(session, entry.parent, false);
+      return false;
+    };
+  }
+
+  publish(message, caller, source, history = this.historyPublication(message, caller)) {
+    const owner = this.finished.has(caller) && this.attachments.get(caller);
+    if (owner) {
+      this.attachments.delete(caller);
+      const release = this.finishAttach(owner, message);
+      if (release) {
+        void release.then(() => this.publish(message, caller, source, history));
+        return;
+      }
+    }
+    if (
+      !this.guarded.onmessage ||
+      this.withheldCast(message) ||
+      this.aggregateEventLost(message, source)
+    )
+      return;
+    if (
+      (message.method ?? caller?.method)?.startsWith('Target.') &&
+      (this.workerReceipts.has(caller) || this.workerReceipts.has(source))
+    ) {
+      message = this.ownerPublication(message, caller, source);
+      if (!message) return;
+    }
+    if ((history && !history()) || this.hiddenSrcdocAttach(message, caller)) {
+      if (message.id === undefined) return;
+      message = {
+        id: message.id,
+        sessionId: message.sessionId,
+        error: { code: -32000, message: UNGUARDED },
+      };
+    }
+    this.publishAdmitted(message, caller, source);
+  }
+
+  publishAdmitted(message, caller, source) {
+    if (message.method === 'Target.attachedToTarget' && !this.inventoryAllowed(source)) return;
+    if (message.id === undefined) {
+      if (message.method === 'Target.detachedFromTarget') {
+        if (!this.published.delete(message.params.sessionId)) return;
+        if (this.concealed(message.sessionId))
+          message = { method: message.method, params: message.params };
+      } else if (this.concealed(message.sessionId)) return this.discardEvent(message);
+      if (message.method === 'Target.attachedToTarget') {
+        this.published.add(message.params.sessionId);
+        this.finishWatch(message.params.sessionId, true);
+      }
+    } else if (caller?.method === 'Target.attachToTarget' && message.result?.sessionId) {
+      this.published.add(message.result.sessionId);
+    }
+    if (!this.notePublicInfo(message, source)) return;
+    this.notePublishedTabs(message);
+    if (message.error?.message === TRANSPORT_NO_AUTO_ATTACH)
+      message = { ...message, error: { ...message.error, message: NO_AUTO_ATTACH } };
+    this.publishToClient(message, caller, source);
+  }
+
+  publishToClient(message, caller, source) {
     if (message.method?.startsWith('Runtime.executionContext')) {
       const owner = this.contextOwners.get(source);
+      if (owner?.location && !this.currentContextLocation(owner.location)) {
+        delete owner.location;
+        return;
+      }
       if (
         !owner ||
         this.contextOwner(source)?.entry !== owner.entry ||
@@ -1611,31 +1922,108 @@ class Guard {
         return;
     }
     const notification = message.method === 'Target.attachedToTarget';
-    if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId)) {
-      const entry = this.sessions.get(
-        notification ? message.params.sessionId : message.result.sessionId
-      );
-      const targetId = notification ? message.params.targetInfo?.targetId : caller.params.targetId;
-      if (entry && entry.targetId === targetId) {
-        if (!notification) entry.blankContextLoader = entry.provedBlankLoader;
-        entry.published = true;
-        entry.onPublished?.(true);
-      }
-    }
+    if (notification || (caller?.method === 'Target.attachToTarget' && message.result?.sessionId))
+      this.notePublishedAttachment(message, caller, source, notification);
     try {
-      this.guarded.onmessage?.(JSON.stringify(message));
+      this.guarded.onmessage(JSON.stringify(message));
     } catch (error) {
       console.warn(`a CDP client failed on a message: ${error.message}`);
     }
   }
 
-  call(method, params, sessionId, deadline, current) {
+  notePublishedAttachment(message, caller, source, notification) {
+    const entry = this.sessions.get(
+      notification ? message.params.sessionId : message.result.sessionId
+    );
+    const targetId = notification ? message.params.targetInfo?.targetId : caller.params.targetId;
+    if (!entry || entry.targetId !== targetId) return;
+    if (!notification) {
+      entry.blankContextLoader = entry.provedBlankLoader;
+      this.rememberOrdinaryAdmission(entry);
+    } else {
+      this.bindSyntheticPage(entry, message.params.targetInfo, source);
+      const edge = source?.[AGGREGATE_EDGE];
+      if (!entry.published && edge && !edge.retired && entry.acceptedAggregate === edge)
+        entry.publishedAggregate = edge;
+    }
+    if (
+      !entry.published &&
+      this.removalKeys &&
+      !entry.publishedAggregate &&
+      this.targets.get(targetId)?.type === 'iframe'
+    ) {
+      this.removalKey('frame:' + targetId);
+      this.removalKey(
+        'session:' + (notification ? message.params.sessionId : message.result.sessionId)
+      );
+    }
+    if (entry.acceptedAggregate) delete entry.acceptedAggregate;
+    if (!entry.published) entry.admittedAt = ++this.clock;
+    entry.published = true;
+    entry.onPublished?.(true);
+  }
+
+  bindSyntheticPage(entry, info, source) {
+    if (
+      !entry.published &&
+      this.route === 'extension' &&
+      info?.type === 'page' &&
+      this.tabSessions.has(entry.parent)
+    )
+      entry.syntheticTab = {
+        tab: this.sessions.get(entry.parent),
+        child: this.tabPages.get(entry.parent),
+        receipt: source[TAB_ACQUISITION],
+      };
+  }
+
+  latestPublicInfo(info, source) {
+    const order = this.infoOrder.get(source);
+    const last = this.publishedInfo.get(info.targetId);
+    return last && last.order > order && last.info.type === info.type
+      ? { ...last.info, attached: info.attached ?? last.info.attached }
+      : info;
+  }
+
+  notePublicInfo(message, source) {
+    const order = this.infoOrder.get(source);
+    if (order === undefined) return true;
+    const info = message.params?.targetInfo ?? message.result?.targetInfo;
+    const infos = info ? [info] : message.result?.targetInfos;
+    if (!Array.isArray(infos)) return true;
+    for (const item of infos) {
+      const last = this.publishedInfo.get(item.targetId);
+      if (last && last.order > order) {
+        if (
+          message.method === 'Target.targetInfoChanged' ||
+          message.method === 'Target.targetCreated'
+        )
+          return false;
+        continue;
+      }
+      this.publishedInfo.set(item.targetId, { order, info: item });
+    }
+    return true;
+  }
+
+  notePublishedTabs(message) {
+    const info = message.params?.targetInfo ?? message.result?.targetInfo;
+    if (info?.type === 'tab') this.publishedTabs.add(info.targetId);
+    if (Array.isArray(message.result?.targetInfos))
+      for (const item of message.result.targetInfos)
+        if (item?.type === 'tab') this.publishedTabs.add(item.targetId);
+    if (message.method === 'Target.targetDestroyed')
+      this.publishedTabs.delete(message.params.targetId);
+  }
+
+  call(method, params, sessionId, deadline, tabRetirement, { current, unplacedTree } = {}) {
     if (this.closed || this.gone.has(sessionId))
       return Promise.resolve({ error: { code: -32000, message: UNGUARDED } });
     const placement = this.placements.get(sessionId);
     const placementRevision = this.revisions.get(placement);
     const nav = this.navSessions.get(sessionId);
-    const revision = this.revisions.get(nav?.targetId);
+    if (method === 'Page.disable') this.forgetPageSubscription(nav);
+    const documentVersion = this.documentVersion;
     const work = new Promise((resolve) => {
       const id = ++this.next;
       let timer;
@@ -1644,9 +2032,11 @@ class Guard {
         if (current && !current()) return resolve(message);
         if (!this.closed && method === 'Page.getFrameTree' && !message.error) {
           const tree = message.result?.frameTree;
+          if (!this.observeDocuments(this.scopeTarget(sessionId), tree, documentVersion)) {
+            unplacedTree?.(tree, message.sessionId);
+            return resolve({ error: { code: -32000, message: PROTECTED } });
+          }
           if (nav?.session === sessionId) this.recordDocument(nav.targetId, tree?.frame);
-          this.rememberTreeError(tree, sessionId, nav, revision);
-          if (!nav) await this.rememberExistingNavError(message.result?.frameTree, sessionId);
         }
         const owner = this.scopes.get(placement)?.sessionId;
         if (
@@ -1669,9 +2059,16 @@ class Guard {
       );
       timer.unref?.();
       this.internal.set(id, answer);
-      this.connection.send(
-        JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })
-      );
+      try {
+        this.connection.send(
+          JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }),
+          tabRetirement
+        );
+      } catch (error) {
+        this.internal.delete(id);
+        clearTimeout(timer);
+        throw error;
+      }
     });
     const evidenceNav = nav ?? this.navs.get(this.sessions.get(sessionId)?.targetId);
     if (method === 'Page.getFrameTree' && evidenceNav?.admitted) {
@@ -1686,6 +2083,7 @@ class Guard {
     if (command.method === 'Browser.setWindowBounds' && message === PROTECTED)
       this.logResizeRefusal(command, windowFlag);
     this.finished.add(command);
+    if (message === PROTECTED && this.heldCommand(command)) message = SIGNIN_HELD;
     const key = requestKey(command);
     this.blankReads.delete(key);
     if (release && this.commands.get(key) === command) this.commands.delete(key);
@@ -1697,34 +2095,51 @@ class Guard {
     );
   }
 
+  commandFlight({ sessionId, params = {} }) {
+    return [this.scopeTarget(sessionId), params.targetId, params.frameId]
+      .map(flightHold)
+      .find((claim) => claim?.active);
+  }
+
+  cutReserved(sessionId) {
+    const entry = this.sessions.get(sessionId);
+    if (!entry || !this.shown.has(sessionId) || !this.relatedHeld(entry.targetId)) return false;
+    this.cut(sessionId, entry.parent, false);
+    return true;
+  }
+
+  refuseHeld(message) {
+    this.cutReserved(message.sessionId);
+    return this.refuse(message, SIGNIN_HELD);
+  }
+
+  heldCommand({ sessionId, params = {} }) {
+    return (
+      this.relatedHeld(this.scopeTarget(sessionId)) ||
+      this.relatedHeld(params.targetId) ||
+      this.relatedHeld(params.frameId)
+    );
+  }
+
   learn(info) {
     if (!info?.targetId) return;
-    this.destroyedTargets.delete(info.targetId);
+    this.noteWorkerOwner(info);
     const known = this.targets.get(info.targetId);
-    const remembered = this.tabs.get(info.targetId)?.error;
-    if (remembered && !this.errorFrames.has(remembered.id)) {
-      this.recalled.add(info.targetId);
-      this.frameRoots.set(info.targetId, remembered.id);
-      this.errorFrames.add(remembered.id);
-      this.errorUrls.set(remembered.id, remembered.url);
-      this.errored.set(info.targetId, remembered.url);
-    }
-    const failedUrl = this.errorFailedRecord(this.errored.get(info.targetId))?.url;
-    const failed = info.url !== undefined && failedUrl === bare(info.url);
     const openerId =
       typeof info.openerId === 'string' && info.openerId.length > 0
         ? info.openerId
         : known?.openerId;
     this.targets.set(info.targetId, {
-      url: failed ? ERROR_PAGE : (info.url ?? ''),
+      url: info.url ?? '',
+      securityOrigin: info.securityOrigin,
+      contextOrigin: info.contextOrigin,
+      documentURL: info.documentURL,
+      unreachableURL: info.unreachableURL ?? info.unreachableUrl,
       type: info.type ?? known?.type,
       openerId,
-      openerVerdict: this.recordedOpenerVerdict(openerId, known?.openerVerdict),
       parentId: info.parentId ?? known?.parentId,
       parentFrameId: info.parentFrameId ?? known?.parentFrameId,
-      was: known?.was || known?.guarded || false,
-      guarded: known?.guarded || false,
-      real: known?.real || false,
+      guarded: this.privateTarget(info),
       context: info.browserContextId ?? known?.context,
       reported: info.url ?? known?.reported,
       at: Date.now(),
@@ -1739,22 +2154,8 @@ class Guard {
     return this.targets.get(targetId);
   }
 
-  async opener(openerId, depth, seen, fresh = false, bag = { infos: undefined }) {
-    if (!openerId) return undefined;
-    if (fresh) {
-      const known = this.targets.get(openerId)?.info;
-      const info = await this.openerInfo(openerId);
-      if (!info) return 'unknown';
-      const observed = this.targets.get(openerId)?.info;
-      if (observed && !this.sameTarget(observed, known) && !this.sameTarget(observed, info))
-        return 'unknown';
-      this.learn(info);
-    } else if (!(await this.lookup(openerId))) return 'unknown';
-    return (await this.target(openerId, depth + 1, seen, false, bag)) ? 'protected' : 'unprotected';
-  }
-
-  async openerInfo(targetId) {
-    const answer = await this.within(this.call('Target.getTargetInfo', { targetId }), ANSWER_MS);
+  async openerInfo(targetId, limit = ANSWER_MS) {
+    const answer = await this.within(this.call('Target.getTargetInfo', { targetId }), limit);
     const info = answer?.result?.targetInfo;
     return !answer?.error &&
       info?.targetId === targetId &&
@@ -1762,12 +2163,6 @@ class Guard {
       typeof info.url === 'string'
       ? info
       : null;
-  }
-
-  sameTarget(a, b) {
-    return ['targetId', 'type', 'url', 'openerId', 'parentId', 'browserContextId'].every(
-      (key) => a?.[key] === b?.[key]
-    );
   }
 
   onlySkippableTargetChange(before, after) {
@@ -1779,329 +2174,879 @@ class Guard {
     return true;
   }
 
-  async heldAncestry(info, seen = new Set()) {
-    if (isHeld(info.targetId)) return true;
-    if (seen.has(info.targetId) || seen.size > 8) return null;
-    const known = this.targets.get(info.targetId)?.info;
-    seen.add(info.targetId);
-    let opener;
-    for (const relation of ['parentId', 'openerId']) {
-      const id = info[relation];
-      if (!id) continue;
-      const ancestor = isHeld(id) ? true : await this.openerInfo(id);
-      if (!ancestor) return null;
-      const held = ancestor === true ? true : await this.heldAncestry(ancestor, new Set(seen));
-      if (held === null) return null;
-      if (held) {
-        hold(info.targetId);
-        return true;
-      }
-      if (relation === 'openerId') opener = this.ancestryOpener(info, ancestor);
+  knownUrl(url) {
+    return this.is.url(url, { readOnly: true });
+  }
+
+  async target(targetId) {
+    const found = await this.lookup(targetId);
+    return Boolean(
+      isHeld(targetId) ||
+        this.ownOrigin(targetId) ||
+        (found && this.heldPopup(found.info)) ||
+        (found &&
+          (this.privateTarget({ ...found, targetId }) ||
+            this.inheritedWorkerOrigin(targetId, found)))
+    );
+  }
+
+  async flightFrame(openerId) {
+    const opener = await this.openerInfo(openerId);
+    if (!opener) return null;
+    if (opener.type !== 'page') return false;
+    const deadline = Date.now() + ANSWER_MS;
+    const read = (session) => this.replacementTree(session, deadline);
+    const session = this.navs.get(openerId)?.session;
+    const observation = session
+      ? await read(session)
+      : await this.withPrivate(openerId, undefined, read, deadline);
+    const frame = observation?.tree.frame;
+    if (
+      !frame?.loaderId ||
+      frame.parentId ||
+      this.documentOrder([openerId], frame, observation.version, false) !== 'current' ||
+      this.retiredTargets.has(openerId)
+    )
+      return null;
+    flightDocument(openerId, frame.loaderId);
+    return frame;
+  }
+
+  async flightPopup(info, active) {
+    const claim = flightHold(info?.targetId);
+    if (claim && !claim.active) return false;
+    if (!claim && (!active || info?.type !== 'page' || !info.openerId)) return false;
+    const openerId = claim?.openerId ?? info.openerId;
+    const linked = ['link', 'extension'].includes(this.route);
+    const tickets = flightTickets(linked);
+    const frame = await this.flightFrame(openerId);
+    return observeFlight(
+      { ...info, openerId },
+      frame,
+      this.is,
+      linked,
+      globalThis.localStorage,
+      Date.now,
+      tickets
+    );
+  }
+
+  placedParent(info) {
+    if (info?.type !== 'iframe') return;
+    const root = this.documentRoots.get(info.targetId);
+    const seen = new Set([root]);
+    for (
+      let frame = this.parents.get(root);
+      frame && !seen.has(frame);
+      frame = this.parents.get(frame)
+    ) {
+      seen.add(frame);
+      const target = this.frameTarget(frame);
+      if (target && target !== info.targetId) return target;
     }
-    const current = this.targets.get(info.targetId)?.info;
-    if (current && !this.sameTarget(current, known) && !this.sameTarget(current, info)) return null;
-    this.learn(info);
-    const found = this.targets.get(info.targetId);
-    if (opener === 'protected' && info.type === 'page' && !emptyNoAccess(info)) {
-      hold(info.targetId);
-      found.guarded = true;
-      return true;
-    }
-    this.classifyTarget(info.targetId, found, opener);
-    return false;
   }
 
-  ancestryOpener(info, ancestor) {
-    const cross =
-      ancestor.type === 'page' &&
-      /^https?:/i.test(ancestor.url) &&
-      this.ownUrl(ancestor.url) &&
-      crossOriginPage(info, ancestor.url);
-    if (cross) return undefined;
-    const found = this.targets.get(ancestor.targetId);
-    return found?.guarded || this.recalled.has(ancestor.targetId) ? 'protected' : 'unprotected';
-  }
-
-  recordedOpenerVerdict(openerId, prior) {
-    if (!openerId) return prior;
-    const opener = this.targets.get(openerId);
-    if (!opener) return prior;
-    if (isHeld(openerId) || opener.guarded || this.is.target(opener)) return 'protected';
-    if (ORDINARY.test(opener.url) && !this.is.url(opener.url)) return 'unprotected';
-    return prior;
-  }
-
-  openerGoneUnsettled(found, blank = false) {
+  needsEmbeddingOwner(info) {
+    if (!info) return false;
+    const known = this.targets.get(info.targetId);
+    if ((info.type ?? known?.type) !== 'iframe') return false;
+    const root =
+      this.documentRoots.get(info.targetId) ?? this.frameRoots.get(info.targetId) ?? info.targetId;
     return (
-      blank ||
-      this.errorPageUrl(found.url) ||
-      INHERITING.test(found.url) ||
-      !ORDINARY.test(found.url) ||
-      this.is.url(found.url)
+      !info.url ||
+      (known?.reported === '' && !this.placedIframeAddress(info, root)) ||
+      SRCDOC.test(info.url) ||
+      SRCDOC.test(known?.reported) ||
+      SRCDOC.test(this.frames.get(root))
     );
   }
 
-  boundDestroyedTargets() {
-    if (this.destroyedTargets.size <= 256) return;
-    const kept = new Set();
-    for (const [, found] of this.targets) {
-      if (found.openerId && this.destroyedTargets.has(found.openerId)) kept.add(found.openerId);
-    }
-    for (const id of this.destroyedTargets) {
-      if (kept.has(id)) continue;
-      this.destroyedTargets.delete(id);
-      if (this.destroyedTargets.size <= 256) break;
-    }
-  }
-
-  async listedTargets(bag) {
-    if (this._listedInfos !== undefined) {
-      if (bag) bag.infos = this._listedInfos;
-      return this._listedInfos;
-    }
-    if (bag && bag.infos !== undefined) {
-      this._listedInfos = bag.infos;
-      return bag.infos;
-    }
-    const now = Date.now();
-    const fresh =
-      Array.isArray(this.listedCache.infos) && now - this.listedCache.at < LISTED_FRESH_MS;
-    if (fresh) {
-      this._listedInfos = this.listedCache.infos;
-      if (bag) bag.infos = this.listedCache.infos;
-      return this.listedCache.infos;
-    }
-    const answer = await this.within(this.call('Target.getTargets'), ANSWER_MS);
-    const infos = answer?.error ? null : answer?.result?.targetInfos;
-    if (Array.isArray(infos)) {
-      this.listedCache = { at: now, infos };
-      for (const info of infos) if (info?.targetId) this.destroyedTargets.delete(info.targetId);
-    }
-    const listed = Array.isArray(infos) ? infos : null;
-    this._listedInfos = listed;
-    if (bag) bag.infos = listed;
-    return listed;
-  }
-
-  async openerReallyGone(openerId, bag) {
-    if (!openerId) return false;
-    const infos = await this.listedTargets(bag);
-    if (Array.isArray(infos) && infos.some((info) => info?.targetId === openerId)) {
-      this.destroyedTargets.delete(openerId);
-      return false;
-    }
-    if (this.destroyedTargets.has(openerId)) return true;
-    if (!Array.isArray(infos)) return false;
-    const answer = await this.within(
-      this.call('Target.getTargetInfo', { targetId: openerId }),
-      ANSWER_MS
+  placedIframeAddress(info, root) {
+    const doc = this.ownOrigins.get(root);
+    return (
+      httpLocation(info.url) &&
+      this.sameDocumentOrdinary(info.url) &&
+      this.documentRoots.get(info.targetId) === root &&
+      this.frames.get(root) === info.url &&
+      doc?.frame === root &&
+      !!doc.loader &&
+      !doc.positive &&
+      !doc.errorPage &&
+      doc.origin === URL.parse(info.url)?.origin
     );
-    if (!this.noSuchTarget(answer)) {
-      const info = answer?.result?.targetInfo;
+  }
+
+  embeddingFrameTarget(frame) {
+    const seen = new Set();
+    while (frame && !seen.has(frame) && seen.size < 64) {
       if (
-        !answer?.error &&
-        info?.targetId === openerId &&
-        typeof info.type === 'string' &&
-        typeof info.url === 'string'
-      ) {
-        this.learn(info);
-        this.destroyedTargets.delete(openerId);
-      }
-      return false;
+        this.ownOrigin(frame) ||
+        this.errorFrames.has(frame) ||
+        this.contentErrors.has(frame) ||
+        this.failedOriginReads.has(frame) ||
+        this.is.url(this.frames.get(frame))
+      )
+        return false;
+      const owner = this.frameTarget(frame);
+      if (owner) return owner;
+      seen.add(frame);
+      frame = this.parents.get(frame);
     }
+    if (frame) return false;
+  }
+
+  async attachmentPlacement(session, entry, notice, deadline) {
+    const { read, root, childGuardian, aggregate: edge } = notice ?? {};
+    if (
+      !entry ||
+      !edge ||
+      edge.session !== session ||
+      edge.target !== entry.targetId ||
+      notice.entry !== entry ||
+      read?.targetId !== entry.targetId ||
+      read.type !== 'iframe' ||
+      !ANSWERABLE.test(read.url) ||
+      !this.sameDocumentOrdinary(read.url) ||
+      !root?.loaderId ||
+      !childGuardian?.root
+    )
+      return;
+    const { targetId, url, parentId } = read;
+    const outer = entry.parent;
+    const parent = this.sessions.get(outer);
+    if (
+      !parent?.published ||
+      !parent.frameId ||
+      parent.targetId !== parentId ||
+      entry.frameId !== root.id ||
+      childGuardian.session === session ||
+      !this.privateSessions.has(childGuardian.session) ||
+      this.targets.get(parentId)?.type !== 'page'
+    )
+      return;
+    const ownerDoc = { targetId: edge.owner, frameId: edge.frame, loaderId: edge.loader };
+    if (!ownerDoc.loaderId || edge.parent !== parent || edge.outer !== outer) return;
+    const matches = (frame) =>
+      frame.id === root.id &&
+      frame.loaderId === root.loaderId &&
+      documentLocation(frame) === url &&
+      frame.securityOrigin === URL.parse(url)?.origin &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined;
+    if (root.parentId !== ownerDoc.frameId || !matches(root) || !matches(childGuardian.root))
+      return;
+    const doc = { targetId, frameId: root.id, loaderId: root.loaderId };
+    const live = () =>
+      parent.frameId === ownerDoc.frameId &&
+      !edge.retired &&
+      edge.group?.edges.get(edge.key) === edge &&
+      this.sameWorldDocument(outer, ownerDoc) &&
+      this.embeddingFrameTarget(ownerDoc.frameId) === parentId &&
+      this.targets.get(targetId)?.reported === url &&
+      this.frames.get(root.id) === url &&
+      this.publishing(session, targetId, entry) &&
+      entry.parent === outer &&
+      this.published.has(outer) &&
+      this.shown.has(outer) &&
+      this.publishing(outer, parentId, parent) &&
+      this.sameWorldDocument(session, doc) &&
+      this.navs.get(targetId) === childGuardian.nav &&
+      this.navSessions.get(childGuardian.session) === childGuardian.nav &&
+      childGuardian.nav.session === childGuardian.session &&
+      !childGuardian.nav.failed &&
+      !childGuardian.nav.retired;
+    const reported = childGuardian.root.parentId;
+    const disputed = reported !== ownerDoc.frameId;
+    const ownerRevision = this.revisions.get(parentId);
+    const current = () =>
+      live() &&
+      (!disputed ||
+        (!this.published.has(session) &&
+          this.revisions.get(parentId) === ownerRevision &&
+          this.revisions.get(targetId) === notice.revision &&
+          this.parents.get(root.id) === reported &&
+          !this.frames.has(reported) &&
+          !this.parents.has(reported) &&
+          this.embeddingFrameTarget(reported) === undefined));
+    if (
+      disputed &&
+      (typeof reported !== 'string' ||
+        !reported ||
+        edge.parentFrame !== ownerDoc.frameId ||
+        read.parentFrameId !== ownerDoc.frameId ||
+        !current() ||
+        !(await this.parentConfirmsAttachment(
+          outer,
+          ownerDoc,
+          reported,
+          matches,
+          deadline,
+          current
+        )))
+    )
+      return;
+    return (info, id, frame, cached) =>
+      !info.url &&
+      info.targetId === targetId &&
+      info.parentId === parentId &&
+      id === doc.frameId &&
+      (disputed
+        ? info.parentFrameId === ownerDoc.frameId && frame === reported && cached === reported
+        : frame !== cached && cached === ownerDoc.frameId) &&
+      current() &&
+      parentId;
+  }
+
+  async parentConfirmsAttachment(session, doc, disputed, matches, deadline, current) {
+    const reply = await this.call('Page.getFrameTree', {}, session, deadline, undefined, {
+      current,
+    });
+    const frames = this.documentFrames(reply.result?.frameTree);
+    const host = frames?.[0];
+    return (
+      !reply.error &&
+      reply.sessionId === session &&
+      current() &&
+      host?.id === doc.frameId &&
+      host.loaderId === doc.loaderId &&
+      host.parentId === undefined &&
+      this.sameDocumentOrdinary(host.url) &&
+      host.url === this.frames.get(host.id) &&
+      host.securityOrigin === URL.parse(host.url)?.origin &&
+      !this.protectedFrame(host) &&
+      host.unreachableUrl === undefined &&
+      host.unreachableURL === undefined &&
+      !frames.some((f) => f.id === disputed) &&
+      frames.some((f) => f.parentId === host.id && matches(f) && !this.protectedFrame(f))
+    );
+  }
+
+  srcdocParent(info, placement) {
+    const { targetId } = info;
+    const known = this.targets.get(targetId)?.info;
+    const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
+    const owners = new Set([info.parentId, known?.parentId].filter(Boolean));
+    const parentFrame = this.parents.get(root);
+    for (const frame of new Set([info.parentFrameId, known?.parentFrameId, parentFrame])) {
+      if (!frame) continue;
+      const owner = this.embeddingFrameTarget(frame) ?? placement?.(info, root, frame, parentFrame);
+      if (!owner) return;
+      owners.add(owner);
+    }
+    if (!owners.size) return;
+    for (const entry of this.sessions.values()) {
+      if (entry.targetId !== targetId || entry.parent === undefined) continue;
+      const owner = this.sessionTarget(entry.parent);
+      if (!owner) return;
+      owners.add(owner);
+    }
+    if (owners.size === 1) return owners.values().next().value;
+  }
+
+  ordinaryFrameTarget(info) {
+    return (
+      info &&
+      (info.type === 'iframe' || info.type === 'page') &&
+      URL.canParse(info.url) &&
+      !this.privateTarget(info) &&
+      !this.ownOrigin(info.targetId) &&
+      !this.relatedHeld(info.targetId) &&
+      !this.errorRecord(info.targetId) &&
+      !this.failedTargetOrigin(info.targetId) &&
+      !this.pendingTarget(info.targetId) &&
+      !this.retiredTargets.has(info.targetId)
+    );
+  }
+
+  async readOpaqueSrcdoc(info, receipt, deadline, issued) {
+    const { targetId, url } = info;
+    if (!SRCDOC.test(url) || Date.now() >= deadline) return false;
+    const generation = this.revisions.get(targetId)?.srcdoc;
+    const eligible = () =>
+      this.srcdocOwners.get(targetId) === receipt &&
+      !this.closed &&
+      !this.closing &&
+      !this.retiredTargets.has(targetId) &&
+      this.revisions.get(targetId)?.srcdoc === generation &&
+      this.sameSrcdocInfo(this.targets.get(targetId)?.info, info);
+    if (!eligible()) return false;
+    const nav = this.navs.get(targetId);
+    const witness = issued ?? (this.liveGuardian(nav, nav?.session) ? nav.session : undefined);
+    const bound = () =>
+      !witness ||
+      (this.scopeTarget(witness) === targetId &&
+        !this.gone.has(witness) &&
+        !this.detachedSessions.has(witness) &&
+        (issued ? !this.blocked.has(issued) : this.liveGuardian(nav, witness)));
+    const read = async (session) => {
+      const current = () =>
+        eligible() &&
+        bound() &&
+        !this.gone.has(session) &&
+        !this.detachedSessions.has(session) &&
+        Date.now() < deadline;
+      if (!current()) return;
+      const observation = await this.replacementTree(session, deadline, current);
+      const root = observation?.tree.frame;
+      if (
+        observation?.session !== session ||
+        !current() ||
+        !root ||
+        root.id !== targetId ||
+        documentLocation(root) !== url ||
+        typeof root.loaderId !== 'string' ||
+        !root.loaderId ||
+        typeof root.parentId !== 'string' ||
+        !root.parentId ||
+        root.parentId === root.id ||
+        (info.parentFrameId && root.parentId !== info.parentFrameId) ||
+        !this.confirmReplacement(targetId, observation) ||
+        root.unreachableUrl !== undefined ||
+        root.unreachableURL !== undefined ||
+        !opaqueSrcdoc(root)
+      )
+        return;
+      const doc = this.ownOrigins.get(targetId);
+      if (!doc?.opaqueSrcdoc || doc.loader !== root.loaderId || doc.frame !== root.id) return;
+      return (subject) =>
+        eligible() &&
+        bound() &&
+        this.sameSrcdocInfo(subject, info) &&
+        this.documentRoots.get(targetId) === root.id &&
+        this.ownOrigins.get(root.id) === doc &&
+        this.ordinaryFrameTarget(subject);
+    };
+    const proof = witness
+      ? await read(witness)
+      : await this.withPrivate(targetId, undefined, read, deadline);
+    if (!proof?.(info) || Date.now() >= deadline) return false;
+    receipt.current = proof;
     return true;
   }
 
-  async crossOpener(targetId, found, bag) {
-    if (!found.openerId || found.type !== 'page' || !/^https?:/i.test(found.url)) return false;
-    const previous = this.targets.get(found.openerId);
-    const known = previous?.info;
-    const first = await this.openerInfo(found.openerId);
-    if (!first) {
-      if (!(await this.openerReallyGone(found.openerId, bag)))
-        return previous && (previous.guarded || this.is.target(previous)) ? null : false;
-      return false;
-    }
-    if (first.type !== 'page' || !/^https?:/i.test(first.url) || !this.ownUrl(first.url)) {
-      this.learn(first);
-      return false;
-    }
-    const observed = this.targets.get(found.openerId)?.info;
-    if (observed && !this.sameTarget(observed, known) && !this.sameTarget(observed, first))
-      return null;
-    this.learn(first);
-    this.classifyTarget(first.targetId, this.targets.get(first.targetId));
-    const child = await this.openerInfo(targetId);
-    const ancestry = await this.heldAncestry(first, new Set([targetId]));
-    const last = await this.openerInfo(found.openerId);
-    const remembered = this.targets.get(found.openerId)?.info;
+  async verifySrcdocOwners(info, limit = ANSWER_MS, placement, session, inspection) {
+    const { targetId } = info;
     if (
-      !child ||
-      !last ||
-      ancestry === null ||
-      !this.sameTarget(first, last) ||
-      !this.sameTarget(found.info, child) ||
-      !this.sameTarget(this.targets.get(targetId)?.info, found.info) ||
-      (remembered && !this.sameTarget(remembered, known) && !this.sameTarget(remembered, last))
+      info.type !== 'iframe' ||
+      (!this.srcdocOwners.has(targetId) && this.srcdocOwners.size >= REMEMBERED)
     )
-      return null;
-    this.learn(last);
+      return false;
+    if (inspection) {
+      return (
+        (await this.within(inspection.work, limit)) === true &&
+        inspection.receipt.current?.(info) === true
+      );
+    }
+    const receipt = { placement, info };
+    this.srcdocOwners.set(targetId, receipt);
+    const deadline = Date.now() + limit;
+    try {
+      if (await this.readSrcdocOwners(info, receipt, deadline)) return true;
+      receipt.opaque = this.readOpaqueSrcdoc(info, receipt, deadline, session);
+      return await receipt.opaque;
+    } finally {
+      delete receipt.opaque;
+      if (!receipt.current && this.srcdocOwners.get(targetId) === receipt)
+        this.srcdocOwners.delete(targetId);
+    }
+  }
+
+  async readSrcdocOwners(info, receipt, deadline) {
+    const { targetId } = info;
+    const childRevision = this.revisions.get(targetId);
+    const seen = new Set([targetId]);
+    const path = [];
+    let child = info;
+    while (child.type === 'iframe') {
+      const id = this.srcdocParent(child, receipt.placement);
+      const left = deadline - Date.now();
+      if (!id || seen.has(id) || seen.size >= 64 || left <= 0) return false;
+      seen.add(id);
+      const revision = this.revisions.get(id);
+      const owner = await this.openerInfo(id, left);
+      if (
+        !owner ||
+        this.srcdocOwners.get(targetId) !== receipt ||
+        this.revisions.get(id) !== revision
+      )
+        return false;
+      this.learn(owner);
+      if (!this.ordinaryFrameTarget(owner)) return false;
+      path.push({ id, revision, url: owner.url, type: owner.type });
+      child = owner;
+    }
+    const current = (subject) => {
+      if (
+        this.srcdocOwners.get(targetId) !== receipt ||
+        this.retiredTargets.has(targetId) ||
+        this.revisions.get(targetId) !== childRevision
+      )
+        return false;
+      for (const step of path) {
+        if (
+          this.srcdocParent(subject, receipt.placement) !== step.id ||
+          this.revisions.get(step.id) !== step.revision
+        )
+          return false;
+        subject = this.targets.get(step.id)?.info;
+        if (
+          !this.ordinaryFrameTarget(subject) ||
+          subject.type !== step.type ||
+          subject.url !== step.url
+        )
+          return false;
+      }
+      return subject.type === 'page';
+    };
+    if (Date.now() >= deadline || !current(info)) return false;
+    receipt.current = current;
+    return true;
+  }
+
+  hiddenSrcdoc(info) {
+    return this.needsEmbeddingOwner(info) && !this.srcdocOwners.get(info.targetId)?.current?.(info);
+  }
+
+  async ownerRefusal(targetId, info, limit, session, inspection) {
+    if (info && (await this.confirmHeldAncestry(info))) return SIGNIN_HELD;
+    if (
+      this.needsEmbeddingOwner(info ?? this.targets.get(targetId)?.info) &&
+      (!info || !(await this.verifySrcdocOwners(info, limit, undefined, session, inspection)))
+    )
+      return PROTECTED;
+    return null;
+  }
+
+  withheldIframe(info) {
+    return info.type === 'iframe' && (this.relatedHeld(info.targetId) || this.hiddenSrcdoc(info));
+  }
+
+  hiddenSrcdocSession(sessionId) {
+    return this.hiddenSrcdoc(this.targets.get(this.sessions.get(sessionId)?.targetId)?.info);
+  }
+
+  srcdocCommandHidden(command) {
     return (
-      last.type === 'page' &&
-      /^https?:/i.test(last.url) &&
-      this.ownUrl(last.url) &&
-      !ancestry &&
-      !isHeld(last.targetId) &&
-      crossOriginPage(child, last.url)
+      this.hiddenSrcdocSession(command.sessionId) ||
+      this.hiddenSrcdoc(this.targets.get(command.params?.targetId)?.info)
     );
   }
 
-  async target(targetId, depth = 0, seen = new Set(), framedBlank = false, bag) {
-    const rooted = depth === 0;
-    const ownsListing = rooted && !this._listing;
-    if (ownsListing) {
-      this._listing = true;
-      this._listedInfos = undefined;
-      this.listedBag = bag ?? { infos: undefined };
-    }
-    if (rooted) {
-      if (!this.listedBag) this.listedBag = bag ?? { infos: undefined };
-      bag = this.listedBag;
-    } else bag = bag ?? this.listedBag ?? { infos: undefined };
-    try {
-      return await this.judgeTarget(targetId, depth, seen, framedBlank, bag);
-    } finally {
-      if (ownsListing) {
-        this._listing = false;
-        this.listedBag = undefined;
-        this._listedInfos = undefined;
-      }
-    }
+  hiddenSrcdocAttach(message, caller) {
+    const info = message.params?.targetInfo;
+    const session =
+      message.method === 'Target.attachedToTarget'
+        ? message.params.sessionId
+        : caller?.method === 'Target.attachToTarget' && message.result?.sessionId;
+    if (!session) return false;
+    const id = info?.targetId ?? caller?.params?.targetId;
+    const known = this.targets.get(id)?.info;
+    if (!this.needsEmbeddingOwner(info) && !this.needsEmbeddingOwner(known)) return false;
+    const entry = this.sessions.get(session);
+    if (
+      entry &&
+      this.publishing(session, id, entry) &&
+      !this.hiddenSrcdoc(info) &&
+      !this.hiddenSrcdoc(known)
+    )
+      return false;
+    if (entry && entry.targetId === id) this.cut(session, entry.parent, false);
+    return true;
   }
 
-  async judgeTarget(targetId, depth, seen, framedBlank, bag) {
-    if (seen.has(targetId)) return true;
-    const found = await this.lookup(targetId);
-    if (!found) return true;
-    seen = new Set(seen);
-    seen.add(targetId);
-    if (isHeld(targetId) || isHeld(found.openerId)) {
-      hold(targetId);
-      found.guarded = true;
-      return true;
+  ancestry(info) {
+    const child = new Map([[info.targetId, null]]);
+    for (const id of child.keys()) {
+      const node = id === info.targetId ? info : this.targets.get(id)?.info;
+      for (const parent of [node?.openerId, node?.parentId, this.placedParent(node)])
+        if (parent && !child.has(parent)) child.set(parent, id);
     }
-    const cross = await this.crossOpener(targetId, found, bag);
+    return child;
+  }
+
+  heldPopup(info, child) {
+    if (!info?.targetId) return false;
+    child ??= this.ancestry(info);
+    const id =
+      [...child.keys()].find((id) => explicitlyHeld(id)) ??
+      [...child.keys()].find((id) => isHeld(id));
+    if (!id) return false;
+    for (let next = child.get(id); next; next = child.get(next)) inheritHold(next, id);
+    return true;
+  }
+
+  async confirmHeldAncestry(info) {
+    if (explicitlyHeld(info.targetId)) return true;
     if (
-      cross === null ||
-      isHeld(found.openerId) ||
-      (cross &&
-        inFlight(Date.now, globalThis.localStorage, ['link', 'extension'].includes(this.route)))
-    ) {
-      hold(targetId);
-      found.guarded = true;
-      return true;
+      !info.openerId &&
+      !info.parentId &&
+      !this.placedParent(info) &&
+      !flightHold(info.targetId)?.active
+    )
+      return false;
+    let child = this.ancestry(info);
+    if ([...child.keys()].some((id) => id !== info.targetId && !this.targets.has(id))) {
+      const answer = await this.answered(this.call('Target.getTargets'));
+      for (const ancestor of answer?.result?.targetInfos ?? [])
+        if (!this.targets.has(ancestor.targetId)) this.learn(ancestor);
+      child = this.ancestry(info);
     }
-    if (depth > 64) return true;
-    let refused = false;
-    if (found.type === 'iframe') {
-      if (await this.frameAncestry(targetId, found, depth, seen)) return true;
-    } else if (found.parentId && found.parentId !== targetId) {
-      refused = await this.target(found.parentId, depth + 1, seen, framedBlank, bag);
-      if (isHeld(found.parentId)) {
-        hold(targetId);
-        found.guarded = true;
+    if (this.heldPopup(info, child) && explicitlyHeld(info.targetId)) return true;
+    const active = inFlight(
+      Date.now,
+      globalThis.localStorage,
+      ['link', 'extension'].includes(this.route)
+    );
+    for (const id of child.keys()) {
+      const node = id === info.targetId ? info : this.targets.get(id)?.info;
+      if (await this.flightPopup(node, active)) {
+        this.heldPopup(info, child);
         return true;
       }
-      if (refused && !this.targets.get(found.parentId)?.guarded) return true;
-      refused = refused || (await this.createdOwner(found.parentId));
     }
-    return (
-      (await this.openerVerdict(targetId, found, cross, depth, seen, framedBlank, bag)) || refused
-    );
+    return false;
   }
 
-  inheritingBlank(found, framedBlank) {
-    return (
-      found.type === 'page' &&
-      Boolean(found.openerId) &&
-      found.info?.canAccessOpener !== false &&
-      (framedBlank || INHERITING.test(found.url))
-    );
+  supersede(frameId, loader) {
+    const loaders = this.replacedLoaders.get(frameId) ?? new Set();
+    loaders.add(loader);
+    this.replacedLoaders.set(frameId, loaders);
   }
 
-  rememberOpenerVerdict(targetId, found, opener) {
-    if (opener !== 'protected' && opener !== 'unprotected') return;
-    found.openerVerdict = opener;
-    const entry = this.targets.get(targetId);
-    if (entry) entry.openerVerdict = opener;
+  obsoleteFrame(frame) {
+    return this.replacedLoaders.get(frame?.id)?.has(frame.loaderId) === true;
   }
 
-  goneOpenerVerdict(found, blank) {
-    return this.openerGoneUnsettled(found, blank) && found.openerVerdict !== 'unprotected'
-      ? 'protected'
-      : 'unprotected';
+  documentOrder(ids, frame, version, positive) {
+    if (this.obsoleteFrame(frame)) return 'obsolete';
+    for (const id of ids) {
+      const prior = this.ownOrigins.get(id);
+      if (!prior || prior.version <= version) continue;
+      if (prior.frame === frame.id && frame.loaderId && prior.loader === frame.loaderId) continue;
+      if (!positive) return 'obsolete';
+      return 'uncertain';
+    }
+    return 'current';
   }
 
-  unreadOpenerVerdict(found) {
-    if (found.openerVerdict === 'unprotected') return 'unprotected';
-    if (found.openerVerdict === 'protected') return 'protected';
-    return undefined;
+  savedDocument(owner, frame) {
+    return frame?.loaderId && this.hostDocuments.get(owner)?.get(frame.id)?.get(frame.loaderId);
   }
 
-  noSuchTarget(answer) {
-    const message = answer?.error?.message;
-    return typeof message === 'string' && /^No target\b/i.test(message);
+  classificationRevision(facts) {
+    if (!facts?.targetId && !facts?.id) return undefined;
+    const target = facts?.targetId ?? this.frameTarget(facts?.id);
+    const frame =
+      facts?.id ?? this.documentRoots.get(target) ?? this.frameRoots.get(target) ?? target;
+    const seen = this.ownOrigins.get(frame);
+    if (
+      !target ||
+      !seen?.loader ||
+      seen.frame !== frame ||
+      seen.positive ||
+      seen.errorPage ||
+      (facts.loaderId !== undefined && facts.loaderId !== seen.loader) ||
+      this.closed ||
+      this.closing ||
+      this.currentHostFact(target, frame) ||
+      this.errorFrames.has(frame) ||
+      this.contentErrors.has(frame) ||
+      this.failedOriginReads.has(frame) ||
+      this.pendingCommit.size ||
+      this.quarantined.size
+    )
+      return undefined;
+    return this.changes + this.documentVersion;
   }
 
-  async openerVerdict(targetId, found, cross, depth, seen, framedBlank, bag) {
-    const blank = this.inheritingBlank(found, framedBlank);
-    const crossed = cross && !blank;
-    let opener;
-    if (crossed) opener = undefined;
-    else if (found.openerId) {
-      if (blank) {
-        opener = await this.opener(found.openerId, depth, seen, true, bag);
-        if (opener === 'unknown')
-          opener = (await this.openerReallyGone(found.openerId, bag))
-            ? this.goneOpenerVerdict(found, blank)
-            : 'protected';
-        else this.rememberOpenerVerdict(targetId, found, opener);
-      } else {
-        const live = await this.openerInfo(found.openerId);
-        if (live) {
-          this.learn(live);
-          opener = await this.opener(found.openerId, depth, seen, false, bag);
-          this.rememberOpenerVerdict(targetId, found, opener);
-        } else if (await this.openerReallyGone(found.openerId, bag))
-          opener = this.goneOpenerVerdict(found, blank);
-        else opener = this.unreadOpenerVerdict(found);
+  currentHostFact(owner, frameId) {
+    const frames = this.hostDocuments.get(owner);
+    const seen = this.ownOrigins.get(frameId);
+    return seen?.loader && frames?.get(seen.frame)?.get(seen.loader);
+  }
+
+  hostLive(owner, frameId = this.documentRoots.get(owner) ?? owner) {
+    const observed = this.currentHostFact(owner, frameId)?.live;
+    return Boolean(observed && this.frameLive(observed));
+  }
+
+  hostSealed(owner, frameId) {
+    const failed = this.currentHostFact(owner, frameId)?.failed;
+    return Boolean(failed && this.is.url(failed));
+  }
+
+  forgetDocument(owner, frameId) {
+    const frames = this.hostDocuments.get(owner);
+    if (frames?.delete(frameId) && !frames.size) this.hostDocuments.delete(owner);
+  }
+
+  recordIssued(message) {
+    const target = this.scopeTarget(message.sessionId);
+    if (!target || !sealable(message.method)) return;
+    const root = this.documentRoots.get(target) ?? this.mainFrame(message.sessionId) ?? target;
+    const ids = pageScoped(message.method)
+      ? this.relatedFrames([root, ...(this.scopes.get(target)?.frames ?? [])])
+      : [root];
+    const frames = [];
+    for (const id of ids) {
+      const seen = this.ownOrigins.get(id);
+      if (seen?.loader) frames.push({ id: seen.frame, loaderId: seen.loader });
+    }
+    if (frames.length) this.issuedDocuments.set(message, { target, frames });
+  }
+
+  issuedProtected(message) {
+    const issued = this.issuedDocuments.get(message);
+    if (!issued) return false;
+    return issued.frames.some((frame) => {
+      const saved = this.savedDocument(issued.target, frame);
+      return (
+        (saved?.live && this.frameLive(saved.live)) || (saved?.failed && this.is.url(saved.failed))
+      );
+    });
+  }
+
+  rememberDocument(owner, frame, live, failed, source = 'frameTree') {
+    if (!owner || !frame.id || !frame.loaderId || (!live && !failed)) return;
+    const frames = this.hostDocuments.get(owner) ?? new Map();
+    const loaders = frames.get(frame.id) ?? new Map();
+    const prior = loaders.get(frame.loaderId) ?? {};
+    if (live) {
+      const origin = this.is.frameClass(frame).origin;
+      if (!prior.live || prior.evidence?.origin !== origin) {
+        prior.evidence = {
+          frameId: frame.id,
+          loaderId: frame.loaderId,
+          protected: true,
+          source,
+          generation: ++this.documentVersion,
+          ...(origin ? { origin } : {}),
+        };
       }
+      prior.live = {
+        url: frame.url,
+        securityOrigin: frame.securityOrigin,
+        contextOrigin: frame.contextOrigin,
+        unreachableUrl: frame.unreachableUrl,
+      };
     }
-    const lent = found.type === 'page' && !crossed && !emptyNoAccess(found.info);
-    if (isHeld(found.openerId) || (opener === 'protected' && lent)) {
-      hold(targetId);
-      found.guarded = true;
-      return true;
+    if (failed) prior.failed = failed;
+    loaders.set(frame.loaderId, prior);
+    frames.set(frame.id, loaders);
+    this.hostDocuments.set(owner, frames);
+  }
+
+  ownDocument(
+    targetId,
+    frame,
+    replace = false,
+    committed = false,
+    version = this.documentVersion,
+    owner = targetId,
+    source = 'frameTree'
+  ) {
+    if (!frame?.id) return true;
+    const frameTarget = this.frameTarget(frame.id);
+    owner ??= frameTarget;
+    const saved = this.savedDocument(owner, frame);
+    const ids = new Set([frame.id, targetId, frameTarget]);
+    const live = this.frameLive(frame);
+    const inherited = !live && saved?.live && this.frameLive(saved.live) ? saved.live : undefined;
+    const positive = Boolean(live || inherited);
+    if (!frame.loaderId && replace && !positive && this.hostDocuments.get(owner)?.has(frame.id))
+      return false;
+    const error =
+      saved?.failed && !live && !this.is.url(frame.unreachableUrl) && this.is.url(saved.failed)
+        ? { ...frame, url: ERROR_PAGE, unreachableUrl: saved.failed }
+        : frame;
+    const order = this.documentOrder(ids, frame, version, positive);
+    if (order === 'obsolete') return false;
+    this.observeErrorContent(targetId, error, replace && order === 'current');
+    replace = replace && frame.loaderId && order === 'current';
+    if (replace) {
+      if (this.ownOrigins.get(frame.id)?.loader !== frame.loaderId)
+        this.dropFrameWorlds(owner, frame.id, frame.loaderId);
+      this.rememberDocument(
+        owner,
+        frame,
+        live,
+        this.contentErrors.get(frame.id)?.unreachableUrl,
+        source
+      );
+      this.replaceErrorLoader(frame);
+      const failedRead = this.failedOriginReads.get(frame.id);
+      if (failedRead && failedRead.loader !== frame.loaderId)
+        this.failedOriginReads.delete(frame.id);
+      if (targetId) this.documentRoots.set(targetId, frame.id);
     }
-    if (blank && opener !== 'unprotected') return true;
-    return this.classifyTarget(targetId, found, opener);
+    for (const id of ids)
+      if (id) this.recordOrigin(id, frame, { targetId, positive, replace, committed, inherited });
+    return true;
+  }
+
+  recordOrigin(id, frame, { targetId, positive, replace, committed, inherited }) {
+    const prior = this.ownOrigins.get(id);
+    const loader =
+      frame.loaderId ||
+      (prior?.frame === frame.id && prior.loader) ||
+      this.frameLoaders.get(frame.id);
+    if (!positive) {
+      if (!replace) return;
+      if (
+        prior?.positive &&
+        (prior.frame !== frame.id
+          ? id !== targetId
+          : (!committed && !prior.loader) || prior.loader === loader)
+      )
+        return;
+      this.replaceOwnDocument(id, frame);
+    }
+    const opaque = opaqueSrcdoc(frame);
+    const same = prior?.frame === frame.id && prior.loader === loader;
+    if (
+      same &&
+      prior.opaqueSrcdoc === opaque &&
+      prior.positive === positive &&
+      prior.errorPage === (frame.url === ERROR_PAGE) &&
+      !committed &&
+      (!frame.unreachableUrl || frame.unreachableUrl === prior.failedUrl)
+    )
+      return;
+    if (!same && replace && prior?.frame === frame.id && prior.loader)
+      this.supersedeDocument(id, frame, prior);
+    this.ownOrigins.set(id, {
+      frame: frame.id,
+      loader,
+      positive,
+      opaqueSrcdoc: opaque,
+      origin: this.is.frameClass(inherited ?? frame).origin,
+      errorPage: frame.url === ERROR_PAGE,
+      failedUrl: frame.url === ERROR_PAGE ? frame.unreachableUrl : undefined,
+      version: ++this.documentVersion,
+    });
+  }
+
+  supersedeDocument(id, frame, prior) {
+    if (id === frame.id) this.forgetBindings(frame.id, frame.parentId ? undefined : id);
+    this.supersede(prior.frame, prior.loader);
+  }
+
+  replaceOwnDocument(id, frame) {
+    const found = this.targets.get(id);
+    if (found && !isHeld(id)) found.guarded = this.frameLive(frame);
+  }
+
+  contextDocument(sessionId, context, url, loader) {
+    if (!this.is.frame({ url, contextOrigin: context.origin })) return;
+    const { frameId, isDefault, type } = context.auxData ?? {};
+    const targetId = this.workerSubjects.get(sessionId) ?? this.scopeTarget(sessionId);
+    if (this.workerSubjects.has(sessionId) || WORKER_TYPES.has(this.targets.get(targetId)?.type)) {
+      if (type !== 'isolated' && isDefault !== false) this.workerOrigins.add(targetId);
+      return;
+    }
+    if (isDefault || type === 'default') {
+      const frame = { id: frameId, url, contextOrigin: context.origin };
+      if (loader && loader === this.ownOrigins.get(frameId)?.loader)
+        this.rememberDocument(
+          targetId,
+          { ...frame, loaderId: loader },
+          true,
+          undefined,
+          'runtimeContext'
+        );
+      this.ownDocument(frameId === this.mainFrame(sessionId) ? targetId : undefined, frame);
+    }
+  }
+
+  ownOrigin(id) {
+    return (
+      this.workerOrigins.has(id) ||
+      this.ownOrigins.get(id)?.positive === true ||
+      this.ownOrigins.get(this.documentRoots.get(id) ?? this.frameRoots.get(id))?.positive ===
+        true ||
+      this.hostLive(id)
+    );
+  }
+
+  observeDocuments(targetId, tree, version, source = 'frameTree') {
+    if (!targetId) return true;
+    this.checkPlacedDocument(targetId, tree);
+    const replace = this.documentFrames(tree) && !this.retiredTargets.has(targetId);
+    let current = true;
+    const nodes = [tree];
+    while (nodes.length) {
+      const node = nodes.pop();
+      if (
+        node?.frame &&
+        !this.ownDocument(
+          node === tree ? targetId : undefined,
+          node.frame,
+          replace,
+          false,
+          version,
+          targetId,
+          source
+        )
+      )
+        current = false;
+      if (Array.isArray(node?.childFrames)) nodes.push(...node.childFrames);
+    }
+    return current;
+  }
+
+  privateWorker(id, info) {
+    return (
+      this.workerOrigins.has(id) ||
+      this.heldWorker(id, info) ||
+      this.is.target(info) ||
+      this.inheritedWorkerOrigin(id, info)
+    );
+  }
+
+  inheritedWorkerOrigin(id, info) {
+    if (this.workerOwnerFrames.has(id)) this.noteWorkerOwner({ ...info, targetId: id });
+    return (
+      info.type === 'worker' &&
+      !info.url &&
+      !this.targets.get(id)?.url &&
+      this.is.targetClass({ type: 'worker', contextOrigin: this.workerOwnerOrigins.get(id) })
+        .protected
+    );
+  }
+
+  noteWorkerOwner(info, sessionId) {
+    if (info.type !== 'worker' || info.url) return;
+    const frame = info.openerFrameId ?? info.parentFrameId;
+    if (frame && this.workerOwnerFrames.get(info.targetId) !== frame) {
+      this.workerOwnerFrames.set(info.targetId, frame);
+      this.workerOwnerOrigins.delete(info.targetId);
+    }
+    if (this.workerOwnerOrigins.has(info.targetId)) return;
+    const owner =
+      this.workerOwnerFrames.get(info.targetId) ?? this.scopeTarget(sessionId) ?? info.openerId;
+    const observed = this.ownOrigins.get(owner);
+    const frameUrl = this.frames.get(owner);
+    const document = this.targets.get(owner);
+    const origin = observed
+      ? observed.origin
+      : frameUrl
+        ? this.is.frameClass({ url: frameUrl }).origin
+        : NAV_TYPES.has(document?.type) && this.is.targetClass(document).origin;
+    if (origin) this.workerOwnerOrigins.set(info.targetId, origin);
+  }
+
+  heldWorker(id, info) {
+    if (isHeld(id)) return true;
+    const owners = [info.parentId, info.openerId, ...(this.workerBindings.get(id) ?? [])];
+    const bound =
+      owners.find((host) => explicitlyHeld(host)) ?? owners.find((host) => isHeld(host));
+    if (!bound) return false;
+    inheritHold(id, bound);
+    return true;
   }
 
   sessionTarget(sessionId) {
     return this.sessions.get(sessionId)?.targetId ?? this.navSessions.get(sessionId)?.targetId;
-  }
-
-  frameOwner(targetId) {
-    const seen = new Set([targetId]);
-    let frame = this.targets.get(targetId)?.parentFrameId ?? this.parents.get(targetId);
-    while (frame && !seen.has(frame) && seen.size < 64) {
-      seen.add(frame);
-      if (this.is.url(this.frames.get(frame))) return TAINTED;
-      const owner = this.frameTarget(frame);
-      if (owner) return owner;
-      frame = this.parents.get(frame);
-    }
-    return undefined;
   }
 
   frameTarget(frame) {
@@ -2110,108 +3055,11 @@ class Guard {
     return undefined;
   }
 
-  frameParents(targetId) {
-    const known = this.targets.get(targetId);
-    const parents = new Set();
-    const reported = known?.info?.parentId ?? known?.parentId;
-    if (reported && reported !== targetId) parents.add(reported);
-    for (const entry of this.sessions.values()) {
-      if (entry.targetId !== targetId || entry.parent === undefined) continue;
-      const owner = this.sessionTarget(entry.parent);
-      if (owner) parents.add(owner);
-    }
-    const framed = this.frameOwner(targetId);
-    if (framed) parents.add(framed);
-    return parents;
-  }
-
-  frameLineage(targetId) {
-    const lineage = [];
-    const seen = new Set([targetId]);
-    let next = [targetId];
-    while (next.length && seen.size < 64) {
-      const parents = next.flatMap((id) => [...this.frameParents(id)]);
-      next = [];
-      for (const id of parents) {
-        if (seen.has(id) || id === TAINTED) continue;
-        seen.add(id);
-        lineage.push(id);
-        if (this.targets.get(id)?.type === 'iframe') next.push(id);
-      }
-    }
-    return lineage;
-  }
-
-  async frameAncestry(targetId, found, depth, seen) {
-    const parents = this.frameParents(targetId);
-    if (parents.size !== 1) return true;
-    const [parent] = parents;
-    if (parent === TAINTED) return true;
-    if (isHeld(parent)) {
-      hold(targetId);
-      found.guarded = true;
-      return true;
-    }
-    return (await this.target(parent, depth + 1, seen)) || this.createdOwner(parent);
-  }
-
-  frameHinted(targetId, depth = 0) {
-    const parents = this.frameParents(targetId);
-    if (parents.size !== 1 || depth > 16) return true;
-    const [parent] = parents;
-    const known = this.targets.get(parent);
-    return (
-      parent === TAINTED ||
-      this.relatedHeld(parent) ||
-      known.guarded ||
-      this.is.target(known) ||
-      (known.type === 'iframe' && this.frameHinted(parent, depth + 1))
-    );
-  }
-
   async frameRefused(sessionId) {
     const entry = this.sessions.get(sessionId);
     if (this.targets.get(entry?.targetId)?.type !== 'iframe') return false;
-    if (
-      entry.parent !== undefined &&
-      (this.blocked.has(entry.parent) || this.gone.has(entry.parent))
-    )
-      return true;
+    if (entry.parent !== undefined && this.gone.has(entry.parent)) return true;
     return this.current(entry.targetId);
-  }
-
-  async freshFrames(targetId, limit, chain = new Set([targetId])) {
-    for (const id of this.frameParents(targetId)) {
-      if (id === TAINTED || chain.has(id) || chain.size > 64) return true;
-      if (await this.current(id, limit, undefined, new Set(chain).add(id))) return true;
-    }
-    return false;
-  }
-
-  classifyTarget(targetId, found, opener) {
-    if ((found.was || found.guarded) && this.proofCommits.get(targetId)?.url === BLANKED) {
-      found.guarded = true;
-      return true;
-    }
-    if (this.recalled.has(targetId)) return true;
-    const verdict = this.is.target({
-      url: found.url,
-      type: found.type,
-      previous: found.was,
-      opener,
-    });
-    if (verdict && !INHERITING.test(found.url)) found.real = true;
-    if (!found.real && ORDINARY.test(found.url) && !this.is.url(found.url)) {
-      if (found.url === BLANKED && (found.was || found.guarded)) {
-        found.was = true;
-        found.guarded = false;
-      } else {
-        found.guarded = false;
-        found.was = false;
-      }
-    }
-    found.guarded = found.guarded || verdict;
-    return found.guarded;
   }
 
   clientAttachPending(targetId) {
@@ -2226,7 +3074,7 @@ class Guard {
     if (info?.url !== BLANKED) return false;
     const known = this.targets.get(info.targetId);
     if (!known) return false;
-    const sticky = known.was || known.guarded;
+    const sticky = this.ownOrigin(info.targetId);
     const committed = this.proofCommits.get(info.targetId)?.url === BLANKED;
     return sticky || committed;
   }
@@ -2273,7 +3121,7 @@ class Guard {
     for (const item of pending.held) this.cut(item.sessionId, item.parent, false);
   }
 
-  holdClientAttachEvent(targetId, message, parent, sessionId, viaBlank = false) {
+  holdClientAttachEvent(targetId, message, parent, sessionId) {
     let pending = this.pendingClientAttaches.get(targetId);
     if (!pending) {
       pending = {
@@ -2283,7 +3131,7 @@ class Guard {
       pending.timer.unref?.();
       this.pendingClientAttaches.set(targetId, pending);
     }
-    pending.held.push({ message, parent, sessionId, viaBlank });
+    pending.held.push({ message, parent, sessionId });
   }
 
   async resumeClientAttachEvent(item, replySessionId) {
@@ -2292,12 +3140,8 @@ class Guard {
       return;
     }
     const { message, parent } = item;
-    if (item.viaBlank) {
-      await this.blank(message, true);
-      return;
-    }
     const info = message.params?.targetInfo ?? {};
-    if (await this.watch(item.sessionId, info.targetId, parent, info))
+    if (await this.watch(item.sessionId, info.targetId, parent))
       await this.showAttachment(message, info);
     else void this.reprove(message);
   }
@@ -2310,11 +3154,11 @@ class Guard {
     for (const item of pending.held) void this.resumeClientAttachEvent(item, replySessionId);
   }
 
-  suppressReplacedBlankAttach(sessionId, info, parent, message, viaBlank = false) {
+  suppressReplacedBlankAttach(sessionId, info, parent, message) {
     if (!this.replacedBlank(info)) return false;
     if (this.clientAttached.has(sessionId)) return false;
     if (this.clientAttachPending(info.targetId)) {
-      this.holdClientAttachEvent(info.targetId, message, parent, sessionId, viaBlank);
+      this.holdClientAttachEvent(info.targetId, message, parent, sessionId);
       return true;
     }
     this.cut(sessionId, parent, false);
@@ -2405,40 +3249,9 @@ class Guard {
       targetId,
       root: frames.length === 1 && frames[0].url === ERROR_PAGE ? frames[0].id : undefined,
       errors: new Set(
-        frames.filter((frame) => frame.url.startsWith('chrome-error:')).map((frame) => frame.id)
+        frames.filter((frame) => this.errorPageUrl(frame.url)).map((frame) => frame.id)
       ),
     };
-  }
-
-  errorReady(targetId, scope, view) {
-    if (
-      !scope?.tree ||
-      !scope.setup ||
-      view?.targetId !== targetId ||
-      !view.root ||
-      view.root !== scope.root ||
-      scope.treeFrames.size !== 1 ||
-      scope.pending ||
-      scope.owners.size ||
-      scope.remoteOwners.size ||
-      scope.attachedFrames.size ||
-      scope.protectedOwner ||
-      this.relatedFrames(scope.frames).size !== 1
-    )
-      return false;
-    const roots = new Set([targetId, scope.root]);
-    for (const [id, child] of this.scopes)
-      if (id !== targetId && roots.has(child.parent)) return false;
-    for (const [id, child] of this.targets) {
-      if (id === targetId || child.type !== 'iframe') continue;
-      const parent = child.parentId ?? this.scopes.get(id)?.parent ?? this.parents.get(id);
-      if (!parent || roots.has(parent)) return false;
-    }
-    return true;
-  }
-
-  scopeReady(targetId, scope, view) {
-    return Boolean(scope?.ready || this.errorReady(targetId, scope, view));
   }
 
   setDebuggerLease(targetId, state) {
@@ -2462,15 +3275,44 @@ class Guard {
 
   async placePrivateFrames(targetId, deadline) {
     const scope = this.scope(targetId);
-    if (
-      !this.extensionFrames ||
-      typeof this.privateFrames !== 'function' ||
-      !(scope.remoteBackendOwners?.size ?? scope.remoteOwners.size)
-    )
+    if (!this.extensionFrames || typeof this.privateFrames !== 'function') return;
+    if (!(scope.remoteBackendOwners?.size ?? scope.remoteOwners.size)) {
+      const group = this.aggregateParents.get(targetId);
+      if (
+        this.releasesGoneChild() &&
+        scope.ownersReady &&
+        group?.owners.size &&
+        group.frame === scope.root &&
+        group.loader === scope.loader
+      ) {
+        group.owners.clear();
+        this.releaseEmptyAggregate(group);
+      }
       return;
+    }
     scope.privatePlaced = false;
     const revision = this.revisions.get(targetId);
     const loader = scope.loader;
+    const owners = [...(scope.remoteBackendOwners?.keys() ?? [])];
+    const placement = scope.sessionId;
+    const groupAtRead = this.aggregateParents.get(targetId);
+    const round = {};
+    scope.aggregatePlacement = round;
+    const retain = () => {
+      if (
+        this.scopes.get(targetId) !== scope ||
+        scope.aggregatePlacement !== round ||
+        scope.loader !== loader ||
+        scope.sessionId !== placement
+      )
+        return;
+      const group = this.aggregateGroup(targetId, placement);
+      for (const id of owners) {
+        if (group.owners.size >= REMEMBERED) group.full = true;
+        else group.owners.add(id);
+      }
+      this.invalidateAggregate(group);
+    };
     let list;
     let timer;
     try {
@@ -2489,6 +3331,7 @@ class Guard {
       scope.loader !== loader ||
       Date.now() >= deadline
     ) {
+      retain();
       scope.privatePlacement = {
         outcome: 'suspended',
         framesRevision: list?.revision,
@@ -2497,7 +3340,15 @@ class Guard {
       return;
     }
     const frames = list?.frames;
-    if (Array.isArray(frames) && frames.some((frame) => frame?.kind === 'protected')) {
+    if (
+      Array.isArray(frames) &&
+      frames.some(
+        (frame) =>
+          frame?.kind === 'protected' || (frame?.kind === 'error' && frame.errorProtected === true)
+      )
+    ) {
+      retain();
+      scope.privateProtected = true;
       scope.privatePlaced = false;
       scope.privatePlacement = {
         outcome: 'suspended',
@@ -2508,6 +3359,7 @@ class Guard {
       return;
     }
     if (!Array.isArray(frames) || !frames.every(ordinaryFrame)) {
+      retain();
       scope.privatePlacement = {
         outcome: 'suspended',
         framesRevision: list?.revision,
@@ -2516,6 +3368,27 @@ class Guard {
       this.replaceDebuggerLease(targetId, 'suspended');
       return;
     }
+    const rooted = this.privateFrameListRooted(list, frames, scope, loader);
+    if (rooted) {
+      scope.privateProtected = false;
+      for (const owner of list.remoteOwners)
+        this.recordOwner(scope, {
+          ...scope.remoteBackendOwners.get(owner.backendNodeId),
+          frameId: owner.frameId,
+        });
+    }
+    if (!rooted) retain();
+    else this.releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list);
+    scope.privatePlaced = rooted;
+    scope.privatePlacement = {
+      outcome: rooted ? 'rooted' : 'suspended',
+      framesRevision: list.revision,
+      tabRevision: revision,
+    };
+    this.replaceDebuggerLease(targetId, rooted ? 'placed' : 'suspended');
+  }
+
+  privateFrameListRooted(list, frames, scope, loader) {
     const root = Array.isArray(frames) && frames.find((frame) => frame?.frameId === 0);
     const ids = new Set(Array.isArray(frames) ? frames.map((frame) => frame?.frameId) : []);
     const complete =
@@ -2546,21 +3419,33 @@ class Guard {
       list.localFrames.length + list.remoteOwners.length === frames.length &&
       this.relatedFrames(scope.frames).size <= frames.length &&
       frames.every((frame) => Number.isSafeInteger(frame.frameId) && ordinaryFrame(frame));
-    const rooted = Boolean(complete && this.rootedPrivateFrames(frames));
-    if (rooted) {
-      for (const owner of list.remoteOwners)
-        this.recordOwner(scope, {
-          ...scope.remoteBackendOwners.get(owner.backendNodeId),
-          frameId: owner.frameId,
-        });
+    return Boolean(complete && this.rootedPrivateFrames(frames));
+  }
+
+  releasePlacedOwners(targetId, scope, placement, loader, groupAtRead, round, list) {
+    if (
+      this.scopes.get(targetId) === scope &&
+      scope.sessionId === placement &&
+      scope.loader === loader
+    ) {
+      const group = this.aggregateParents.get(targetId);
+      if (
+        group &&
+        group === groupAtRead &&
+        scope.aggregatePlacement === round &&
+        group.frame === scope.root &&
+        group.loader === loader &&
+        group.owners.size
+      ) {
+        if (this.releasesGoneChild()) {
+          group.owners.clear();
+          this.releaseEmptyAggregate(group);
+        } else
+          for (const owner of list.remoteOwners)
+            if (group.owners.delete(owner.backendNodeId) && !group.owners.size)
+              this.releaseEmptyAggregate(group);
+      }
     }
-    scope.privatePlaced = rooted;
-    scope.privatePlacement = {
-      outcome: rooted ? 'rooted' : 'suspended',
-      framesRevision: list.revision,
-      tabRevision: revision,
-    };
-    this.replaceDebuggerLease(targetId, rooted ? 'placed' : 'suspended');
   }
 
   rootedPrivateFrames(frames) {
@@ -2576,54 +3461,69 @@ class Guard {
     return true;
   }
 
-  unavailableFrame(frameId, url, view) {
-    return url === undefined || url === '' || (this.errorFrames.has(frameId) && !view);
-  }
-
   holding(targetId) {
     const nav = this.navs.get(targetId);
     return nav?.holds === true && !nav.failed;
   }
 
-  childLocked(id, scope, holds, seen, view) {
-    if (id === scope.root) return false;
-    if (
-      scope.extensionOwners?.has(id) &&
-      !this.is.url(this.frames.get(id)) &&
-      !this.errorFrames.has(id)
-    )
-      return false;
-    if (holds && !LISTED_FRAME.test(this.frames.get(id))) return true;
-    if (
-      !holds &&
-      (scope.remoteOwners.has(id) || this.targets.get(id)?.type === 'iframe') &&
-      this.pageLocked(id, new Set(seen), false, view)
-    )
-      return true;
-    return !this.parents.has(id) || !this.frames.has(this.parents.get(id));
+  pageLocked(targetId, seen = new Set(), priorRootSeal) {
+    if (seen.has(targetId)) return false;
+    seen.add(targetId);
+    if (this.ownOrigin(targetId) || isHeld(targetId)) return true;
+    const scope = this.scopes.get(targetId);
+    if (!scope) return false;
+    if (scope.privateProtected || scope.knownProtectedOwner) return true;
+    for (const [id, child] of this.targets) {
+      if (
+        child.type === 'iframe' &&
+        !this.retiredTargets.has(id) &&
+        child.parentId === targetId &&
+        !scope.extensionOwners?.has(id) &&
+        (this.ownOrigin(id) || this.privateTarget({ ...child, targetId: id }))
+      )
+        return true;
+    }
+    for (const id of this.relatedFrames(scope.frames)) {
+      if (scope.extensionOwners?.has(id)) continue;
+      const seal = this.contentErrors.get(id);
+      if (
+        this.ownOrigin(id) ||
+        this.hostLive(targetId, id) ||
+        this.errorFrames.has(id) ||
+        (seal && seal !== priorRootSeal) ||
+        this.failedOriginReads.has(id) ||
+        this.is.frame({
+          id,
+          targetId,
+          loaderId: this.ownOrigins.get(id)?.loader,
+          url: this.frames.get(id),
+        })
+      )
+        return true;
+    }
+    for (const [id, child] of this.scopes) {
+      if (child.parent === targetId && !scope.extensionOwners?.has(id) && this.pageLocked(id, seen))
+        return true;
+    }
+    return false;
   }
 
-  pageLocked(targetId, seen = new Set(), blankRoot = false, view) {
-    if (!targetId || seen.has(targetId)) return true;
+  debuggerLocked(targetId, seen = new Set()) {
+    if (seen.has(targetId)) return true;
     seen.add(targetId);
     const scope = this.scopes.get(targetId);
-    if (!this.scopeReady(targetId, scope, view) || (view && scope.committed)) return true;
-    for (const [child, entry] of this.scopes) {
-      if (entry.parent === targetId && this.pageLocked(child, new Set(seen), false, view))
-        return true;
+    if (!scope?.ready || !scope.ownersReady || this.pageLocked(targetId)) return true;
+    if (this.extensionFrames && scope.remoteBackendOwners?.size && !scope.privatePlaced)
+      return true;
+    if (!scope.privatePlaced) {
+      for (const frame of scope.remoteOwners) {
+        if (scope.treeFrames?.has(frame)) continue;
+        const child = this.scopes.get(this.frameTarget(frame));
+        if (child?.parent !== targetId || child.root !== frame || !child.ready) return true;
+      }
     }
-    if (scope.privatePlaced) return Boolean(view);
-    if (scope.remoteBackendOwners?.size) return true;
-    const holds = this.holding(targetId);
-    for (const id of this.relatedFrames(scope.frames)) {
-      const url = this.frames.get(id);
-      const marked =
-        scope.extensionOwners?.has(id) && !this.is.url(url) && !this.errorFrames.has(id);
-      if (this.unavailableFrame(id, url, view) && !marked) return true;
-      if (this.is.url(url) && !(blankRoot && id === scope.root) && !view?.errors.has(id))
-        return true;
-      if (this.childLocked(id, scope, holds, seen, view)) return true;
-    }
+    for (const [child, entry] of this.scopes)
+      if (entry.parent === targetId && this.debuggerLocked(child, seen)) return true;
     return false;
   }
 
@@ -2638,17 +3538,19 @@ class Guard {
     this.refresh(parentId);
   }
 
-  locked(sessionId, blankRoot = false) {
-    const targetId = this.scopeTarget(sessionId);
-    if (!targetId) return true;
-    const seen = new Set();
-    let id = targetId;
-    while (id) {
-      if (seen.has(id) || this.pageLocked(id, new Set(), blankRoot && id === targetId)) return true;
-      seen.add(id);
-      id = this.scopes.get(id)?.parent;
-    }
+  remoteFrame(targetId, id) {
+    const owner = this.frameTarget(id);
+    if (owner !== undefined && owner !== targetId && this.targets.get(owner)?.type === 'iframe')
+      return true;
+    for (const [other, scope] of this.scopes)
+      if (other !== targetId && this.targets.get(other)?.type === 'iframe' && scope.frames?.has(id))
+        return true;
     return false;
+  }
+
+  locked(sessionId) {
+    const targetId = this.scopeTarget(sessionId);
+    return !targetId || this.pageLocked(targetId);
   }
 
   blankAdmission(message) {
@@ -2659,24 +3561,1500 @@ class Guard {
     );
   }
 
+  paintPlacementPending(sessionId) {
+    if (!this.placementsPending.size) return false;
+    const scopes = this.placementPromises(sessionId);
+    return !scopes || [...scopes.keys()].some((id) => this.placementsPending.has(id));
+  }
+
+  aggregateDocument(target) {
+    const scope = this.scopes.get(target);
+    const frame = this.frameRoots.get(target) ?? scope?.root;
+    return {
+      frame,
+      loader:
+        this.ownOrigins.get(frame)?.loader ??
+        this.frameLoaders.get(frame) ??
+        scope?.bindingLoaders?.get(frame),
+    };
+  }
+
+  aggregateGroup(target, outer) {
+    let group = this.aggregateParents.get(target);
+    if (group) return group;
+    group = {
+      ...this.aggregateDocument(target),
+      target,
+      edges: new Map(),
+      owners: new Set(),
+      ancestry: new Map(),
+    };
+    this.aggregateParents.set(target, group);
+    let id = target;
+    while (id && !group.ancestry.has(id)) {
+      group.ancestry.set(id, { ...this.aggregateDocument(id), guardian: this.navs.get(id) });
+      const groups = this.aggregateBranches.get(id) ?? new Set();
+      this.aggregateBranches.set(id, groups.add(group));
+      outer = this.sessions.get(outer)?.parent;
+      id = this.scopeTarget(outer) ?? this.scopes.get(id)?.parent;
+    }
+    return group;
+  }
+
+  unindexAggregate(group, id) {
+    const branch = this.aggregateBranches.get(id);
+    if (branch?.delete(group) && !branch.size) this.aggregateBranches.delete(id);
+    group.ancestry.delete(id);
+  }
+
+  releaseEmptyAggregate(group) {
+    if (
+      !group ||
+      group.full ||
+      group.edges.size ||
+      group.owners.size ||
+      this.aggregateParents.get(group.target) !== group
+    )
+      return;
+    this.aggregateParents.delete(group.target);
+    for (const id of group.ancestry.keys()) this.unindexAggregate(group, id);
+  }
+
+  endAggregateDocument(session, frame) {
+    const nav = this.navSessions.get(session);
+    if (
+      !nav ||
+      nav.session !== session ||
+      nav.retired ||
+      nav.failed ||
+      this.navs.get(nav.targetId) !== nav ||
+      !frame?.id ||
+      !frame.loaderId ||
+      this.gone.has(session)
+    )
+      return;
+    const groups = this.aggregateBranches.get(nav.targetId);
+    if (!groups) return;
+    for (const group of groups) {
+      const old = group.ancestry.get(nav.targetId);
+      if (
+        old.guardian !== nav ||
+        !old.frame ||
+        old.frame !== frame.id ||
+        !old.loader ||
+        old.loader === frame.loaderId
+      )
+        continue;
+      let expired = false;
+      for (const id of group.ancestry.keys()) {
+        expired ||= id === nav.targetId;
+        if (!expired) continue;
+        this.unindexAggregate(group, id);
+      }
+      if (group.target !== nav.targetId || this.aggregateParents.get(group.target) !== group)
+        continue;
+      this.aggregateParents.delete(group.target);
+      for (const edge of group.edges.values()) this.unlinkAggregateEdge(edge);
+    }
+  }
+
+  acquireAggregate(message, parent, info, transient, cause, sessionKey) {
+    const outer = message.sessionId,
+      session = message.params.sessionId;
+    if (!session || info.type !== 'iframe' || message.id !== undefined) return;
+    const target = info.targetId,
+      owner = this.scopeTarget(outer);
+    const privateParent =
+      this.placements.get(outer) === owner && this.scopes.get(owner)?.sessionId === outer;
+    if (
+      !owner ||
+      (!privateParent && (!parent?.published || !this.publishing(outer, owner, parent))) ||
+      (info.parentId && info.parentId !== owner)
+    )
+      return;
+    const scope = this.scopes.get(owner);
+    if (scope?.extensionOwners?.has(target)) return;
+    const previous = this.aggregateParents.get(owner);
+    const key = JSON.stringify([outer, session, target]);
+    const old = previous?.edges.get(key);
+    const edge = {
+      parent,
+      outer,
+      session,
+      target,
+      owner,
+      key,
+      ...this.aggregateDocument(owner),
+      parentFrame: info.parentFrameId ?? parent?.frameId ?? scope?.root,
+      guardian: this.navs.get(owner),
+      transient,
+      required:
+        !!old?.required ||
+        !!cause ||
+        !info.url ||
+        this.failedProof.has(target) ||
+        this.proofNeeded.has(target),
+    };
+    edge.parentLoader =
+      edge.parentFrame === edge.frame ? edge.loader : this.frameLoaders.get(edge.parentFrame);
+    message[AGGREGATE_EDGE] = edge;
+    if (this.removalKeys) {
+      edge.targetKey = this.removalKey('frame:' + target);
+      edge.sessionKey = sessionKey;
+      edge.parentPage = edge.guardian?.pageSubscription;
+    }
+    this.requireAggregate(edge, !!cause && !this.retiredTargets.has(target));
+    return edge;
+  }
+
+  requireAggregate(edge, followedByProofScan) {
+    const group = this.aggregateGroup(edge.owner, edge.outer);
+    const old = group.edges.get(edge.key);
+    if (old !== edge) {
+      if (edge.group) return;
+      edge.group = group;
+      if (!old && group.edges.size >= REMEMBERED) {
+        group.full = true;
+        this.invalidateAggregate(group);
+        return;
+      }
+      const peers = this.aggregateByChild.get(edge.target) ?? new Set();
+      if (old) {
+        edge.replaced = true;
+        edge.formerGuardian = this.navs.get(edge.target);
+        edge.formerEntry = this.sessions.get(edge.session);
+        this.unlinkAggregateEdge(old);
+      }
+      this.aggregateByChild.set(edge.target, peers.add(edge));
+      group.edges.set(edge.key, edge);
+    }
+    edge.placed = undefined;
+    if (edge.required) this.invalidateAggregate(group, !followedByProofScan);
+  }
+
+  invalidateAggregate(group, scan = true) {
+    for (const id of group.ancestry.keys()) {
+      const scope = this.scopes.get(id);
+      if (scope) scope.aggregateVersion = {};
+    }
+    if (scan) this.stopCasts();
+  }
+
+  aggregateEventLost(message, source) {
+    if (!aggregateEvents.has(message.method)) return false;
+    const scope = this.scopes.get(this.scopeTarget(message.sessionId));
+    return (
+      this.aggregateTaint.has(source) ||
+      this.aggregateArrivals.get(source) !== scope?.aggregateVersion ||
+      this.aggregateBlocked(
+        message.sessionId,
+        message.method === 'Page.screencastFrame' &&
+          this.privateCompositeCasts.get(message.sessionId),
+        false,
+        undefined,
+        this.castLeased(message)
+      )
+    );
+  }
+
+  unlinkAggregateEdge(edge) {
+    const group = edge.group;
+    if (group?.edges.get(edge.key) !== edge) return;
+    edge.retired = true;
+    group.edges.delete(edge.key);
+    const peers = this.aggregateByChild.get(edge.target);
+    if (peers?.delete(edge) && !peers.size) this.aggregateByChild.delete(edge.target);
+    const entry = this.sessions.get(edge.session);
+    if (entry?.acceptedAggregate === edge) delete entry.acceptedAggregate;
+    if (entry?.publishedAggregate === edge) delete entry.publishedAggregate;
+    delete edge.group;
+    return group;
+  }
+
+  releasesGoneChild() {
+    return this.route === 'link' || (this.route === 'extension' && !this.framesLease);
+  }
+
+  endAggregateEdge(edge, gone = false) {
+    edge.retired = true;
+    if (gone && edge.required && this.framesLease) edge.gone = true;
+    if (!edge.required || (gone && this.releasesGoneChild()))
+      this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
+  }
+
+  aggregateParentFrame(edge) {
+    return (
+      !!edge.parentLoader &&
+      (edge.parentFrame === edge.frame ||
+        (this.scopes.get(edge.owner)?.treeFrames?.has(edge.parentFrame) &&
+          this.frameLoaders.get(edge.parentFrame) === edge.parentLoader))
+    );
+  }
+
+  placementGeneration(id) {
+    return this.revisions.get(id)?.placement;
+  }
+
+  currentAggregate(edge) {
+    const p = edge.placed;
+    if (p?.shared) return this.sharedDocumentCurrent(p.shared);
+    return this.currentPublishedAggregate(edge, p);
+  }
+
+  checkPlacedDocument(target, tree) {
+    const peers = this.aggregateByChild.get(target);
+    if (!peers) return;
+    const root = tree?.frame;
+    const scope = this.scopes.get(target);
+    if (scope) {
+      const prior = scope.placementDocument;
+      const observed = root && {
+        frame: root.id,
+        loader: root.loaderId,
+        url: documentLocation(root),
+        origin: root.securityOrigin,
+        failed: root.unreachableUrl ?? root.unreachableURL,
+      };
+      if (!prior || !observed || Object.keys(observed).some((key) => prior[key] !== observed[key]))
+        scope.placementDocument = observed;
+    }
+    let lost = false;
+    for (const edge of peers) {
+      const p = edge.placed;
+      if (!p) continue;
+      const loader = p.shared ? p.shared.commit.loader : p.doc.loaderId;
+      const url = p.shared ? p.shared.commit.url : p.url;
+      const frame = p.shared ? p.shared.commit.id : p.doc.frameId;
+      if (
+        root?.id === frame &&
+        root.parentId === edge.parentFrame &&
+        root.loaderId === loader &&
+        documentLocation(root) === url &&
+        root.securityOrigin === URL.parse(url)?.origin &&
+        root.unreachableUrl === undefined &&
+        root.unreachableURL === undefined &&
+        !this.protectedFrame(root)
+      )
+        continue;
+      if (
+        p.shared &&
+        root?.id === frame &&
+        root.parentId === edge.parentFrame &&
+        root.loaderId === undefined &&
+        documentLocation(root) === url &&
+        root.securityOrigin === URL.parse(url)?.origin &&
+        root.unreachableUrl === undefined &&
+        root.unreachableURL === undefined &&
+        !this.protectedFrame(root)
+      ) {
+        p.shared.gaps = {};
+        continue;
+      }
+      edge.placed = undefined;
+      if (p.shared) p.shared.lost = true;
+      lost = true;
+    }
+    if (lost) this.stopCasts();
+  }
+
+  currentPublishedAggregate(edge, p) {
+    const doc = this.aggregateDocument(edge.owner);
+    return (
+      !!p &&
+      !edge.retired &&
+      this.placementGeneration(edge.target) === p.generation &&
+      edge.frame === doc.frame &&
+      edge.loader === doc.loader &&
+      this.aggregateParentFrame(edge) &&
+      !edge.guardian.failed &&
+      !edge.guardian.retired &&
+      this.navSessions.get(edge.guardian.session) === edge.guardian &&
+      this.navs.get(edge.owner) === edge.guardian &&
+      this.publishing(edge.outer, edge.owner, edge.parent) &&
+      p.entry.published &&
+      this.published.has(edge.session) &&
+      this.sessions.get(edge.session) === p.entry &&
+      this.publishing(edge.session, edge.target, p.entry) &&
+      this.navs.get(edge.target) === p.nav &&
+      !p.nav.failed &&
+      !p.nav.retired &&
+      !this.gone.has(p.guardian) &&
+      p.nav.session === p.guardian &&
+      this.navSessions.get(p.guardian) === p.nav &&
+      this.proofEpoch.get(edge.target) === p.epoch &&
+      !this.failedProof.has(edge.target) &&
+      !this.ownOrigin(edge.target) &&
+      !this.relatedHeld(edge.target) &&
+      !this.targets.get(edge.target)?.guarded &&
+      this.sameWorldDocument(edge.session, p.doc) &&
+      this.frames.get(p.doc.frameId) === p.url &&
+      !this.pageLocked(edge.target)
+    );
+  }
+
+  aggregateParentCurrent(edge) {
+    const parent = this.aggregateDocument(edge.owner);
+    return Boolean(
+      edge.loader &&
+        edge.loader === parent.loader &&
+        edge.frame === parent.frame &&
+        this.aggregateParentFrame(edge) &&
+        edge.guardian &&
+        this.navs.get(edge.owner) === edge.guardian &&
+        !edge.guardian.retired &&
+        !edge.guardian.failed &&
+        this.navSessions.get(edge.guardian.session) === edge.guardian &&
+        this.publishing(edge.outer, edge.owner, edge.parent)
+    );
+  }
+
+  publishedChildProof(session, target, entry) {
+    const edge = entry.publishedAggregate;
+    if (
+      !edge?.required ||
+      this.currentAggregate(edge) ||
+      edge.session !== session ||
+      edge.target !== target
+    )
+      return;
+    const commit = this.proofCommits.get(target);
+    const nav = commit?.guardian;
+    if (!nav || !commit.loader) return;
+    const guardian = nav.session;
+    const outerGuardian = edge.guardian?.session;
+    const parentRevision = this.revisions.get(edge.owner);
+    const parentEpoch = this.proofEpoch.get(edge.owner);
+    const generation = this.placementGeneration(target);
+    const doc = { targetId: target, frameId: commit.id, loaderId: commit.loader };
+    const current = () =>
+      entry.publishedAggregate === edge &&
+      !edge.retired &&
+      this.aggregateParents.get(edge.owner) === edge.group &&
+      edge.group.edges.get(edge.key) === edge &&
+      entry.published &&
+      this.published.has(session) &&
+      entry.parent === edge.outer &&
+      this.publishing(session, target, entry) &&
+      !this.quarantined.has(session) &&
+      !this.retiredTargets.has(target) &&
+      this.aggregateParentCurrent(edge) &&
+      edge.parent.published &&
+      this.published.has(edge.outer) &&
+      edge.guardian.session === outerGuardian &&
+      !this.gone.has(outerGuardian) &&
+      !this.detachedSessions.has(outerGuardian) &&
+      this.revisions.get(edge.owner) === parentRevision &&
+      this.proofEpoch.get(edge.owner) === parentEpoch &&
+      this.placementGeneration(target) === generation &&
+      this.proofCommits.get(target) === commit &&
+      commit.epoch === this.proofEpoch.get(target) &&
+      this.navs.get(target) === nav &&
+      nav.admitted &&
+      !nav.failed &&
+      !nav.retired &&
+      nav.session === guardian &&
+      guardian !== session &&
+      this.navSessions.get(guardian) === nav &&
+      this.privateSessions.has(guardian) &&
+      !this.gone.has(guardian) &&
+      !this.detachedSessions.has(guardian) &&
+      entry.frameId === doc.frameId &&
+      this.sameWorldDocument(session, doc);
+    if (current()) return { aggregate: edge, entry, commit, guardianSession: guardian, current };
+  }
+
+  placeAggregate(edge, witness, entry, epoch) {
+    if (
+      !edge?.parent ||
+      !edge.required ||
+      !edge.group ||
+      edge.group.edges.get(edge.key) !== edge ||
+      edge.retired ||
+      this.sessions.get(edge.session) !== entry ||
+      entry?.parent !== edge.outer ||
+      this.proofEpoch.get(edge.target) !== epoch
+    )
+      return;
+    const { read, root, childGuardian: g } = witness;
+    if (edge.replaced && (g?.nav === edge.formerGuardian || entry === edge.formerEntry)) return;
+    if (
+      (witness.commit
+        ? !witness.current() || g?.session !== witness.guardianSession
+        : !this.aggregateParentCurrent(edge)) ||
+      read?.targetId !== edge.target ||
+      read.type !== 'iframe' ||
+      read.parentId !== edge.owner ||
+      (read.parentFrameId && read.parentFrameId !== edge.parentFrame) ||
+      this.placementGeneration(edge.target) !== witness.revision?.placement ||
+      !root?.loaderId ||
+      !root.id ||
+      !g?.root ||
+      g.session === edge.session ||
+      !this.privateSessions.has(g.session) ||
+      this.navs.get(edge.target) !== g.nav ||
+      this.navSessions.get(g.session) !== g.nav ||
+      g.nav.retired ||
+      g.nav.failed ||
+      !this.sameDocumentOrdinary(root.url) ||
+      (read.url && read.url !== root.url) ||
+      this.privateInfo(read) ||
+      ![root, g.root].every(
+        (f) =>
+          f.id === entry.frameId &&
+          f.id === root.id &&
+          f.parentId === edge.parentFrame &&
+          f.loaderId === root.loaderId &&
+          documentLocation(f) === root.url &&
+          f.securityOrigin === URL.parse(root.url)?.origin &&
+          f.unreachableUrl === undefined &&
+          f.unreachableURL === undefined &&
+          !this.protectedFrame(f)
+      )
+    )
+      return;
+    const commit = this.proofCommits.get(edge.target);
+    if (
+      (witness.commit || edge.replaced || !edge.transient || epoch !== edge.transientEpoch) &&
+      !(
+        commit &&
+        commit.guardian === g.nav &&
+        commit.epoch === epoch &&
+        commit.id === root.id &&
+        commit.loader === root.loaderId &&
+        commit.url === this.framed(root)
+      )
+    )
+      return;
+    edge.placed = {
+      entry,
+      generation: this.placementGeneration(edge.target),
+      nav: g.nav,
+      guardian: g.session,
+      epoch,
+      url: root.url,
+      doc: { targetId: edge.target, frameId: root.id, loaderId: root.loaderId },
+    };
+    if (this.removalKeys && read.parentFrameId === edge.parentFrame) this.rememberRemoval(edge);
+  }
+
+  forgetPageSubscription(nav) {
+    if (nav) delete nav.pageSubscription;
+  }
+
+  removalKey(id) {
+    const keys = this.removalKeys;
+    if (!keys) return;
+    if (keys.size >= TURNS_KEPT * 2) {
+      this.removalKeys = undefined;
+      return;
+    }
+    const key = keys.has(id) ? null : {};
+    keys.set(id, key);
+    return key;
+  }
+
+  uniqueRemoval(edge) {
+    const peers = this.aggregateByChild.get(edge.target);
+    return (
+      edge.targetKey &&
+      edge.sessionKey &&
+      !edge.replaced &&
+      !edge.retired &&
+      peers?.size === 1 &&
+      peers.has(edge) &&
+      this.removalKeys?.get('frame:' + edge.target) === edge.targetKey &&
+      this.removalKeys.get('session:' + edge.session) === edge.sessionKey
+    );
+  }
+
+  rememberRemoval(edge) {
+    const p = edge.placed,
+      nav = edge.guardian,
+      scope = this.scopes.get(edge.owner);
+    const page = nav?.pageSubscription;
+    if (
+      !page ||
+      page !== edge.parentPage ||
+      !this.uniqueRemoval(edge) ||
+      edge.frame !== edge.parentFrame ||
+      p.doc.frameId !== edge.target ||
+      !p.nav.pageSubscription ||
+      p.nav.pageSubscription.session !== p.guardian ||
+      p.guardian === page.session ||
+      edge.session === page.session ||
+      edge.outer === page.session ||
+      nav.session !== page.session ||
+      !scope?.ready ||
+      !scope.ownersReady ||
+      scope.sessionId !== page.session ||
+      scope.root !== edge.frame ||
+      scope.loader !== edge.loader ||
+      !scope.treeFrames?.has(edge.frame) ||
+      !scope.remoteOwners.has(edge.target) ||
+      scope.treeFrames.has(edge.target)
+    )
+      return;
+    p.removal = {
+      page,
+      scope,
+      owners: scope.remoteOwners,
+      childPage: p.nav.pageSubscription,
+      parentEpoch: this.proofEpoch.get(edge.owner),
+      parentRevision: this.revisions.get(edge.owner),
+      childRevision: this.revisions.get(edge.target),
+    };
+  }
+
+  placedRemoval(message) {
+    const { method, sessionId, params } = message;
+    if (
+      !this.removalKeys ||
+      method !== 'Page.frameDetached' ||
+      message.id !== undefined ||
+      params?.reason !== 'remove' ||
+      !sessionId ||
+      !params.frameId
+    )
+      return;
+    const parent = this.navSessions.get(sessionId),
+      group = this.aggregateParents.get(parent?.targetId);
+    const peers = this.aggregateByChild.get(params.frameId);
+    if (
+      !parent?.admitted ||
+      parent.retired ||
+      parent.failed ||
+      !group ||
+      group.full ||
+      peers?.size !== 1
+    )
+      return;
+    const edge = peers.values().next().value,
+      p = edge.placed,
+      witness = p?.removal;
+    if (
+      !witness ||
+      !edge.required ||
+      !this.uniqueRemoval(edge) ||
+      edge.group !== group ||
+      group.edges.get(edge.key) !== edge ||
+      edge.guardian !== parent ||
+      witness.page !== parent.pageSubscription ||
+      witness.page.session !== sessionId ||
+      parent.session !== sessionId ||
+      !this.privateSessions.has(sessionId) ||
+      this.gone.has(sessionId) ||
+      this.detachedSessions.has(sessionId) ||
+      edge.parent !== this.sessions.get(edge.outer) ||
+      !edge.parent?.published ||
+      !this.published.has(edge.outer) ||
+      this.quarantined.has(edge.outer) ||
+      this.quarantined.has(edge.session) ||
+      !this.aggregateParentCurrent(edge) ||
+      p.entry.publishedAggregate !== edge ||
+      p.doc.frameId !== params.frameId ||
+      p.nav.pageSubscription !== witness.childPage ||
+      this.retiredTargets.has(edge.target) ||
+      this.retiredTargets.has(edge.owner) ||
+      this.ownOrigin(edge.owner) ||
+      this.relatedHeld(edge.owner) ||
+      this.rootSealed(edge.outer) ||
+      this.failedProof.has(edge.owner) ||
+      this.targets.get(edge.owner)?.guarded ||
+      this.proofEpoch.get(edge.owner) !== witness.parentEpoch ||
+      this.revisions.get(edge.owner) !== witness.parentRevision ||
+      this.revisions.get(edge.target) !== witness.childRevision ||
+      !this.currentAggregate(edge) ||
+      this.scopes.get(edge.owner) !== witness.scope ||
+      witness.scope.sessionId !== sessionId ||
+      !witness.scope.ready ||
+      witness.scope.remoteOwners !== witness.owners ||
+      !witness.owners.has(edge.target) ||
+      witness.scope.treeFrames.has(edge.target)
+    )
+      return;
+    const claim = { edge, p, group, witness };
+    this.removalTurn = claim;
+    edge.retired = true;
+    this.invalidateAggregate(group);
+    return claim;
+  }
+
+  finishPlacedRemoval(claim) {
+    if (this.removalTurn !== claim) return;
+    this.removalTurn = undefined;
+    const { edge, p, group, witness } = claim;
+    if (
+      this.closed ||
+      this.closing ||
+      edge.placed !== p ||
+      group.full ||
+      this.aggregateParents.get(edge.owner) !== group ||
+      group.edges.get(edge.key) !== edge ||
+      edge.guardian.pageSubscription !== witness.page ||
+      edge.guardian.session !== witness.page.session ||
+      this.relatedHeld(edge.target) ||
+      this.relatedHeld(edge.owner) ||
+      this.proofEpoch.get(edge.target) !== p.epoch ||
+      this.proofEpoch.get(edge.owner) !== witness.parentEpoch ||
+      !this.retiredTargets.has(edge.target) ||
+      !this.aggregateParentCurrent(edge)
+    )
+      return;
+    this.releaseEmptyAggregate(this.unlinkAggregateEdge(edge));
+  }
+
+  onlyPrivatePlacement(target, session, outer) {
+    if (
+      this.sessions.has(outer) ||
+      session === outer ||
+      this.privateSessions.has(session) ||
+      this.navSessions.has(session) ||
+      this.sessions.has(session) ||
+      this.published.has(session) ||
+      this.clientAttachPending(target)
+    )
+      return false;
+    for (const entry of this.sessions.values()) if (entry.targetId === target) return false;
+    return true;
+  }
+
+  privateScopeCurrent(id, session, scope, loader, epoch, revision) {
+    return (
+      typeof loader === 'string' &&
+      !!loader &&
+      this.scopes.get(id) === scope &&
+      this.placements.get(session) === id &&
+      scope.sessionId === session &&
+      scope.loader === loader &&
+      scope.bindingLoaders?.get(scope.root) === loader &&
+      this.aggregateDocument(id).loader === loader &&
+      this.revisions.get(id) === revision &&
+      this.proofEpoch.get(id) === epoch &&
+      !this.gone.has(session) &&
+      !this.detachedSessions.has(session) &&
+      !this.retiredTargets.has(id) &&
+      !this.failedProof.has(id) &&
+      !this.proofNeeded.has(id) &&
+      !this.ownOrigin(id) &&
+      !this.relatedHeld(id) &&
+      !this.targets.get(id)?.guarded &&
+      !this.pageLocked(id)
+    );
+  }
+
+  privateEdgeCurrent(edge, pin) {
+    const { owner, target, outer, session, guardian } = edge;
+    const peers = this.aggregateByChild.get(target);
+    return (
+      !this.closed &&
+      !this.closing &&
+      !edge.parent &&
+      !edge.replaced &&
+      !edge.retired &&
+      this.aggregateParents.get(owner) === edge.group &&
+      edge.group?.edges.get(edge.key) === edge &&
+      peers?.size === 1 &&
+      peers.has(edge) &&
+      pin.entry.published &&
+      this.published.has(pin.caller) &&
+      this.publishing(pin.caller, owner, pin.entry) &&
+      !this.quarantined.has(pin.caller) &&
+      guardian === this.navs.get(owner) &&
+      guardian === this.navSessions.get(outer) &&
+      guardian?.admitted &&
+      guardian.session === outer &&
+      this.privateSessions.has(outer) &&
+      !guardian.failed &&
+      !guardian.retired &&
+      pin.parentScope.aggregateVersion === pin.version &&
+      pin.parentScope.root === edge.frame &&
+      edge.frame === edge.parentFrame &&
+      pin.childScope.parent === owner &&
+      pin.childScope.root === target &&
+      this.onlyPrivatePlacement(target, session, outer) &&
+      (!pin.url || this.frames.get(target) === pin.url) &&
+      this.privateScopeCurrent(
+        owner,
+        outer,
+        pin.parentScope,
+        edge.loader,
+        pin.ownerEpoch,
+        pin.ownerRevision
+      ) &&
+      this.privateScopeCurrent(
+        target,
+        session,
+        pin.childScope,
+        pin.loader,
+        pin.childEpoch,
+        pin.childRevision
+      )
+    );
+  }
+
+  privateEdgePin(edge, caller, entry, parentScope) {
+    const { owner, target } = edge;
+    const childScope = this.scopes.get(target);
+    if (owner !== entry.targetId || !childScope || edge.parent || !edge.guardian) return;
+    const pin = {
+      caller,
+      entry,
+      parentScope,
+      childScope,
+      loader: childScope.loader,
+      ownerEpoch: this.proofEpoch.get(owner),
+      childEpoch: this.proofEpoch.get(target),
+      ownerRevision: this.revisions.get(owner),
+      childRevision: this.revisions.get(target),
+      parentWait: this.placementsPending.get(owner),
+      childWait: this.placementsPending.get(target),
+      version: parentScope.aggregateVersion,
+    };
+    if (this.privateEdgeCurrent(edge, pin)) return pin;
+  }
+
+  beginComposite(message) {
+    if (!this.aggregateDenied(message)) return true;
+    const plan = this.privateCompositePlan(message);
+    if (!plan) return this.leaseCandidate(message);
+    this.privateCompositeReads.set(message, plan);
+    return true;
+  }
+
+  privateCompositePlan(message) {
+    const caller = message.sessionId,
+      entry = this.sessions.get(caller),
+      owner = entry?.targetId;
+    const scope = this.scopes.get(owner),
+      branch = this.aggregateBranches.get(owner);
+    if (
+      !entry ||
+      !scope ||
+      !branch ||
+      this.aggregateTaint.has(message) ||
+      !aggregateMethods.has(message.method) ||
+      this.unplacedRemoteOwner(caller)
+    )
+      return;
+    const pins = new Map(),
+      documents = new Map();
+    for (const group of branch) {
+      if (group.full || group.owners.size) return;
+      for (const edge of group.edges.values()) {
+        if (!edge.required || this.currentAggregate(edge)) continue;
+        const pin = this.privateEdgePin(edge, caller, entry, scope);
+        if (pin) pins.set(edge, pin);
+        else if (!documents.has(edge.target)) {
+          const shared = this.sharedDocumentPin(edge, caller);
+          if (!shared) return;
+          documents.set(edge.target, shared);
+        }
+      }
+    }
+    if (pins.size || documents.size) return { pins, documents };
+  }
+
+  sharedDocumentPin(first, caller) {
+    const { target, owner, guardian } = first;
+    const commit = this.proofCommits.get(target),
+      nav = this.navs.get(target);
+    const entry = this.sessions.get(caller);
+    if (!nav || !commit || !entry || !guardian) return;
+    const pin = {
+      target,
+      owner,
+      guardian,
+      nav,
+      commit,
+      caller,
+      entry,
+      first,
+      version: this.scopes.get(owner)?.aggregateVersion,
+      scope: this.scopes.get(target),
+      parent: this.scopes.get(owner),
+      generation: this.placementGeneration(target),
+      replyGeneration: this.revisions.get(target)?.replyPlacement,
+      observed: this.scopes.get(target)?.placementDocument,
+      parentRevision: this.revisions.get(owner),
+      parentEpoch: this.proofEpoch.get(owner),
+      members: new Map(),
+    };
+    for (const edge of this.aggregateByChild.get(target)) {
+      if (
+        edge.owner !== owner ||
+        edge.group !== first.group ||
+        edge.guardian !== guardian ||
+        edge.frame !== first.frame ||
+        edge.loader !== first.loader ||
+        edge.parentFrame !== first.parentFrame ||
+        !edge.required ||
+        edge.replaced ||
+        edge.retired
+      )
+        return;
+      pin.members.set(edge, edge.parent && this.sessions.get(edge.session));
+    }
+    const edges = [...pin.members.keys()];
+    if (!edges.some((edge) => edge.parent) || !edges.some((edge) => !edge.parent || edge.placed))
+      return;
+    if (this.sharedDocumentCurrent(pin)) return pin;
+  }
+
+  matchingChildEvidence(pin, checking) {
+    const { commit, scope, target } = pin;
+    const now = this.proofCommits.get(target),
+      seen = scope?.placementDocument;
+    const matching = (loader) => loader === commit.loader || (checking && loader === undefined);
+    const sameCommit =
+      !now ||
+      (now.guardian === commit.guardian &&
+        now.epoch === commit.epoch &&
+        now.id === commit.id &&
+        now.loader === commit.loader &&
+        now.url === commit.url);
+    return (
+      (now === commit || (checking && sameCommit)) &&
+      (seen === pin.observed || checking) &&
+      seen?.frame === commit.id &&
+      matching(seen.loader) &&
+      seen.url === commit.url &&
+      seen.origin === URL.parse(commit.url)?.origin &&
+      seen.failed === undefined &&
+      matching(scope.loader) &&
+      matching(scope.bindingLoaders?.get(commit.id))
+    );
+  }
+
+  sharedDocumentCurrent(pin, checking = false) {
+    const { target, owner, guardian, nav, commit, caller, entry, scope, parent } = pin;
+    const peers = this.aggregateByChild.get(target);
+    if (
+      pin.lost ||
+      (checking && [...pin.members.keys()].some((edge) => edge.placed?.shared !== pin)) ||
+      this.closed ||
+      this.closing ||
+      !peers ||
+      peers.size !== pin.members.size ||
+      (checking
+        ? this.revisions.get(target)?.replyPlacement !== pin.replyGeneration
+        : this.placementGeneration(target) !== pin.generation) ||
+      this.revisions.get(owner) !== pin.parentRevision ||
+      this.proofEpoch.get(owner) !== pin.parentEpoch ||
+      !entry.published ||
+      !this.published.has(caller) ||
+      !this.publishing(caller, owner, entry) ||
+      this.quarantined.has(caller) ||
+      !this.matchingChildEvidence(pin, checking) ||
+      commit.guardian !== nav ||
+      commit.epoch !== this.proofEpoch.get(target) ||
+      this.navs.get(target) !== nav ||
+      !nav.admitted ||
+      nav.failed ||
+      nav.retired ||
+      this.navSessions.get(nav.session) !== nav ||
+      !this.privateSessions.has(nav.session) ||
+      this.gone.has(nav.session) ||
+      this.detachedSessions.has(nav.session) ||
+      this.navs.get(owner) !== guardian ||
+      !guardian.admitted ||
+      guardian.failed ||
+      guardian.retired ||
+      this.navSessions.get(guardian.session) !== guardian ||
+      !this.privateSessions.has(guardian.session) ||
+      this.gone.has(guardian.session) ||
+      this.detachedSessions.has(guardian.session) ||
+      !scope ||
+      !parent ||
+      scope !== this.scopes.get(target) ||
+      parent !== this.scopes.get(owner) ||
+      parent.aggregateVersion !== pin.version ||
+      this.retiredTargets.has(owner) ||
+      this.pendingTarget(owner) ||
+      !scope.setup ||
+      ((!scope.ready || scope.pending) && !(checking && this.placementsPending.has(target))) ||
+      scope.failed ||
+      !scope.ownersReady ||
+      !this.sameDocumentOrdinary(commit.url) ||
+      !commit.loader ||
+      commit.id !== target ||
+      scope.root !== commit.id ||
+      scope.parent !== owner ||
+      this.frames.get(commit.id) !== commit.url ||
+      this.targets.get(target)?.url !== commit.url ||
+      this.clientAttachPending(target) ||
+      this.pendingTarget(target) ||
+      this.retiredTargets.has(target) ||
+      this.failedProof.has(target) ||
+      this.proofNeeded.has(target) ||
+      this.relatedHeld(target) ||
+      this.pageLocked(target) ||
+      this.targets.get(target)?.guarded ||
+      this.ownOrigin(owner) ||
+      this.relatedHeld(owner) ||
+      this.failedProof.has(owner)
+    )
+      return false;
+    const parentDoc = this.aggregateDocument(owner);
+    for (const [edge, issued] of pin.members) {
+      if (
+        !peers.has(edge) ||
+        edge.retired ||
+        edge.group?.edges.get(edge.key) !== edge ||
+        this.aggregateParents.get(owner) !== edge.group ||
+        edge.frame !== parentDoc.frame ||
+        !edge.loader ||
+        edge.loader !== parentDoc.loader ||
+        !this.aggregateParentFrame(edge) ||
+        this.parents.get(commit.id) !== edge.parentFrame ||
+        this.gone.has(edge.session) ||
+        this.detachedSessions.has(edge.session) ||
+        this.quarantined.has(edge.session) ||
+        edge.session === nav.session
+      )
+        return false;
+      if (edge.parent) {
+        if (
+          !issued ||
+          edge.outer !== caller ||
+          edge.parent !== entry ||
+          !issued.published ||
+          issued.publishedAggregate !== edge ||
+          !this.published.has(edge.session) ||
+          !this.publishing(edge.session, target, issued) ||
+          issued.parent !== caller ||
+          issued.frameId !== commit.id ||
+          !this.sameWorldDocument(edge.session, {
+            targetId: target,
+            frameId: commit.id,
+            loaderId: commit.loader,
+          })
+        )
+          return false;
+      } else if (
+        edge.outer !== guardian.session ||
+        this.placements.get(edge.session) !== target ||
+        this.sessions.has(edge.session) ||
+        this.privateSessions.has(edge.session) ||
+        this.navSessions.has(edge.session)
+      )
+        return false;
+    }
+    return true;
+  }
+
+  async proveSharedDocument(message, pin, deadline, checking = false) {
+    const current = () =>
+      this.owns(message) &&
+      !this.finished.has(message) &&
+      !this.aggregateTaint.has(message) &&
+      Date.now() < deadline &&
+      this.sharedDocumentCurrent(pin, checking);
+    if (!current()) return false;
+    const child = await this.ordinaryPlacementInfo(pin.target, deadline);
+    if (
+      !current() ||
+      child?.type !== 'iframe' ||
+      child.parentId !== pin.owner ||
+      child.url !== pin.commit.url ||
+      child.openerId
+    )
+      return false;
+    const parent = await this.ordinaryPlacementInfo(pin.owner, deadline);
+    if (
+      !current() ||
+      parent?.type !== 'page' ||
+      parent.openerId ||
+      parent.parentId ||
+      parent.url !== this.frames.get(pin.parent.root)
+    )
+      return false;
+    const sessions = new Set([pin.nav.session]);
+    for (const edge of pin.members.keys()) {
+      if (child.parentFrameId !== undefined && child.parentFrameId !== edge.parentFrame)
+        return false;
+      sessions.add(edge.session);
+    }
+    for (const session of sessions) {
+      const enabled = await this.call('Page.enable', {}, session, deadline);
+      if (
+        !current() ||
+        enabled.error ||
+        enabled.sessionId !== session ||
+        invalidAck(enabled.result)
+      )
+        return false;
+      const reply = await this.call('Page.getFrameTree', {}, session, deadline);
+      if (
+        (checking && !this.sameCompositeTree(pin, session, reply)) ||
+        !current() ||
+        !this.privateTreeMatches(
+          reply,
+          { target: pin.target, parentFrame: pin.first.parentFrame, session },
+          { loader: pin.commit.loader },
+          child.url
+        )
+      )
+        return false;
+      if (!checking) {
+        pin.trees ??= new Map();
+        pin.trees.set(
+          session,
+          new Map(this.documentFrames(reply.result.frameTree).map((f) => [f.id, f]))
+        );
+      }
+    }
+    return true;
+  }
+
+  sameCompositeTree(pin, session, reply) {
+    const frames = this.documentFrames(reply.result?.frameTree),
+      previous = pin.trees?.get(session);
+    return (
+      !!previous &&
+      frames?.length === previous.size &&
+      frames.every((f) => {
+        const prior = previous.get(f.id);
+        return (
+          prior &&
+          prior.loaderId === f.loaderId &&
+          prior.parentId === f.parentId &&
+          prior.securityOrigin === f.securityOrigin &&
+          documentLocation(prior) === documentLocation(f)
+        );
+      })
+    );
+  }
+
+  async ordinaryPlacementInfo(id, deadline) {
+    const reply = await this.call('Target.getTargetInfo', { targetId: id }, undefined, deadline);
+    const item = reply.result?.targetInfo;
+    if (
+      !reply.error &&
+      reply.sessionId === undefined &&
+      item?.targetId === id &&
+      this.sameDocumentOrdinary(item.url) &&
+      !this.privateInfo(item)
+    )
+      return item;
+  }
+
+  privateTreeMatches(reply, edge, pin, url) {
+    const frames = this.documentFrames(reply.result?.frameTree),
+      root = frames?.[0];
+    return (
+      !reply.error &&
+      reply.sessionId === edge.session &&
+      root?.id === edge.target &&
+      root.parentId === edge.parentFrame &&
+      root.loaderId === pin.loader &&
+      documentLocation(root) === url &&
+      frames.every(
+        (f) =>
+          typeof f.loaderId === 'string' &&
+          f.loaderId &&
+          this.sameDocumentOrdinary(f.url) &&
+          f.securityOrigin === URL.parse(f.url)?.origin &&
+          f.unreachableUrl === undefined &&
+          f.unreachableURL === undefined &&
+          !this.protectedFrame(f)
+      )
+    );
+  }
+
+  async provePrivateEdge(message, edge, pin, deadline) {
+    const live = () =>
+      Date.now() < deadline &&
+      this.owns(message) &&
+      !this.finished.has(message) &&
+      !this.aggregateTaint.has(message) &&
+      this.privateEdgeCurrent(edge, pin);
+    if (!live()) return false;
+    const child = await this.ordinaryPlacementInfo(edge.target, deadline);
+    if (
+      !live() ||
+      child?.type !== 'iframe' ||
+      child.parentId !== edge.owner ||
+      (child.parentFrameId !== undefined && child.parentFrameId !== edge.parentFrame) ||
+      child.openerId
+    )
+      return false;
+    const parent = await this.ordinaryPlacementInfo(edge.owner, deadline);
+    if (
+      !live() ||
+      parent?.type !== 'page' ||
+      parent.openerId ||
+      parent.parentId ||
+      parent.url !== this.frames.get(edge.frame)
+    )
+      return false;
+    const enabled = await this.call('Page.enable', {}, edge.session, deadline);
+    if (
+      !live() ||
+      enabled.error ||
+      enabled.sessionId !== edge.session ||
+      invalidAck(enabled.result)
+    )
+      return false;
+    const read = await this.call('Page.getFrameTree', {}, edge.session, deadline);
+    if (!live() || !this.privateTreeMatches(read, edge, pin, child.url)) return false;
+    pin.url = child.url;
+    return true;
+  }
+
+  async provePrivateComposite(message) {
+    const plan = this.privateCompositeReads.get(message);
+    if (!plan || plan.proved) return false;
+    const deadline = Date.now() + ANSWER_MS;
+    for (const [edge, pin] of plan.pins)
+      if (!(await this.provePrivateEdge(message, edge, pin, deadline))) return false;
+    for (const pin of plan.documents.values())
+      if (!(await this.proveSharedDocument(message, pin, deadline))) return false;
+    if (
+      !this.owns(message) ||
+      this.finished.has(message) ||
+      this.aggregateTaint.has(message) ||
+      this.privatePlanLost(plan)
+    )
+      return false;
+    for (const pin of plan.documents.values())
+      for (const edge of pin.members.keys()) edge.placed = { shared: pin };
+    plan.proved = true;
+    return true;
+  }
+
+  privatePlanLost(plan, documents) {
+    if (!plan) return false;
+    for (const pin of plan.documents.values())
+      if (!this.sharedDocumentCurrent(pin, documents?.has(pin))) return true;
+    for (const [edge, pin] of plan.pins) if (!this.privateEdgeCurrent(edge, pin)) return true;
+    return false;
+  }
+
+  privateCompositeReady(plan, edge, waiting) {
+    const pin = plan?.pins.get(edge);
+    if (!pin)
+      return Boolean(waiting && !plan?.sent && plan?.documents.get(edge.target)?.members.has(edge));
+    const beforeSend = waiting && !plan.sent;
+    if (!plan.proved && !beforeSend) return false;
+    const ready = (s, id, initial) =>
+      (s.ready && s.ownersReady && s.setup && !s.failed && !s.pending) ||
+      (beforeSend && initial && this.placementsPending.get(id) === initial);
+    return (
+      ready(pin.parentScope, edge.owner, pin.parentWait) &&
+      ready(pin.childScope, edge.target, pin.childWait)
+    );
+  }
+
+  aggregateBlocked(session, plan, waiting = false, documents, leased = false) {
+    if (this.privatePlanLost(plan, documents)) return true;
+    const target = this.scopeTarget(session),
+      branch = this.aggregateBranches.get(target);
+    const scope = this.scopes.get(target);
+    if (
+      !leased &&
+      typeof this.privateFrames === 'function' &&
+      scope?.remoteBackendOwners?.size &&
+      !scope.privatePlaced
+    )
+      return true;
+    if (!branch) return false;
+    for (const group of branch)
+      if (this.groupBlocksComposite(group, plan, waiting, documents, leased)) return true;
+    return false;
+  }
+
+  groupBlocksComposite(group, plan, waiting, documents, leased = false) {
+    if (group.full || (group.owners.size && !leased)) return true;
+    let checked;
+    for (const edge of group.edges.values()) {
+      if (!edge.required || (leased && edge.gone)) continue;
+      const shared = edge.placed?.shared;
+      if (shared && checked?.has(shared)) continue;
+      if (
+        shared && documents?.has(shared)
+          ? this.sharedDocumentCurrent(shared, true)
+          : this.currentAggregate(edge)
+      ) {
+        if (shared) (checked ??= new Set()).add(shared);
+      } else if (!this.privateCompositeReady(plan, edge, waiting)) return true;
+    }
+    return false;
+  }
+
+  aggregateDenied(message, waiting = false, documents) {
+    return (
+      this.aggregateTaint.has(message) ||
+      (aggregateMethods.has(message.method) &&
+        (this.aggregateBranches.size ||
+          typeof this.privateFrames === 'function' ||
+          this.privateCompositeReads.has(message)) &&
+        this.aggregateBlocked(
+          message.sessionId,
+          this.privateCompositeReads.get(message),
+          waiting,
+          documents,
+          this.leaseHolds(this.leasedComposites.get(message))
+        ))
+    );
+  }
+
+  leasedMethod({ method, params }) {
+    return (
+      method === 'Page.captureScreenshot' ||
+      method === 'Page.printToPDF' ||
+      method === 'Page.captureSnapshot' ||
+      method === 'Page.startScreencast' ||
+      method === 'LayerTree.makeSnapshot' ||
+      method === 'LayerTree.replaySnapshot' ||
+      method === 'LayerTree.profileSnapshot' ||
+      (method === 'HeadlessExperimental.beginFrame' && !!params?.screenshot)
+    );
+  }
+
+  leaseCandidate(message) {
+    return (
+      this.framesLease &&
+      this.leasedMethod(message) &&
+      !this.aggregateTaint.has(message) &&
+      !this.aggregateBlocked(
+        message.sessionId,
+        this.privateCompositeReads.get(message),
+        false,
+        undefined,
+        true
+      )
+    );
+  }
+
+  leaseHolds(lease) {
+    return Boolean(
+      lease &&
+        this.scopes.get(lease.target) === lease.scope &&
+        this.revisions.get(lease.target) === lease.revision &&
+        lease.scope.loader === lease.loader &&
+        lease.scope.sessionId === lease.session
+    );
+  }
+
+  async leaseComposite(message) {
+    if (!this.leaseCandidate(message)) return false;
+    const target = this.scopeTarget(message.sessionId);
+    const scope = this.scopes.get(target);
+    if (
+      !scope?.ready ||
+      !scope.ownersReady ||
+      !scope.setup ||
+      scope.failed ||
+      scope.pending ||
+      !scope.remoteBackendOwners
+    )
+      return false;
+    const revision = this.revisions.get(target);
+    const { loader, sessionId: session } = scope;
+    let list;
+    let timer;
+    try {
+      list = await Promise.race([
+        this.privateFrames(target),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, ANSWER_MS);
+        }),
+      ]);
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+    const lease = { target, scope, revision, loader, session };
+    if (
+      this.finished.has(message) ||
+      !this.owns(message) ||
+      !this.leaseHolds(lease) ||
+      !Array.isArray(list?.frames) ||
+      !this.privateFrameListRooted(list, list.frames, scope, loader)
+    )
+      return false;
+    lease.claim = { framesRevision: list.revision, rootLoaderId: list.rootLoaderId };
+    this.leasedComposites.set(message, lease);
+    if (!this.aggregateDenied(message)) return true;
+    this.leasedComposites.delete(message);
+    return false;
+  }
+
+  needsSurfacePlacement(method) {
+    return (
+      method === 'Page.captureScreenshot' ||
+      method === 'Page.startScreencast' ||
+      (typeof this.privateFrames === 'function' && method?.startsWith('Input.'))
+    );
+  }
+
+  pendingSurface(message) {
+    const { method, sessionId } = message;
+    if (!this.needsSurfacePlacement(method)) return false;
+    return this.paintPlacementPending(sessionId) || this.unleasedRemoteOwner(message);
+  }
+
+  unplacedRemoteOwner(sessionId) {
+    if (!this.extensionFrames || typeof this.privateFrames !== 'function') return false;
+    const target = this.scopeTarget(sessionId);
+    const scope = this.scopes.get(target);
+    if (!scope?.ownersReady) return true;
+    if (!scope.remoteBackendOwners?.size) return false;
+    return (
+      !scope.privatePlaced || scope.privatePlacement?.tabRevision !== this.revisions.get(target)
+    );
+  }
+
   shouldStopCast(sessionId) {
     const targetId = this.scopeTarget(sessionId);
-    return this.locked(sessionId) || Boolean(targetId && this.extensionPresent(targetId));
+    const leased = this.leaseHolds(this.leasedCasts.get(sessionId));
+    return (
+      this.aggregateBlocked(
+        sessionId,
+        this.privateCompositeCasts.get(sessionId),
+        false,
+        undefined,
+        leased
+      ) ||
+      this.paintPlacementPending(sessionId) ||
+      (this.unplacedRemoteOwner(sessionId) && !leased) ||
+      this.locked(sessionId) ||
+      Boolean(targetId && this.extensionPresent(targetId))
+    );
+  }
+
+  withheldCast({ method, sessionId }) {
+    if (method === LEASE_LOST) return true;
+    return (
+      method === 'Page.screencastFrame' &&
+      (!this.casts.has(sessionId) || this.shouldStopCast(sessionId))
+    );
+  }
+
+  startCast(message) {
+    const { sessionId } = message;
+    this.casts.add(sessionId);
+    const plan = this.privateCompositeReads.get(message);
+    if (plan?.proved) this.privateCompositeCasts.set(sessionId, plan);
+    else this.privateCompositeCasts.delete(sessionId);
+    const lease = this.leasedComposites.get(message);
+    if (lease) this.leasedCasts.set(sessionId, lease);
+    else this.leasedCasts.delete(sessionId);
   }
 
   forgetCast(sessionId) {
     if (!this.casts.has(sessionId)) return false;
     this.casts.delete(sessionId);
+    this.privateCompositeCasts.delete(sessionId);
+    this.leasedCasts.delete(sessionId);
     void this.call('Page.stopScreencast', {}, sessionId);
     return true;
   }
 
+  debuggerReplyLocked(command) {
+    if (!debuggerAdmitted(command?.method)) return false;
+    const id = this.scopeTarget(command.sessionId);
+    return this.debuggerLeases.get(id)?.state !== 'placed' || this.debuggerLocked(id);
+  }
+
+  pendingReplyDenied(
+    message,
+    waiting = false,
+    confirmed = this.pendingCompositeReplies.get(message)?.confirmed,
+    verifyGap = true
+  ) {
+    const state = this.pendingCompositeReplies.get(message);
+    if (state) {
+      for (const pin of state.documents) {
+        if (!this.sharedDocumentCurrent(pin, confirmed?.has(pin))) return true;
+        if (confirmed && verifyGap && state.gaps.get(pin) !== pin.gaps) return true;
+      }
+    }
+    return this.aggregateDenied(message, waiting, confirmed);
+  }
+
+  pendingChildRefresh(message) {
+    const state = this.pendingCompositeReplies.get(message);
+    if (!state || !this.placementsPending.size) return false;
+    const waits = this.placementPromises(message.sessionId);
+    if (!waits) return false;
+    const children = new Set([...state.documents].map((pin) => pin.target));
+    const pending = [...waits.keys()].filter((id) => this.placementsPending.has(id));
+    return (
+      pending.length > 0 &&
+      pending.every((id) => children.has(id)) &&
+      !this.unplacedRemoteOwner(message.sessionId)
+    );
+  }
+
+  checkPendingComposite(message, waiting) {
+    const state = this.pendingCompositeReplies.get(message);
+    if (!this.pendingReplyDenied(message, waiting) && !this.pendingChildRefresh(message))
+      return false;
+    if (
+      !state ||
+      state.confirmed ||
+      this.aggregateTaint.has(message) ||
+      this.pendingReplyDenied(message, false, state.documents, !!state.check)
+    )
+      return true;
+    if (
+      state.check &&
+      [...state.documents].some(
+        (pin) =>
+          this.placementsPending.has(pin.target) &&
+          this.placementsPending.get(pin.target) !== state.waits.get(pin.target)
+      )
+    )
+      return true;
+    if (!state.check) {
+      state.gaps = new Map([...state.documents].map((pin) => [pin, pin.gaps]));
+      state.waits = new Map(
+        [...state.documents].map((pin) => [pin.target, this.placementsPending.get(pin.target)])
+      );
+      state.check = Promise.resolve()
+        .then(() => this.confirmPendingComposite(message, state))
+        .catch(() => false)
+        .then((ok) => {
+          if (ok && !this.pendingReplyDenied(message, false, state.documents)) {
+            state.confirmed = state.documents;
+            return true;
+          }
+          if (!this.finished.has(message) && this.owns(message)) {
+            this.aggregateTaint.add(message);
+            this.refuse(message);
+          }
+          return false;
+        });
+    }
+    return false;
+  }
+
+  async confirmPendingComposite(message, state) {
+    const deadline = Date.now() + ANSWER_MS;
+    if (this.pendingChildRefresh(message) && !(await this.placed(message.sessionId, ANSWER_MS)))
+      return false;
+    for (const pin of state.documents) {
+      if (!(await this.proveSharedDocument(message, pin, deadline, true))) return false;
+    }
+    return true;
+  }
+
   stopCasts() {
+    if (this.aggregateBranches.size)
+      for (const command of this.pendingContent) {
+        if (this.checkPendingComposite(command, true)) this.aggregateTaint.add(command);
+      }
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
-        pageScoped(message.method) &&
-        this.locked(message.sessionId) &&
-        !this.blankAdmission(message)
+        this.checkPendingComposite(message) ||
+        (this.pendingSurface(message) &&
+          !(
+            this.pendingCompositeReplies.get(message)?.check && this.pendingChildRefresh(message)
+          )) ||
+        (this.scopedRead(message.method, message.sessionId) &&
+          (this.locked(message.sessionId) || this.debuggerReplyLocked(message)) &&
+          !this.blankAdmission(message))
       ) {
         message.locked = true;
         this.refuse(message);
@@ -2693,6 +5071,8 @@ class Guard {
     scope.root = tree?.frame?.id;
     scope.loader = tree?.frame?.loaderId;
     scope.treeFrames = new Set(all.map((frame) => frame.id));
+    scope.bindingLoaders = new Map();
+    scope.fragments = undefined;
     scope.frames = new Set([...scope.treeFrames, ...scope.owners]);
     scope.extensionOwners ??= new Set();
     const parentId = tree?.frame?.parentId;
@@ -2704,9 +5084,15 @@ class Guard {
           )?.[0];
     scope.tree = all.length > 0;
     scope.ready = scope.tree && !scope.failed && !scope.pending;
-    if (this.targets.get(targetId)?.type === 'iframe' && !scope.parent) scope.ready = false;
     for (const frame of all) {
       const url = this.framed(frame);
+      scope.bindingLoaders.set(frame.id, frame.loaderId);
+      if (frame.urlFragment !== undefined && frame.urlFragment !== '' && url === frame.url)
+        (scope.fragments ??= new Map()).set(frame.id, {
+          url,
+          location: documentLocation(frame) ?? null,
+          revision: this.revisions.get(targetId),
+        });
       this.frames.set(frame.id, url);
       if (frame.parentId) this.parents.set(frame.id, frame.parentId);
     }
@@ -2799,6 +5185,7 @@ class Guard {
     if (local.size !== scope.treeFrames.size || owners.length !== local.size - 1) return refused();
     this.recordOwners(targetId, { children: owners });
     scope.remoteBackendOwners = remote;
+    if (!remote.size) scope.privateProtected = false;
   }
 
   snapshotDocumentOwners(scope, documents, strings, nodes, backend, owners, remote) {
@@ -2912,6 +5299,8 @@ class Guard {
       return;
     }
     scope.owners.add(node.frameId);
+    if (this.knownUrl(node.contentDocument?.documentURL))
+      this.ownDocument(undefined, { id: node.frameId, url: node.contentDocument.documentURL });
     if (!node.contentDocument) scope.remoteOwners.add(node.frameId);
     scope.frames.add(node.frameId);
     if (!this.frames.has(node.frameId)) this.frames.set(node.frameId, '');
@@ -2921,14 +5310,10 @@ class Guard {
       this.noteExtensionMarker(scope, node.frameId, marker);
       return;
     }
-    const source = (node.attributes ?? []).indexOf('src');
-    const evidence = [
-      source < 0 ? undefined : node.attributes[source + 1],
-      node.contentDocument?.documentURL,
-    ];
-    if (scope.attachedFrames.has(node.frameId) && evidence.some((url) => this.is.url(url))) {
+    const url = node.contentDocument?.documentURL;
+    if (scope.attachedFrames.has(node.frameId) && this.is.url(url)) {
       scope.protectedOwner = true;
-      scope.knownProtectedOwner ||= evidence.some((url) => !inherits(url) && this.is.url(url));
+      scope.knownProtectedOwner = true;
     }
   }
 
@@ -2942,11 +5327,11 @@ class Guard {
       return active.promise;
     }
     this.scope(targetId).ready = false;
-    this.stopCasts();
     const entry = { sessionId, again: false };
     this.placementsPending.set(targetId, entry);
     entry.promise = Promise.resolve().then(() => this.placeNext(targetId, entry));
     this.placing.set(targetId, entry.promise);
+    this.stopCasts();
     return entry.promise;
   }
 
@@ -3037,13 +5422,14 @@ class Guard {
     const setupErrors = [
       enabled.error && { error: enabled.error },
       owners.error && { error: owners.error },
-      attached.error && attached.error.message !== NO_AUTO_ATTACH && { error: attached.error },
+      attached.error &&
+        attached.error.message !== TRANSPORT_NO_AUTO_ATTACH && { error: attached.error },
       cleanupFailed && { error: disabled.error },
     ].filter(Boolean);
     const { soft, broken } = await this.markSetupRefusal(targetId, setupErrors);
     scope.setup = Boolean(
       (!enabled.error || soft) &&
-        (!attached.error || attached.error.message === NO_AUTO_ATTACH || soft)
+        (!attached.error || attached.error.message === TRANSPORT_NO_AUTO_ATTACH || soft)
     );
     const provenErrorPage = soft;
     if (provenErrorPage) scope.ownersReady = true;
@@ -3052,8 +5438,7 @@ class Guard {
     const moved = deadline !== undefined && this.revisions.get(targetId) !== revision;
     scope.failed = (soft ? false : broken) || !scope.ownersReady || late || moved;
     scope.ready = Boolean(scope.tree && !scope.failed && !scope.pending);
-    if (this.targets.get(targetId)?.type === 'iframe' && !scope.parent) scope.ready = false;
-    if (!this.pageLocked(targetId) && this.debuggerLeases.get(targetId)?.state === 'suspended')
+    if (!this.debuggerLocked(targetId) && this.debuggerLeases.get(targetId)?.state === 'suspended')
       this.setDebuggerLease(targetId, 'placed');
     this.stopCasts();
     await Promise.all(
@@ -3115,7 +5500,7 @@ class Guard {
 
   noteChildTargetInfo(info) {
     if (!info?.targetId) return;
-    if (this.scopes.has(info.targetId) && this.is.url(info.url))
+    if (this.scopes.has(info.targetId) && this.privateTarget(info))
       this.frames.set(info.targetId, info.url);
     if (
       typeof info.url === 'string' &&
@@ -3167,7 +5552,7 @@ class Guard {
     if (session) this.placing.set(targetId, this.place(targetId, session));
   }
 
-  scopeFrames({ method, params = {} }, targetId) {
+  scopeFrames({ method, params = {}, sessionId }, targetId) {
     if (method === 'Page.frameAttached') {
       const scope = this.scope(targetId);
       scope.frames.add(params.frameId);
@@ -3180,13 +5565,15 @@ class Guard {
     if (method === 'Page.frameNavigated' && params.frame)
       this.scopeNavigated(params.frame, targetId);
     const foreign =
-      params.context?.auxData?.type === 'isolated' && EXTENSIONS.test(params.context?.origin ?? '');
+      params.context?.auxData?.type === 'isolated' &&
+      this.is.foreignWorld(params.context?.origin ?? '');
     if (
       method === 'Runtime.executionContextCreated' &&
       !foreign &&
       this.is.contextOrigin(params.context?.origin)
     ) {
       this.commitScope(targetId);
+      this.contextDocument(sessionId, params.context);
       const id = params.context.auxData?.frameId;
       if (id) {
         this.scope(targetId).frames.add(id);
@@ -3194,16 +5581,13 @@ class Guard {
       } else this.scope(targetId).ready = false;
     }
     if (method === 'Page.frameDetached') {
-      if (params.reason === 'swap') {
-        this.frames.set(params.frameId, '');
-        for (const [id, scope] of this.scopes) if (scope.root === params.frameId) this.refresh(id);
-      } else this.removeFrame(params.frameId);
+      if (params.reason === 'swap') this.swappedFrame(targetId, params.frameId);
+      else this.removeFrame(params.frameId, targetId);
       this.refresh(targetId);
     }
   }
 
   scopeNavigated(frame, targetId) {
-    this.forgetBindings(frame.id, frame.parentId ? undefined : targetId);
     const scope = this.scope(targetId);
     const priorRoot = this.frameRoots.get(targetId);
     if (!frame.parentId && priorRoot && priorRoot !== frame.id) this.forgetFailedUrl(targetId);
@@ -3212,7 +5596,7 @@ class Guard {
         this.frames.delete(scope.root);
         this.parents.delete(scope.root);
       } else {
-        for (const id of scope.frames) if (id !== targetId) this.removeFrame(id);
+        for (const id of scope.frames) if (id !== targetId) this.removeFrame(id, targetId);
       }
       scope.root = frame.id;
       scope.frames.clear();
@@ -3227,21 +5611,30 @@ class Guard {
     scope.frames.add(frame.id);
     if (frame.parentId && frame.id !== scope.root) scope.remoteOwners.delete(frame.id);
     this.frames.set(frame.id, this.framed(frame));
-    if (typeof frame.loaderId === 'string' && frame.loaderId) {
-      const previous = this.frameLoaders.get(frame.id);
-      this.frameLoaders.set(frame.id, frame.loaderId);
-      if (previous !== undefined && previous !== frame.loaderId) {
-        this.forgetProbeFrame(frame.id);
-        this.forgetFailedUrl(targetId);
-      }
-    }
+    this.noteFrameLoader(frame, scope.root, targetId);
     if (frame.parentId) {
       this.parents.set(frame.id, frame.parentId);
       this.refresh(targetId);
     }
   }
 
-  removeFrame(frameId) {
+  noteFrameLoader(frame, root, targetId) {
+    if (typeof frame.loaderId !== 'string' || !frame.loaderId) return;
+    const previous = this.frameLoaders.get(frame.id);
+    this.frameLoaders.set(frame.id, frame.loaderId);
+    if (previous === undefined || previous === frame.loaderId) return;
+    this.forgetProbeFrame(frame.id);
+    if (frame.id === root && !this.errorFrames.has(frame.id)) this.forgetFailedUrl(targetId);
+  }
+
+  swappedFrame(targetId, frameId) {
+    this.forgetBindings(frameId);
+    for (const id of this.relatedFrames([frameId])) this.dropFrameWorlds(targetId, id);
+    this.frames.set(frameId, '');
+    for (const [id, scope] of this.scopes) if (scope.root === frameId) this.refresh(id);
+  }
+
+  removeFrame(frameId, targetId) {
     const gone = new Set([frameId]);
     for (let size = 0; size !== gone.size; ) {
       size = gone.size;
@@ -3250,6 +5643,7 @@ class Guard {
     }
     this.forgetBindings(frameId, undefined, gone);
     for (const id of gone) {
+      this.dropFrameWorlds(targetId, id);
       this.frames.delete(id);
       this.parents.delete(id);
       this.frameLoaders.delete(id);
@@ -3302,90 +5696,143 @@ class Guard {
       proof &&
         this.navs.get(proof.targetId) === proof.nav &&
         this.revisions.get(proof.targetId) === proof.revision &&
+        (!proof.closeState || this.currentBlankClose(proof)) &&
         this.strandable(proof.targetId, proof.nav)
     );
   }
 
   fresh(proof) {
     return (
-      this.currentProof(proof) && !this.pageLocked(proof.targetId, new Set(), false, proof.view)
+      this.currentProof(proof) &&
+      !this.pageLocked(proof.targetId, undefined, proof.closeState?.priorRootSeal)
     );
   }
 
-  async stranded(targetId) {
-    let nav = this.navs.get(targetId);
+  currentBlankClose({ targetId, nav, closeState }) {
+    return (
+      this.readiness.get(targetId) === closeState &&
+      nav === closeState.nav &&
+      nav.session === nav.historyPageRefusal &&
+      !nav.retired &&
+      this.navSessions.get(nav.session) === nav &&
+      this.publishing(closeState.sessionId, targetId, closeState.entry) &&
+      !this.ownOrigin(targetId) &&
+      !this.retiredTargets.has(targetId)
+    );
+  }
+
+  neutralCloseTree(tree, root) {
+    const frames = this.documentFrames(tree);
+    const frame = frames?.[0];
+    return (
+      frames?.length === 1 &&
+      frame.id === root &&
+      !frame.parentId &&
+      frame.loaderId === undefined &&
+      frame.url === BLANKED &&
+      !frame.urlFragment &&
+      ['null', '://'].includes(frame.securityOrigin) &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined &&
+      !this.frameLive(frame)
+    );
+  }
+
+  async confirmBlankClose(proof, closeState) {
+    const info = await this.openerInfo(proof.targetId);
     if (
-      !nav &&
-      this.tabs.get(targetId)?.admitted &&
-      this.tabs.get(targetId)?.error &&
-      !this.relatedHeld(targetId)
-    ) {
-      this.touch(targetId);
-      nav = this.navs.get(targetId);
-      if (nav) await nav.ready;
-    }
+      info?.type !== 'page' ||
+      info.url !== BLANKED ||
+      this.privateTarget(info) ||
+      (await this.confirmHeldAncestry(info))
+    )
+      return null;
+    const closing = { ...proof, closeState };
+    return this.fresh(closing) ? closing : null;
+  }
+
+  staleClose(message) {
+    if (message.method !== 'Target.closeTarget') return false;
+    const current = this.pendingCloseChecks.get(message);
+    if (current) return !current();
+    const proof = this.recoveries.get(message);
+    return proof?.closeState && !this.fresh(proof);
+  }
+
+  async stranded(targetId, command) {
+    const nav = this.navs.get(targetId);
     if (!this.strandable(targetId, nav)) return null;
     if (!(await this.placed(nav.session)) || !this.strandable(targetId, nav)) return null;
     const proof = { targetId, nav, revision: this.revisions.get(targetId) };
-    const answer = await this.answered(this.call('Page.getFrameTree', {}, nav.session));
+    const state =
+      command?.method === 'Target.closeTarget' &&
+      command.sessionId === undefined &&
+      this.readiness.get(targetId);
+    let blank = false;
+    const observation = state?.blankExitRoot
+      ? {
+          unplacedTree: (tree, session) => {
+            blank = session === nav.session && this.neutralCloseTree(tree, state.blankExitRoot);
+          },
+        }
+      : undefined;
+    const answer = await this.answered(
+      this.call('Page.getFrameTree', {}, nav.session, undefined, undefined, observation)
+    );
     if (!this.currentProof(proof)) return null;
+    if (blank && answer?.error) return this.confirmBlankClose(proof, state);
     const frames = answer && !answer.error ? this.documentFrames(answer.result?.frameTree) : null;
     if (!frames || frames[0].parentId) return null;
     if (frames.some((frame) => this.frameLive(frame))) {
       this.commitScope(targetId);
       return null;
     }
+    const reported = this.targets.get(targetId)?.reported;
+    if (
+      this.is.target({
+        url: reported,
+        type: 'page',
+        documentURL: frames[0].url,
+        unreachableURL: frames[0].unreachableUrl,
+        securityOrigin: frames[0].securityOrigin,
+      })
+    )
+      return null;
     proof.view = this.errorView(targetId, frames);
     if (!this.fresh(proof)) return null;
     for (const frame of frames) this.noteError(frame, nav.session);
-    if (frames[0].url === ERROR_PAGE && this.protectedFrame(frames[0]) && !nav.scrub) {
-      nav.scrub = this.scrubbing(nav, frames[0]);
-      nav.erred = true;
-    }
-    this.targets.get(targetId).real = false;
-    if (this.is.url(this.targets.get(targetId).reported))
-      for (const [id, entry] of this.sessions)
-        if (entry.targetId === targetId && !this.quarantined.has(id))
-          this.quarantine(id, this.hints.get(targetId) ?? {});
     return proof;
   }
 
-  async frame(frameId, strict = false) {
+  async frame(frameId) {
     if (frameId === undefined) return false;
-    if (this.errorFrames.has(frameId)) return true;
+    if (this.errorFrames.has(frameId) || this.ownOrigin(frameId)) return true;
     for (const scope of this.scopes.values()) {
       if (scope.extensionOwners?.has(frameId)) return true;
     }
     if (this.targets.has(frameId)) return this.target(frameId);
-    if (this.frames.has(frameId)) {
-      const url = this.frames.get(frameId);
-      if (this.is.url(url)) return true;
-      return strict && (url === '' || inherits(url)) && (await this.inherited(frameId, 0));
-    }
-    if (await this.lookup(frameId)) return this.target(frameId);
-    if (strict) return true;
-    this.frames.set(frameId, '');
-    return false;
-  }
-
-  async inherited(frameId, depth) {
-    const parent = this.parents.get(frameId);
-    if (parent === undefined || depth > 16) return true;
-    if (this.targets.has(parent)) return this.target(parent);
-    if (!this.frames.has(parent)) return true;
-    const url = this.frames.get(parent);
-    if (this.is.url(url)) return true;
-    if (url === '' || inherits(url)) return this.inherited(parent, depth + 1);
-    return false;
+    if (this.frames.has(frameId)) return this.is.frame({ url: this.frames.get(frameId) });
+    return (await this.lookup(frameId)) ? this.target(frameId) : false;
   }
 
   hidden(sessionId) {
     return sessionId !== undefined && (this.blocked.has(sessionId) || !this.shown.has(sessionId));
   }
 
+  concealed(sessionId) {
+    return (
+      sessionId !== undefined &&
+      (this.blocked.has(sessionId) ||
+        !this.published.has(sessionId) ||
+        this.hiddenSrcdocSession(sessionId))
+    );
+  }
+
   refusePending(sessionId) {
     if (sessionId === undefined) return;
     this.autoAttachments.delete(sessionId);
+    for (const wire of this.wireAttaches.values())
+      if (wire.command.sessionId === sessionId) wire.cancelled = true;
     this.sessions.get(sessionId)?.onPublished?.(false);
     for (const command of this.asked.values())
       if (command.sessionId === sessionId) {
@@ -3407,25 +5854,52 @@ class Guard {
   cut(sessionId, parent, guardTarget = true) {
     this.quarantined.delete(sessionId);
     if (this.blocked.has(sessionId)) return;
-    this.blocked.add(sessionId);
-    this.refusePending(sessionId);
+    let tabRetirement;
     const entry = this.sessions.get(sessionId);
+    const outer = parent ?? entry?.parent;
+    if (entry?.syntheticTab) {
+      if (!this.ownsSyntheticTab(entry, sessionId)) return this.retireRoute(sessionId);
+      tabRetirement = entry.syntheticTab.receipt;
+    } else if (this.route === 'extension' && this.tabSessions.has(outer)) {
+      const edge = this.tabPages.get(outer);
+      if (edge?.session !== sessionId || !edge?.receipt?.()) return this.retireRoute(sessionId);
+      tabRetirement = edge.receipt;
+    }
+    this.cutSession(sessionId, outer, guardTarget, true, tabRetirement);
+  }
+
+  cutUnplacedWorker(sessionId, parent) {
+    this.quarantined.delete(sessionId);
+    this.cutSession(sessionId, parent, false, false);
+  }
+
+  retireRoute(sessionId) {
+    this.blocked.add(sessionId);
+    this.revokeWorkerOwner(sessionId);
+    void this.finishWatch(sessionId);
+    this.refusePending(sessionId);
+  }
+
+  cutSession(sessionId, parent, guardTarget, cutPeers, tabRetirement) {
+    if (this.blocked.has(sessionId)) return;
+    const entry = this.sessions.get(sessionId);
+    const outer = parent ?? entry?.parent;
+    const edge = this.tabPages.get(outer);
+    this.retireRoute(sessionId);
     const targetId = entry?.targetId;
     for (const [child, owned] of this.sessions)
       if (
         child !== sessionId &&
         this.targets.get(owned.targetId)?.type === 'iframe' &&
-        (owned.parent === sessionId ||
-          (targetId && this.frameLineage(owned.targetId).includes(targetId)))
+        owned.parent === sessionId
       )
-        this.cut(child, undefined, guardTarget);
+        this.cut(child, undefined, false);
     this.decide(targetId);
     if (targetId && guardTarget) {
       const known = this.targets.get(targetId) ?? { url: '' };
-      this.targets.set(targetId, { ...known, was: true, guarded: true });
+      this.targets.set(targetId, { ...known, guarded: true });
     }
-    const outer = parent ?? entry?.parent;
-    if (entry && this.shown.has(sessionId)) {
+    if (entry && this.published.has(sessionId)) {
       entry.cutNotified = true;
       this.deliver({
         method: 'Target.detachedFromTarget',
@@ -3433,14 +5907,251 @@ class Guard {
         ...(outer ? { sessionId: outer } : {}),
       });
     }
-    if (entry && this.tabSessions.has(sessionId) && targetId && !outer)
+    if (entry && !outer && this.tabSessions.has(sessionId) && this.publishedTabs.has(targetId))
       this.deliver({ method: 'Target.targetDestroyed', params: { targetId } });
     if (this.pausedSessions.delete(sessionId))
       void this.call('Runtime.runIfWaitingForDebugger', {}, sessionId);
-    void this.call('Target.detachFromTarget', { sessionId }, outer);
-    if (this.tabPages.get(outer)?.session === sessionId)
-      this.cut(outer, this.sessions.get(outer)?.parent, false);
-    this.cutWorkersOf(sessionId, targetId);
+    void this.call('Target.detachFromTarget', { sessionId }, outer, undefined, tabRetirement);
+    if (this.tabPages.get(outer)?.session === sessionId) {
+      if (tabRetirement) this.cutIssuedTab(outer, edge, tabRetirement);
+      else this.cut(outer, this.sessions.get(outer)?.parent, false);
+    }
+    this.cutWorkersOf(sessionId, cutPeers ? targetId : undefined);
+  }
+
+  cutIssuedTab(tab, edge, receipt) {
+    if (this.tabPages.get(tab) !== edge || !receipt()) return;
+    this.quarantined.delete(tab);
+    this.cutSession(tab, undefined, false, true, receipt);
+  }
+
+  creatorEdge(session) {
+    const entry = this.sessions.get(session);
+    if (!entry) return;
+    const type = this.targets.get(entry.targetId)?.type;
+    const doc = NAV_TYPES.has(type) && this.worldDocument(session, this.mainFrame(session));
+    if (doc ? !doc.loaderId : !WORKER_TYPES.has(type) || (type === 'worker' && !entry.workerOwner))
+      return;
+    return { session, entry, doc, parent: entry.workerOwner };
+  }
+
+  ownerAvailable(edge, target) {
+    if (!edge) return false;
+    const seen = new Set([target]);
+    for (let current = edge; current; current = current.parent) {
+      const { session, entry, doc } = current;
+      const id = entry.targetId;
+      if (
+        seen.has(id) ||
+        current.revoked ||
+        !entry.published ||
+        !this.publishing(session, id, entry) ||
+        !this.published.has(session) ||
+        !this.shown.has(session) ||
+        this.quarantined.has(session) ||
+        this.retiredTargets.has(id) ||
+        isHeld(id) ||
+        this.pendingTarget(id) ||
+        this.ownOrigin(id)
+      )
+        return false;
+      seen.add(id);
+      if (
+        doc &&
+        (this.mainFrame(session) !== doc.frameId ||
+          !this.sameWorldDocument(session, doc) ||
+          this.rootSealed(session) ||
+          this.ownOrigin(doc.frameId))
+      )
+        return false;
+      if (
+        current.parent &&
+        (entry.workerOwner !== current.parent || this.dedicatedOwners.get(id) !== current.parent)
+      )
+        return false;
+    }
+    return true;
+  }
+
+  workerAuthority(target) {
+    const owner = this.dedicatedOwners.get(target);
+    return { target, owner, denied: owner && !this.ownerAvailable(owner, target) };
+  }
+
+  revokedReceipt(message) {
+    return this.changedWorkerOwner(this.workerReceipts.get(message));
+  }
+
+  changedWorkerOwner(receipt) {
+    if (!receipt || (!receipt.owner && this.targets.get(receipt.target)?.type !== 'worker'))
+      return false;
+    return (
+      receipt.denied ||
+      this.retiredTargets.has(receipt.target) ||
+      this.dedicatedOwners.get(receipt.target) !== receipt.owner ||
+      (receipt.owner && !this.ownerAvailable(receipt.owner, receipt.target))
+    );
+  }
+
+  recordWorkerMetadata(message, was) {
+    if (this.device) return;
+    const one =
+      was?.method === 'Target.getTargetInfo'
+        ? message.result?.targetInfo
+        : message.method === 'Target.targetCreated' || message.method === 'Target.targetInfoChanged'
+          ? message.params?.targetInfo
+          : undefined;
+    const items = one ? [one] : was?.method === 'Target.getTargets' && message.result?.targetInfos;
+    if (!Array.isArray(items)) return;
+    const workers = items.filter((item) => item?.type === 'worker');
+    if (workers.length)
+      this.workerReceipts.set(message, {
+        items: new Map(workers.map(({ targetId }) => [targetId, this.workerAuthority(targetId)])),
+      });
+  }
+
+  workerMetadata(message, receipt, caller) {
+    if (message.error) return message;
+    const changed = (info) =>
+      info?.type === 'worker' && this.changedWorkerOwner(receipt.items.get(info.targetId));
+    const list = message.result?.targetInfos;
+    if (Array.isArray(list))
+      return {
+        ...message,
+        result: { ...message.result, targetInfos: list.filter((info) => !changed(info)) },
+      };
+    if (
+      !changed(message.params?.targetInfo ?? message.result?.targetInfo) &&
+      !this.revokedReceipt(caller)
+    )
+      return message;
+    return message.id === undefined
+      ? null
+      : {
+          id: message.id,
+          sessionId: message.sessionId,
+          error: { code: -32000, message: PROTECTED },
+        };
+  }
+
+  workerSlot(session, target) {
+    const bound = this.sessions.get(session)?.targetId;
+    if (typeof session !== 'string' || !session || (bound !== undefined && bound !== target))
+      return;
+    if (!this.workerSlots.has(session)) this.workerSlots.set(session, { target });
+    const slot = this.workerSlots.get(session);
+    return slot.target === target ? slot : undefined;
+  }
+
+  workerNotice(message) {
+    const {
+      sessionId: parent,
+      params: { sessionId, targetInfo: info },
+    } = message;
+    if (this.device || info.type !== 'worker') return;
+    const receipt = this.workerAuthority(info.targetId);
+    receipt.slot = this.workerSlot(sessionId, info.targetId);
+    receipt.nested = parent !== undefined;
+    if (receipt.nested) {
+      receipt.source = this.creatorEdge(parent);
+      receipt.eligible = receipt.source && this.ownerAvailable(receipt.source, info.targetId);
+      receipt.named = [...this.wireAttaches.values()].some(
+        ({ command }) => command.sessionId === parent && command.params.targetId === info.targetId
+      );
+    }
+    this.workerReceipts.set(message, receipt);
+  }
+
+  firstWorkerPlacement(message, source) {
+    const receipt = this.workerReceipts.get(source);
+    if (
+      receipt?.nested &&
+      !receipt.owner &&
+      receipt.entry &&
+      this.publishing(message.params.sessionId, receipt.target, receipt.entry)
+    )
+      this.noticeOwner(source, true);
+  }
+
+  noticeOwner(message, bind = false) {
+    const receipt = this.workerReceipts.get(message);
+    if (!receipt) return true;
+    const { target, owner, source, slot } = receipt;
+    if (
+      !slot ||
+      this.workerSlots.get(message.params.sessionId) !== slot ||
+      this.retiredTargets.has(target)
+    )
+      return false;
+    if (!receipt.nested) return !this.revokedReceipt(message);
+    if (!receipt.eligible || !this.ownerAvailable(source, target)) return false;
+    const now = this.dedicatedOwners.get(target);
+    if (now?.entry === source.entry)
+      return !now.revoked && this.ownerAvailable(now, target) && (now === owner || now === source);
+    if (
+      now !== owner ||
+      receipt.named ||
+      slot.named ||
+      (now &&
+        (!now.revoked ||
+          now.entry.targetId !== source.entry.targetId ||
+          !(source.entry.admittedAt > now.revoked)))
+    )
+      return false;
+    if (bind) this.dedicatedOwners.set(target, source);
+    return true;
+  }
+
+  ownerPublication(message, caller, source) {
+    const metadata = this.workerReceipts.get(source);
+    if (metadata?.items) return this.workerMetadata(message, metadata, caller);
+    const notice = message.method === 'Target.attachedToTarget';
+    if (!notice && !(caller?.method === 'Target.attachToTarget' && message.result?.sessionId))
+      return message;
+    const receipt = this.workerReceipts.get(notice ? source : caller);
+    if (
+      !receipt ||
+      (!notice && !receipt.owner && this.targets.get(receipt.target)?.type !== 'worker')
+    )
+      return message;
+    const session = notice ? message.params.sessionId : message.result.sessionId;
+    const current = this.sessions.get(session);
+    const placed =
+      current &&
+      current === receipt.entry &&
+      receipt.slot &&
+      this.workerSlots.get(session) === receipt.slot;
+    if (
+      placed &&
+      this.publishing(session, receipt.target, current) &&
+      (notice ? this.noticeOwner(source, true) : !this.revokedReceipt(caller))
+    ) {
+      current.workerOwner = this.dedicatedOwners.get(receipt.target);
+      return message;
+    }
+    if (placed && !current.published) this.cutUnplacedWorker(session, current.parent);
+    return notice
+      ? null
+      : {
+          id: message.id,
+          sessionId: message.sessionId,
+          error: { code: -32000, message: PROTECTED },
+        };
+  }
+
+  revokeWorkerOwner(session) {
+    const retiring = this.sessions.get(session);
+    for (const [target, edge] of this.dedicatedOwners) {
+      if (edge.revoked || edge.entry !== retiring || edge.session !== session) continue;
+      edge.revoked = ++this.clock;
+      for (const [id, entry] of this.sessions) {
+        if (
+          entry.targetId === target &&
+          (entry.workerOwner === edge || (entry.published && !entry.workerOwner))
+        )
+          this.dropWorker(id);
+      }
+    }
   }
 
   cutWorkersOf(sessionId, targetId) {
@@ -3448,48 +6159,10 @@ class Guard {
     const cut = [];
     for (const [worker, creator] of this.workerCreators) {
       const info = creator.params?.targetInfo ?? {};
-      if (
-        creator.sessionId === sessionId ||
-        (targetId !== undefined && (info.parentId === targetId || info.openerId === targetId))
-      )
+      if (creator.sessionId === sessionId || (targetId !== undefined && info.targetId === targetId))
         cut.push(worker);
     }
     for (const worker of cut) this.dropWorker(worker);
-  }
-
-  markWorkerTarget(targetId) {
-    if (targetId !== undefined) kept(this.workerTargetsCut, targetId);
-  }
-
-  clearWorkerTarget(targetId) {
-    if (targetId !== undefined) this.workerTargetsCut.delete(targetId);
-  }
-
-  workerCutHonored(info, parent) {
-    if (!this.workerTargetsCut.has(info.targetId)) return false;
-    if (this.creatorSessionAlive(info, parent)) {
-      this.clearWorkerTarget(info.targetId);
-      return false;
-    }
-    return true;
-  }
-
-  creatorSessionAlive(info, parent) {
-    if (
-      parent !== undefined &&
-      this.sessions.has(parent) &&
-      this.shown.has(parent) &&
-      !this.blocked.has(parent)
-    )
-      return true;
-    for (const id of [info.parentId, info.openerId]) {
-      if (!id) continue;
-      for (const [session, entry] of this.sessions) {
-        if (entry.targetId === id && this.shown.has(session) && !this.blocked.has(session))
-          return true;
-      }
-    }
-    return false;
   }
 
   workerCutPermanent(worker) {
@@ -3503,9 +6176,7 @@ class Guard {
   dropWorker(worker) {
     const entry = this.sessions.get(worker);
     const creator = this.workerCreators.get(worker);
-    const targetId = entry?.targetId ?? creator?.params?.targetInfo?.targetId;
-    if (this.workerCutPermanent(worker)) this.markWorkerTarget(targetId);
-    if (entry && this.gone.has(creator?.sessionId)) entry.parent = undefined;
+    if (entry && this.gone.has(entry.parent ?? creator?.sessionId)) entry.parent = undefined;
     this.cut(worker, entry?.parent);
   }
 
@@ -3544,8 +6215,17 @@ class Guard {
     if (message.method === 'Target.detachedFromTarget') return message;
     const next = this.listedWorkers(message);
     const worker = this.workerOf(next);
-    if (worker !== undefined && !this.workerOpen(worker)) {
-      if (this.workerCutPermanent(worker)) this.closeWorker(worker);
+    const session = next.result?.sessionId ?? next.params?.sessionId ?? next.sessionId;
+    const entry = this.sessions.get(session);
+    const targetId = entry?.targetId;
+    const info = this.targets.get(targetId);
+    const held =
+      (entry?.workerOwner && this.workerAliasLost(entry)) ||
+      this.workerOrigins.has(targetId) ||
+      (WORKER_TYPES.has(info?.type) &&
+        (this.privateWorker(targetId, info) || isHeld(this.workerHosts.get(session))));
+    if (held || (worker !== undefined && !this.workerOpen(worker))) {
+      if (worker !== undefined && this.workerCutPermanent(worker)) this.closeWorker(worker);
       if (next.id === undefined) return null;
       return {
         id: next.id,
@@ -3553,12 +6233,20 @@ class Guard {
         error: { code: -32000, message: PROTECTED },
       };
     }
-    return this.discoveredWorker(next, worker) ? null : next;
+    return this.discoveredWorker(next) ? null : next;
   }
 
   shownWorker(targetId) {
     const worker = this.workerFor(targetId);
-    if (worker === undefined) return false;
+    if (worker === undefined) {
+      const info = this.targets.get(targetId);
+      const owner = this.dedicatedOwners.get(targetId);
+      return Boolean(
+        info &&
+          (!owner || this.ownerAvailable(owner, targetId)) &&
+          !this.privateWorker(targetId, info)
+      );
+    }
     if (this.shown.has(worker) && this.workerOpen(worker)) return true;
     if (this.workerCutPermanent(worker)) this.closeWorker(worker);
     return false;
@@ -3574,43 +6262,13 @@ class Guard {
     return { ...message, result: { ...message.result, targetInfos } };
   }
 
-  discoveredWorker(message, worker) {
+  discoveredWorker(message) {
     if (!DISCOVERY_EVENTS.has(message.method)) return false;
     const params = message.params ?? {};
     const targetId = params.targetInfo?.targetId ?? params.targetId;
     const type = params.targetInfo?.type ?? this.targets.get(targetId)?.type;
     if (!WORKER_TYPES.has(type)) return false;
-    return worker === undefined || !this.shownWorker(targetId);
-  }
-
-  workerChain(creator) {
-    const info = creator?.params?.targetInfo ?? {};
-    const chain = new Set();
-    const pending = [
-      [this.sessions.get(creator?.sessionId)?.targetId, 0],
-      [info.parentId, 0],
-      [info.openerId, 0],
-    ];
-    while (pending.length) {
-      const [id, depth] = pending.pop();
-      if (id === undefined || chain.has(id)) continue;
-      if (depth > 8) return null;
-      chain.add(id);
-      const known = this.targets.get(id);
-      for (const next of [known?.openerId, known?.parentId, known?.info?.openerId])
-        pending.push([next, depth + 1]);
-      for (const [, ancestry] of this.workerCreators) {
-        if (ancestry.params?.targetInfo?.targetId !== id) continue;
-        const parent = ancestry.sessionId;
-        pending.push([this.sessions.get(parent)?.targetId, depth + 1]);
-        const parentInfo = ancestry.params?.targetInfo ?? {};
-        pending.push([parentInfo.parentId, depth + 1]);
-        pending.push([parentInfo.openerId, depth + 1]);
-        if (this.workerCreators.has(parent))
-          pending.push([this.workerCreators.get(parent)?.params?.targetInfo?.targetId, depth + 1]);
-      }
-    }
-    return chain;
+    return !this.shownWorker(targetId);
   }
 
   workerTurnedNow(worker) {
@@ -3626,30 +6284,21 @@ class Guard {
         (this.blocked.has(parent) || this.gone.has(parent) || !this.shown.has(parent))
       )
         return true;
+      if (isHeld(this.workerHosts.get(current))) return true;
       current = this.workerCreators.has(parent) ? parent : undefined;
     }
-    const chain = this.workerChain(this.workerCreators.get(worker));
-    if (!chain) return true;
-    for (const id of chain) {
-      const known = this.targets.get(id);
-      if (
-        isHeld(id) ||
-        this.creatorFailed.has(id) ||
-        known?.guarded === true ||
-        this.is.url(known?.url) ||
-        this.createdPending(known?.info, id)
-      )
-        return true;
-    }
-    return false;
+    const info = this.workerCreators.get(worker)?.params?.targetInfo ?? {};
+    return (
+      this.workerAliasLost(this.sessions.get(worker)) ||
+      this.workerCreatorHeld(info) ||
+      this.privateWorker(info.targetId, this.targets.get(info.targetId) ?? info)
+    );
   }
 
   rejudgeWorkers(targetId) {
     if (targetId === undefined || this.device) return;
-    for (const [worker, creator] of this.workerCreators) {
-      const chain = this.workerChain(creator);
-      if (!chain || chain.has(targetId)) void this.judgeWorker(worker, creator);
-    }
+    for (const [worker, creator] of this.workerCreators)
+      if (creator.params?.targetInfo?.targetId === targetId) void this.judgeWorker(worker, creator);
   }
 
   creatorChainRejudge(method, params, targetId) {
@@ -3675,7 +6324,6 @@ class Guard {
       (unsafe) => {
         if (this.workerVerdicts.get(worker) === verdict) {
           this.workerStates.set(worker, unsafe ? 'unsafe' : 'safe');
-          if (!unsafe) this.clearWorkerTarget(creator.params?.targetInfo?.targetId);
         }
         return unsafe;
       },
@@ -3694,69 +6342,19 @@ class Guard {
     return this.workerStates.get(worker);
   }
 
-  async withheld(sessionId, foreign) {
-    return this.hidden(sessionId) || foreign || (await this.creatorTurned(sessionId));
+  async withheld(sessionId, foreign, message) {
+    if (this.hidden(sessionId)) return true;
+    const proof = this.bindingProofs.get(message);
+    if (proof ? !(await proof.check) : foreign && (await this.unplacedEvent(message))) return true;
+    return this.creatorTurned(sessionId);
   }
 
   async creatorTurned(sessionId) {
     if (!this.workerCreators.has(sessionId)) return false;
-    await this.freshCreators(sessionId);
     if ((await this.settledWorker(sessionId)) === 'safe' && !this.workerTurnedNow(sessionId))
       return false;
     this.closeWorker(sessionId);
     return true;
-  }
-
-  async freshCreators(worker) {
-    const creator = this.workerCreators.get(worker);
-    const chain = creator && this.workerChain(creator);
-    if (!chain) return;
-    const { failed, moved } = await this.freshChain(chain);
-    if (failed) {
-      this.workerVerdicts.set(worker, Promise.resolve(true));
-      this.workerStates.set(worker, 'failed');
-      return;
-    }
-    for (const id of moved) this.rejudgeWorkers(id);
-  }
-
-  async freshChain(chain) {
-    const now = Date.now();
-    const stale = [...chain].filter(
-      (id) =>
-        this.creatorFailed.has(id) ||
-        (this.targets.has(id) && now - this.targets.get(id).at >= CREATOR_FRESH_MS)
-    );
-    const reads = await Promise.all(stale.map((id) => this.creatorRead(id)));
-    return {
-      failed: reads.includes(null),
-      moved: stale.filter((_, index) => reads[index]),
-    };
-  }
-
-  creatorRead(targetId) {
-    if (this.creatorReads.has(targetId)) return this.creatorReads.get(targetId);
-    const failed = this.creatorFailed.get(targetId);
-    if (failed !== undefined && Date.now() - failed < CREATOR_FRESH_MS)
-      return Promise.resolve(null);
-    const before = this.targets.get(targetId)?.info;
-    const read = this.openerInfo(targetId).then((info) => {
-      this.creatorReads.delete(targetId);
-      if (!info) {
-        this.creatorFailed.set(targetId, Date.now());
-        return null;
-      }
-      this.creatorFailed.delete(targetId);
-      this.learn(info);
-      return failed !== undefined || !this.sameTarget(before, info);
-    });
-    this.creatorReads.set(targetId, read);
-    return read;
-  }
-
-  createdUnset(info) {
-    const url = info?.url;
-    return typeof url !== 'string' || url === '' || inherits(url) || !URL.canParse(url);
   }
 
   errorPageUrl(url) {
@@ -3777,16 +6375,17 @@ class Guard {
     return typeof marked === 'string' && marked ? marked : undefined;
   }
 
-  errorOrdinaryFailed(failed) {
-    return ordinaryFailedUrl(failed, this.is);
-  }
-
   rememberFailedUrl(targetId, failed, frameId, loaderId) {
     if (typeof failed !== 'string' || !failed || !targetId) return;
     const root = frameId ?? this.frameRoots.get(targetId);
     const loader = loaderId ?? (root ? this.frameLoaders.get(root) : undefined);
     const current = root ? this.frameLoaders.get(root) : undefined;
-    if (loader && current && loader !== current) return;
+    if (
+      this.obsoleteFrame({ id: root, loaderId: loader }) ||
+      (loader && current && loader !== current)
+    )
+      return;
+    if (this.knownUrl(this.errorUrls.get(root)) && !this.knownUrl(failed)) return;
     this.errored.set(targetId, { url: failed, loader });
     if (!root) return;
     this.frameRoots.set(targetId, root);
@@ -3803,143 +6402,262 @@ class Guard {
     this.errorUrlLoaders.delete(root);
   }
 
-  errorLoaderMoved(root, loaderAtStart) {
-    const loaderNow = root ? this.frameLoaders.get(root) : undefined;
-    return Boolean(loaderAtStart && loaderNow && loaderAtStart !== loaderNow);
-  }
-
-  errorFailedSame(targetId, frame) {
-    const record = this.errorFailedRecord(this.errored.get(targetId));
-    return record && frame.loaderId && record.loader === frame.loaderId ? record.url : undefined;
-  }
-
-  async errorFailedUrl(targetId) {
-    const root = this.frameRoots.get(targetId);
-    const loaderAtStart = root ? this.frameLoaders.get(root) : undefined;
-    const session = this.navs.get(targetId)?.session;
-    if (!session) return undefined;
-    const tree = await this.answered(this.call('Page.getFrameTree', {}, session));
-    const frame = tree?.result?.frameTree?.frame;
-    if (this.errorLoaderMoved(root, loaderAtStart) || !this.errorPageUrl(frame?.url))
-      return undefined;
-    if (typeof frame.unreachableUrl === 'string' && frame.unreachableUrl) {
-      this.rememberFailedUrl(targetId, frame.unreachableUrl, frame.id, frame.loaderId);
-      return frame.unreachableUrl;
-    }
-    return this.errorFailedSame(targetId, frame);
-  }
-
-  popupShaped(info, targetId = info?.targetId) {
-    const id = targetId ?? info?.targetId;
-    if (!id) return false;
-    const openerId = info?.openerId ?? this.targets.get(id)?.openerId;
-    return typeof openerId === 'string' && openerId.length > 0;
-  }
-
-  async errorUnproven(info, targetId = info?.targetId) {
-    if (!this.errorPageUrl(info?.url)) return false;
-    if (!this.popupShaped(info, targetId)) return false;
-    return !this.errorOrdinaryFailed(await this.errorFailedUrl(targetId));
-  }
-
-  createdPending(info, targetId = info?.targetId) {
-    const nav = this.navs.get(targetId);
-    if (!nav?.created || nav.failed || inherits(nav.created) || this.is.url(nav.created))
-      return false;
-    if (!this.createdUnset(info)) {
-      nav.created = undefined;
-      return false;
-    }
-    return Boolean(info?.openerId) || info?.canAccessOpener === true;
-  }
-
-  async createdReady(targetId, limit = PROBE_WAIT) {
-    const nav = this.navs.get(targetId);
-    if (!nav?.created || nav.failed || inherits(nav.created) || this.is.url(nav.created)) return;
-    const deadline = Date.now() + limit;
-    while (Date.now() < deadline) {
-      const left = deadline - Date.now();
-      if (left <= 0) return;
-      const answer = await this.within(
-        this.call('Target.getTargetInfo', { targetId }),
-        Math.min(ANSWER_MS, left)
-      );
-      const info = answer?.result?.targetInfo;
-      if (!answer || answer.error || info?.targetId !== targetId || typeof info.type !== 'string')
-        return;
-      this.learn(info);
-      if (!this.createdPending(info, targetId)) return;
-      await pause(POLL_MS);
-    }
-  }
-
-  async createdOwner(targetId) {
-    if (!this.navs.get(targetId)?.created) return false;
-    const { answer, raw } = await this.createdTargetInfo(targetId);
-    if (!answer || answer.error || raw?.targetId !== targetId) return true;
-    this.learn(raw);
-    return this.createdPending(raw, targetId);
-  }
-
-  async currentInfo(targetId, limit = ANSWER_MS, ...rest) {
-    const prefetched = rest.length > 0;
-    const early = rest[0];
-    if (prefetched && early?.listedReject !== undefined) throw early.listedReject;
+  async currentInfo(targetId, limit = ANSWER_MS, early) {
+    if (early?.listedReject !== undefined) throw early.listedReject;
     const useEarly =
-      prefetched &&
       typeof early?.arrivedAt === 'number' &&
       early.events === this.listedEvents &&
       Date.now() - early.arrivedAt <= LISTED_FRESH_MS;
     const answer = useEarly
       ? early.answer
       : await this.within(this.call('Target.getTargetInfo', { targetId }), limit);
-    let info = answer?.result?.targetInfo;
+    const info = answer?.result?.targetInfo;
     if (!answer || answer.error || info?.targetId !== targetId || typeof info.type !== 'string')
       return undefined;
     this.learn(info);
-    if (info.type === 'iframe' && (await this.freshFrames(targetId, limit, rest[1])))
-      return undefined;
-    if (this.createdPending(info, targetId)) {
-      ({ raw: info } = await this.createdTargetInfo(targetId));
-      if (!info || info.targetId !== targetId || this.createdUnset(info)) return undefined;
-      this.learn(info);
-    }
     return info;
   }
 
-  async current(targetId, limit = ANSWER_MS, ...rest) {
-    const info = await this.currentInfo(targetId, limit, ...rest);
-    if (!info) return true;
-    const bag = { infos: undefined };
-    this.listedBag = bag;
-    this._listing = true;
-    this._listedInfos = undefined;
+  async replacementTree(session, deadline, current) {
+    const version = this.documentVersion;
+    const answer = await this.call('Page.getFrameTree', {}, session, deadline, undefined, {
+      current,
+    });
+    const tree = answer.result?.frameTree;
+    return this.documentFrames(tree) ? { tree, version, session: answer.sessionId } : null;
+  }
+
+  confirmReplacement(targetId, observation) {
+    if (!observation || this.retiredTargets.has(targetId)) return false;
+    const { tree, version } = observation;
+    return (
+      this.observeDocuments(targetId, tree, version) &&
+      !this.frameLive(tree.frame) &&
+      !this.ownOrigin(targetId)
+    );
+  }
+
+  async detachPrivate(sessionId, retired) {
+    const answer = await this.call('Target.detachFromTarget', { sessionId }).catch(() => null);
+    if (answer && !answer.error) return true;
+    if (
+      answer?.error &&
+      !TIMEOUTS.has(answer) &&
+      retired &&
+      (await this.closedGuardian(retired, sessionId))
+    )
+      return true;
+    this.fatalClose();
+    return false;
+  }
+
+  async acquirePrivate(targetId, deadline, nav) {
+    const answer = await this.call(
+      'Target.attachToTarget',
+      { targetId, flatten: true },
+      undefined,
+      deadline
+    ).catch(() => null);
+    if (nav) {
+      nav.waiting.delete('Target.attachToTarget');
+      if (answer?.error) nav.cause = answer.error.message;
+    }
+    const session = answer?.result?.sessionId;
+    if (
+      !answer ||
+      TIMEOUTS.has(answer) ||
+      (!answer.error && !(typeof session === 'string' && session))
+    )
+      this.fatalClose();
+    if (
+      this.removalKeys &&
+      nav &&
+      !this.closed &&
+      !nav.retired &&
+      !answer?.error &&
+      answer?.sessionId === undefined &&
+      session
+    )
+      nav.removalAttach = session;
+    return answer?.error || this.closed ? null : session;
+  }
+
+  async withPrivate(targetId, owner, read, deadline) {
+    if (!this.attachLive(owner)) return null;
+    const pending = { targetId };
+    this.pendingAttachments.add(pending);
+    pending.attaching = Promise.resolve().then(() =>
+      this.attachLive(owner) ? this.acquirePrivate(targetId, deadline) : null
+    );
+    const release = () =>
+      (pending.release ??= pending.attaching.then(
+        async (session) => !session || this.closed || this.detachPrivate(session)
+      ));
+    if (owner) owner.probe = release;
     try {
-      if (await this.target(targetId, 0, new Set(), false, bag)) return true;
+      const session = await pending.attaching;
+      if (!session) return null;
+      this.gone.delete(session);
+      if (!this.attachLive(owner)) return null;
+      return await read(session);
     } finally {
-      this._listing = false;
-      this.listedBag = undefined;
-      this._listedInfos = undefined;
+      await release();
+      this.pendingAttachments.delete(pending);
+      if (owner) delete owner.probe;
     }
-    if (!URL.canParse(info.url)) {
-      if (info.url === '' && info.type === 'tab') return false;
-      if (info.url !== '' || !NAV_TYPES.has(info.type)) return true;
-      this.touch(targetId);
-      const nav = this.navs.get(targetId);
-      if (!nav) return true;
-      await nav.ready;
-      if (nav.failed || !(await this.verify(nav.session))) return true;
-      this.learn({ ...info, url: this.frames.get(this.frameRoots.get(targetId)) });
+  }
+
+  async verifyFailedTarget(info, owner, limit, hint) {
+    const { targetId } = info;
+    const deadline = Date.now() + limit;
+    const read = async (session) => {
+      const observed = await this.replacementTree(session, deadline);
+      if (!observed || this.revisions.get(targetId) !== revision || !this.attachLive(owner))
+        return false;
+      const frame = observed.tree.frame;
+      if (hint && Date.now() < deadline) this.cutHintSessions(info, hint, session, frame);
+      if (!this.confirmReplacement(targetId, observed)) return false;
+      return (
+        frame.url === ERROR_PAGE &&
+        (frame.unreachableUrl ?? this.savedDocument(targetId, frame)?.failed) === info.url &&
+        !this.privateTarget(info)
+      );
+    };
+    const revision = this.revisions.get(targetId);
+    const session = this.navs.get(targetId)?.session;
+    const verified = session
+      ? await read(session)
+      : await this.withPrivate(targetId, owner, read, deadline);
+    return (
+      Boolean(verified) &&
+      revision === this.revisions.get(targetId) &&
+      (!owner || this.attachLive(owner)) &&
+      !this.surfaceHeld(info)
+    );
+  }
+
+  async probeReplacement(targetId, limit, owner) {
+    const deadline = Date.now() + limit;
+    const observation = await this.withPrivate(
+      targetId,
+      owner,
+      (session) => this.replacementTree(session, deadline),
+      deadline
+    );
+    return this.attachLive(owner) && this.confirmReplacement(targetId, observation);
+  }
+
+  attachLive(owner) {
+    if (!owner) return !this.closing && !this.closed;
+    if (owner.entry)
+      return (
+        owner.entry.owner === owner &&
+        this.sessions.get(owner.sessionId) === owner.entry &&
+        this.live(owner.sessionId, owner.entry.targetId)
+      );
+    return !this.finished.has(owner.message) && this.owns(owner.message);
+  }
+
+  watchOwner(sessionId) {
+    const entry = this.sessions.get(sessionId);
+    return (entry.owner ??= { entry, sessionId });
+  }
+
+  finishWatch(sessionId, published = false) {
+    const entry = this.sessions.get(sessionId);
+    if (!entry?.owner) return;
+    const owner = entry.owner;
+    delete entry.owner;
+    return this.finishAttach(owner, published ? {} : { error: { message: PROTECTED } });
+  }
+
+  cutHintSessions(info, hint, guardian, frame) {
+    const { targetId, url } = info;
+    if (
+      this.hints.get(targetId) !== hint ||
+      hint.params.targetInfo.url !== url ||
+      !NAV_TYPES.has(info.type) ||
+      this.retiredTargets.has(targetId) ||
+      frame.parentId ||
+      typeof frame.loaderId !== 'string' ||
+      !frame.loaderId ||
+      this.frameRoots.get(targetId) !== frame.id ||
+      frame.url !== url ||
+      !/^https?:/i.test(url) ||
+      !URL.canParse(url) ||
+      !this.is.url(url)
+    )
+      return;
+    const nav = this.navs.get(targetId);
+    if (
+      !nav?.admitted ||
+      nav.targetId !== targetId ||
+      nav.failed ||
+      nav.retired ||
+      nav.session !== guardian ||
+      this.navSessions.get(guardian) !== nav
+    )
+      return;
+    for (const [sessionId, ticket] of this.quarantined) {
+      const receipt = ticket.receipt;
+      if (
+        ticket.hint === hint &&
+        receipt?.nav === nav &&
+        receipt.guardian === guardian &&
+        receipt.revision === this.revisions.get(targetId) &&
+        receipt.doc.frameId === frame.id &&
+        receipt.doc.loaderId === frame.loaderId &&
+        this.sameWorldDocument(guardian, receipt.doc) &&
+        receipt.entry === this.sessions.get(sessionId) &&
+        this.live(sessionId, targetId) &&
+        !this.detachedSessions.has(sessionId) &&
+        this.shown.has(sessionId) &&
+        this.published.has(sessionId)
+      )
+        this.cut(sessionId, receipt.entry.parent, false);
     }
-    this.listedBag = bag;
-    this._listing = true;
-    try {
-      return await this.target(targetId, 0, new Set(), false, bag);
-    } finally {
-      this._listing = false;
-      this.listedBag = undefined;
-      this._listedInfos = undefined;
+  }
+
+  async current(targetId, limit = ANSWER_MS, early, attaching, hint) {
+    const info = await this.currentInfo(targetId, limit, early);
+    if (await this.ownerRefusal(targetId, info, limit, undefined, this.srcdocInspections.get(hint)))
+      return true;
+    if (info && !attaching && this.refusedSetups.has(targetId)) {
+      await this.checkRefusedSetup(targetId);
+      if (this.refusedSetups.has(targetId)) return true;
     }
+    if (
+      (info?.type === 'page' && info.url === ERROR_PAGE) ||
+      (NAV_TYPES.has(info?.type) && info.documentURL === ERROR_PAGE && !this.is.url(info.url)) ||
+      this.childErrorCandidate(info) ||
+      this.needsHostProof(info)
+    ) {
+      const session = this.navs.get(targetId)?.session;
+      const verified = session
+        ? this.confirmReplacement(targetId, await this.replacementTree(session, Date.now() + limit))
+        : await this.probeReplacement(targetId, limit, attaching);
+      return !verified || this.privateTarget(info);
+    }
+    if (
+      info &&
+      NAV_TYPES.has(info.type) &&
+      (this.is.target(info) || (info.documentURL === ERROR_PAGE && this.is.url(info.url)))
+    ) {
+      return !(await this.verifyFailedTarget(info, attaching, limit, hint));
+    }
+    if (!info || isHeld(targetId) || !this.ownOrigin(targetId) || this.is.target(info))
+      return this.target(targetId);
+    const nav = this.navs.get(targetId);
+    if (nav?.session && !nav.retired) {
+      const observed = await this.replacementTree(nav.session, Date.now() + limit);
+      if (!this.confirmReplacement(targetId, observed)) return true;
+    } else if (
+      attaching &&
+      NAV_TYPES.has(info.type) &&
+      !(await this.probeReplacement(targetId, limit, attaching))
+    )
+      return true;
+    return this.target(targetId);
   }
 
   relatedProof(owner, targetId) {
@@ -3951,17 +6669,29 @@ class Guard {
     return false;
   }
 
+  pageProof(owner, targetId) {
+    return (
+      this.relatedProof(owner, targetId) &&
+      !(targetId !== owner && this.targets.get(targetId)?.type === 'iframe')
+    );
+  }
+
   uncertainProof(targetId, uncertain = true, cause = 'unverified') {
     if (!targetId || this.retiredTargets.has(targetId)) return false;
     if (uncertain) {
-      if (!this.failedProof.has(targetId) || cause !== 'attaching iframe')
+      if (!this.failedProof.has(targetId) || cause === 'unverified')
         this.failedProof.set(targetId, cause);
       this.proofNeeded.add(targetId);
       this.proofEpoch.set(targetId, (this.proofEpoch.get(targetId) ?? 0) + 1);
       this.proofCommits.delete(targetId);
+      for (const edge of this.aggregateByChild.get(targetId) ?? []) {
+        edge.placed = undefined;
+        edge.required = true;
+      }
+      if (this.aggregateByChild.has(targetId)) this.stopCasts();
     }
     for (const command of this.pendingContent)
-      if (this.relatedProof(this.sessions.get(command.sessionId)?.targetId, targetId))
+      if (this.pageProof(this.sessions.get(command.sessionId)?.targetId, targetId))
         this.unsafe.add(command);
     return false;
   }
@@ -3971,13 +6701,7 @@ class Guard {
     const owner = this.sessions.get(message.sessionId)?.targetId;
     for (const record of this.contextChecks.get(message.sessionId)?.values() ?? [])
       if (!record.done && (await this.answered(record.promise)) !== true) return false;
-    const needed = [...this.proofNeeded].filter((id) => {
-      const root = this.frameRoots.get(id) ?? this.scopes.get(id)?.root ?? id;
-      return (
-        this.relatedProof(owner, id) &&
-        !(id !== owner && this.targets.get(id)?.type === 'iframe' && this.errorFrames.has(root))
-      );
-    });
+    const needed = [...this.proofNeeded].filter((id) => this.pageProof(owner, id));
     if (
       owner &&
       (this.hidden(message.sessionId) || this.targets.get(owner)?.guarded) &&
@@ -4004,7 +6728,14 @@ class Guard {
       if (
         this.sessions.get(session) === entry &&
         (await (this.shown.has(session)
-          ? this.inspect(session, id, entry.parent)
+          ? this.inspect(
+              session,
+              id,
+              entry.parent,
+              false,
+              undefined,
+              this.publishedChildProof(session, id, entry)
+            )
           : this.watch(session, id, entry.parent)))
       )
         return true;
@@ -4030,7 +6761,7 @@ class Guard {
     if (entry?.contextTurn)
       this.subscriptionArrivals.set(message, { turn: entry.contextTurn, commit });
     if (
-      this.failedScope(message.sessionId, commit) &&
+      this.subscriptionFailed(message.sessionId, commit) &&
       !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
     )
       this.unsafe.add(message);
@@ -4040,25 +6771,30 @@ class Guard {
     const arrival = this.subscriptionArrivals.get(source);
     return (
       arrival?.turn !== this.sessions.get(sessionId)?.contextTurn ||
-      this.failedScope(sessionId, arrival?.commit)
+      this.subscriptionFailed(sessionId, arrival?.commit)
     );
   }
 
-  failedScope(sessionId, commit) {
+  subscriptionFailed(sessionId, commit) {
+    if (this.failedScope(sessionId)) return true;
     const entry = this.sessions.get(sessionId);
-    for (const [id, cause] of this.failedProof) {
-      if (!this.relatedProof(entry?.targetId, id)) continue;
-      if (
+    const id = entry?.targetId;
+    const cause = this.subscriptionProof.get(id);
+    return (
+      !!cause &&
+      !(
         commit &&
         commit === cause.nav?.contextCommit &&
         cause.entry === entry &&
         cause.epoch === this.proofEpoch.get(id) &&
         this.verifiedReplacement(cause, this.navs.get(id))
       )
-        continue;
-      return true;
-    }
-    return false;
+    );
+  }
+
+  failedScope(sessionId) {
+    const owner = this.sessions.get(sessionId)?.targetId;
+    return [...this.failedProof.keys()].some((id) => this.pageProof(owner, id));
   }
 
   contextOwner({ method, sessionId, params = {} }, arriving = false) {
@@ -4115,7 +6851,7 @@ class Guard {
     }
   }
 
-  bindingPlaced({ sessionId, params }, binding) {
+  bindingPlaced({ sessionId, params }, binding, path) {
     const session = this.sessions.get(sessionId);
     if (!binding || session?.bindings?.get(params.executionContextId) !== binding) return false;
     let target = session.targetId;
@@ -4131,6 +6867,7 @@ class Guard {
         this.pendingTarget(target)
       )
         return false;
+      path?.push(frame, scope.treeFrames, this.revisions.get(target));
       if (frame === scope.root) {
         if (!scope.parent) return true;
         target = scope.parent;
@@ -4140,6 +6877,221 @@ class Guard {
     return false;
   }
 
+  bindingOpenerDocument(target) {
+    const id = target?.openerId;
+    const owner = this.targets.get(id);
+    const scope = this.scopes.get(id);
+    if (
+      owner?.type !== 'page' ||
+      id === target?.info.targetId ||
+      !scope?.ready ||
+      !scope.ownersReady ||
+      this.relatedHeld(id) ||
+      this.ownOrigin(id) ||
+      this.pageLocked(id) ||
+      this.pendingTarget(id) ||
+      this.errorRecord(id) ||
+      this.retiredTargets.has(id) ||
+      this.privateTarget(owner.info)
+    )
+      return;
+    const frame = target.info.openerFrameId ?? scope.root;
+    if (!target.info.openerFrameId && (scope.treeFrames?.size !== 1 || scope.owners.size)) return;
+    const doc = this.ownOrigins.get(frame);
+    if (
+      doc?.frame === frame &&
+      doc.loader &&
+      doc.loader === scope.bindingLoaders?.get(frame) &&
+      scope.treeFrames.has(frame) &&
+      !doc.positive &&
+      !doc.errorPage &&
+      !doc.failedUrl &&
+      !this.hiddenFrames().has(frame) &&
+      !this.failedOriginReads.has(frame) &&
+      this.sameDocumentOrdinary(this.frames.get(frame)) &&
+      URL.parse(this.frames.get(frame))?.origin === doc.origin &&
+      doc.origin !== 'null'
+    )
+      return doc;
+  }
+
+  currentRootBinding(message, proof) {
+    const { sessionId } = message;
+    const { root, doc, binding, openerId, opener } = proof;
+    const target = this.targets.get(doc.targetId);
+    const scope = this.scopes.get(doc.targetId);
+    return Boolean(
+      target?.type === 'page' &&
+        target.reported === 'about:blank' &&
+        target.info?.targetId === doc.targetId &&
+        !target.parentId &&
+        !target.parentFrameId &&
+        !this.parents.has(binding.frameId) &&
+        !scope?.parent &&
+        scope?.root === binding.frameId &&
+        this.frames.get(binding.frameId) === 'about:blank' &&
+        target.openerId === openerId &&
+        target.info.openerFrameId === proof.openerFrameId &&
+        (!openerId ||
+          (opener &&
+            this.bindingOpenerDocument(target) === opener &&
+            this.revisions.get(openerId) === proof.openerRevision &&
+            this.navs.get(openerId) === proof.openerNav &&
+            this.scopes.get(openerId)?.loader === proof.openerRootLoader)) &&
+        root?.unplaced === binding.context &&
+        this.unplacedRoot(sessionId, root) &&
+        this.worlds.get(sessionId)?.ids.get(binding.context.id) === root &&
+        this.worlds.get(sessionId)?.isolated.has(binding.context.id)
+    );
+  }
+
+  currentBindingProof(message, proof) {
+    const { sessionId } = message;
+    const { binding, doc, path } = proof;
+    const now = [];
+    return (
+      Date.now() < proof.deadline &&
+      this.bindingPlaced(message, binding, now) &&
+      now.length === path.length &&
+      now.every((item, i) => item === path[i]) &&
+      doc.targetId === binding.targetId &&
+      this.shown.has(sessionId) &&
+      this.sessions.get(sessionId)?.bindings?.get(binding.context.uniqueId) === binding &&
+      (proof.root
+        ? this.currentRootBinding(message, proof)
+        : this.placedBindingDocument(sessionId, doc)) &&
+      !this.hiddenContext(sessionId, binding.context) &&
+      !this.concealed(sessionId) &&
+      this.runtimes.has(sessionId) &&
+      !this.locked(sessionId)
+    );
+  }
+
+  placedBindingDocument(sessionId, doc) {
+    return (
+      typeof doc.loaderId === 'string' &&
+      doc.loaderId.length > 0 &&
+      this.scopes.get(doc.targetId)?.bindingLoaders?.get(doc.frameId) === doc.loaderId &&
+      this.worldStatus(sessionId, doc) === false
+    );
+  }
+
+  ordinaryBindingOrigin(value, proof) {
+    const { doc, binding, root, opener } = proof;
+    if (root && value === 'null') return true;
+    if (!this.sameDocumentOrdinary(value)) return false;
+    const origin = URL.parse(value)?.origin;
+    return root
+      ? !opener || opener.origin === origin
+      : origin === binding.context.origin &&
+          URL.parse(this.frames.get(doc.frameId))?.origin === origin;
+  }
+
+  async verifyRootOpener(proof) {
+    const { doc, openerId, opener } = proof;
+    const observed = await this.call(
+      'Target.getTargetInfo',
+      { targetId: doc.targetId },
+      undefined,
+      proof.deadline
+    );
+    const root = observed?.result?.targetInfo;
+    if (
+      observed?.error ||
+      root?.targetId !== doc.targetId ||
+      root.type !== 'page' ||
+      root.url !== 'about:blank' ||
+      root.parentId ||
+      root.parentFrameId ||
+      root.openerId !== openerId ||
+      root.openerFrameId !== proof.openerFrameId
+    )
+      return false;
+    if (!openerId) return !root.openerFrameId;
+    const session = this.navs.get(openerId)?.session;
+    if (
+      !session ||
+      this.bindingOpenerDocument(this.targets.get(doc.targetId)) !== opener ||
+      this.navs.get(openerId) !== proof.openerNav
+    )
+      return false;
+    const seen = await this.replacementTree(session, proof.deadline);
+    const frames = seen && this.documentFrames(seen.tree);
+    if (!root.openerFrameId && frames?.length !== 1) return false;
+    const frame = frames?.find((f) => f.id === opener.frame);
+    return Boolean(
+      frame?.loaderId === opener.loader &&
+        !this.is.frame(frame) &&
+        this.sameDocumentOrdinary(frame.url) &&
+        URL.parse(frame.url)?.origin === opener.origin
+    );
+  }
+
+  async verifyBinding(message, proof) {
+    const { binding, doc } = proof;
+    const { context } = binding;
+    const answer = await this.contextAnswer(
+      {
+        message: { sessionId: message.sessionId, params: { context } },
+        targetId: doc.targetId,
+        deadline: proof.deadline,
+      },
+      { uniqueContextId: context.uniqueId }
+    );
+    const value = answer?.result?.result?.value;
+    proof.confirmed = Boolean(
+      !answer?.error &&
+        !answer?.result?.exceptionDetails &&
+        this.ordinaryBindingOrigin(value, proof) &&
+        (!proof.root || (await this.verifyRootOpener(proof))) &&
+        !this.is.frame({ url: value, contextOrigin: context.origin }) &&
+        this.currentBindingProof(message, proof)
+    );
+    return proof.confirmed;
+  }
+
+  receiveBindingCall(message, binding) {
+    const path = [];
+    if (!this.bindingPlaced(message, binding, path)) return;
+    if (binding.context) {
+      const { context } = binding;
+      const { sessionId, params } = message;
+      const doc = this.worldDocument(sessionId, binding.frameId);
+      const root = !doc.loaderId && this.worlds.get(sessionId)?.ids.get(context.id);
+      const target = this.targets.get(doc.targetId);
+      const openerId = (root && target?.openerId) || undefined;
+      const proof = {
+        binding,
+        path,
+        doc,
+        root,
+        deadline: Date.now() + ANSWER_MS,
+        openerId,
+        openerFrameId: target?.info?.openerFrameId,
+        openerRevision: this.revisions.get(openerId),
+        openerNav: this.navs.get(openerId),
+        openerRootLoader: this.scopes.get(openerId)?.loader,
+        opener: openerId ? this.bindingOpenerDocument(target) : undefined,
+      };
+      if (
+        typeof context.uniqueId !== 'string' ||
+        !context.uniqueId ||
+        !Number.isSafeInteger(context.id) ||
+        params.executionContextId !== context.id ||
+        typeof params.name !== 'string' ||
+        typeof params.payload !== 'string' ||
+        Object.keys(params).some(
+          (key) => !['name', 'executionContextId', 'payload'].includes(key)
+        ) ||
+        !this.currentBindingProof(message, proof)
+      )
+        return;
+      this.bindingProofs.set(message, proof);
+      proof.check = this.verifyBinding(message, proof).catch(() => false);
+    }
+    this.bindingEvents.set(message, binding);
+  }
+
   rememberBindingRequest(message) {
     if (message.method !== 'Page.createIsolatedWorld') return;
     const session = this.sessions.get(message.sessionId);
@@ -4147,23 +7099,43 @@ class Guard {
       (session.bindings ??= new Map()).set(message, { frameId: message.params?.frameId });
   }
 
+  forgetBindingKey(bindings, key) {
+    const context = bindings?.get(key)?.context;
+    if (context) {
+      bindings.delete(context.id);
+      bindings.delete(context.uniqueId);
+    } else bindings?.delete(key);
+  }
+
+  rememberBindingContext(sessionId, session, context) {
+    const { id, uniqueId, auxData } = context;
+    this.forgetBindingKey(session.bindings, id);
+    if (typeof uniqueId === 'string') this.forgetBindingKey(session.bindings, uniqueId);
+    if (auxData?.type !== 'isolated' || typeof auxData.frameId !== 'string' || !auxData.frameId)
+      return;
+    const frameId = auxData.frameId;
+    const unplaced = !this.worldDocument(sessionId, frameId).loaderId;
+    const binding = {
+      frameId,
+      targetId: session.targetId,
+      context: unplaced ? context : undefined,
+    };
+    const bindings = (session.bindings ??= new Map());
+    bindings.set(id, binding);
+    if (unplaced && typeof uniqueId === 'string' && uniqueId) bindings.set(uniqueId, binding);
+  }
+
   receiveBinding(message, was) {
     const { sessionId, method, params = {}, result } = message;
     const session = this.sessions.get(sessionId);
     if (!session) return;
-    if (method === 'Runtime.bindingCalled') {
-      const binding = session.bindings?.get(params.executionContextId);
-      if (this.bindingPlaced(message, binding)) this.bindingEvents.set(message, binding);
-    }
+    if (method === 'Runtime.bindingCalled')
+      this.receiveBindingCall(message, session.bindings?.get(params.executionContextId));
     if (method === 'Runtime.executionContextsCleared') delete session.bindings;
     if (method === 'Runtime.executionContextDestroyed')
-      session.bindings?.delete(params.executionContextId);
-    if (method === 'Runtime.executionContextCreated' && params.context) {
-      const { id, auxData } = params.context;
-      if (auxData?.type === 'isolated' && typeof auxData.frameId === 'string' && auxData.frameId)
-        (session.bindings ??= new Map()).set(id, { frameId: auxData.frameId });
-      else session.bindings?.delete(id);
-    }
+      this.forgetBindingKey(session.bindings, params.executionContextId);
+    if (method === 'Runtime.executionContextCreated' && params.context)
+      this.rememberBindingContext(sessionId, session, params.context);
     if (was?.method === 'Page.createIsolatedWorld') {
       const binding = session.bindings?.get(was);
       session.bindings?.delete(was);
@@ -4183,12 +7155,16 @@ class Guard {
     if (method === 'Runtime.executionContextsCleared') {
       for (const record of previous?.values() ?? []) this.retireContext(record);
       this.contextChecks.delete(sessionId);
+      this.worlds.delete(sessionId);
+      this.forgetProbeSession(sessionId);
     }
-    if (method === 'Runtime.executionContextDestroyed') {
-      this.retireContext(previous?.get(params.executionContextId));
-      previous?.delete(params.executionContextId);
-    }
+    if (method === 'Runtime.executionContextDestroyed') this.destroyedWorld(sessionId, params);
     const context = params.context;
+    if (method === 'Runtime.executionContextCreated' && context) {
+      const doc = this.worldDocument(sessionId, context.auxData?.frameId);
+      this.contextDocument(sessionId, context);
+      this.worldDocuments.set(context, this.createdWorld(sessionId, context, doc));
+    }
     if (
       method !== 'Runtime.executionContextCreated' ||
       !context?.auxData?.isDefault ||
@@ -4198,78 +7174,84 @@ class Guard {
     const records = previous ?? new Map();
     this.retireContext(records.get(context.id));
     this.contextChecks.set(sessionId, records);
-    const entry = this.sessions.get(sessionId);
-    const targetId = entry?.targetId;
+    const { targetId, loaderId } = this.worldDocuments.get(context);
     const nav = this.navs.get(targetId);
-    const loader = nav?.contextCommit?.loader ?? this.scopes.get(targetId)?.loader;
-    const record = { message, entry, nav, targetId, loader, done: false };
+    const record = {
+      message,
+      entry: this.sessions.get(sessionId),
+      done: false,
+      targetId,
+      loader: loaderId,
+      revision: this.revisions.get(targetId),
+      reported: this.frameLocation(targetId, context.auxData?.frameId),
+      nav,
+      guardian: nav?.session,
+    };
     records.set(context.id, record);
+    this.readContext(record);
+  }
+
+  readContext(record) {
+    delete record.deadline;
+    record.done = false;
+    record.confirmed = false;
     record.promise = this.checkContext(record).finally(() => {
       record.done = true;
     });
+    return record.promise;
   }
 
-  maskedLocation(frameId, value) {
-    const url = bare(value);
-    const parsed = URL.parse(url);
-    if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) return false;
-    const query = url.indexOf('?');
-    if (query < 0) return false;
-    const matches = [...url.slice(query).matchAll(/[?&]redirect_uri=([^&#]*)/g)];
-    if (matches.length !== 1) return false;
-    let redirect;
-    try {
-      redirect = URL.parse(decodeURIComponent(matches[0][1]));
-    } catch {
-      return false;
+  async retryFailedOrigin(sessionId, method) {
+    if (!this.failedOriginReads.size || !sealable(method)) return;
+    const targetId = this.scopeTarget(sessionId);
+    const root = this.mainFrame(sessionId) ?? targetId;
+    const frames = this.relatedFrames([root, ...(this.scopes.get(targetId)?.frames ?? [])]);
+    for (const id of frames) {
+      const failed = this.failedOriginReads.get(id);
+      if (
+        failed &&
+        this.contextChecks.get(failed.message.sessionId)?.get(failed.message.params.context.id) ===
+          failed
+      )
+        await (failed.done ? this.readContext(failed) : failed.promise);
     }
-    if (
-      !redirect ||
-      !['http:', 'https:'].includes(redirect.protocol) ||
-      !this.is.url(redirect.href)
-    )
-      return false;
-    const match = matches[0];
-    const start = query + match.index + match[0].indexOf('=') + 1;
-    const projected = `${url.slice(0, start)}${redirect.origin}${url.slice(start + match[1].length)}`;
-    return projected === bare(this.frames.get(frameId) ?? '');
-  }
-
-  contextRetryBlocked(record) {
-    const context = record.message.params.context;
-    return (
-      this.is.contextOrigin(context.origin) ||
-      this.is.url(this.frames.get(context.auxData.frameId)) ||
-      this.errorFrames.has(context.auxData.frameId) ||
-      Boolean(this.scopes.get(record.targetId)?.knownProtectedOwner)
-    );
   }
 
   async retryContext(record) {
+    const {
+      sessionId,
+      params: { context },
+    } = record.message;
+    const id = context.auxData.frameId;
     const scope = this.scopes.get(record.targetId);
-    if (this.contextRetryBlocked(record) || (!record.deadline && !scope)) return false;
-    record.deadline ??= Date.now() + 1000;
+    if (
+      !scope ||
+      this.is.frame({ url: this.frames.get(id), contextOrigin: context.origin }) ||
+      scope.knownProtectedOwner ||
+      this.contentErrors.has(id)
+    )
+      return false;
+    record.deadline ??= Date.now() + ANSWER_MS;
     const left = record.deadline - Date.now();
     if (left <= 0) return false;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
-    return Date.now() < record.deadline && !this.contextRetryBlocked(record);
-  }
-
-  contextAnswer(record, where) {
-    return this.within(
-      this.call(
-        'Runtime.evaluate',
-        { expression: 'location.href', returnByValue: true, silent: true, ...where },
-        record.message.sessionId
-      ),
-      record.deadline ? Math.max(0, Math.min(ANSWER_MS, record.deadline - Date.now())) : ANSWER_MS
+    await pause(Math.min(100, left));
+    return (
+      Date.now() < record.deadline && this.contextChecks.get(sessionId)?.get(context.id) === record
     );
   }
 
-  unconfirmedContext(record, started, why) {
-    record.unconfirmed = `${why}, ${Date.now() - started} ms of ${ANSWER_MS} ms`;
-    console.warn(
-      `the CDP guard could not confirm a context: target ${record.targetId}, context ${record.message.params.context.id}, ${record.unconfirmed}`
+  contextAnswer(record, where) {
+    const id = record.message.params.context.auxData?.frameId;
+    const url = this.frames.get(id) ?? this.targets.get(record.targetId)?.url ?? '';
+    record.originOnly = this.is.inheriting(url);
+    const expression = record.originOnly ? 'self.origin' : 'location.href';
+    return this.within(
+      this.call(
+        'Runtime.evaluate',
+        { expression, returnByValue: true, silent: true, ...where },
+        record.message.sessionId
+      ),
+      record.deadline ? Math.max(0, Math.min(ANSWER_MS, record.deadline - Date.now())) : ANSWER_MS
     );
   }
 
@@ -4341,11 +7323,11 @@ class Guard {
     } = record;
     if (!entry || !this.publishing(sessionId, targetId, entry)) return;
     entry.contextTurn = {};
-    const failed = this.failedProof.get(targetId);
+    const failed = this.subscriptionProof.get(targetId);
     if (failed && (!failed.entry || (failed.entry === entry && failed.loader === record.loader)))
       return;
     if (!this.verifiedReplacement(record, this.navs.get(targetId))) {
-      this.uncertainProof(targetId, true, failed ? 'unverified' : record);
+      this.subscriptionProof.set(targetId, failed ? true : record);
       record.epoch = this.proofEpoch.get(targetId);
     }
   }
@@ -4384,10 +7366,147 @@ class Guard {
     );
   }
 
-  staleContext(answer, record, started) {
-    if (!answer || answer.error)
-      this.unconfirmedContext(record, started, `stale, ${unanswered(answer)}`);
+  noteOriginRead(record, answer) {
+    const { context } = record.message.params;
+    const id = context.auxData?.frameId ?? this.frameRoots.get(record.targetId) ?? record.targetId;
+    if (!id || (record.loader && record.loader !== this.ownOrigins.get(id)?.loader)) return;
+    const value = answer?.result?.result?.value;
+    if (!answer?.error && !answer?.result?.exceptionDetails && typeof value === 'string') {
+      this.failedOriginReads.delete(id);
+      return;
+    }
+    const url =
+      this.frames.get(id) ??
+      (id === this.mainFrame(record.message.sessionId)
+        ? this.targets.get(record.targetId)?.url
+        : '') ??
+      '';
+    if (this.is.inheriting(url)) {
+      this.failedOriginReads.set(id, record);
+      this.cutSealedChild(this.frameTarget(id));
+      this.taintContent();
+    }
+  }
+
+  frameLocation(targetId, frameId) {
+    const url = this.frames.get(frameId);
+    const fragment = this.scopes.get(targetId)?.fragments?.get(frameId);
+    if (!fragment || fragment.url !== url) return url;
+    return fragment.revision === this.revisions.get(targetId) ? fragment.location : null;
+  }
+
+  bindLocationShot(command, proof) {
+    if (
+      command.method !== 'Page.captureScreenshot' ||
+      command.locked ||
+      !this.relatedProof(this.scopeTarget(command.sessionId), proof.record.targetId)
+    )
+      return;
+    if (this.lostShotLocation(command, true)) {
+      command.locked = true;
+      this.shotLocations.delete(command);
+      return;
+    }
+    const checks = this.shotLocations.get(command) ?? new Set();
+    checks.add(proof);
+    this.shotLocations.set(command, checks);
+  }
+
+  lostShotLocation(command, allowPending = false) {
+    const checks = this.shotLocations.get(command);
+    if (checks)
+      for (const proof of checks)
+        if (
+          !(proof.owner.location === proof || (allowPending && this.pendingLocations.has(proof))) ||
+          !this.currentContextLocation(proof)
+        )
+          return true;
     return false;
+  }
+
+  currentContextLocation({ record, owner, url, loader }) {
+    const { message, targetId, revision, nav, guardian } = record;
+    const {
+      sessionId,
+      params: { context },
+    } = message;
+    const world = this.worlds.get(sessionId);
+    const entry = this.worldDocuments.get(context);
+    return Boolean(
+      owner &&
+        nav?.admitted &&
+        guardian &&
+        nav.session === guardian &&
+        !this.gone.has(guardian) &&
+        !nav.retired &&
+        !nav.failed &&
+        (url === undefined || url === this.frameLocation(targetId, context.auxData.frameId)) &&
+        (loader === undefined ||
+          this.scopes.get(targetId)?.bindingLoaders?.get(context.auxData.frameId) === loader) &&
+        this.contextOwner(message)?.entry === owner.entry &&
+        this.navs.get(targetId) === nav &&
+        this.navSessions.get(nav.session) === nav &&
+        this.revisions.get(targetId) === revision &&
+        this.contextChecks.get(sessionId)?.get(context.id) === record &&
+        entry &&
+        world?.ids.get(context.id) === entry &&
+        world.uniques.get(context.uniqueId) === entry &&
+        this.sameWorldDocument(sessionId, entry)
+    );
+  }
+
+  async checkedContextLocation(record, doc, value, deadline, redirect) {
+    const { targetId, message, reported, guardian } = record;
+    const { context } = message.params;
+    const owner = this.contextOwners.get(message);
+    const proof = { record, owner };
+    const prior = reported ?? this.frames.get(doc.frameId);
+    const different = reported !== value;
+    if (different && owner)
+      for (const command of this.commands.values()) this.bindLocationShot(command, proof);
+    if (
+      !this.sameDocumentOrdinary(value) ||
+      !/^https?:/i.test(value) ||
+      !this.sameDocumentOrdinary(prior) ||
+      !httpLocation(prior) ||
+      typeof context.uniqueId !== 'string' ||
+      !context.uniqueId ||
+      context.origin !== URL.parse(value)?.origin ||
+      !this.currentContextLocation(proof)
+    )
+      return false;
+    if (different) {
+      this.pendingLocations.add(proof);
+      try {
+        const current = () => this.currentContextLocation(proof);
+        const seen = await this.replacementTree(guardian, deadline, current).catch(() => null);
+        if (!current()) return false;
+        const frame =
+          seen && this.documentFrames(seen.tree)?.find((item) => item.id === doc.frameId);
+        if (
+          !frame ||
+          Date.now() >= deadline ||
+          typeof doc.loaderId !== 'string' ||
+          !doc.loaderId ||
+          frame.loaderId !== doc.loaderId ||
+          this.protectedFrame(frame)
+        )
+          return this.uncertainProof(targetId);
+        proof.url = documentLocation(frame);
+        proof.loader = doc.loaderId;
+        if (
+          !proof.url ||
+          (!matchingLocation(proof.url, value, redirect) &&
+            !(redirect && bare(proof.url) === maskedRedirectLocation(bare(value), this.is)))
+        )
+          return false;
+      } finally {
+        this.pendingLocations.delete(proof);
+      }
+    } else proof.url = reported;
+    if (!this.currentContextLocation(proof)) return false;
+    owner.location = proof;
+    return true;
   }
 
   async checkContext(record) {
@@ -4403,101 +7522,119 @@ class Guard {
       typeof context.uniqueId === 'string'
         ? { uniqueContextId: context.uniqueId }
         : { contextId: context.id };
+    const doc = {
+      targetId: record.targetId,
+      frameId: context.auxData?.frameId,
+      loaderId: record.loader,
+    };
     const started = Date.now();
-    const answer = await this.contextAnswer(record, where);
-    const targetId = record.targetId;
-    if (!current()) return this.staleContext(answer, record, started);
-    if (
-      answer?.error?.message === catalog.protectedOrigins.refusal &&
-      (await this.retryContext(record))
-    ) {
-      if (!current()) return false;
-      return this.checkContext(record);
+    const answer = await this.contextAnswer(record, where).catch(() => null);
+    if (!current() || !this.sameWorldDocument(sessionId, doc)) return false;
+    this.noteOriginRead(record, answer);
+    if (answer === undefined && this.rootSealed(sessionId)) {
+      console.warn(
+        `the CDP guard could not confirm a context: target ${record.targetId}, context ${context.id}, timeout, ${Date.now() - started} ms of ${ANSWER_MS} ms`
+      );
+      return false;
     }
+    if (KEPT_CAUSES.has(answer?.error?.message) && (await this.retryContext(record)))
+      return this.checkContext(record);
     if (!current()) return false;
-    const value =
-      answer?.error || answer?.result?.exceptionDetails ? undefined : answer?.result?.result?.value;
+    const value = answer?.result?.exceptionDetails ? undefined : answer?.result?.result?.value;
     if (
+      answer?.error ||
       typeof value !== 'string' ||
       !URL.canParse(value) ||
       this.unsafeUrl(value) ||
       this.is.url(value) ||
       URL.parse(value)?.protocol === 'chrome-error:'
-    ) {
-      const world = this.world(sessionId);
-      if (world.main === context.uniqueId) delete world.main;
-      world.ids.set(context.id, true);
-      if (context.uniqueId) world.uniques.set(context.uniqueId, true);
-      this.unconfirmedContext(record, started, unanswered(answer));
-      return this.uncertainProof(targetId);
-    }
-    return this.checkContextFrame(record, current, value, started);
-  }
-
-  async checkContextFrame(record, current, value, started) {
-    const {
-      targetId,
-      message: {
-        params: { context },
-      },
-    } = record;
-    let verified = false;
-    if (bare(this.frames.get(context.auxData.frameId) ?? '') !== bare(value)) {
-      const nav = this.navs.get(targetId);
-      if (!nav?.session || !(await this.verify(nav.session, undefined, true, current))) {
-        if (!current()) return false;
-        this.unconfirmedContext(record, started, 'frame differs, unverified');
-        return this.uncertainProof(targetId);
-      }
-      verified = true;
-    }
-    if (!current()) return false;
-    if (bare(this.frames.get(context.auxData.frameId) ?? '') === bare(value)) return true;
-    return (
-      verified &&
-      (this.isolateLoadingContext(record, context, value) ||
-        this.maskedLocation(context.auxData.frameId, value))
-    );
-  }
-
-  isolateLoadingContext(record, context, value) {
-    const frameId = context.auxData.frameId;
-    if (
-      value !== 'about:blank' ||
-      frameId === this.frameRoots.get(record.targetId) ||
-      this.frames.get(frameId) !== '' ||
-      !this.parents.has(frameId)
     )
-      return false;
-    const world = this.world(record.message.sessionId);
+      this.subscriptionProof.set(record.targetId, true);
+    if (
+      !KEPT_CAUSES.has(answer?.error?.message) &&
+      !this.is.frame({ url: value, contextOrigin: context.origin })
+    ) {
+      const redirect = hasRedirectLocation(record.reported) || hasRedirectLocation(value);
+      if (
+        (redirect ||
+          (!record.originOnly &&
+            record.reported !== value &&
+            httpLocation(value) &&
+            (httpLocation(record.reported) || record.reported === null))) &&
+        !(await this.checkedContextLocation(record, doc, value, started + ANSWER_MS, redirect))
+      )
+        return false;
+      record.confirmed = !answer?.error && typeof value === 'string';
+      return true;
+    }
+    this.contextDocument(sessionId, context, value, record.loader);
+    const world = this.world(sessionId);
     if (world.main === context.uniqueId) delete world.main;
-    world.ids.set(context.id, true);
-    if (context.uniqueId) world.uniques.set(context.uniqueId, true);
-    record.loading = true;
-    return true;
+    rememberWorld(world, context, doc, true);
+    if (
+      context.auxData?.isDefault &&
+      context.auxData.frameId === this.mainFrame(sessionId) &&
+      this.is.contextOrigin(context.origin) &&
+      this.shown.has(sessionId)
+    )
+      this.cut(sessionId);
+    return false;
   }
 
   async privateAttachment(targetId, sessionId) {
     if (this.privateSessions.has(sessionId)) return true;
-    for (const pending of this.pendingAttachments)
+    for (const pending of [...this.pendingAttachments])
       if (pending.targetId === targetId && (await pending.attaching) === sessionId) return true;
     const nav = this.navs.get(targetId);
     return Boolean(nav && (await nav.attaching) === sessionId);
   }
 
-  receiveAttachment(message) {
+  receiveAttachment(message, tabReceipt) {
     if (message.method !== 'Target.attachedToTarget') return;
+    if (typeof tabReceipt === 'function') message[TAB_ACQUISITION] = tabReceipt;
     const info = message.params?.targetInfo;
-    if (!info?.targetId || this.privateSessions.has(message.params.sessionId)) return;
-    const owner = this.sessionTarget(message.sessionId);
-    const parentId = info.type === 'iframe' ? (info.parentId ?? owner) : undefined;
-    this.learn({ ...info, ...(parentId ? { parentId } : {}) });
-    if (info.url?.startsWith('chrome-error:') || this.is.target(info) || !URL.canParse(info.url))
-      this.uncertainProof(
-        info.targetId,
-        true,
-        parentId && info.url === '' ? 'attaching iframe' : 'unverified'
+    if (!info?.targetId) return;
+    const sessionKey =
+      this.removalKeys &&
+      typeof message.params.sessionId === 'string' &&
+      this.removalKey('session:' + message.params.sessionId);
+    this.noteWorkerOwner(info, message.sessionId);
+    if (this.privateSessions.has(message.params.sessionId)) {
+      this.attachmentChecks.set(message, true);
+      return;
+    }
+    if (this.pendingAttachments.size)
+      this.attachmentChecks.set(
+        message,
+        this.privateAttachment(info.targetId, message.params.sessionId)
       );
+    this.workerNotice(message);
+    if (this.workerReceipts.has(message) && !this.workerReceipts.get(message).slot) return;
+    if (WORKER_TYPES.has(info.type))
+      this.workerSubjects.set(message.params.sessionId, info.targetId);
+    const parent = this.sessions.get(message.sessionId);
+    const attaching =
+      this.route === 'extension' &&
+      info.type === 'iframe' &&
+      info.url === '' &&
+      parent?.published &&
+      this.live(message.sessionId, parent.targetId) &&
+      this.targets.get(parent.targetId)?.type === 'page' &&
+      (!info.parentId || info.parentId === parent.targetId);
+    this.learn(info);
+    const restricted =
+      this.privateTarget(info) ||
+      (attaching && (this.ownOrigin(info.targetId) || this.relatedHeld(info.targetId)));
+    const cause = restricted ? 'unverified' : attaching && { parent, session: message.sessionId };
+    const edge = this.acquireAggregate(message, parent, info, attaching, cause, sessionKey);
+    if (this.removalKeys && !edge && message.sessionId && info.type === 'iframe')
+      this.removalKey('frame:' + info.targetId);
+    if (cause) {
+      this.uncertainProof(info.targetId, true, cause);
+      if (!restricted && edge && this.failedProof.get(info.targetId) === cause)
+        edge.transientEpoch = this.proofEpoch.get(info.targetId);
+    }
+    if (message.id === undefined && info.type === 'iframe') return this.beginIframeNotice(message);
   }
 
   receiveFrame(message) {
@@ -4510,10 +7647,41 @@ class Guard {
       this.proofCommits.delete(targetId);
     if (method !== 'Page.frameNavigated' || !params.frame) return;
     const frame = params.frame;
+    if (this.aggregateParents.size) this.endAggregateDocument(sessionId, frame);
+    this.inventoryCommit(sessionId, frame);
+    this.forgetBindings(frame.id, frame.parentId ? undefined : targetId);
+    this.dropFrameWorlds(targetId, frame.id, frame.loaderId);
     const commit = this.proofCommits.get(targetId);
     const root = this.frameRoots.get(targetId);
+    const own = !frame.parentId || frame.id === root || frame.id === targetId;
+    this.documentVersion++;
+    const publishedIframe = !nav && this.publishedIframeRoot(sessionId, targetId, frame);
+    const page = !nav && this.sessions.get(sessionId);
+    const pageRoot =
+      page?.published &&
+      (page.parent === undefined || (this.route === 'extension' && page.syntheticTab)) &&
+      frame.parentId === undefined &&
+      frame.url !== ERROR_PAGE &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined &&
+      typeof frame.loaderId === 'string' &&
+      frame.loaderId &&
+      page.frameId === frame.id &&
+      this.frameRoots.get(targetId) === frame.id &&
+      this.targets.get(targetId)?.type === 'page';
+    const confirmed = nav || !this.changedErrorLoader(frame) || this.protectedFrame(frame);
+    if (nav) this.checkReplacementSessions(targetId, frame);
+    const rememberRestore = this.callerRestoreReceipt(sessionId, page, params);
+    const observed = this.ownDocument(
+      own ? targetId : undefined,
+      frame,
+      confirmed && this.documentFrames({ frame }, true),
+      true,
+      this.documentVersion,
+      targetId
+    );
     if (this.protectedFrame(frame))
-      this.uncertainProof(targetId, !root || !this.containedError(frame, root));
+      this.uncertainProof(targetId, own && (!root || !this.containedError(frame, root)));
     else if (
       commit &&
       (commit.id !== frame.id ||
@@ -4521,29 +7689,131 @@ class Guard {
         commit.url !== this.framed(frame))
     )
       this.proofCommits.delete(targetId);
+    rememberRestore?.(observed);
+    this.noteGuardianCommit(targetId, nav, root, frame);
+    this.noteError(frame, sessionId, confirmed);
+    if (publishedIframe) this.cutCommittedRoot(sessionId, publishedIframe, frame);
+    if (pageRoot && this.shown.has(sessionId) && this.published.has(sessionId))
+      this.cutCommittedRoot(sessionId, page, frame);
+  }
+
+  noteGuardianCommit(targetId, nav, root, frame) {
     if (
       nav &&
       (root === frame.id || !frame.parentId) &&
       typeof frame.loaderId === 'string' &&
       frame.loaderId &&
-      !frame.url.startsWith('chrome-error:') &&
+      !frame.url?.startsWith('chrome-error:') &&
       !this.protectedFrame(frame)
     )
       this.proofCommits.set(targetId, {
+        guardian: nav,
         id: frame.id,
         loader: frame.loaderId,
         url: this.framed(frame),
         epoch: this.proofEpoch.get(targetId),
       });
-    this.rememberError(frame, sessionId, targetId, nav);
-    this.noteError(
-      frame,
-      sessionId,
-      Boolean(nav) &&
-        !frame.url?.startsWith('chrome-error:') &&
-        !this.unsafeUrl(frame.url) &&
-        !this.protectedFrame(frame)
+  }
+
+  cutCommittedRoot(sessionId, entry, frame) {
+    const { targetId } = entry;
+    const doc = { targetId, frameId: frame.id, loaderId: frame.loaderId };
+    if (
+      this.frameLive(frame) &&
+      this.hostLive(targetId, frame.id) &&
+      this.sameWorldDocument(sessionId, doc) &&
+      this.publishing(sessionId, targetId, entry) &&
+      !this.retiredTargets.has(targetId)
+    )
+      this.cut(sessionId, entry.parent, false);
+  }
+
+  publishedIframeRoot(sessionId, targetId, frame) {
+    if (
+      this.targets.get(targetId)?.type !== 'iframe' ||
+      this.retiredTargets.has(targetId) ||
+      typeof frame.loaderId !== 'string' ||
+      !frame.loaderId
+    )
+      return;
+    const entry = this.sessions.get(sessionId);
+    if (
+      entry?.published &&
+      this.published.has(sessionId) &&
+      this.shown.has(sessionId) &&
+      entry.frameId === frame.id &&
+      this.frameRoots.get(targetId) === frame.id &&
+      this.publishing(sessionId, targetId, entry)
+    )
+      return entry;
+  }
+
+  ownsSyntheticTab(page, sessionId) {
+    const { tab, child, receipt } = page.syntheticTab;
+    const parent = page.parent;
+    return (
+      tab?.published &&
+      tab.parent === undefined &&
+      tab.targetId === TAB_PREFIX + page.targetId &&
+      child?.session === sessionId &&
+      child.targetId === page.targetId &&
+      child.receipt === receipt &&
+      receipt?.() &&
+      this.tabPages.get(parent) === child &&
+      this.tabTargets.get(tab.targetId) === parent &&
+      this.tabSessions.has(parent) &&
+      this.publishedTabs.has(tab.targetId) &&
+      this.published.has(parent) &&
+      this.shown.has(parent) &&
+      this.publishing(parent, tab.targetId, tab)
     );
+  }
+
+  callerRestoreReceipt(sessionId, entry, { type, frame }) {
+    if (
+      type !== 'BackForwardCacheRestore' ||
+      !entry?.published ||
+      !this.shown.has(sessionId) ||
+      !this.published.has(sessionId) ||
+      !this.publishing(sessionId, entry.targetId, entry) ||
+      this.quarantined.has(sessionId) ||
+      this.targets.get(entry.targetId)?.type !== 'page' ||
+      frame.parentId ||
+      frame.id !== entry.frameId ||
+      frame.id !== this.frameRoots.get(entry.targetId) ||
+      frame.url !== ERROR_PAGE ||
+      typeof frame.loaderId !== 'string' ||
+      !frame.loaderId ||
+      !this.is.url(frame.unreachableUrl ?? frame.unreachableURL) ||
+      this.contentErrors.has(frame.id) ||
+      this.savedDocument(entry.targetId, frame)?.failed
+    )
+      return;
+    return (observed) => {
+      if (observed) entry.restoreSeal = this.contentErrors.get(frame.id);
+    };
+  }
+
+  checkReplacementSessions(targetId, frame) {
+    const prior = this.errorRecord(targetId);
+    if (
+      !prior ||
+      frame.parentId ||
+      !frame.loaderId ||
+      frame.loaderId === prior.loaderId ||
+      frame.unreachableUrl !== undefined ||
+      !ANSWERABLE.test(frame.url) ||
+      !this.sameDocumentOrdinary(frame.url) ||
+      this.frameLive(frame)
+    )
+      return;
+    const hint = { params: { targetInfo: { targetId, url: frame.url } } };
+    for (const [id, entry] of this.sessions) {
+      if (entry.targetId !== targetId || !this.shown.has(id) || this.blocked.has(id)) continue;
+      const ticket = this.quarantine(id, hint);
+      if (entry.restoreSeal === prior) ticket.replacementFrame = frame;
+      delete entry.restoreSeal;
+    }
   }
 
   retireProof(frameId) {
@@ -4554,17 +7824,12 @@ class Guard {
     for (const id of ids) {
       this.retiredTargets.add(id);
       this.failedProof.delete(id);
+      this.subscriptionProof.delete(id);
       this.proofNeeded.delete(id);
       this.proofCommits.delete(id);
       const nav = this.navs.get(id);
       if (!nav) continue;
-      nav.retired = true;
-      nav.settle(true);
-      this.navs.delete(id);
-      if (nav.session) {
-        this.navSessions.delete(nav.session);
-        void this.call('Target.detachFromTarget', { sessionId: nav.session });
-      }
+      void this.releaseGuardian(nav);
     }
   }
 
@@ -4585,11 +7850,17 @@ class Guard {
     }
   }
 
-  touch(targetId, held = false) {
-    if (!targetId) return;
+  touch(targetId, held = false, owner) {
+    if (this.closed || (owner && !this.attachLive(owner))) return;
+    if (!targetId || this.refusedSetups.has(targetId)) return;
     const known = this.navs.get(targetId);
     if (known) {
+      if (known.retired) return;
       if (!held) known.held = false;
+      if (known.attachOwners && owner) {
+        known.attachOwners.add(owner);
+        owner.nav = known;
+      }
       return;
     }
     if (!NAV_TYPES.has(this.targets.get(targetId)?.type ?? 'page')) return;
@@ -4626,31 +7897,129 @@ class Guard {
       nav.settle(true);
     }, NAV_MS);
     nav.timer.unref?.();
+    if (owner) {
+      nav.attachOwners = new Set([owner]);
+      owner.nav = nav;
+    }
+    this.reloadCandidates.delete(targetId);
     this.navs.set(targetId, nav);
     this.pendingAttachments.add(nav);
-    nav.attaching = this.call('Target.attachToTarget', { targetId, flatten: true }).then(
-      (answer) => {
-        nav.waiting.delete('Target.attachToTarget');
-        if (answer.error) nav.cause = answer.error.message;
-        return answer.result?.sessionId ?? null;
-      }
+    nav.attaching = Promise.resolve().then(() =>
+      nav.retired ? null : this.acquirePrivate(targetId, undefined, nav)
     );
-    void nav.attaching.then(async (session) => {
+    nav.arming = nav.attaching.then(async (session) => {
       if (session) {
         this.gone.delete(session);
         this.privateSessions.add(session);
       }
       this.pendingAttachments.delete(nav);
-      await this.arm(nav, session);
+      await this.arm(nav, session).catch(() => nav.settle(true));
       nav.setupDone(false);
       nav.ended = true;
     });
+    return nav;
   }
 
-  renew(targetId) {
+  finishAttach(owner, message) {
+    const { nav } = owner;
+    if (owner.probe) return owner.probe();
+    if (!nav) return;
+    nav.attachOwners?.delete(owner);
+    if (!message.error) delete nav.attachOwners;
+    if (nav.release) return nav.release;
+    if (nav.attachOwners?.size !== 0 || nav.held || nav.created || nav.taken) return;
+    for (const id of this.published) if (this.sessions.get(id)?.targetId === nav.targetId) return;
+    if (message.error.message === UNANSWERED && nav.unanswered && !nav.erred && !nav.scrub)
+      this.reloadCandidates.set(nav.targetId, {
+        targetId: nav.targetId,
+        unanswered: true,
+        setup: nav.setup,
+        navigating: nav.navigating,
+      });
+    return this.releaseGuardian(nav);
+  }
+
+  releaseGuardian(nav) {
+    return (nav.release ??= this.retireGuardian(nav));
+  }
+
+  async retireGuardian(nav) {
+    const { targetId } = nav;
+    nav.releasing = nav.retired = true;
+    nav.settle(true);
+    if (KEPT_CAUSES.has(nav.cause) && !this.retiredTargets.has(targetId))
+      this.refusedSetups.set(targetId, {
+        url: this.targets.get(targetId)?.reported,
+        loader: this.ownOrigins.get(targetId)?.loader,
+      });
+    const session = await nav.attaching;
+    if (session) {
+      if (this.reloadCandidates.get(targetId)?.setup === nav.setup) await nav.setup;
+      kept(this.gone, session);
+      const retired = this.closingPages.get(targetId);
+      const ownsSession = this.navSessions.get(session) === nav;
+      this.navSessions.delete(session);
+      if (!this.closed && !nav.detached && !this.detachedSessions.has(session))
+        await this.detachPrivate(session, ownsSession && retired?.nav === nav && retired);
+      this.refusePending(session);
+      await nav.arming;
+      this.privateSessions.delete(session);
+      this.placements.delete(session);
+      this.autoAttachments.delete(session);
+      const scope = this.scopes.get(targetId);
+      if (scope?.sessionId === session) {
+        scope.ready = false;
+        delete scope.sessionId;
+        this.placing.delete(targetId);
+      }
+    }
+    if (this.navs.get(targetId) === nav) this.navs.delete(targetId);
+    const ticket = this.closingPages.get(targetId);
+    if (ticket?.nav === nav) this.forgetClosingPage(ticket);
+  }
+
+  async checkRefusedSetup(targetId, owner, session) {
+    const refused = this.refusedSetups.get(targetId);
+    const url = this.targets.get(targetId)?.reported;
+    if (
+      !refused ||
+      (!refused.loader && refused.url === url) ||
+      !ANSWERABLE.test(url) ||
+      this.unsafeUrl(url)
+    )
+      return;
+    const revision = this.revisions.get(targetId);
+    const deadline = Date.now() + ANSWER_MS;
+    const read = (id) => this.replacementTree(id, deadline);
+    const observed = session
+      ? await read(session)
+      : await this.withPrivate(targetId, owner, read, deadline);
+    const frame = observed?.tree.frame;
+    if (
+      typeof frame?.loaderId === 'string' &&
+      frame.loaderId &&
+      frame.loaderId !== refused.loader &&
+      !frame.parentId &&
+      frame.url === url &&
+      !frame.unreachableUrl &&
+      this.attachLive(owner) &&
+      (!session || this.attachAdmissible(session, targetId)) &&
+      this.revisions.get(targetId) === revision &&
+      this.targets.get(targetId)?.reported === url &&
+      this.refusedSetups.get(targetId) === refused &&
+      this.confirmReplacement(targetId, observed) &&
+      !this.errorRecord(targetId)
+    )
+      this.refusedSetups.delete(targetId);
+  }
+
+  async renew(targetId, owner) {
     const nav = this.navs.get(targetId);
+    if (nav?.release) await nav.release;
+    if (this.refusedSetups.has(targetId)) await this.checkRefusedSetup(targetId, owner);
     if (
       !nav?.done ||
+      nav.attachOwners?.size ||
       !nav.failed ||
       !nav.ended ||
       nav.retired ||
@@ -4660,11 +8029,7 @@ class Guard {
       KEPT_CAUSES.has(nav.cause)
     )
       return;
-    nav.retired = true;
-    this.navs.delete(targetId);
-    if (!nav.session) return;
-    this.navSessions.delete(nav.session);
-    void this.call('Target.detachFromTarget', { sessionId: nav.session });
+    return this.releaseGuardian(nav);
   }
 
   unguarded(nav) {
@@ -4677,7 +8042,20 @@ class Guard {
     const { targetId, ignoreCache } = params;
     if (Object.keys(params).some((key) => !REVIVES.has(key))) return false;
     if (ignoreCache !== undefined && typeof ignoreCache !== 'boolean') return false;
-    const nav = typeof targetId === 'string' ? this.navs.get(targetId) : undefined;
+    if (typeof targetId !== 'string') return false;
+    const guard = this.navs.get(targetId);
+    const candidate = this.reloadCandidates.get(targetId);
+    if (candidate && guard?.release && candidate.setup === guard.setup) {
+      if (
+        !(await this.answered(guard.release.then(() => true))) ||
+        this.reloadCandidates.get(targetId) !== candidate ||
+        this.navs.has(targetId)
+      ) {
+        this.refuse(message, UNANSWERED);
+        return true;
+      }
+    }
+    const nav = this.navs.get(targetId) ?? this.reloadCandidates.get(targetId);
     if (!(await this.reloadable(nav))) return false;
     const busy = this.reloadShielded(targetId) ? PROTECTED : reserveReload(targetId);
     if (busy) {
@@ -4690,10 +8068,35 @@ class Guard {
       this.refuse(message, UNANSWERED);
       return true;
     }
-    const answer = await this.reloadUnder(message, targetId, nav, flight.until);
-    this.turnFlights.delete(key);
-    flight.land(answer?.result !== undefined);
-    if (answer) this.deliver({ id: message.id, ...answer });
+    let answer;
+    try {
+      answer = !nav.attaching
+        ? await this.withPrivate(
+            targetId,
+            { message },
+            async (session) => {
+              if (this.reloadCandidates.get(targetId) !== nav)
+                return { error: { code: -32000, message: UNANSWERED } };
+              this.navSessions.set(session, nav);
+              nav.session = session;
+              try {
+                return await this.reloadUnder(message, targetId, nav, flight.until);
+              } finally {
+                this.navSessions.delete(session);
+                delete nav.session;
+              }
+            },
+            flight.until
+          )
+        : await this.reloadUnder(message, targetId, nav, flight.until);
+    } finally {
+      this.turnFlights.delete(key);
+      flight.land(answer?.result !== undefined);
+    }
+    if (this.attachLive({ message })) {
+      if (answer) this.deliver({ id: message.id, ...answer });
+      else this.refuse(message, UNANSWERED);
+    }
     return true;
   }
 
@@ -4708,10 +8111,8 @@ class Guard {
 
   async reloadUnder(message, targetId, nav, until) {
     const { refusal, record } = await this.reloadRefusal(targetId, nav);
-    if (refusal || this.finished.has(message) || !this.owns(message)) {
-      if (refusal) this.refuse(message, refusal);
-      return null;
-    }
+    if (refusal) return { error: { code: -32000, message: refusal } };
+    if (!this.attachLive({ message })) return null;
     nav.revived = true;
     const { ignoreCache } = message.params;
     const answer = await this.call(
@@ -4721,10 +8122,8 @@ class Guard {
       until
     );
     nav.retired = true;
-    nav.settle(true);
-    if (this.navs.get(targetId) === nav) this.navs.delete(targetId);
-    this.navSessions.delete(nav.session);
-    void this.call('Target.detachFromTarget', { sessionId: nav.session });
+    if (nav.attaching) await this.releaseGuardian(nav);
+    else if (this.reloadCandidates.get(targetId) === nav) this.reloadCandidates.delete(targetId);
     if (TIMEOUTS.has(answer)) return { error: { code: -32000, message: UNANSWERED } };
     if (answer.error) return { error: { code: -32000, message: PROTECTED } };
     return { result: answer.result ?? {} };
@@ -4744,7 +8143,8 @@ class Guard {
   }
 
   async reloadable(nav) {
-    if (!nav?.unanswered || !nav.session || nav.retired || nav.revived) return false;
+    if (!nav?.unanswered || (nav.attaching && !nav.session) || nav.retired || nav.revived)
+      return false;
     if (nav.held || nav.taken || nav.erred || nav.scrub) return false;
     const answered = (await this.within(nav.setup, NAV_MS)) === true;
     sweepDocuments();
@@ -4764,7 +8164,10 @@ class Guard {
     const shown = history?.result?.entries?.[history.result.currentIndex]?.url;
     const url = this.targets.get(targetId).url;
     if (!record || shown !== record.url || url !== record.url) return { refusal: PROTECTED };
-    return this.navs.get(targetId) === nav && !nav.retired ? { record } : { refusal: UNANSWERED };
+    return (this.navs.get(targetId) === nav || this.reloadCandidates.get(targetId) === nav) &&
+      !nav.retired
+      ? { record }
+      : { refusal: UNANSWERED };
   }
 
   noteDocument({ id, method, params = {}, sessionId }) {
@@ -4773,9 +8176,16 @@ class Guard {
       return keepDocument(params.targetId);
     if (sessionId === undefined) return;
     const nav = this.navSessions.get(sessionId);
-    if (method === 'Page.frameStartedNavigating' && nav) nav.navigating = true;
+    if (method === 'Page.frameStartedNavigating') {
+      const owner = nav ?? this.reloadCandidates.get(params?.frameId);
+      if (owner) owner.navigating = true;
+    }
     const targetId = this.scopeTarget(sessionId);
-    if (method === 'Page.frameNavigated') this.recordDocument(targetId, params.frame);
+    if (method === 'Page.frameNavigated') {
+      if (targetId && params.frame?.loaderId && !params.frame.parentId)
+        flightDocument(targetId, params.frame.loaderId);
+      this.recordDocument(targetId, params.frame);
+    }
     if (method !== 'Page.navigatedWithinDocument') return;
     const record = recordedDocument(targetId);
     if (record && this.topFrame(targetId, { id: params.frameId }))
@@ -4819,8 +8229,36 @@ class Guard {
     );
   }
 
+  iframeChange(method, params, outer) {
+    const info = params.targetInfo;
+    const target = info?.targetId ?? params.targetId;
+    if (method === 'Target.targetInfoChanged') {
+      const note = this.iframeNotices.get(target);
+      if (note && outer === note.source.sessionId) note.change = info;
+      return;
+    }
+    for (const [child, { parent, source }] of this.iframeNotices) {
+      if (
+        target === child ||
+        target === parent.targetId ||
+        params.sessionId === source.params.sessionId ||
+        params.sessionId === source.sessionId
+      )
+        this.iframeNotices.delete(child);
+    }
+  }
+
   noteTargetMove({ id, method, params = {}, sessionId }) {
     if (id !== undefined || typeof method !== 'string') return;
+    if (
+      this.iframeNotices?.size &&
+      (method === 'Target.attachedToTarget' ||
+        method === 'Target.detachedFromTarget' ||
+        method === 'Target.targetCreated' ||
+        method === 'Target.targetDestroyed' ||
+        method === 'Target.targetInfoChanged')
+    )
+      this.iframeChange(method, params, sessionId);
     const targetId = params.targetInfo?.targetId ?? params.targetId ?? this.scopeTarget(sessionId);
     if (targetId === undefined) return;
     this.targetMoves.delete(targetId);
@@ -4830,6 +8268,20 @@ class Guard {
   }
 
   async forward(message) {
+    const read = this.replacementReads.get(message);
+    if (read && ((await read.checking) !== true || !read.current())) return this.refuse(message);
+    const subject = this.scopeTarget(message.sessionId);
+    if (this.hostLive(subject)) {
+      const observed = await this.replacementTree(message.sessionId, Date.now() + ANSWER_MS);
+      if (!this.confirmReplacement(subject, observed)) return this.refuse(message);
+    }
+    if (
+      this.aggregateDenied(message) &&
+      !(await this.leaseComposite(message)) &&
+      !(await this.provePrivateComposite(message))
+    )
+      return this.refuse(message);
+    await this.retryFailedOrigin(message.sessionId, message.method);
     if (await this.refuseUnsafeContent(message)) return;
     if (!(await this.proveContent(message))) return this.refuse(message);
     if (!(await this.admitContent(message))) return this.refuse(message);
@@ -4849,8 +8301,8 @@ class Guard {
   }
 
   async unguardedNow(targetId, nav) {
-    const refusal = this.unguarded(nav);
-    if (refusal !== UNANSWERED) return refusal;
+    if (foreignFrame(nav?.cause) || (!nav?.unanswered && nav?.cause !== EXTENSION_UNANSWERED))
+      return this.unguarded(nav);
     if (this.pendingTarget(targetId)) return PROTECTED;
     return (await this.current(targetId)) ? PROTECTED : UNANSWERED;
   }
@@ -4925,12 +8377,6 @@ class Guard {
           Math.min(ANSWER_MS, Math.max(0, deadline - Date.now()))
         );
         if (tree && !tree.error) {
-          this.rememberTreeError(
-            tree.result?.frameTree,
-            nav.session,
-            nav,
-            this.revisions.get(targetId)
-          );
           if (this.errorPageByProof(targetId, tree.result?.frameTree)) return true;
         }
       }
@@ -4939,14 +8385,51 @@ class Guard {
   }
 
   async freshErrorPageTree(targetId, nav = this.navs.get(targetId)) {
-    if (!nav?.session) return false;
-    const tree = await this.within(this.call('Page.getFrameTree', {}, nav.session), ANSWER_MS);
-    return Boolean(tree && !tree.error && this.errorPageByProof(targetId, tree.result?.frameTree));
+    const session = nav?.session;
+    if (!session) return false;
+    const revision = this.revisions.get(targetId);
+    const answer = await this.answered(this.call('Page.getFrameTree', {}, session));
+    const tree = answer?.result?.frameTree;
+    if (!tree || answer.error || !this.errorPageByProof(targetId, tree)) return false;
+    if (!nav.setupRefused && !nav.historySetup) return true;
+    const { id: frame, loaderId: loader } = tree.frame;
+    const pin = nav.historySetup ?? { session, frame, loader };
+    if (
+      answer.sessionId !== session ||
+      revision !== this.revisions.get(targetId) ||
+      pin.frame !== frame ||
+      pin.loader !== loader ||
+      !this.currentHistorySetup(nav, pin)
+    )
+      return false;
+    return pin;
+  }
+
+  currentHistorySetup(nav, proof = nav?.historySetup) {
+    if (!proof || !nav || this.navs.get(nav.targetId) !== nav) return false;
+    const doc = this.ownOrigins.get(nav.targetId);
+    const info = this.hints.get(nav.targetId)?.params.targetInfo;
+    const matches = (url) => url === ERROR_PAGE || (url && url === doc?.failedUrl);
+    return Boolean(
+      !nav.failed &&
+        !nav.retired &&
+        nav.session === proof.session &&
+        this.navSessions.get(proof.session) === nav &&
+        !this.gone.has(proof.session) &&
+        typeof proof.loader === 'string' &&
+        proof.loader &&
+        doc?.errorPage &&
+        doc.frame === proof.frame &&
+        doc.loader === proof.loader &&
+        matches(this.targets.get(nav.targetId)?.reported) &&
+        (!info || matches(info.url))
+    );
   }
 
   async markSetupRefusal(targetId, errors) {
     const nav = this.navs.get(targetId);
     const history = this.route === 'link' && this.historyRestoreRefusal(errors);
+    if (nav && history) nav.setupRefused = true;
     const revision = this.revisions.get(targetId);
     let proven = this.errorPageByProof(targetId);
     if (history && !proven) {
@@ -4958,23 +8441,24 @@ class Guard {
     let soft = this.setupRefusalRecoverable(errors, proven);
     if (soft && this.revisions.get(targetId) !== revision) soft = false;
     if (soft) soft = await this.freshErrorPageTree(targetId, nav);
-    if (nav) {
-      if (history && !soft) nav.setupRefused = true;
-      if (soft) nav.setupRefused = false;
+    if (nav && history) {
+      nav.setupRefused = !soft;
+      if (soft) nav.historySetup ??= soft;
     }
     return {
-      soft,
+      soft: Boolean(soft),
       broken: errors.length > 0 && !soft,
     };
   }
 
   linkSetupRefusalBlocks(targetId, nav = this.navs.get(targetId)) {
-    return Boolean(nav?.setupRefused && !nav.admitted && !this.errorPageByProof(targetId));
+    return nav?.setupRefused || (nav?.historySetup && !this.currentHistorySetup(nav));
   }
 
   async arm(nav, session) {
     if (nav.retired) {
-      if (session) void this.call('Target.detachFromTarget', { sessionId: session });
+      if (session && !nav.releasing)
+        void this.call('Target.detachFromTarget', { sessionId: session });
       return nav.settle(true);
     }
     if (!session) return nav.settle(true);
@@ -4989,7 +8473,10 @@ class Guard {
       });
     };
     const fetching = step('Fetch.enable', { patterns: ARM });
-    void fetching.then((answer) => nav.fetch(!answer.error));
+    void fetching.then(
+      (answer) => nav.fetch(!answer.error),
+      () => nav.fetch(false)
+    );
     const steps = await Promise.all([
       fetching,
       step('Network.enable', {
@@ -5000,6 +8487,25 @@ class Guard {
       step('Network.setBypassServiceWorker', { bypass: true }),
       step('Page.enable', {}),
     ]);
+    const page = steps[3];
+    if (this.route === 'link' && this.historyRestoreRefused(page.error?.message))
+      nav.historyPageRefusal = session;
+    if (
+      this.removalKeys &&
+      nav.removalAttach === session &&
+      this.privateSessions.has(session) &&
+      this.navs.get(nav.targetId) === nav &&
+      this.navSessions.get(session) === nav &&
+      nav.session === session &&
+      !nav.retired &&
+      !page.error &&
+      page.sessionId === session &&
+      page.result &&
+      typeof page.result === 'object' &&
+      !Array.isArray(page.result) &&
+      !Object.keys(page.result).length
+    )
+      nav.pageSubscription = { session };
     nav.holds = steps[0].result?.holdsDocuments === true;
     nav.setupDone(
       TIMEOUTS.has(steps[3]) && steps.every((step) => !step.error || TIMEOUTS.has(step))
@@ -5007,7 +8513,7 @@ class Guard {
     const errors = steps.filter((step) => step.error);
     nav.cause ??= errors[0]?.error.message;
     await this.focusCreated(nav);
-    if (nav.revived) return nav.settle(true);
+    if (nav.revived || nav.retired) return nav.settle(true);
     this.placing.set(nav.targetId, this.place(nav.targetId, session));
     await this.placing.get(nav.targetId);
     nav.settle((await this.markSetupRefusal(nav.targetId, errors)).broken);
@@ -5047,32 +8553,36 @@ class Guard {
   lost(session) {
     const nav = this.navSessions.get(session);
     this.navSessions.delete(session);
+    nav.detached = true;
     nav.session = null;
-    nav.settle(true);
+    nav.settle?.(true);
     nav.failed = true;
   }
 
   async guarding(method, sessionId) {
     if (sessionId === undefined || UNWAITED.has(method)) return null;
-    const targetId = this.sessions.get(sessionId)?.targetId;
-    const nav = this.navs.get(targetId);
+    const entry = this.sessions.get(sessionId);
+    const targetId = entry?.targetId;
+    const nav = entry?.historyGuardian ?? this.navs.get(targetId);
     if (!nav) return null;
     await nav.ready;
     if (nav.scrub && !RECOVERS.has(method)) await nav.scrub;
     if (nav.failed || this.linkSetupRefusalBlocks(targetId, nav))
       return this.unguardedNow(targetId, nav);
+    if (nav.historySetup && contentRead(method) && !TREES.has(method) && !RECOVERS.has(method))
+      return PROTECTED;
     return null;
   }
 
-  async verify(sessionId, proof, loading = false, current) {
+  async verify(sessionId, proof, witness) {
     const placed = this.placements.has(sessionId)
       ? { targetId: this.placements.get(sessionId) }
       : undefined;
     const entry = this.sessions.get(sessionId) ?? this.navSessions.get(sessionId) ?? placed;
     const epoch = this.proofEpoch.get(entry?.targetId);
     void this.call('Page.enable', {}, sessionId);
-    const answer = await this.proofTree(sessionId, loading, current);
-    if (epoch !== this.proofEpoch.get(entry?.targetId) || current?.() === false) return false;
+    const answer = await this.proofTree(sessionId);
+    if (epoch !== this.proofEpoch.get(entry?.targetId)) return false;
     const tree = answer?.result?.frameTree;
     if (
       answer &&
@@ -5080,39 +8590,16 @@ class Guard {
       WORKER_TYPES.has(this.targets.get(entry?.targetId)?.type)
     )
       return !this.errorDocument(sessionId);
-    const all = answer && !answer.error && this.proofFrames(tree, proof);
+    const all = answer && !answer.error && this.proofFrames(tree);
     if (!all) return this.uncertainProof(entry?.targetId);
-    const nav = this.navs.get(entry?.targetId);
-    if (
-      nav?.session &&
-      !proof &&
-      !nav.held &&
-      !nav.scrub &&
-      this.targets.get(entry.targetId)?.type === 'page' &&
-      !tree?.frame?.parentId &&
-      tree?.frame?.url?.startsWith('chrome-error:') &&
-      this.protectedFrame(tree.frame)
-    ) {
-      nav.scrub = this.scrubbing(nav, tree.frame);
-      nav.erred = true;
-    }
-    if (!proof && this.errorDocument(sessionId)) return false;
-    if (!tree?.frame && this.targets.get(entry?.targetId)?.url?.startsWith('chrome-error:'))
-      return false;
-    if (entry && tree?.frame?.id) {
-      entry.frameId = tree.frame.id;
-      this.frameRoots.set(entry.targetId, tree.frame.id);
-    }
+    this.rootDocument(entry, tree?.frame);
     if (proof) {
       for (const frame of all) this.noteError(frame, sessionId);
-      return this.fresh(proof) && !all.some((frame) => this.frameLive(frame));
+      return this.fresh(proof) && !this.frameLive(tree.frame);
     }
     if (
-      all.some(
-        (frame) =>
-          (this.protectedFrame(frame) && !this.containedError(frame, tree.frame.id)) ||
-          (frame.id === tree.frame.id && this.errorFrames.has(frame.id))
-      )
+      (this.protectedFrame(tree.frame) && !this.containedError(tree.frame, tree.frame.id)) ||
+      this.errorFrames.has(tree.frame.id)
     )
       return this.uncertainProof(entry?.targetId);
     if (
@@ -5123,13 +8610,21 @@ class Guard {
       this.uncertainProof(entry?.targetId, false);
     for (const frame of all) this.noteError(frame, sessionId);
     this.completeProof(sessionId, entry, tree);
+    if (witness && answer.sessionId === sessionId) witness.root = tree.frame;
     return Boolean(tree?.frame) || WORKER_TYPES.has(this.targets.get(entry?.targetId)?.type);
+  }
+
+  rootDocument(entry, frame) {
+    if (!entry || !frame?.id) return;
+    entry.frameId = frame.id;
+    this.frameRoots.set(entry.targetId, frame.id);
   }
 
   completeProof(sessionId, entry, tree) {
     if (entry)
       entry.provedBlankLoader = tree?.frame?.url === BLANKED ? tree.frame.loaderId : undefined;
     this.failedProof.delete(entry?.targetId);
+    this.subscriptionProof.delete(entry?.targetId);
     if (this.navSessions.has(sessionId)) {
       const commit = this.proofCommits.get(entry?.targetId);
       if (
@@ -5187,125 +8682,236 @@ class Guard {
     );
   }
 
-  async attachmentProof(sessionId, targetId, raw, guarded, recoverable) {
-    const errorPage = this.errorPageByProof(targetId);
-    const error =
-      this.navs.get(targetId)?.admitted &&
-      (this.targets.get(targetId)?.url?.startsWith('chrome-error:') || errorPage);
-    return recoverable &&
-      (guarded || error || (this.route === 'link' && errorPage)) &&
-      (this.is.url(raw.url) ||
-        this.errorDocument(sessionId) ||
-        this.recalled.has(targetId) ||
-        (this.route === 'link' && errorPage))
-      ? this.stranded(targetId)
-      : null;
+  async attachmentProof(targetId, guarded, recoverable, owner) {
+    return recoverable && guarded ? this.stranded(targetId, owner) : null;
   }
 
-  async createdTargetInfo(targetId) {
-    let answer = await this.answered(this.call('Target.getTargetInfo', { targetId }));
-    let raw = answer?.result?.targetInfo;
-    if (raw?.targetId === targetId && this.createdPending(raw, targetId)) {
-      await this.createdReady(targetId, PROBE_WAIT);
-      answer = await this.answered(this.call('Target.getTargetInfo', { targetId }));
-      raw = answer?.result?.targetInfo;
-    }
+  async createdTargetInfo(targetId, notice) {
+    const answer = await this.answered(this.call('Target.getTargetInfo', { targetId }));
+    const raw = answer?.result?.targetInfo;
+    if (notice && answer?.sessionId === undefined)
+      Object.assign(notice, { read: raw, revision: this.revisions.get(targetId) });
     return { answer, raw };
   }
 
-  async placedTarget(targetId, info) {
-    if (info.type === 'iframe' && (await this.freshFrames(targetId, ANSWER_MS))) return true;
-    return this.target(targetId);
+  proofInfo(raw, targetId) {
+    if (raw?.url !== '' || !NAV_TYPES.has(raw.type)) return raw;
+    return { ...raw, url: this.frames.get(this.frameRoots.get(targetId)) || '' };
   }
 
-  async treeEstimate(info, sessionId) {
-    const owners = this.frameParents(info.targetId);
+  withholdAttachment(session, parent, info, owner, observed, edge) {
+    if (this.retainUnconfirmedChild(session, info, owner, observed, edge))
+      return this.uncertainProof(info.targetId);
+    this.cut(session, parent);
+    return false;
+  }
+
+  unpublishedChild(session, entry) {
+    return (
+      this.publishing(session, entry.targetId, entry) &&
+      !entry.published &&
+      !this.published.has(session) &&
+      !this.shown.has(session)
+    );
+  }
+
+  retainUnconfirmedChild(session, info, owner, observed, acquired) {
+    const entry = owner?.entry;
+    const edge = entry?.unconfirmedChild?.edge ?? acquired;
     if (
+      !entry ||
+      !edge ||
+      edge.session !== session ||
+      edge.target !== info.targetId ||
+      !this.unpublishedChild(session, entry) ||
+      observed?.session !== session ||
       info.type !== 'iframe' ||
-      owners.size !== 1 ||
-      !owners.has(this.sessionTarget(sessionId)) ||
-      [...this.frameRoots.values()].includes(info.targetId)
+      info.url !== ERROR_PAGE
     )
-      return '';
-    const answer = await this.answered(this.call('Page.getFrameTree', {}, sessionId));
-    const frames = framed(answer?.result?.frameTree);
-    const found = frames.filter((frame) => frame.id === info.targetId);
-    const url = found.length === 1 ? this.framed(found[0]) : '';
-    return ORDINARY.test(url) ? url : '';
+      return false;
+    const frame = observed.tree.frame,
+      record = this.errorRecord(info.targetId);
+    if (
+      frame.id !== info.targetId ||
+      frame.url !== ERROR_PAGE ||
+      frame.loaderId !== undefined ||
+      !frame.unreachableUrl ||
+      !record ||
+      record.loaderId !== undefined ||
+      record.unreachableUrl !== frame.unreachableUrl ||
+      this.frameLive(frame) ||
+      !edge.parent?.published ||
+      !frame.parentId ||
+      edge.parentFrame !== frame.parentId ||
+      edge.owner !== info.parentId ||
+      edge.parent.frameId !== frame.parentId
+    )
+      return false;
+    const ticket = entry.unconfirmedChild ?? {
+      edge,
+      failed: record.unreachableUrl,
+      revision: this.revisions.get(edge.target),
+      ownerRevision: this.revisions.get(edge.owner),
+    };
+    if (!this.unconfirmedChildCurrent(ticket, entry) || ticket.failed !== record.unreachableUrl)
+      return false;
+    entry.unconfirmedChild = ticket;
+    return true;
   }
 
-  receiveEstimate({ method, params = {}, sessionId }) {
-    const targetId =
-      method === 'Target.targetInfoChanged'
-        ? params.targetInfo?.targetId
-        : method === 'Page.frameNavigated' && this.sessionTarget(sessionId);
-    if (this.estimated.delete(targetId)) this.uncertainProof(targetId);
+  unconfirmedChildCurrent({ edge, revision, ownerRevision }, entry) {
+    const { target, session, parent, owner, outer, parentFrame, guardian } = edge;
+    const ownerDocument = this.aggregateDocument(owner);
+    return (
+      edge.frame === parentFrame &&
+      ownerDocument.frame === edge.frame &&
+      ownerDocument.loader === edge.loader &&
+      !edge.retired &&
+      !edge.replaced &&
+      edge.group?.edges.get(edge.key) === edge &&
+      entry.parent === outer &&
+      this.publishing(session, target, entry) &&
+      this.publishing(outer, owner, parent) &&
+      parent.frameId === parentFrame &&
+      this.published.has(outer) &&
+      this.targets.get(owner)?.type === 'page' &&
+      this.ordinaryFrameTarget(this.targets.get(owner)?.info) &&
+      this.navs.get(owner) === guardian &&
+      this.liveGuardian(guardian, guardian?.session) &&
+      this.revisions.get(target) === revision &&
+      this.revisions.get(owner) === ownerRevision &&
+      this.documentRoots.get(target) === target &&
+      this.targets.get(target)?.type === 'iframe' &&
+      this.targets.get(target)?.info?.parentId === owner &&
+      !this.retiredTargets.has(target) &&
+      !this.relatedHeld(target) &&
+      !this.pendingTarget(target) &&
+      !this.quarantined.has(session) &&
+      !this.ownOrigin(target) &&
+      !this.failedTargetOrigin(target) &&
+      !this.errorFrames.has(target) &&
+      !this.ownOrigins.get(target)?.loader &&
+      !this.frameLoaders.get(target) &&
+      !this.hostDocuments.get(target)?.has(target)
+    );
   }
 
-  async proofInfo(raw, targetId, parent) {
-    if (raw?.url !== '' || !NAV_TYPES.has(raw.type)) return { info: raw };
-    const estimate = !this.frameRoots.has(targetId) && (await this.treeEstimate(raw, parent));
-    const url = estimate || this.frames.get(this.frameRoots.get(targetId)) || '';
-    return { info: { ...raw, url }, estimate };
-  }
-
-  async inspect(sessionId, targetId, parent, recoverable = false) {
+  async inspect(sessionId, targetId, parent, recoverable = false, owner, notice) {
     if (this.privateSessions.has(sessionId) || this.retiredTargets.has(targetId)) return false;
-    const { answer, raw } = await this.createdTargetInfo(targetId);
-    const { info, estimate } = await this.proofInfo(raw, targetId, parent);
+    const edge = notice?.aggregate;
+    const issued = notice?.entry;
+    const epoch = edge && this.proofEpoch.get(targetId);
+    const { answer, raw } = await this.createdTargetInfo(targetId, notice);
+    const info = this.proofInfo(raw, targetId);
     if (
       !answer ||
       answer.error ||
       info?.targetId !== targetId ||
       typeof info.type !== 'string' ||
-      !URL.canParse(info.url) ||
-      this.createdPending(info, targetId) ||
-      (await this.errorUnproven(info, targetId))
+      (info.url !== undefined && typeof info.url !== 'string')
     )
       return this.uncertainProof(targetId);
     this.learn(info);
-    const guarded = await this.placedTarget(targetId, info);
-    const proof = await this.attachmentProof(sessionId, targetId, raw, guarded, recoverable);
+    const refusal = await this.ownerRefusal(targetId, info, undefined, sessionId);
+    if (refusal) {
+      this.cut(sessionId, parent, refusal === SIGNIN_HELD);
+      return false;
+    }
+    if (this.childErrorCandidate(info) || (NAV_TYPES.has(info.type) && this.is.target(info))) {
+      const observed = await this.replacementTree(sessionId, Date.now() + ANSWER_MS);
+      if (!this.confirmReplacement(targetId, observed) || this.sealedChild(info))
+        return this.withholdAttachment(sessionId, parent, raw, owner, observed, edge);
+    }
+    const guarded = await this.target(targetId);
+    const proof = await this.attachmentProof(targetId, guarded, recoverable, owner);
     if (guarded && !proof) {
       if (await this.retainedBlank(sessionId, raw)) return true;
       this.cut(sessionId, parent);
       return false;
     }
-    if (!(await this.verify(sessionId, proof))) return this.uncertainProof(targetId);
-    if (!WORKER_TYPES.has(info.type)) {
-      const previous = this.navs.get(targetId);
-      if (previous?.failed && !previous.retired) this.navs.delete(targetId);
-      this.touch(targetId);
-      const nav = this.navs.get(targetId);
-      if (!nav) return this.uncertainProof(targetId);
-      if (
-        (await this.answered(nav.ready.then(() => !nav.failed))) !== true ||
-        nav.retired ||
-        !(await this.verify(nav.session, proof))
-      )
-        return this.uncertainProof(targetId);
+    if (!(await this.verify(sessionId, proof, notice))) return this.uncertainProof(targetId);
+    if (
+      !WORKER_TYPES.has(info.type) &&
+      !(await this.verifyGuardian(sessionId, targetId, owner, proof, notice))
+    )
+      return false;
+    if (owner?.message && !this.attachLive(owner)) return false;
+    if (!this.attachAdmissible(sessionId, targetId)) return false;
+    if (this.withheldIframe(info)) {
+      this.cut(sessionId, parent, false);
+      return false;
     }
-    if (!(await this.attachAdmissible(sessionId, targetId))) return false;
+    return this.finishInspection(sessionId, targetId, edge, notice, issued, proof, epoch);
+  }
+
+  finishInspection(sessionId, targetId, edge, notice, issued, proof, epoch) {
+    if (
+      edge &&
+      !proof &&
+      !edge.retired &&
+      edge.session === sessionId &&
+      edge.target === targetId &&
+      notice.aggregate === edge &&
+      issued &&
+      notice.entry === issued &&
+      this.sessions.get(sessionId) === issued &&
+      issued.parent === edge.outer &&
+      edge.group?.edges.get(edge.key) === edge
+    ) {
+      if (
+        !notice.commit &&
+        !issued.published &&
+        edge.parent?.published &&
+        this.aggregateParents.get(edge.owner) === edge.group
+      )
+        issued.acceptedAggregate = edge;
+      this.placeAggregate(edge, notice, issued, epoch);
+    }
     this.failedProof.delete(targetId);
-    if (estimate) this.estimated.add(targetId);
+    this.subscriptionProof.delete(targetId);
     this.blocked.delete(sessionId);
     this.shown.add(sessionId);
     const nav = this.navs.get(targetId);
     if (nav) {
       nav.admitted = true;
-      nav.setupRefused = false;
       this.rememberTab(targetId);
     }
-    if (proof) this.quarantine(sessionId, this.hints.get(targetId) ?? {});
     return true;
   }
 
-  async attachAdmissible(sessionId, targetId) {
-    const entry = this.sessions.get(sessionId);
-    if (entry?.attachInfo && (await this.errorUnproven(entry.attachInfo, targetId))) {
-      if (!(await this.healthyNow(targetId))) return false;
-      entry.attachInfo = undefined;
+  async verifyGuardian(sessionId, targetId, owner, proof, notice) {
+    const previous = this.navs.get(targetId);
+    if (previous?.release) await previous.release;
+    else if (previous?.failed && !previous.retired) {
+      if (previous.attachOwners?.size) return false;
+      await this.releaseGuardian(previous);
     }
+    if (this.refusedSetups.has(targetId)) await this.checkRefusedSetup(targetId, owner, sessionId);
+    if (!this.attachAdmissible(sessionId, targetId) || (owner && !this.attachLive(owner)))
+      return false;
+    this.touch(targetId, false, owner);
+    const nav = this.navs.get(targetId);
+    if (!nav) return this.uncertainProof(targetId);
+    if ((await this.answered(nav.ready.then(() => !nav.failed))) !== true || nav.retired)
+      return this.uncertainProof(targetId);
+    const guardian = nav.session;
+    const witness = notice &&
+      guardian &&
+      guardian !== sessionId &&
+      this.navs.get(targetId) === nav &&
+      this.navSessions.get(guardian) === nav && { nav, session: guardian };
+    if (!(await this.verify(guardian, proof, witness))) return this.uncertainProof(targetId);
+    if (nav.historySetup) {
+      const entry = this.sessions.get(sessionId);
+      if (entry?.targetId !== targetId || this.linkSetupRefusalBlocks(targetId, nav)) return false;
+      entry.historyGuardian = nav;
+    }
+    if (notice) notice.childGuardian = witness;
+    return true;
+  }
+
+  attachAdmissible(sessionId, targetId) {
+    const entry = this.sessions.get(sessionId);
     return Boolean(
       entry &&
         this.sessions.get(sessionId) === entry &&
@@ -5314,43 +8920,8 @@ class Guard {
     );
   }
 
-  async healthyNow(targetId) {
-    const session = this.navs.get(targetId)?.session;
-    if (!session) return false;
-    const tree = await this.answered(this.call('Page.getFrameTree', {}, session));
-    const frame = tree?.result?.frameTree?.frame;
-    const url = frame && this.framed(frame);
-    return frame &&
-      !frame.parentId &&
-      /^https?:/i.test(url) &&
-      !this.protectedFrame(frame) &&
-      !this.is.url(url)
-      ? url
-      : undefined;
-  }
-
-  async publishable(info) {
-    if (!this.errorPageUrl(info.url)) return info;
-    if (!(await this.errorUnproven(info, info.targetId)) && (await this.errorNow(info.targetId)))
-      return info;
-    const healthy = await this.healthyNow(info.targetId);
-    if (!healthy) return null;
-    const answer = await this.answered(
-      this.call('Target.getTargetInfo', { targetId: info.targetId })
-    );
-    const fresh = answer?.result?.targetInfo;
-    if (fresh?.targetId === info.targetId && /^https?:/i.test(fresh.url)) return fresh;
-    return { ...info, url: healthy, title: healthy };
-  }
-
-  async errorNow(targetId) {
-    const session = this.navs.get(targetId)?.session;
-    if (!session) return false;
-    const tree = await this.answered(this.call('Page.getFrameTree', {}, session));
-    return this.errorPageUrl(tree?.result?.frameTree?.frame?.url);
-  }
-
   undoAdmission(sessionId, targetId, entry) {
+    void this.finishWatch(sessionId);
     this.shown.delete(sessionId);
     this.watching.delete(sessionId);
     if (entry) entry.announced = false;
@@ -5370,98 +8941,31 @@ class Guard {
     if (record) record.admitted = false;
   }
 
-  heldAttachInfo(targetId, sessionId) {
-    const held = this.pendingClientAttaches.get(targetId)?.held ?? [];
-    return held.find((item) => item.sessionId === sessionId)?.message.params?.targetInfo;
-  }
-
-  watch(sessionId, targetId, parent, attachInfo) {
+  watch(sessionId, targetId, parent, owner, notice) {
     this.gone.delete(sessionId);
     if (!this.sessions.has(sessionId)) this.sessions.set(sessionId, { targetId, parent });
-    if (attachInfo && !this.clientAttached.has(sessionId))
-      this.sessions.get(sessionId).attachInfo = attachInfo;
     if (this.pendingTarget(targetId)) {
       this.cut(sessionId, parent, false);
       return Promise.resolve(false);
     }
     if (!this.watching.has(sessionId)) {
-      const proof = this.inspect(sessionId, targetId, parent, true).then((ok) => {
-        if (!ok && this.watching.get(sessionId) === proof) this.watching.delete(sessionId);
-        return ok;
-      });
+      const watch = owner ?? this.watchOwner(sessionId);
+      if (notice) notice.entry = this.sessions.get(sessionId);
+      const proof = (async () => {
+        let ok;
+        try {
+          ok = await this.inspect(sessionId, targetId, parent, true, watch, notice);
+          return ok;
+        } finally {
+          if (!ok && this.watching.get(sessionId) === proof) {
+            this.watching.delete(sessionId);
+            await this.finishWatch(sessionId);
+          }
+        }
+      })();
       this.watching.set(sessionId, proof);
     }
     return this.watching.get(sessionId);
-  }
-
-  async named(targetId) {
-    let errorInfo;
-    for (let waited = 0; waited < BLANK_MS; waited += POLL_MS) {
-      const info = (await this.call('Target.getTargetInfo', { targetId })).result?.targetInfo;
-      if (!info) return null;
-      if (info.url) {
-        if (await this.errorUnproven(info, targetId)) {
-          await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-          continue;
-        }
-        const openerId = info.openerId ?? this.targets.get(targetId)?.openerId;
-        if (this.errorPageUrl(info.url) && !(typeof openerId === 'string' && openerId.length > 0)) {
-          errorInfo = info;
-          await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-          continue;
-        }
-        return info;
-      }
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    }
-    if (errorInfo && (await this.errorUnproven(errorInfo, targetId))) return null;
-    return errorInfo ?? null;
-  }
-
-  async blank(message, admitted = false) {
-    const { params, sessionId: parent } = message;
-    const { sessionId, targetInfo } = params;
-    const { targetId } = targetInfo;
-    this.sessions.set(sessionId, { targetId, parent });
-    this.learn(targetInfo);
-    this.touch(targetId, true);
-    const nav = this.navs.get(targetId);
-    await nav?.ready;
-    const info = await this.named(targetId);
-    if (!info || nav?.taken || nav?.failed) return this.cut(sessionId, parent);
-    const prior = this.targets.get(info.targetId);
-    this.targets.delete(info.targetId);
-    this.learn(info);
-    if (prior?.was || prior?.guarded) {
-      const entry = this.targets.get(info.targetId);
-      if (entry) entry.was = true;
-    }
-    if (
-      !admitted &&
-      this.suppressReplacedBlankAttach(
-        sessionId,
-        info,
-        parent,
-        { ...message, params: { ...params, targetInfo: info } },
-        true
-      )
-    )
-      return;
-    if (await this.watch(sessionId, info.targetId, parent, targetInfo)) {
-      const guarded = await this.target(info.targetId);
-      if (guarded || nav?.taken || nav?.failed || (await this.errorUnproven(info, info.targetId)))
-        return this.cut(sessionId, parent);
-      if (nav) nav.held = false;
-      await this.showAttachment(
-        { ...message, params: { ...params, targetInfo: info, waitingForDebugger: false } },
-        info
-      );
-    } else {
-      void this.reprove({
-        ...message,
-        params: { ...params, targetInfo: { ...info, attached: true }, waitingForDebugger: false },
-      });
-    }
   }
 
   async request({ request = {}, documentURL, frameId, initiator, url }) {
@@ -5662,109 +9166,6 @@ class Guard {
     const root = this.frameRoots.get(targetId) ?? this.scopes.get(targetId)?.root ?? targetId;
     if (!targetId || frameId !== root) return;
     this.rememberFailedUrl(targetId, bare(request.url), frameId, loaderId);
-    const nav = this.navs.get(targetId);
-    if (!nav?.session || nav.scrub) return;
-    nav.scrub = this.scrubbing(nav);
-    if (nav.last?.startsWith('chrome-error:')) nav.erred = true;
-  }
-
-  async scrubTree(nav) {
-    if (!nav.session || !(await this.placed(nav.session))) return null;
-    return this.answered(this.call('Page.getFrameTree', {}, nav.session));
-  }
-
-  scrubbing(nav, frame = nav.document) {
-    const ticket = {};
-    nav.scrubTicket = ticket;
-    nav.scrubDocument = frame?.url?.startsWith('chrome-error:') ? frame : null;
-    return new Promise((resolve) => {
-      const done = () => {
-        if (nav.scrubTicket !== ticket) return;
-        clearTimeout(nav.scrubTimer);
-        nav.scrubTicket = null;
-        nav.closeScrub = null;
-        nav.wiped = null;
-        nav.scrub = null;
-        nav.retried = false;
-        resolve();
-      };
-      const sameDocument = (frame) => {
-        const previous = nav.scrubDocument;
-        return Boolean(
-          previous &&
-            typeof previous.loaderId === 'string' &&
-            previous.loaderId &&
-            previous.id === frame?.id &&
-            previous.loaderId === frame?.loaderId &&
-            !frame?.parentId &&
-            previous.url === frame?.url &&
-            this.protectedFrame(previous) &&
-            this.protectedFrame(frame)
-        );
-      };
-      const blank = async () => {
-        nav.retried = true;
-        ticket.blank = this.call('Page.navigate', { url: BLANKED }, nav.session);
-        if (ticket.closing) {
-          await this.answered(ticket.blank);
-          return done();
-        }
-        nav.scrubTimer = setTimeout(expire, SCRUB_MS);
-        nav.scrubTimer.unref?.();
-      };
-      const probe = async () => {
-        const answer = await this.scrubTree(nav);
-        if (nav.scrubTicket !== ticket) return;
-        const frames =
-          answer && !answer.error ? this.documentFrames(answer.result?.frameTree) : null;
-        if (frames?.some((frame) => this.frameLive(frame))) this.commitScope(nav.targetId);
-        const frame = frames?.[0];
-        if (ticket.closing && !sameDocument(frame)) return done();
-        if (frame && !frame.url.startsWith('chrome-error:') && !this.is.url(frame.url))
-          return done();
-        if (
-          !nav.retried &&
-          frame?.url.startsWith('chrome-error:') &&
-          this.strandable(nav.targetId, nav, false) &&
-          !this.pageLocked(nav.targetId, new Set(), false, this.errorView(nav.targetId, frames))
-        )
-          return blank();
-        done();
-        this.cutTarget(nav.targetId);
-      };
-      const expire = () => {
-        if (ticket.closing && nav.retried) return Promise.resolve(done());
-        ticket.checking ??= probe().finally(() => {
-          ticket.checking = null;
-        });
-        return ticket.checking;
-      };
-      nav.scrubTimer = setTimeout(expire, SCRUB_MS);
-      nav.scrubTimer.unref?.();
-      nav.wiped = done;
-      nav.closeScrub = () => {
-        clearTimeout(nav.scrubTimer);
-        ticket.closing = true;
-        return expire().then(() => ticket.blank && this.answered(ticket.blank));
-      };
-    });
-  }
-
-  wiping(nav, frame) {
-    if (!nav?.wiped || frame.parentId) return;
-    if (
-      !frame.url?.startsWith('chrome-error:') ||
-      (nav.scrubDocument?.loaderId &&
-        frame.loaderId &&
-        nav.scrubDocument.loaderId !== frame.loaderId)
-    ) {
-      nav.wiped();
-      if (this.protectedFrame(frame) && !this.frameLive(frame))
-        nav.scrub = this.scrubbing(nav, frame);
-      return;
-    }
-    nav.scrubDocument ??= frame;
-    nav.erred = true;
   }
 
   release({ method, params = {}, sessionId }) {
@@ -5795,7 +9196,8 @@ class Guard {
       if (command.sessionId !== sessionId) continue;
       this.unsafe.add(command);
       this.pendingContent.delete(command);
-      this.asked.delete(requestKey(command));
+      this.cancelWireAttach(command);
+      if (!this.wireAttaches.has(requestKey(command))) this.asked.delete(requestKey(command));
       this.refuse(command);
     }
   }
@@ -5811,116 +9213,64 @@ class Guard {
     return ticket;
   }
 
-  relatedHeld(targetId, depth = 0) {
-    if (!targetId) return false;
-    if (isHeld(targetId) || depth > 8) return true;
-    const known = this.targets.get(targetId);
-    if (!known) return true;
-    if (known.parentId && this.relatedHeld(known.parentId, depth + 1)) return true;
-    if (!known.openerId) return false;
-    if (this.relatedHeld(known.openerId, depth + 1)) return true;
-    const opener = this.targets.get(known.openerId);
-    return Boolean(known.type === 'page' && (opener?.guarded || this.is.target(opener)));
+  relatedHeld(targetId) {
+    return isHeld(targetId) || this.heldPopup(this.targets.get(targetId)?.info);
   }
 
   hinted(info) {
     const known = this.targets.get(info.targetId);
     return (
-      known?.guarded ||
+      this.ownOrigin(info.targetId) ||
       isHeld(info.targetId) ||
-      this.relatedHeld(info.openerId) ||
-      this.relatedHeld(info.parentId ?? known?.parentId) ||
-      ((info.type ?? known?.type) === 'iframe' && this.frameHinted(info.targetId)) ||
-      (info.openerId &&
-        (this.targets.get(info.openerId)?.guarded ||
-          this.is.target(this.targets.get(info.openerId)))) ||
-      this.is.target({
-        url: info.url ?? known?.url,
-        type: info.type ?? known?.type,
-        previous: known?.was,
-        opener: info.openerId ? 'unknown' : undefined,
-      })
+      this.heldPopup(info) ||
+      this.privateTarget({ ...known?.info, ...info })
     );
   }
 
   receiveHint(message) {
     const info = message.params?.targetInfo;
     if (!info?.targetId) return;
-    const known = this.targets.get(info.targetId);
-    const opener = this.targets.get(info.openerId);
+    const inspection = this.srcdocOwners.get(info.targetId);
     if (
-      (info.type ?? known?.type) === 'page' &&
-      typeof info.url === 'string' &&
-      opener &&
-      (isHeld(info.openerId) ||
-        (!emptyNoAccess(info) &&
-          !crossOriginPage(info, opener.url) &&
-          (opener.guarded || this.is.target(opener))))
+      message.method === 'Target.targetInfoChanged' &&
+      inspection?.opaque &&
+      this.sameSrcdocInfo(inspection.info, info)
     )
-      hold(info.targetId);
+      this.srcdocInspections.set(message, { receipt: inspection, work: inspection.opaque });
     this.hints.set(info.targetId, message);
+    if (info.type === 'page') {
+      const doc = this.noticeDocument(info.targetId);
+      if (doc) this.noticeDocuments.set(message, doc);
+    }
     const guarded = this.hinted(info);
     for (const [id, entry] of this.sessions)
       if (
         entry.targetId === info.targetId &&
         !this.blocked.has(id) &&
         (guarded || this.quarantined.has(id))
-      )
-        this.quarantine(id, message);
+      ) {
+        const ticket = this.quarantine(id, message);
+        const nav = this.navs.get(info.targetId);
+        if (guarded && nav?.admitted && nav.session && entry.published)
+          ticket.receipt = {
+            entry,
+            nav,
+            guardian: nav.session,
+            revision: this.revisions.get(info.targetId),
+            doc: this.worldDocument(nav.session, this.frameRoots.get(info.targetId)),
+          };
+      }
   }
 
-  proofFrames(tree, proof) {
-    return this.documentFrames(tree) || (!proof && this.loadingChildren(tree));
+  proofFrames(tree) {
+    return this.documentFrames(tree);
   }
 
-  loadingChildren(tree, frames = this.documentFrames(tree, true)) {
-    const root = frames?.[0];
-    return root &&
-      !root.parentId &&
-      /^https?:\/\//.test(root.url) &&
-      /^https?:\/\//.test(root.securityOrigin) &&
-      typeof root.loaderId === 'string' &&
-      root.loaderId !== '' &&
-      frames.slice(1).some((frame) => frame.url === '') &&
-      frames.every(
-        (frame) =>
-          !this.protectedFrame(frame) &&
-          !this.errorFrames.has(frame.id) &&
-          !frame.url.startsWith('chrome-error:') &&
-          !frame.unreachableUrl
-      )
-      ? frames
-      : null;
+  proofTree(sessionId) {
+    return this.answered(this.call('Page.getFrameTree', {}, sessionId));
   }
 
-  async proofTree(sessionId, partial = false, current) {
-    const started = Date.now();
-    let bound = ANSWER_MS;
-    let pending;
-    for (
-      let attempt = 0;
-      attempt < Math.ceil(bound / HISTORY_POLL) && Date.now() < started + bound;
-      attempt += 1
-    ) {
-      if (current && !current()) return;
-      const answer = await this.within(
-        this.call('Page.getFrameTree', {}, sessionId, undefined, current),
-        Math.max(1, started + bound - Date.now())
-      );
-      const tree = answer?.result?.frameTree;
-      const loading = this.documentFrames(tree, true);
-      if (!answer || answer.error || this.documentFrames(tree) || !loading) return answer;
-      const children = this.loadingChildren(tree, loading);
-      if (partial && children) return answer;
-      if (attempt === 0 && children) bound = 3 * ANSWER_MS;
-      if (bound > ANSWER_MS && !children) return answer;
-      pending = children ? answer : undefined;
-      await pause(HISTORY_POLL);
-    }
-    return pending;
-  }
-
-  documentFrames(tree, loading = false) {
+  documentFrames(tree) {
     const pending = [{ tree }];
     const frames = [];
     const ids = new Set();
@@ -5932,29 +9282,8 @@ class Guard {
         typeof frame.id !== 'string' ||
         !frame.id ||
         ids.has(frame.id) ||
-        typeof frame.url !== 'string' ||
-        (!URL.canParse(frame.url) &&
-          !(
-            loading &&
-            frame.url === '' &&
-            (parent !== undefined ||
-              ['', '://', 'null'].includes(frame.securityOrigin) ||
-              (/^https?:\/\//.test(frame.securityOrigin) &&
-                URL.canParse(frame.securityOrigin) &&
-                !this.is.url(frame.securityOrigin)))
-          )) ||
-        typeof frame.securityOrigin !== 'string' ||
-        (!URL.canParse(frame.securityOrigin) &&
-          !['null', '://'].includes(frame.securityOrigin) &&
-          !(
-            loading &&
-            frame.securityOrigin === '' &&
-            (frame.url === '' ||
-              (parent === undefined &&
-                !frame.parentId &&
-                (frame.url === 'about:blank' ||
-                  (/^https?:\/\//.test(frame.url) && !this.is.url(frame.url)))))
-          )) ||
+        (frame.url !== undefined && typeof frame.url !== 'string') ||
+        (frame.securityOrigin !== undefined && typeof frame.securityOrigin !== 'string') ||
         (parent !== undefined && frame.parentId !== parent) ||
         (node.childFrames !== undefined && !Array.isArray(node.childFrames)) ||
         frames.length + pending.length >= 4096
@@ -5969,6 +9298,8 @@ class Guard {
 
   async checkHint(sessionId, ticket) {
     const entry = this.sessions.get(sessionId);
+    const revision = this.revisions.get(entry?.targetId);
+    const recovery = this.readiness.get(entry?.targetId);
     if (this.quarantined.get(sessionId) !== ticket) return;
     if (
       !entry ||
@@ -5980,9 +9311,8 @@ class Guard {
     const answer = await this.answered(this.call('Page.getFrameTree', {}, sessionId));
     if (this.quarantined.get(sessionId) !== ticket) return;
     const tree = answer && !answer.error ? answer.result?.frameTree : undefined;
-    const frames = tree ? (this.documentFrames(tree) ?? this.loadingChildren(tree)) : null;
-    if (!frames || frames.some((frame) => this.frameLive(frame)) || isHeld(entry.targetId))
-      return this.cut(sessionId);
+    const frames = tree ? this.documentFrames(tree) : null;
+    if (!frames || this.rootLive(frames) || isHeld(entry.targetId)) return this.cut(sessionId);
     for (const frame of frames) this.noteError(frame, sessionId);
     ticket.verified = true;
     if (this.pendingTarget(entry.targetId)) return;
@@ -6001,8 +9331,28 @@ class Guard {
       const url = ticket.hint.params?.targetInfo?.url;
       if (typeof url !== 'string' || !URL.canParse(url) || this.is.url(url)) return;
     }
+    if (recovery?.entry === entry && !recovery.done && recovery.loader && recovery.owned) {
+      if (!this.matchesReadiness(recovery, frames[0], revision)) {
+        this.endReadiness(recovery, false);
+        return;
+      }
+      recovery.revision = revision;
+      recovery.verified = true;
+    }
     this.quarantined.delete(sessionId);
     this.refresh(entry.targetId);
+    if (recovery?.verified && !recovery.done) this.endReadiness(recovery, true);
+    return this.confirmsReplacementRead(ticket, frames[0], answer.sessionId, sessionId);
+  }
+
+  confirmsReplacementRead(ticket, root, replySession, sessionId) {
+    return Boolean(
+      ticket.replacement &&
+        replySession === sessionId &&
+        root.unreachableUrl === undefined &&
+        root.unreachableURL === undefined &&
+        ticket.replacement.url === `${root.url}${root.urlFragment ?? ''}`
+    );
   }
 
   startHint(sessionId, ticket) {
@@ -6016,7 +9366,7 @@ class Guard {
     for (const id of this.boundSessions(message.sessionId)) {
       const ticket = this.quarantined.get(id);
       if (!ticket) continue;
-      if (this.frameLive(message.params.frame)) this.cut(id);
+      if (!message.params.frame.parentId && this.frameLive(message.params.frame)) this.cut(id);
       else {
         const frame = message.params.frame;
         const targetId = this.sessions.get(id)?.targetId;
@@ -6032,17 +9382,23 @@ class Guard {
           !this.protectedFrame(frame) &&
           !this.unsafeUrl(frame.url) &&
           !inherits(frame.url)
-        )
+        ) {
           next.commit = { id: frame.id, url: frame.url, loaderId: frame.loaderId };
+          if (ticket.replacementFrame === frame) next.replacement = this.proofCommits.get(targetId);
+        }
         this.startHint(id, next);
       }
     }
   }
 
-  hintCurrent(info) {
+  hintCurrent(info, message) {
     if (this.hinted(info) || this.is.url(info?.url))
-      return this.answered(this.current(info?.targetId));
-    return this.within(this.current(info?.targetId, HINT_MS), HINT_MS + ANSWER_MS);
+      return this.answered(this.current(info?.targetId, ANSWER_MS, undefined, undefined, message));
+    const inspection = this.srcdocInspections.has(message) ? message : undefined;
+    return this.within(
+      this.current(info?.targetId, HINT_MS, undefined, undefined, inspection),
+      HINT_MS + ANSWER_MS
+    );
   }
 
   learnTargetHint(info) {
@@ -6060,18 +9416,16 @@ class Guard {
     const info = message.params?.targetInfo;
     this.learnTargetHint(info);
     const targetId = info?.targetId;
-    const guarded = await this.hintCurrent(info);
+    const guarded = await this.hintCurrent(info, message);
     if (this.hints.get(targetId) !== message) return;
-    const unproven = await this.errorUnproven(info, targetId);
-    if (guarded === false && !this.is.url(info?.url)) {
+    if (guarded === false && !this.privateTarget(info)) {
       let pending = false;
       for (const [id, ticket] of this.quarantined) {
         if (ticket.hint !== message) continue;
         pending = true;
         this.startHint(id, ticket);
       }
-      const current = !this.errorPageUrl(info?.url) || this.hints.get(targetId) === message;
-      if (!pending && !unproven && current) this.shownTarget(message, info);
+      if (!pending || this.readinessEvents.has(message)) this.shownTarget(message, info);
       return;
     }
     for (const [id, entry] of this.sessions) {
@@ -6089,7 +9443,7 @@ class Guard {
         .map((ticket) => ticket.checking)
     );
     const proof = guarded || this.is.url(info?.url) ? await this.stranded(targetId) : null;
-    if (this.hints.get(targetId) === message && this.fresh(proof) && !unproven)
+    if (this.hints.get(targetId) === message && this.fresh(proof))
       this.shownTarget(message, info, message, proof);
   }
 
@@ -6101,14 +9455,14 @@ class Guard {
       this.notePageUnderTab(message);
       if (await this.skippedAttachment(message)) return true;
       if (params.waitingForDebugger) void this.resumeArmed(info, params.sessionId, sessionId);
-      if (!info.url && (info.type === 'page' || info.type === 'iframe')) {
-        void this.blank(message);
-        return true;
-      }
       this.learn(info);
       if (this.suppressReplacedBlankAttach(params.sessionId, info, sessionId, message)) return true;
-      if (await this.watch(params.sessionId, info.targetId, sessionId, info))
-        await this.showAttachment(message, info);
+      const pending = this.iframeNotices?.get(info.targetId);
+      const edge = message[AGGREGATE_EDGE];
+      const notice = pending?.source === message ? pending : edge && {};
+      if (edge) notice.aggregate = edge;
+      if (await this.watch(params.sessionId, info.targetId, sessionId, undefined, notice))
+        await this.showAttachment(message, info, notice);
       else void this.reprove(message);
       return true;
     }
@@ -6124,13 +9478,10 @@ class Guard {
       nav?.settle(true);
       this.navs.delete(params.targetId);
       this.forgetFailedUrl(params.targetId);
-      this.destroyedTargets.add(params.targetId);
-      this.boundDestroyedTargets();
       this.forgetClientAttachesForTarget(params.targetId);
       this.boundClientAttached();
       if (nav?.session) this.navSessions.delete(nav.session);
-      this.clearWorkerTarget(params.targetId);
-      return this.targets.get(params.targetId)?.guarded === true;
+      return this.forgetTargetOrigins(params.targetId, message);
     }
     if (method === 'Target.detachedFromTarget') {
       this.detachedSessions.delete(params.sessionId);
@@ -6155,25 +9506,311 @@ class Guard {
     return false;
   }
 
-  async showAttachment(message, info) {
+  forgetTargetOrigins(targetId, message) {
+    this.failedOriginReads.delete(this.documentRoots.get(targetId));
+    this.failedOriginReads.delete(targetId);
+    this.contentErrors.delete(this.documentRoots.get(targetId));
+    this.contentErrors.delete(targetId);
+    this.workerBindings.delete(targetId);
+    this.workerOwnerOrigins.delete(targetId);
+    this.workerOwnerFrames.delete(targetId);
+    for (const [session, id] of this.workerSubjects)
+      if (id === targetId) this.workerSubjects.delete(session);
+    const hidden =
+      this.workerOrigins.delete(targetId) ||
+      this.ownOrigin(targetId) ||
+      this.targets.get(targetId)?.guarded === true;
+    this.blankErrors.delete(this.frameRoots.get(targetId));
+    this.blankErrors.delete(targetId);
+    this.replacedLoaders.delete(this.frameRoots.get(targetId));
+    this.replacedLoaders.delete(targetId);
+    this.ownOrigins.delete(this.frameRoots.get(targetId));
+    this.ownOrigins.delete(targetId);
+    this.documentRoots.delete(targetId);
+    return hidden || this.hiddenTargetRemovals.has(message);
+  }
+
+  async dispatchIframeNotice(message, notice) {
+    try {
+      return await this.event(message);
+    } finally {
+      const id = message.params.targetInfo.targetId;
+      if (this.iframeNotices.get(id) === notice) this.iframeNotices.delete(id);
+    }
+  }
+
+  beginIframeNotice(message) {
+    const { sessionId, params } = message;
+    const info = params.targetInfo;
+    if (
+      this.route !== 'devtools' ||
+      !this.device ||
+      info.url !== '' ||
+      typeof params.sessionId !== 'string' ||
+      !params.sessionId ||
+      typeof info.targetId !== 'string' ||
+      !info.targetId ||
+      this.sessions.has(params.sessionId)
+    )
+      return false;
+    const parent = this.sessions.get(sessionId);
+    const host = this.targets.get(parent?.targetId)?.info;
+    const tabPage = this.tabPages.get(parent?.parent);
+    if (
+      !parent?.published ||
+      !parent.frameId ||
+      parent.targetId !== info.parentId ||
+      parent.frameId !== info.parentFrameId ||
+      host?.type !== 'page' ||
+      host.parentId ||
+      host.openerId ||
+      typeof info.browserContextId !== 'string' ||
+      !info.browserContextId ||
+      host.browserContextId !== info.browserContextId ||
+      !tabPage ||
+      tabPage.session !== sessionId
+    )
+      return false;
+    const doc = this.ownOrigins.get(parent.frameId);
+    if (!doc?.loader || doc.positive || doc.errorPage) return false;
+    this.iframeNotices ??= new Map();
+    if (this.iframeNotices.size >= TURNS_KEPT) return false;
+    const notice = {
+      parent,
+      doc,
+      tabPage,
+      guardian: this.navs.get(parent.targetId),
+      source: message,
+    };
+    this.iframeNotices.set(info.targetId, notice);
+    return notice;
+  }
+
+  ordinaryIframeScope(session) {
+    const id = this.sessions.get(session)?.targetId;
+    const nav = this.navs.get(id);
+    return (
+      this.armed(session) &&
+      !nav.retired &&
+      this.navSessions.get(nav.session) === nav &&
+      !this.failedTargetOrigin(id) &&
+      !this.failedScope(session) &&
+      !this.quarantined.has(session) &&
+      !this.rootSealed(session) &&
+      !this.locked(session)
+    );
+  }
+
+  placedIframeUrl(message, info, entry, note) {
+    const { read, change, root, parent, doc, childGuardian } = note;
+    if (
+      this.iframeNotices.get(info.targetId) !== note ||
+      !read ||
+      !change ||
+      typeof root?.loaderId !== 'string' ||
+      !root.loaderId ||
+      !childGuardian?.root ||
+      !entry ||
+      entry !== note.entry
+    )
+      return;
+    const outer = message.sessionId;
+    const session = message.params.sessionId;
+    const id = info.targetId;
+    const placed = (item) =>
+      item?.targetId === id &&
+      item.type === 'iframe' &&
+      item.parentId === parent.targetId &&
+      item.parentFrameId === parent.frameId &&
+      item.browserContextId === info.browserContextId &&
+      item.url === read.url;
+    const placedRoot = (frame) =>
+      frame.id === id &&
+      frame.parentId === parent.frameId &&
+      frame.loaderId === root.loaderId &&
+      documentLocation(frame) === read.url &&
+      frame.securityOrigin === new URL(read.url).origin &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined;
+    const hint = this.hints.get(id);
+    const last = hint?.params.targetInfo;
+    const host = this.targets.get(parent.targetId)?.info;
+    if (
+      !placed(read) ||
+      !placed(change) ||
+      !placed(last) ||
+      (hint.sessionId !== undefined && hint.sessionId !== outer) ||
+      !host ||
+      host.browserContextId !== info.browserContextId ||
+      host.type !== 'page' ||
+      host.parentId ||
+      host.openerId ||
+      !this.sameDocumentOrdinary(read.url) ||
+      !placedRoot(root) ||
+      !placedRoot(childGuardian.root) ||
+      childGuardian.session === session ||
+      this.navs.get(id) !== childGuardian.nav ||
+      childGuardian.nav.targetId !== id ||
+      childGuardian.nav.session !== childGuardian.session ||
+      this.navSessions.get(childGuardian.session) !== childGuardian.nav ||
+      !this.privateSessions.has(childGuardian.session) ||
+      entry.frameId !== root.id ||
+      entry.parent !== outer ||
+      this.revisions.get(id) !== note.revision ||
+      this.ownOrigins.get(parent.frameId) !== doc ||
+      !this.publishing(outer, parent.targetId, parent) ||
+      !this.sameWorldDocument(session, {
+        targetId: id,
+        frameId: root.id,
+        loaderId: root.loaderId,
+      }) ||
+      this.frames.get(root.id) !== read.url ||
+      this.parents.get(root.id) !== parent.frameId ||
+      this.tabPages.get(parent.parent) !== note.tabPage ||
+      this.navs.get(parent.targetId) !== note.guardian ||
+      !this.ordinaryIframeScope(outer) ||
+      !this.ordinaryIframeScope(session) ||
+      this.privateInfo(read) ||
+      this.privateInfo(change) ||
+      this.privateInfo(last) ||
+      this.privateInfo(host)
+    )
+      return;
+    return read.url;
+  }
+
+  async showAttachment(message, info, notice) {
     const { sessionId } = message.params;
     const entry = this.sessions.get(sessionId);
     if (entry?.announced) return;
     if (entry) entry.announced = true;
     this.touch(info.targetId);
-    const shown = await this.publishable(info);
-    const proof = shown && this.is.url(shown.url) ? await this.stranded(shown.targetId) : null;
-    if (!shown || !this.publishing(sessionId, info.targetId, entry)) {
+    const proof = this.is.url(info.url) ? await this.stranded(info.targetId) : null;
+    const outer = message.sessionId;
+    if (outer !== undefined && !this.published.has(outer) && this.watching.has(outer))
+      await this.watching.get(outer);
+    if (this.hiddenSrcdoc(info)) {
+      const deadline = Date.now() + ANSWER_MS;
+      const placement = await this.attachmentPlacement(sessionId, entry, notice, deadline);
+      if (!(await this.verifySrcdocOwners(info, deadline - Date.now(), placement, sessionId))) {
+        if (this.publishing(sessionId, info.targetId, entry)) this.cut(sessionId, outer, false);
+        return;
+      }
+    }
+    if (
+      !this.publishing(sessionId, info.targetId, entry) ||
+      this.concealed(outer) ||
+      this.ownOrigin(info.targetId)
+    ) {
       if (this.clientAttached.has(sessionId)) return;
       this.undoAdmission(sessionId, info.targetId, entry);
-      if (!shown && this.live(sessionId, info.targetId)) void this.reprove(message);
       return;
     }
-    const published =
-      message.params.targetInfo === shown
-        ? message
-        : { ...message, params: { ...message.params, targetInfo: shown } };
-    this.shownTarget(published, shown, published, proof);
+    if (info.type === 'page' && !this.privateInfo(info, proof))
+      info = { ...this.latestPublicInfo(info, message), attached: true };
+    else if (notice?.tabPage && !proof && !this.privateInfo(info)) {
+      const url = this.placedIframeUrl(message, info, entry, notice);
+      if (url) info = { ...info, url };
+    }
+    const receipt = this.workerReceipts.get(message);
+    if (receipt) receipt.entry = entry;
+    const inventory = this.inventoryNotices.get(message);
+    if (inventory)
+      Object.assign(inventory, {
+        entry,
+        sealed: this.rootSealed(sessionId),
+        revision: this.revisions.get(info.targetId),
+      });
+    this.shownTarget(message, info, message, proof);
+    if (!this.published.has(sessionId)) await this.finishWatch(sessionId);
+  }
+
+  rememberOrdinaryAdmission(entry) {
+    const { targetId, frameId } = entry;
+    const nav = this.navs.get(targetId);
+    const observed = this.ownOrigins.get(targetId);
+    const url = this.frames.get(frameId);
+    if (
+      nav?.done &&
+      !nav.failed &&
+      this.navSessions.get(nav.session) === nav &&
+      this.targets.get(targetId)?.type === 'page' &&
+      observed?.loader &&
+      observed.frame === frameId &&
+      !observed.positive &&
+      !observed.errorPage &&
+      typeof url === 'string' &&
+      ORDINARY.test(url) &&
+      !this.unsafeUrl(url)
+    )
+      nav.inventoryDocument = { root: frameId, ordinary: observed.loader, guardian: nav.session };
+  }
+
+  inventoryCommit(sessionId, frame) {
+    const nav = this.navSessions.get(sessionId);
+    const prior = nav?.inventoryDocument;
+    if (!prior || frame.parentId) return;
+    const loader = frame.loaderId;
+    if (
+      this.navs.get(nav.targetId) === nav &&
+      prior.guardian === sessionId &&
+      prior.root === frame.id &&
+      typeof loader === 'string' &&
+      loader
+    ) {
+      if (
+        !prior.sealed &&
+        prior.ordinary === loader &&
+        ORDINARY.test(frame.url) &&
+        !this.protectedFrame(frame)
+      )
+        return;
+      if (frame.url === ERROR_PAGE && this.is.frameClass(frame).sealed && !this.frameLive(frame)) {
+        if (prior.sealed === loader) return;
+        if (!prior.sealed && prior.ordinary !== loader) {
+          nav.inventoryDocument = { ...prior, sealed: loader };
+          return;
+        }
+      }
+    }
+    delete nav.inventoryDocument;
+  }
+
+  inventoryAllowed(source) {
+    const ticket = this.inventoryNotices.get(source);
+    if (!ticket) return true;
+    const {
+      sessionId,
+      targetInfo: { targetId },
+    } = source.params;
+    if (!ticket.sealed && !this.rootSealed(sessionId)) return true;
+    const { entry, nav, document } = ticket;
+    if (
+      ticket.sealed &&
+      ticket.eligible() &&
+      document?.sealed &&
+      nav === this.navs.get(targetId) &&
+      document.guardian === nav.session &&
+      !this.detachedSessions.has(document.guardian) &&
+      this.navSessions.get(nav.session) === nav &&
+      this.strandable(targetId, nav) &&
+      nav.inventoryDocument === document &&
+      !this.heldInfo(source.params.targetInfo) &&
+      !this.surfaceHeld(source.params.targetInfo) &&
+      !this.ownOrigin(targetId) &&
+      this.publishing(sessionId, targetId, entry) &&
+      !this.quarantined.has(sessionId) &&
+      !this.pendingTarget(targetId) &&
+      this.revisions.get(targetId) === ticket.revision &&
+      this.documentRoots.get(targetId) === document.root &&
+      this.errorRecord(targetId)?.loaderId === document.sealed
+    )
+      return true;
+    if (entry && this.sessions.get(sessionId) === entry && !entry.published) {
+      this.shown.delete(sessionId);
+      this.cut(sessionId, undefined, false);
+    }
+    return false;
   }
 
   publishing(sessionId, targetId, entry) {
@@ -6253,7 +9890,8 @@ class Guard {
       if (!signalled && !(await this.readable(targetId))) continue;
       if (!this.undecided(sessionId, targetId)) return;
       if (this.retiredTargets.has(targetId)) continue;
-      if (await this.watch(sessionId, targetId, parent, params.targetInfo))
+      const edge = message[AGGREGATE_EDGE];
+      if (await this.watch(sessionId, targetId, parent, undefined, edge && { aggregate: edge }))
         return this.reproved(message, sessionId, targetId, parent);
       failures += 1;
       poll = failures < PROBE_TRIES;
@@ -6269,8 +9907,11 @@ class Guard {
   }
 
   withdraw(sessionId, targetId, parent) {
+    const hiddenChild =
+      this.sessions.get(sessionId)?.unconfirmedChild && !this.publishedInfo.has(targetId);
     this.cut(sessionId, parent, false);
     if (
+      !hiddenChild &&
       ![...this.sessions].some(
         ([id, entry]) => entry.targetId === targetId && this.shown.has(id) && !this.blocked.has(id)
       )
@@ -6281,7 +9922,25 @@ class Guard {
   async skippedAttachment(message) {
     const { params } = message;
     const info = params.targetInfo ?? {};
-    if (await this.privateAttachment(info.targetId, params.sessionId)) return true;
+    if (
+      await (this.attachmentChecks.get(message) ??
+        this.privateAttachment(info.targetId, params.sessionId))
+    )
+      return true;
+    const held = await this.confirmHeldAncestry(info);
+    const receipt = this.workerReceipts.get(message);
+    if (
+      receipt &&
+      (!receipt.slot ||
+        this.workerSlots.get(params.sessionId) !== receipt.slot ||
+        (this.published.has(params.sessionId) && !this.noticeOwner(message)))
+    )
+      return true;
+    if (held) {
+      this.sessions.set(params.sessionId, { targetId: info.targetId, parent: message.sessionId });
+      this.cut(params.sessionId, message.sessionId, false);
+      return true;
+    }
     if (await this.cutWorker(message)) return true;
     if (info.type !== 'tab') return false;
     if (params.waitingForDebugger) this.pausedTab(params.sessionId);
@@ -6318,19 +9977,33 @@ class Guard {
       if (!params.frame.parentId && targetId && this.targets.has(targetId)) {
         this.targets.get(targetId).url = params.frame.url;
       }
-      return this.is.url(params.frame.url) || this.is.url(params.frame.securityOrigin);
+      if (this.childFrame(sessionId, params.frame.id)) return false;
+
+      return this.frameLive(params.frame);
     }
     if (method === 'Page.frameAttached' && params.frameId) {
       if (!this.frames.has(params.frameId)) this.frames.set(params.frameId, '');
       if (params.parentFrameId) this.parents.set(params.frameId, params.parentFrameId);
     }
-    if (NAVIGATED.has(method)) return !this.armed(sessionId) && this.is.url(params.url);
-    if (method === 'Network.requestWillBeSent' && params.type === 'Document') {
-      return !this.armed(sessionId) && this.is.url(params.request?.url);
-    }
+    if (NAVIGATED.has(method)) return this.topNavigation(sessionId, params.frameId, params.url);
+    if (method === 'Network.requestWillBeSent' && params.type === 'Document')
+      return this.topNavigation(sessionId, params.frameId, params.request?.url);
     return (
-      method === 'Runtime.executionContextCreated' && this.is.contextOrigin(params.context?.origin)
+      method === 'Runtime.executionContextCreated' &&
+      !this.childFrame(sessionId, params.context?.auxData?.frameId) &&
+      this.is.contextOrigin(params.context?.origin)
     );
+  }
+
+  topNavigation(sessionId, frameId, url) {
+    if (this.armed(sessionId) || this.childFrame(sessionId, frameId)) return false;
+    return this.is.url(url);
+  }
+
+  childFrame(sessionId, frameId) {
+    if (frameId === undefined) return false;
+    if (frameId === this.mainFrame(sessionId)) return false;
+    return this.parents.has(frameId);
   }
 
   world(sessionId) {
@@ -6342,43 +10015,170 @@ class Guard {
     return world;
   }
 
-  foreign({ method, params = {}, sessionId }) {
-    if (method === 'Runtime.executionContextsCleared') {
-      this.worlds.delete(sessionId);
-      this.forgetProbeSession(sessionId);
-      return false;
-    }
-    if (method === 'Runtime.executionContextCreated' && params.context) {
-      const { id, uniqueId, name, origin, auxData } = params.context;
-      const hidden =
-        name === EXTENSION_WORLD ||
-        (auxData?.type === 'isolated' && EXTENSIONS.test(origin ?? '')) ||
-        this.errorFrames.has(auxData?.frameId);
-      const world = this.world(sessionId);
-      world.ids.set(id, hidden);
-      if (uniqueId !== undefined) world.uniques.set(uniqueId, hidden);
-      if (hidden && name) world.names.add(name);
-      const judgedMain =
-        !hidden &&
-        !this.is.contextOrigin(origin) &&
+  worldDocument(sessionId, frameId) {
+    const targetId = this.scopeTarget(sessionId);
+    const seen = this.ownOrigins.get(frameId);
+    const loaderId =
+      (seen && seen.frame === frameId ? seen.loader : undefined) ?? this.frameLoaders.get(frameId);
+    return { targetId, frameId, loaderId };
+  }
+
+  sameWorldDocument(sessionId, doc) {
+    return doc && sameWorldDocument(doc, this.worldDocument(sessionId, doc.frameId));
+  }
+
+  worldStatus(sessionId, entry) {
+    if (
+      !entry?.targetId ||
+      !entry.frameId ||
+      !entry.loaderId ||
+      !this.sameWorldDocument(sessionId, entry)
+    )
+      return undefined;
+    const { targetId, frameId } = entry;
+    return (
+      entry.hidden ||
+      this.ownOrigin(frameId) ||
+      this.hostSealed(targetId, frameId) ||
+      this.contentErrors.has(frameId) ||
+      this.failedOriginReads.has(frameId)
+    );
+  }
+
+  dropFrameWorlds(targetId, frameId, loaderId) {
+    for (const world of this.worlds.values())
+      for (const [id, entry] of world.ids)
+        if (
+          entry.targetId === targetId &&
+          entry.frameId === frameId &&
+          (!loaderId || entry.loaderId !== loaderId)
+        )
+          forgetWorld(world, id);
+  }
+
+  staleSelectors(message) {
+    return this.selectedWorlds
+      .get(message)
+      ?.some(
+        ([kind, value, entry]) =>
+          this.worlds.get(message.sessionId)?.[kind]?.get(value) !== entry ||
+          this.worldStatus(message.sessionId, entry) !== false
+      );
+  }
+
+  hiddenContext(sessionId, { name, origin, auxData }) {
+    if (name === EXTENSION_WORLD) return true;
+    if (auxData?.type === 'isolated' && this.is.foreignWorld(origin ?? '')) return true;
+    if (this.childFrame(sessionId, auxData?.frameId) && this.is.contextOrigin(origin)) return true;
+    return this.hiddenFrames().has(auxData?.frameId);
+  }
+
+  createdWorld(sessionId, context, doc) {
+    const { id, uniqueId, name, origin, auxData } = context;
+    const hidden = this.hiddenContext(sessionId, context);
+    const world = this.world(sessionId);
+    rememberWorld(world, context, doc, hidden);
+    if (hidden && name) world.names.add(name);
+    if (!hidden && !this.is.contextOrigin(origin)) {
+      if (auxData?.type === 'isolated') world.isolated.add(id);
+      const root = this.mainFrame(sessionId);
+      if (
         uniqueId &&
         !world.main &&
-        (auxData?.isDefault === true || (auxData?.type === 'default' && !name));
-      if (judgedMain) world.main = uniqueId;
-      if (hidden) return true;
-      if (auxData?.type === 'isolated' && !this.is.contextOrigin(origin)) world.isolated.add(id);
+        (!auxData?.frameId || !root || auxData.frameId === root) &&
+        (auxData?.isDefault === true || (auxData?.type === 'default' && !name))
+      )
+        world.main = uniqueId;
+    }
+    return world.ids.get(id);
+  }
+
+  destroyedWorld(sessionId, params) {
+    const world = this.worlds.get(sessionId);
+    const id = params.executionContextId;
+    const entry = world?.ids.get(id);
+    if (
+      entry &&
+      (!params.executionContextUniqueId || params.executionContextUniqueId === entry.uniqueId)
+    ) {
+      this.worldDocuments.set(params, entry);
+      forgetWorld(world, id);
+      const records = this.contextChecks.get(sessionId);
+      this.retireContext(records?.get(id));
+      records?.delete(id);
+    }
+  }
+
+  foreign({ method, params = {}, sessionId }) {
+    const world = this.worlds.get(sessionId);
+    if (method === 'Runtime.executionContextCreated' && params.context) {
+      const entry = this.worldDocuments.get(params.context);
+      return (
+        !entry ||
+        world?.ids.get(params.context.id) !== entry ||
+        !this.sameWorldDocument(sessionId, entry) ||
+        entry.hidden ||
+        this.hiddenContext(sessionId, params.context)
+      );
     }
     if (method === 'Runtime.executionContextDestroyed')
-      this.worlds.get(sessionId)?.isolated.delete(params.executionContextId);
+      return this.worldStatus(sessionId, this.worldDocuments.get(params)) !== false;
+    if (!world || !method.startsWith('Runtime.')) return method === 'Runtime.bindingCalled';
+    const hidden = mentioned(params).some(
+      ([kind, value]) => this.worldStatus(sessionId, world[kind]?.get(value)) !== false
+    );
+    if (method === 'Runtime.bindingCalled')
+      return hidden || !world.isolated.has(params.executionContextId);
+    return hidden;
+  }
+
+  unplacedRoot(sessionId, entry) {
+    return (
+      entry?.unplaced?.uniqueId &&
+      !entry.hidden &&
+      entry.targetId &&
+      entry.frameId &&
+      entry.frameId === this.mainFrame(sessionId) &&
+      this.sameWorldDocument(sessionId, entry) &&
+      this.worlds.get(sessionId)?.uniques.get(entry.uniqueId) === entry &&
+      !this.hiddenContext(sessionId, entry.unplaced) &&
+      !this.ownOrigin(entry.frameId) &&
+      !this.rootSealed(sessionId)
+    );
+  }
+
+  async unplacedEvent({ method, sessionId, params = {} }) {
     const world = this.worlds.get(sessionId);
-    if (method === 'Runtime.bindingCalled') return !world?.isolated.has(params.executionContextId);
-    if (!world || !method.startsWith('Runtime.')) return false;
-    return mentioned(params).some(([kind, value]) => world[kind]?.get(value) === true);
+    if (
+      !world ||
+      !method.startsWith('Runtime.') ||
+      method.startsWith('Runtime.executionContext') ||
+      (method === 'Runtime.bindingCalled' && !world.isolated.has(params.executionContextId))
+    )
+      return true;
+    const entries = new Set(mentioned(params).map(([kind, id]) => world[kind]?.get(id)));
+    const [entry] = entries;
+    if (entries.size !== 1 || !this.unplacedRoot(sessionId, entry)) return true;
+    const context = entry.unplaced;
+    const answer = await this.contextAnswer(
+      { message: { sessionId, params: { context } }, targetId: entry.targetId },
+      { uniqueContextId: context.uniqueId }
+    );
+    const value = answer?.result?.result?.value;
+    return (
+      answer?.error ||
+      answer?.result?.exceptionDetails ||
+      typeof value !== 'string' ||
+      this.is.frame({ url: value, contextOrigin: context.origin }) ||
+      !this.unplacedRoot(sessionId, entry)
+    );
   }
 
   verdict(found, sessionId) {
     const world = this.worlds.get(sessionId);
-    const known = found.map(([kind, value]) => world?.[kind]?.get(value));
+    const known = found.map(([kind, value]) =>
+      this.worldStatus(sessionId, world?.[kind]?.get(value))
+    );
     if (known.includes(true)) return WORLD;
     return known.includes(undefined) ? UNSEEN_CONTEXT : null;
   }
@@ -6400,7 +10200,11 @@ class Guard {
       return (await this.learned(sessionId)).names.has(params.worldName) ? WORLD : null;
     }
     if (PROFILERS.some((domain) => method.startsWith(domain)) || debuggerAdmitted(method)) {
-      return [...(await this.learned(sessionId)).ids.values()].includes(true) ? PROFILED : null;
+      return [...(await this.learned(sessionId)).ids.values()].some(
+        (entry) => this.worldStatus(sessionId, entry) !== false
+      )
+        ? PROFILED
+        : null;
     }
     return null;
   }
@@ -6416,9 +10220,9 @@ class Guard {
         sessionId
       );
       const extension = probed.result?.result?.value;
-      if (typeof extension === 'boolean' && !probed.result.exceptionDetails)
-        world[kind].set(value, extension);
+      if (extension === true && !probed.result.exceptionDetails) return WORLD;
     }
+    return this.verdict(found, sessionId);
   }
 
   async selecting(method, params, sessionId) {
@@ -6430,23 +10234,285 @@ class Guard {
     if (verdict !== UNSEEN_CONTEXT || !sessionId) return verdict;
     await this.learned(sessionId);
     if (this.verdict(found, sessionId) !== UNSEEN_CONTEXT) return this.verdict(found, sessionId);
-    await this.probe(found, sessionId);
-    return this.verdict(found, sessionId);
+    return this.probe(found, sessionId);
   }
 
   hides(entry) {
-    return this.is.url(entry.url) || this.is.url(entry.userTypedURL);
+    return this.knownUrl(entry.url) || this.knownUrl(entry.userTypedURL);
+  }
+
+  changedErrorLoader(frame) {
+    const pin = this.errorUrlLoaders.get(frame.id);
+    return pin && frame.loaderId && pin !== frame.loaderId;
+  }
+
+  replaceErrorLoader(frame) {
+    if (!this.changedErrorLoader(frame)) return;
+    this.supersede(frame.id, this.errorUrlLoaders.get(frame.id));
+    this.blankErrors.delete(frame.id);
+    this.errorFrames.delete(frame.id);
+    this.errorUrls.delete(frame.id);
+    this.errorUrlLoaders.delete(frame.id);
+    for (const nav of this.navs.values()) nav.errors?.delete(frame.id);
+    for (const [id, root] of this.frameRoots) {
+      if (root !== frame.id) continue;
+      this.errored.delete(id);
+    }
+  }
+
+  observeErrorContent(targetId, frame, replace) {
+    const prior = this.contentErrors.get(frame.id);
+    const failed =
+      frame.unreachableUrl ??
+      frame.unreachableURL ??
+      (!this.changedErrorLoader(frame) ? this.errorUrls.get(frame.id) : undefined);
+    if (
+      frame.url === ERROR_PAGE &&
+      (this.is.frameClass({ ...frame, unreachableUrl: failed }).sealed || this.is.url(failed)) &&
+      !this.frameLive(frame)
+    ) {
+      this.contentErrors.set(frame.id, {
+        url: ERROR_PAGE,
+        unreachableUrl: failed,
+        loaderId: frame.loaderId ?? prior?.loaderId,
+      });
+      if (targetId) this.documentRoots.set(targetId, frame.id);
+      this.cutSealedChild(targetId ?? this.frameTarget(frame.id));
+      this.taintContent();
+    } else if (prior && replace && frame.loaderId && frame.loaderId !== prior.loaderId) {
+      this.contentErrors.delete(frame.id);
+    }
+  }
+
+  cutSealedChild(child) {
+    if (this.targets.get(child)?.type === 'iframe')
+      for (const [session, entry] of this.sessions)
+        if (entry.targetId === child && this.shown.has(session)) this.cut(session, entry.parent);
+  }
+
+  errorRecord(targetId) {
+    return this.contentErrors.get(
+      this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId
+    );
+  }
+
+  targetFacts(info) {
+    const record = this.errorRecord(info?.targetId);
+    if (!record || (info.url !== record.unreachableUrl && info.url !== ERROR_PAGE)) return info;
+    return {
+      ...info,
+      url: ERROR_PAGE,
+      documentURL: record.url,
+      unreachableURL: undefined,
+      unreachableUrl: undefined,
+    };
+  }
+
+  needsHostProof(info) {
+    if (
+      !NAV_TYPES.has(info?.type) ||
+      !this.hostDocuments.get(info.targetId)?.size ||
+      this.is.target(info)
+    )
+      return false;
+    return (
+      !this.documentRoots.has(info.targetId) ||
+      this.ownOrigin(info.targetId) ||
+      Boolean(this.errorRecord(info.targetId))
+    );
+  }
+
+  childErrorCandidate(info) {
+    return info?.type === 'iframe' && (info.url === ERROR_PAGE || this.sealedChild(info));
+  }
+
+  failedTargetOrigin(targetId) {
+    return this.failedOriginReads.has(
+      this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId
+    );
+  }
+
+  sealedChild(info) {
+    return (
+      info?.type === 'iframe' &&
+      (Boolean(this.errorRecord(info.targetId)) || this.failedTargetOrigin(info.targetId))
+    );
+  }
+
+  privateTarget(info) {
+    const facts = this.targetFacts(info);
+    return (
+      this.sealedChild(info) ||
+      this.is.target(facts) ||
+      (NAV_TYPES.has(facts.type) && facts.documentURL === ERROR_PAGE && this.is.url(facts.url))
+    );
+  }
+
+  sealedErrorContent(sessionId, method) {
+    return sealable(method) && this.rootSealed(sessionId);
+  }
+
+  rootSealed(sessionId) {
+    const targetId = this.scopeTarget(sessionId);
+    if (
+      !this.contentErrors.size &&
+      !this.failedOriginReads.size &&
+      !this.hostDocuments.has(targetId)
+    )
+      return false;
+    const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
+    return (
+      this.contentErrors.has(root) ||
+      this.failedOriginReads.has(root) ||
+      this.hostSealed(targetId, root)
+    );
+  }
+
+  scopedRead(method, sessionId) {
+    return pageScoped(method) && !(subscriptionAck(method) && this.rootSealed(sessionId));
+  }
+
+  mixedRoot(sessionId) {
+    const targetId = this.scopeTarget(sessionId);
+    if (
+      !sessionId ||
+      (!this.contentErrors.size &&
+        !this.failedOriginReads.size &&
+        !this.hostDocuments.has(targetId))
+    )
+      return undefined;
+    const root =
+      this.documentRoots.get(targetId) ??
+      this.frameRoots.get(targetId) ??
+      this.mainFrame(sessionId) ??
+      targetId;
+    if (!root || this.contentErrors.has(root) || this.failedOriginReads.has(root)) return undefined;
+    const scope = this.scopes.get(targetId);
+    const frames = this.relatedFrames([root, ...(scope?.frames ?? [])]);
+    return [...frames].some(
+      (id) =>
+        id !== root &&
+        (this.contentErrors.has(id) ||
+          this.failedOriginReads.has(id) ||
+          this.hostSealed(targetId, id))
+    )
+      ? root
+      : undefined;
+  }
+
+  ordinaryRoot(sessionId, root) {
+    const target = this.scopeTarget(sessionId);
+    const url = this.frames.get(root);
+    return Boolean(
+      url &&
+        bare(url) === bare(this.targets.get(target)?.url ?? '') &&
+        !this.hidden(sessionId) &&
+        !this.quarantined.has(sessionId) &&
+        !this.failedProof.has(target) &&
+        !this.pendingTarget(target) &&
+        !this.ownOrigin(root) &&
+        !this.ownOrigin(target) &&
+        this.currentDocumentOrdinary(sessionId) &&
+        !this.is.frame({ url })
+    );
+  }
+
+  rootSelector(sessionId, root, kind, value) {
+    if (kind !== 'ids' && kind !== 'uniques') return false;
+    for (const record of this.contextChecks.get(sessionId)?.values() ?? []) {
+      const c = record.message.params.context;
+      if (
+        record.confirmed &&
+        c.auxData?.isDefault &&
+        c.auxData.frameId === root &&
+        record.loader === this.ownOrigins.get(root)?.loader &&
+        (kind === 'ids' ? c.id : c.uniqueId) === value
+      )
+        return true;
+    }
+    return false;
+  }
+
+  mixedRead({ method, sessionId, params = {} }, root = this.mixedRoot(sessionId)) {
+    if (!root || typeof method !== 'string') return false;
+    if (!sealable(method) || TREES.has(method) || method === 'Browser.getVersion') return false;
+    if (
+      !this.ordinaryRoot(sessionId, root) ||
+      pageScoped(method) ||
+      PROFILERS.some((prefix) => method.startsWith(prefix))
+    )
+      return true;
+    if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn') {
+      const selectors = selected(method, params);
+      if (!selectors.length && this.worlds.get(sessionId)?.main)
+        selectors.push(['uniques', this.worlds.get(sessionId).main]);
+      return !selectors.every(([kind, id]) => this.rootSelector(sessionId, root, kind, id));
+    }
+    if (method === 'Runtime.getProperties' && typeof params.objectId === 'string') {
+      const selectors = selected(method, params);
+      return (
+        !selectors.length ||
+        !selectors.every(([kind, id]) => this.rootSelector(sessionId, root, kind, id))
+      );
+    }
+    return !(
+      ['Page.createIsolatedWorld', 'Network.loadNetworkResource'].includes(method) &&
+      params.frameId === root
+    );
+  }
+
+  mixedEventBlocked({ method, sessionId, params = {} }) {
+    if (typeof method !== 'string' || method.startsWith('Target.')) return false;
+    const root = this.mixedRoot(sessionId);
+    if (!root) return false;
+    if (
+      !this.ordinaryRoot(sessionId, root) ||
+      pageScoped(method) ||
+      PROFILERS.some((prefix) => method.startsWith(prefix))
+    )
+      return true;
+    const frame = params.frameId ?? params.frame?.id ?? params.context?.auxData?.frameId;
+    if (frame !== undefined) {
+      const attributed =
+        ERROR_METADATA.has(method) ||
+        method === 'Page.lifecycleEvent' ||
+        method === 'Runtime.executionContextCreated' ||
+        /^(?:Network|Fetch)\./.test(method);
+      return (
+        !attributed ||
+        frame !== root ||
+        this.frameError(params, sessionId, this.eventFrames(method))
+      );
+    }
+    return (
+      !method.startsWith('Runtime.') ||
+      !Number.isInteger(params.executionContextId) ||
+      !this.rootSelector(sessionId, root, 'ids', params.executionContextId)
+    );
+  }
+
+  lockedWorld(sessionId, method) {
+    return (
+      method === 'Page.createIsolatedWorld' &&
+      Boolean(this.scopes.get(this.scopeTarget(sessionId))?.privateProtected)
+    );
+  }
+
+  sealedFrameCommand(method, frameId) {
+    return Boolean(
+      frameId &&
+        sealable(method) &&
+        (this.contentErrors.has(frameId) || this.failedOriginReads.has(frameId))
+    );
   }
 
   protectedFrame(frame) {
-    const failed = frame.unreachableUrl ?? this.errorUrls.get(frame.id);
-    return (
-      this.is.url(frame.url) ||
-      this.is.url(frame.securityOrigin) ||
-      (typeof frame.url === 'string' &&
-        frame.url.startsWith('chrome-error:') &&
-        this.unsafeUrl(failed))
-    );
+    const failed =
+      frame.unreachableUrl ??
+      (this.errorPageUrl(frame.url) && !this.changedErrorLoader(frame)
+        ? this.errorUrls.get(frame.id)
+        : undefined);
+    return this.frameLive({ ...frame, unreachableUrl: failed });
   }
 
   containedError(frame, root) {
@@ -6464,7 +10530,13 @@ class Guard {
   }
 
   recoverError(frame, sessionId, targetId) {
-    if (!targetId || this.protectedFrame(frame) || this.unsafeUrl(frame.url) || inherits(frame.url))
+    if (
+      !targetId ||
+      (this.errorFrames.has(frame.id) && this.errorUrlLoaders.has(frame.id)) ||
+      this.protectedFrame(frame) ||
+      this.unsafeUrl(frame.url) ||
+      inherits(frame.url)
+    )
       return;
     const target = this.targets.get(targetId);
     const root = this.frameRoots.get(targetId);
@@ -6485,75 +10557,27 @@ class Guard {
     if (!target) return;
     target.url = frame.url;
     this.scope(targetId).committed = false;
-    if (!target.real && frame.url !== BLANKED) {
-      target.guarded = false;
-      target.was = false;
-    }
-  }
-
-  async rememberExistingNavError(tree, sessionId) {
-    const frames = this.documentFrames(tree);
-    const frame = frames?.length === 1 ? frames[0] : undefined;
-    if (!frame || frame.parentId || frame.url !== ERROR_PAGE || !this.protectedFrame(frame)) return;
-    const targetId = this.sessions.get(sessionId)?.targetId;
-    const nav = this.navs.get(targetId);
-    if (
-      this.targets.get(targetId)?.type !== 'page' ||
-      !this.tabs.get(targetId)?.admitted ||
-      !nav?.admitted ||
-      !nav.done ||
-      nav.failed ||
-      nav.retired ||
-      !nav.session ||
-      this.navSessions.get(nav.session) !== nav ||
-      this.relatedHeld(targetId)
-    )
-      return;
-    await this.answered(this.call('Page.getFrameTree', {}, nav.session));
-  }
-
-  rememberTreeError(tree, sessionId, nav, revision) {
-    if (
-      !nav ||
-      this.navs.get(nav.targetId) !== nav ||
-      this.revisions.get(nav.targetId) !== revision
-    )
-      return;
-    const frames = this.documentFrames(tree);
-    const frame = frames?.length === 1 ? frames[0] : undefined;
-    if (
-      !frame ||
-      frame.parentId ||
-      frame.url !== ERROR_PAGE ||
-      typeof frame.unreachableUrl !== 'string' ||
-      !URL.canParse(frame.unreachableUrl) ||
-      !this.is.url(frame.unreachableUrl)
-    )
-      return;
-    const origin = new URL(frame.unreachableUrl).origin;
-    if (origin === 'null' || !this.is.url(origin)) return;
-    this.rememberError({ ...frame, unreachableUrl: origin }, sessionId, nav.targetId, nav);
-  }
-
-  rememberError(frame, sessionId, targetId, nav) {
-    const record = this.tabs.get(targetId);
-    if (
-      record?.admitted &&
-      nav &&
-      this.navSessions.get(sessionId) === nav &&
-      this.targets.get(targetId)?.type === 'page' &&
-      !frame.parentId &&
-      this.protectedFrame(frame) &&
-      frame.url?.startsWith('chrome-error:')
-    ) {
-      record.error = { id: frame.id, url: frame.unreachableUrl ?? ERROR_PAGE };
-    }
+    target.guarded = this.frameLive(frame);
   }
 
   markErrorFrame(frame, nav, committed) {
-    if (this.protectedFrame(frame) && frame.url?.startsWith('chrome-error:')) {
+    if (this.obsoleteFrame(frame)) return;
+    if (
+      !frame.parentId &&
+      frame.url === 'about:blank' &&
+      ['null', '://'].includes(frame.securityOrigin) &&
+      this.knownUrl(frame.unreachableUrl)
+    )
+      this.blankErrors.add(frame.id);
+    else this.blankErrors.delete(frame.id);
+    if (
+      this.protectedFrame(frame) &&
+      (this.errorPageUrl(frame.url) ||
+        this.knownUrl(frame.unreachableUrl) ||
+        this.errorFrames.has(frame.id))
+    ) {
       this.errorFrames.add(frame.id);
-      this.errorUrls.set(frame.id, frame.unreachableUrl);
+      if (this.knownUrl(frame.unreachableUrl)) this.errorUrls.set(frame.id, frame.unreachableUrl);
       if (frame.loaderId) this.errorUrlLoaders.set(frame.id, frame.loaderId);
       return;
     }
@@ -6565,6 +10589,7 @@ class Guard {
   }
 
   noteError(frame, sessionId, committed = false) {
+    if (this.obsoleteFrame(frame)) return;
     const targetId =
       this.sessions.get(sessionId)?.targetId ?? this.navSessions.get(sessionId)?.targetId;
     const target = this.targets.get(targetId);
@@ -6590,9 +10615,7 @@ class Guard {
       if (this.errorFrames.has(frame.id))
         this.rememberFailedUrl(
           targetId,
-          typeof frame.unreachableUrl === 'string' && URL.canParse(frame.unreachableUrl)
-            ? frame.unreachableUrl
-            : ERROR_PAGE,
+          this.errorUrls.get(frame.id) ?? ERROR_PAGE,
           frame.id,
           frame.loaderId
         );
@@ -6602,34 +10625,59 @@ class Guard {
   }
 
   taintContent() {
-    for (const command of this.pendingContent)
-      if (contentRead(command.method) && this.errorDocument(command.sessionId, command.method))
+    if (!this.pendingContent.size) return;
+    const errors = new Map();
+    const roots = new Map();
+    for (const command of this.pendingContent) {
+      const { sessionId, method } = command;
+      if (!sealable(method)) continue;
+      let methods = errors.get(sessionId);
+      if (!methods) {
+        methods = new Map();
+        errors.set(sessionId, methods);
+      }
+      if (!methods.has(method)) methods.set(method, this.errorDocument(sessionId, method));
+      if (methods.get(method)) {
         this.unsafe.add(command);
+        continue;
+      }
+      if (!roots.has(sessionId)) roots.set(sessionId, this.mixedRoot(sessionId) ?? null);
+      if (this.mixedRead(command, roots.get(sessionId))) this.unsafe.add(command);
+    }
   }
 
   errorDocument(sessionId, method = '') {
+    if (this.sealedErrorContent(sessionId, method)) return true;
     const entry = this.sessions.get(sessionId);
     if (!entry) return false;
     const known = this.frameRoots.get(entry.targetId);
     if (
-      (!known || this.targets.get(entry.targetId)?.type === 'iframe') &&
+      !known &&
       [...(this.navs.get(entry.targetId)?.errors ?? [])].some((frame) =>
         this.errorFrames.has(frame)
       )
     )
       return true;
     const root = known ?? entry.frameId ?? entry.targetId;
-    if (this.errorFrames.has(root)) return true;
+    const blankShot =
+      method === 'Page.captureScreenshot' &&
+      this.blankErrors.has(root) &&
+      !this.ownOrigin(root) &&
+      !this.ownOrigin(entry.targetId);
+    if (this.errorFrames.has(root) && !blankShot) return true;
     if (
       !RENDERED.has(method) &&
       !/^(?:DOM|DOMSnapshot|Accessibility|CSS|LayerTree|Log)\.|^Page\.capture/.test(method)
     )
       return false;
-    for (const frame of this.errorFrames) {
+    const hidden = this.holding(entry.targetId) ? this.errorFrames : this.hiddenFrames();
+    for (const frame of hidden) {
+      if (blankShot && frame === root) continue;
       const seen = new Set();
       let id = frame;
       while (id && !seen.has(id)) {
         if (id === root) return true;
+        if (this.remoteFrame(entry.targetId, id)) break;
         seen.add(id);
         id = this.parents.get(id);
       }
@@ -6656,15 +10704,29 @@ class Guard {
     return false;
   }
 
+  hiddenFrames() {
+    const names = new Set([
+      ...this.errorFrames,
+      ...this.contentErrors.keys(),
+      ...this.failedOriginReads.keys(),
+    ]);
+    const roots = new Set(this.frameRoots.values());
+    for (const [id, url] of this.frames)
+      if ((this.is.url(url) || this.ownOrigin(id)) && !this.targets.has(id) && !roots.has(id))
+        names.add(id);
+    return names;
+  }
+
   eventFrames(method) {
     if (
       !/^Page\.(?:javascriptDialogOpening|javascriptDialogClosed|windowOpen|downloadWillBegin)$/.test(
         method
       )
     )
-      return this.errorFrames;
+      return this.hiddenFrames();
     return new Set([
-      ...this.errorFrames,
+      ...this.hiddenFrames(),
+      ...[...this.contentErrors.values()].map((record) => record.unreachableUrl),
       ...[...this.errorFrames]
         .map((frame) => this.errorUrls.get(frame))
         .filter((url) => typeof url === 'string' && url.length > 0),
@@ -6696,6 +10758,15 @@ class Guard {
     );
   }
 
+  privateFrameNavigation({ method, params, sessionId }) {
+    const frame = params?.frame;
+    return (
+      method === 'Page.frameNavigated' &&
+      frame?.parentId &&
+      (this.protectedFrame(frame) || this.hostSealed(this.scopeTarget(sessionId), frame.id))
+    );
+  }
+
   rememberUnsafe(message) {
     if (message.id !== undefined || this.navSessions.has(message.sessionId)) return;
     const named = this.frameError(
@@ -6703,7 +10774,6 @@ class Guard {
       message.sessionId,
       this.eventFrames(message.method)
     );
-    if (named && message.method === 'Runtime.executionContextCreated') this.foreign(message);
     if (
       this.quarantined.has(message.sessionId) ||
       named ||
@@ -6712,43 +10782,110 @@ class Guard {
       this.unsafe.add(message);
   }
 
-  entry(entry) {
-    if (!this.unsafeUrl(entry.url) && !this.hides(entry) && !entry.url.startsWith('chrome-error:'))
+  history(result, sessionId) {
+    const target = this.scopeTarget(sessionId);
+    const entries = result.entries.map((entry, i) =>
+      this.entry(entry, sessionId, i === result.currentIndex)
+    );
+    const known = this.historyEntries.get(target);
+    if (known) {
+      const ids = new Set(entries.map((entry) => entry.id));
+      for (const id of known.keys()) if (!ids.has(id)) known.delete(id);
+    }
+    return { ...result, entries };
+  }
+
+  entry(entry, sessionId, current = true) {
+    const targetId = this.scopeTarget(sessionId);
+    const sealed = this.errorRecord(targetId);
+    const known = this.historyEntries.get(targetId) ?? new Map();
+    const neutral = [entry.url, entry.userTypedURL].includes(ERROR_PAGE);
+    const frame = this.navs.get(targetId)?.document;
+    const failed = frame?.unreachableUrl ?? this.errorFailedKnown(targetId);
+    const failedHere = this.ownOrigins.get(targetId)?.failedUrl ?? failed;
+    if (current) {
+      if (this.rootSealed(sessionId)) {
+        known.set(entry.id, sealed ? this.publicFrame(sealed).unreachableUrl : ERROR_PAGE);
+        this.historyEntries.set(targetId, known);
+      } else if (neutral && failedHere && !this.is.url(failedHere)) {
+        known.set(entry.id, false);
+        this.historyEntries.set(targetId, known);
+      } else if (!neutral) known.delete(entry.id);
+    }
+    const unsafeURL = (url) => typeof url === 'string' && url !== '' && this.is.url(url);
+    const stale = !current && (neutral || [entry.url, entry.userTypedURL].some(unsafeURL));
+    const projection = known.get(entry.id) ?? (stale && ERROR_PAGE);
+    if (projection) return { ...entry, url: projection, userTypedURL: projection, title: '' };
+    if (
+      !this.hides(entry) &&
+      !(
+        frame?.url === ERROR_PAGE &&
+        failed &&
+        this.is.url(failed) &&
+        [entry.url, entry.userTypedURL].includes(failed)
+      )
+    )
       return entry;
-    return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };
+    if (!current || frame?.url !== ERROR_PAGE || !failed || bare(entry.url ?? '') !== bare(failed))
+      return { ...entry, url: ERROR_PAGE, userTypedURL: ERROR_PAGE, title: '' };
+    const project = (url) =>
+      this.is.url(url) ? (this.is.targetClass({ url }).origin ?? ERROR_PAGE) : url;
+    return {
+      ...entry,
+      url: project(entry.url),
+      userTypedURL: project(entry.userTypedURL),
+      title: '',
+    };
   }
 
   framed(frame) {
-    const named = [frame.unreachableUrl, frame.securityOrigin].find((url) => this.is.url(url));
-    return named ?? frame.url ?? '';
+    if (!this.frameLive(frame)) return frame.url ?? '';
+    return (
+      [frame.securityOrigin, frame.url, frame.unreachableUrl].find((url) => this.is.url(url)) ??
+      frame.url ??
+      ''
+    );
   }
 
-  tree({ frame, childFrames, resources, ...rest }, sessionId) {
+  publicFrame(frame) {
+    if (!this.is.url(frame.unreachableUrl)) return frame;
+    return {
+      ...frame,
+      unreachableUrl: this.is.targetClass({ url: frame.unreachableUrl }).origin ?? ERROR_PAGE,
+    };
+  }
+
+  framePlaceholder(frame) {
+    const record = this.contentErrors.get(frame.id);
+    if (!record) return placeholder(frame);
+    const origin = this.is.targetClass({ url: record.unreachableUrl }).origin;
+    return { ...placeholder(frame), ...(origin ? { unreachableUrl: origin } : {}) };
+  }
+
+  tree({ frame, childFrames, resources, ...rest }, sessionId, hiddenFrames = this.hiddenFrames()) {
     if (frame.id !== undefined && !this.targets.has(frame.id)) {
       this.frames.set(frame.id, this.framed(frame));
       if (frame.parentId) this.parents.set(frame.id, frame.parentId);
     }
-    const hidden = this.errorFrames.has(frame.id) || this.protectedFrame(frame);
-    const { unreachableUrl, urlFragment, ...shown } = frame;
+    const hidden =
+      this.contentErrors.has(frame.id) ||
+      this.failedOriginReads.has(frame.id) ||
+      this.errorFrames.has(frame.id) ||
+      this.ownOrigin(frame.id) ||
+      this.protectedFrame(frame);
     return {
-      ...rest,
-      frame: hidden
-        ? {
-            ...shown,
-            url: ERROR_PAGE,
-            securityOrigin: '://',
-            ...(typeof shown.name === 'string' ? { name: '' } : {}),
-          }
-        : frame,
+      ...(hidden ? {} : rest),
+      frame: hidden ? this.framePlaceholder(frame) : this.publicFrame(frame),
       ...(childFrames
-        ? { childFrames: childFrames.map((child) => this.tree(child, sessionId)) }
+        ? { childFrames: childFrames.map((child) => this.tree(child, sessionId, hiddenFrames)) }
         : {}),
       ...(resources
         ? {
             resources: hidden
               ? []
               : resources.filter(
-                  (item) => !this.frameError(item, sessionId) && !this.is.url(item.url)
+                  (item) =>
+                    !this.frameError(item, sessionId, hiddenFrames) && !this.is.url(item.url)
                 ),
           }
         : {}),
@@ -6804,43 +10941,31 @@ class Guard {
     return this.within(work, ANSWER_MS);
   }
 
-  racedTree(sessionId) {
-    let timer;
-    const late = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(undefined), FRAME_MS);
-    });
-    const tree = this.call('Page.getFrameTree', {}, sessionId);
-    const raced = Promise.race([
-      tree.then((value) => {
-        clearTimeout(timer);
-        return value;
-      }),
-      late,
-    ]);
-    return { tree, raced };
-  }
-
   view(info, frames, history) {
     const entries = history.result.entries ?? [];
     const index = history.result.currentIndex;
-    const entry = entries[index];
     const infoUrl = info.result?.targetInfo?.url;
-    const hinted = [entry?.userTypedURL];
-    for (const frame of frames) hinted.push(frame.unreachableUrl);
-    const visible = [infoUrl, ...frames.flatMap((frame) => [frame.url, frame.securityOrigin])].some(
-      (url) => this.is.url(url)
-    );
-    const live = visible || this.is.url(entry?.url);
+    const root = frames[0];
+    const facts = {
+      ...info.result?.targetInfo,
+      documentURL: root?.url,
+      unreachableURL: root?.unreachableUrl,
+      securityOrigin: root?.securityOrigin,
+    };
+    const failedDocument =
+      root?.url === ERROR_PAGE && (infoUrl === root.unreachableUrl || infoUrl === ERROR_PAGE);
+    const live =
+      (failedDocument
+        ? this.frameLive({ ...root, type: facts.type, contextOrigin: facts.contextOrigin })
+        : this.is.target(facts)) || Boolean(root && this.frameLive(root));
     return {
-      url: infoUrl || frames[0]?.url || '',
+      url: infoUrl || root?.url || '',
       index,
       length: entries.length,
       live,
-      visible,
-      protected:
-        live ||
-        hinted.some((url) => this.is.url(url)) ||
-        frames.some((frame) => this.protectedFrame(frame)),
+      visible: live,
+      protected: live,
+      painted: live || frames.some((frame) => this.frameLive(frame)),
       frames,
       info: info.result?.targetInfo,
     };
@@ -6850,58 +10975,106 @@ class Guard {
     if (tree.error) return;
     const frames = framed(tree.result?.frameTree);
     for (const frame of frames) this.noteError(frame, sessionId);
-    const hidden = frames.some((frame) => this.frameLive(frame));
-    if (!hidden) return;
+    if (!this.rootLive(frames)) return;
     this.note(sessionId, { frames, info: null });
     this.cut(sessionId);
   }
 
   frameLive(frame) {
-    return this.is.url(frame.url) || this.is.url(frame.securityOrigin);
+    return this.is.frame(
+      frame.url === ERROR_PAGE
+        ? { ...frame, unreachableURL: undefined, unreachableUrl: undefined }
+        : frame
+    );
+  }
+
+  rootLive(frames) {
+    return Boolean(frames?.length && this.frameLive(frames[0]));
   }
 
   pageShown(now) {
-    return (now?.frames ?? []).some((frame) => this.frameLive(frame));
+    return this.rootLive(now?.frames);
   }
 
   async openDocument(sessionId) {
     const tree = await this.answered(this.call('Page.getFrameTree', {}, sessionId));
     const frames = tree && !tree.error ? framed(tree.result?.frameTree) : [];
-    return frames.length > 0 && !frames.some((frame) => this.frameLive(frame));
-  }
-
-  blankHistory() {
-    return { result: { currentIndex: 0, entries: [] } };
+    return frames.length > 0 && !this.rootLive(frames);
   }
 
   unattached(info, frames, treeNow) {
-    const child = info.result?.targetInfo?.type === 'iframe';
-    const readable = child && treeNow && !treeNow.error && frames.length;
-    const history = this.blankHistory();
-    if (child && !readable) return null;
-    if (readable) {
-      if (frames.some((frame) => this.frameLive(frame))) {
-        return { ...this.view(info, frames, history), probed: true };
-      }
-      if (!frames.some((frame) => /^https?:/i.test(frame.url ?? ''))) return null;
-      return this.view(info, frames, history);
-    }
-    const infoUrl = info.result?.targetInfo?.url ?? '';
-    if (frames.some((frame) => this.frameLive(frame)) || this.is.url(infoUrl)) {
-      return { ...this.view(info, frames, history), probed: true };
-    }
-    return undefined;
+    if (!treeNow || treeNow.error) return undefined;
+    return this.view(info, frames, { result: { entries: [] } });
   }
 
-  async once(sessionId, budget) {
+  async confirmHistoryFailure(sessionId, targetId, root, revision) {
+    const until = Date.now() + ANSWER_MS;
+    const history = await this.call('Page.getNavigationHistory', {}, sessionId, until);
+    const index = history.result?.currentIndex;
+    const failed =
+      Number.isInteger(index) && Array.isArray(history.result.entries)
+        ? history.result.entries[index]?.url
+        : undefined;
+    if (
+      history.error ||
+      this.revisions.get(targetId) !== revision ||
+      this.scopeTarget(sessionId) !== targetId
+    )
+      return false;
+    if (failed === ERROR_PAGE || !this.is.url(failed)) return false;
+    const observation = await this.replacementTree(sessionId, until);
+    const frame = observation?.tree.frame;
+    if (
+      !frame ||
+      frame.id !== root.id ||
+      frame.loaderId !== root.loaderId ||
+      frame.url !== ERROR_PAGE ||
+      frame.parentId ||
+      this.revisions.get(targetId) !== revision ||
+      this.scopeTarget(sessionId) !== targetId
+    )
+      return false;
+    if (frame.unreachableUrl || frame.unreachableURL) return true;
+    return this.ownDocument(
+      targetId,
+      { ...frame, unreachableUrl: failed },
+      true,
+      false,
+      observation.version,
+      targetId
+    );
+  }
+
+  async checkedView(sessionId, targetId, info, frames, history, revision) {
+    const root = frames[0];
+    const failed = history.result.entries[history.result.currentIndex]?.url;
+    if (
+      root.url === ERROR_PAGE &&
+      !root.parentId &&
+      !root.unreachableUrl &&
+      !root.unreachableURL &&
+      failed !== ERROR_PAGE &&
+      this.is.url(failed) &&
+      !this.errorRecord(targetId) &&
+      info.result?.targetInfo?.type === 'page' &&
+      (!root.loaderId || !(await this.confirmHistoryFailure(sessionId, targetId, root, revision)))
+    ) {
+      this.uncertainProof(targetId, false);
+      return undefined;
+    }
+    return this.view(info, frames, history);
+  }
+
+  async once(sessionId, budget, treeDeadline) {
     const targetId = this.sessions.get(sessionId)?.targetId;
-    const { tree, raced } = this.racedTree(sessionId);
+    const revision = this.revisions.get(targetId);
     const limit = Math.max(0, budget);
+    const tree = this.call('Page.getFrameTree', {}, sessionId);
     const [info, treeNow, history] = await Promise.all([
       targetId
         ? this.within(this.call('Target.getTargetInfo', { targetId }), Math.min(PROBE_WAIT, limit))
         : Promise.resolve(null),
-      raced,
+      this.within(tree, treeDeadline === undefined ? FRAME_MS : Math.min(FRAME_MS, limit)),
       this.within(
         this.call('Page.getNavigationHistory', {}, sessionId),
         Math.min(ANSWER_MS, limit)
@@ -6920,18 +11093,20 @@ class Guard {
     if (!info || info.error) return undefined;
     if (!historyKnown) return this.unattached(info, frames, treeNow);
     if (this.pendingHistory.has(sessionId) && !frames.length) return null;
-    if (treeNow === undefined) return this.slowTree(sessionId, info, history, tree);
+    if (treeNow === undefined)
+      return this.slowTree(sessionId, info, history, tree, revision, treeDeadline);
     if (treeNow.error || !frames.length) return undefined;
-    return this.view(info, frames, history);
+    return this.checkedView(sessionId, targetId, info, frames, history, revision);
   }
 
-  async surface(sessionId) {
+  async surface(sessionId, limitTree = false) {
     const started = Date.now();
+    const treeDeadline = limitTree ? started + PROBE_BUDGET : undefined;
     let now;
     for (let attempt = 0; attempt < PROBE_TRIES; attempt += 1) {
       const left = PROBE_BUDGET - (Date.now() - started);
       if (left <= 0) break;
-      now = await this.once(sessionId, left);
+      now = await this.once(sessionId, left, treeDeadline);
       if (now !== undefined) break;
       const slot = Math.floor(((attempt + 1) * PROBE_BUDGET) / PROBE_TRIES);
       const wait = slot - (Date.now() - started);
@@ -6956,27 +11131,22 @@ class Guard {
     return null;
   }
 
-  async slowTree(sessionId, info, history, tree) {
+  async slowTree(sessionId, info, history, tree, revision, deadline = Infinity) {
     const preview = this.view(info, [], history);
     if (preview.protected) return preview;
     if (this.uncommitted.has(sessionId)) return { ...preview, pendingTree: true };
-    let timer;
-    const late = new Promise((resolve) => {
-      timer = setTimeout(() => resolve(undefined), TREE_WAIT);
-    });
-    const arrived = await Promise.race([
-      tree.then((value) => {
-        clearTimeout(timer);
-        return value;
-      }),
-      late,
-    ]);
+    const wait = Math.max(0, Math.min(TREE_WAIT, deadline - Date.now()));
+    const arrived = await this.within(tree, wait);
     const frames = arrived && !arrived.error ? framed(arrived.result?.frameTree) : [];
     if (!frames.length) return { ...preview, pendingTree: true };
-    const now = this.view(info, frames, history);
-    if (now.protected) return now;
-    if (frames.some((frame) => /^https?:/i.test(frame.url ?? ''))) return now;
-    return { ...preview, pendingTree: true };
+    return this.checkedView(
+      sessionId,
+      this.scopeTarget(sessionId),
+      info,
+      frames,
+      history,
+      revision
+    );
   }
 
   note(sessionId, now) {
@@ -7150,8 +11320,19 @@ class Guard {
     return this.pendingTarget(targetId);
   }
 
+  workerAliasLost(entry) {
+    const edge = entry?.workerOwner;
+    return (
+      edge &&
+      (this.dedicatedOwners.get(entry.targetId) !== edge ||
+        !this.ownerAvailable(edge, entry.targetId))
+    );
+  }
+
   async workerSession(sessionId) {
-    const targetId = this.sessions.get(sessionId)?.targetId;
+    const entry = this.sessions.get(sessionId);
+    if (entry?.workerOwner && this.workerAliasLost(entry)) return PROTECTED;
+    const targetId = entry?.targetId;
     if (!targetId) return undefined;
     const kind = (await this.lookup(targetId))?.type;
     if (!WORKER_TYPES.has(kind)) return undefined;
@@ -7171,60 +11352,40 @@ class Guard {
       this.cut(params.sessionId, sessionId);
       return true;
     }
+    if (!this.noticeOwner(message)) {
+      this.sessions.set(params.sessionId, { targetId: info.targetId, parent: sessionId });
+      if (params.waitingForDebugger) this.pausedSessions.add(params.sessionId);
+      this.cutUnplacedWorker(params.sessionId, sessionId);
+      return true;
+    }
     if (!(await this.judgeWorker(params.sessionId, message))) return false;
     this.sessions.set(params.sessionId, { targetId: info.targetId, parent: sessionId });
-    this.markWorkerTarget(info.targetId);
     if (params.waitingForDebugger) this.pausedSessions.add(params.sessionId);
     this.cut(params.sessionId, sessionId);
     return true;
-  }
-
-  async unsafeCreator(targetId) {
-    return Boolean(
-      targetId &&
-        (isHeld(targetId) ||
-          this.targets.get(targetId)?.guarded ||
-          (await this.target(targetId)) ||
-          (await this.createdOwner(targetId)))
-    );
-  }
-
-  priorWorkerPoisoned(sessionId, targetId) {
-    for (const [worker, creator] of this.workerCreators) {
-      if (worker === sessionId) continue;
-      if (creator.params?.targetInfo?.targetId !== targetId) continue;
-      if (this.workerCutPermanent(worker)) return true;
-    }
-    return false;
-  }
-
-  async unsafeWorkerParent(parent) {
-    if (parent === undefined) return false;
-    if (!this.sessions.has(parent) || this.blocked.has(parent) || !this.shown.has(parent))
-      return true;
-    if (await this.unsafeCreator(this.sessions.get(parent).targetId)) return true;
-    return (
-      this.workerCreators.has(parent) && (await this.unsafeWorker(this.workerCreators.get(parent)))
-    );
   }
 
   async unsafeWorker(message) {
     const { params = {}, sessionId: parent } = message;
     const info = params.targetInfo ?? {};
     this.workerCreators.set(params.sessionId, message);
-    if (this.workerCutHonored(info, parent)) return true;
-    const chain = this.workerChain(message);
-    if (!chain || (await this.freshChain(chain)).failed) return true;
-    if (
-      !this.creatorSessionAlive(info, parent) &&
-      this.priorWorkerPoisoned(params.sessionId, info.targetId)
-    )
-      return true;
-    if (await this.unsafeWorkerParent(parent)) return true;
-    for (const id of [info.parentId, info.openerId]) if (await this.unsafeCreator(id)) return true;
-    for (const frameId of [info.parentFrameId, info.openerFrameId])
-      if (frameId !== undefined && (await this.frame(frameId, true))) return true;
-    return false;
+    const host = this.sessions.get(parent)?.targetId;
+    if (host !== undefined) this.workerHosts.set(params.sessionId, host);
+    return this.workerTransportClosed(parent) || this.privateWorker(info.targetId, info);
+  }
+
+  workerCreatorHeld(info) {
+    return isHeld(info.parentId) || isHeld(info.openerId);
+  }
+
+  workerTransportClosed(parent) {
+    return (
+      parent !== undefined &&
+      (!this.sessions.has(parent) ||
+        this.blocked.has(parent) ||
+        !this.shown.has(parent) ||
+        isHeld(this.sessions.get(parent).targetId))
+    );
   }
 
   workerless(message) {
@@ -7276,13 +11437,25 @@ class Guard {
     return false;
   }
 
-  async surfaceOpener(info, frames = []) {
-    if (info?.type !== 'page') return false;
-    if (isHeld(info.targetId)) return true;
-    if (!info.openerId) return info.canAccessOpener === true;
-    this.learn(info);
-    const root = frames.find((frame) => !frame?.parentId);
-    return this.target(info.targetId, 0, new Set(), Boolean(root) && INHERITING.test(root.url));
+  surfaceHeld(info) {
+    return isHeld(info?.targetId) || this.heldPopup(info);
+  }
+
+  sessionReserved(info) {
+    return info?.openerId || info?.parentId
+      ? this.confirmHeldAncestry(info)
+      : this.surfaceHeld(info);
+  }
+
+  paintedVerdict(now, method) {
+    const shot = method === 'Page.captureScreenshot';
+    return painted(method) && now.painted && !(shot && this.blankFrames(now)) ? PROTECTED : null;
+  }
+
+  commandSurface(sessionId, method, arrived) {
+    if (method === 'Runtime.evaluate' && this.ownedBlank(sessionId))
+      return this.surface(sessionId, true);
+    return this.reuse(`surface:${sessionId}`, arrived, () => this.surface(sessionId));
   }
 
   async confirmed(sessionId, method, arrived) {
@@ -7295,18 +11468,29 @@ class Guard {
     if (early !== false) return early;
     const worker = await this.workerSession(sessionId);
     if (worker !== undefined) return worker;
-    const now = await this.reuse(`surface:${sessionId}`, arrived, () => this.surface(sessionId));
+    const now = await this.commandSurface(sessionId, method, arrived);
     const navigating = NAVIGATES.has(method);
     if (!now) return navigating && (await this.openDocument(sessionId)) ? null : PROTECTED;
-    if (await this.surfaceOpener(now.info, now.frames)) return PROTECTED;
+    if (await this.sessionReserved(now.info)) {
+      this.cutReserved(sessionId);
+      return SIGNIN_HELD;
+    }
     if (now.pendingTree) return navigating ? null : PROTECTED;
     this.note(sessionId, now);
-    if (!now.protected) return null;
+    if (!now.protected) return this.paintedVerdict(now, method);
+    if (this.liveProtectedInfo(now)) {
+      this.cut(sessionId);
+      return PROTECTED;
+    }
     if (shot && this.blankFrames(now)) return null;
     if (this.pageShown(now) && !now.probed) this.cut(sessionId);
     if (!now.live && navigating) return null;
     if (!now.live && shot && this.blankShown(now)) return null;
     return PROTECTED;
+  }
+
+  liveProtectedInfo(now) {
+    return !now.probed && now.live && now.info && this.privateTarget(now.info);
   }
 
   blankFrames(now) {
@@ -7388,18 +11572,53 @@ class Guard {
     return false;
   }
 
-  shownTarget(message, info, source = message, proof) {
-    if (this.heldInfo(info)) {
-      if (message.method === 'Target.attachedToTarget') {
-        const session = message.params.sessionId;
-        if (!this.sessions.get(session)?.published) this.shown.delete(session);
-        this.cut(session, message.sessionId);
-      }
-      return;
+  privateInfo(info, proof) {
+    const id = info?.targetId;
+    if (
+      this.heldInfo(info) ||
+      this.hiddenSrcdoc(info) ||
+      this.pendingTarget(id) ||
+      this.refusedSetups.has(id) ||
+      this.sealedChild(info) ||
+      this.retiredTargets.has(id) ||
+      this.ownOrigin(id) ||
+      this.surfaceHeld(info)
+    )
+      return true;
+    const known = this.targets.get(id);
+    if (known && known.type !== info.type) return true;
+    if (WORKER_TYPES.has(info.type))
+      return (
+        this.privateWorker(id, info) ||
+        (known && (this.workerCreatorHeld(known) || this.is.url(known.url)))
+      );
+    if (proof) return !this.fresh(proof);
+    return this.privateTarget(info) || (known && this.privateTarget({ ...known, targetId: id }));
+  }
+
+  withholdHeldTarget(message, info) {
+    if (!this.heldInfo(info) && !this.surfaceHeld(info)) return false;
+    if (message.method === 'Target.attachedToTarget') {
+      const session = message.params.sessionId;
+      if (!this.sessions.get(session)?.published) this.shown.delete(session);
+      this.cut(session, message.sessionId);
     }
+    return true;
+  }
+
+  shownTarget(message, info, source = message, proof) {
+    if (this.withholdHeldTarget(message, info)) return;
+    const tag = this.readinessEvents.get(source);
+    if (tag) {
+      if (!tag.loader || info.url !== tag.state.owned?.url) return;
+      if (!tag.state.done)
+        return this.holdReadyEvent(tag, () => this.shownTarget(message, info, source, proof));
+      if (!this.readyEvent(tag)) return;
+    }
+    if (this.concealed(message.sessionId) || this.privateInfo(info, proof)) return;
     if (message.method === 'Target.attachedToTarget') this.attachmentShown(message, info);
     if (this.unsafe.has(source) || this.eventError(source)) {
-      this.deliver(this.metadataEvent(message, proof), true, source, proof);
+      this.deliver(this.metadataEvent(message, proof, source), true, source, proof);
       return;
     }
     const raw = info ?? {};
@@ -7407,8 +11626,18 @@ class Guard {
     const shown = this.masked(raw, originOnly);
     const names = (value) =>
       typeof value === 'string' && value.includes('://') && this.is.url(value);
-    const origin = originOnly && this.is.url(raw.url) && shown.url === shown.title;
-    if ([raw.url, raw.title, shown.url, shown.title].some(names) && !origin) return;
+    const origin =
+      (originOnly && this.is.url(raw.url) && shown.url === shown.title) ||
+      (raw.url === ERROR_PAGE && shown.title === ERROR_PAGE) ||
+      (Boolean(raw.url) &&
+        this.errorRecord(info.targetId)?.unreachableUrl === raw.url &&
+        !this.privateTarget(info));
+    if (
+      [raw.url, raw.title, shown.url, shown.title].some(names) &&
+      !origin &&
+      !this.sealedTargetFields(raw)
+    )
+      return;
     this.deliver(
       {
         ...message,
@@ -7424,6 +11653,52 @@ class Guard {
     return this.redact(this.masking(info, stranded, fresh)).params;
   }
 
+  noticeDocument(targetId) {
+    const root = this.documentRoots.get(targetId) ?? this.frameRoots.get(targetId) ?? targetId;
+    const doc = this.ownOrigins.get(root);
+    return doc?.errorPage &&
+      doc.frame === root &&
+      doc.loader &&
+      doc.failedUrl &&
+      this.currentHostFact(targetId, root)?.failed === doc.failedUrl
+      ? doc
+      : undefined;
+  }
+
+  sealedTargetFields(info, notice) {
+    if (info.type !== 'page') return null;
+    if (this.failedTargetOrigin(info.targetId)) return { url: '', title: '' };
+    if (this.currentHistorySetup(this.navs.get(info.targetId)))
+      return { url: ERROR_PAGE, title: info.title === '' ? '' : ERROR_PAGE };
+    const record = this.errorRecord(info.targetId);
+    const observed = this.ownOrigins.get(info.targetId);
+    const failed =
+      record?.unreachableUrl ?? this.currentHostFact(info.targetId, observed?.frame)?.failed;
+    if (!failed || !this.is.url(failed)) return null;
+    if (notice) {
+      const arrival = this.noticeDocuments.get(notice);
+      if (arrival?.failedUrl !== failed || arrival !== this.noticeDocument(info.targetId))
+        return { url: ERROR_PAGE, title: info.title === '' ? '' : ERROR_PAGE };
+    }
+    const url = this.is.targetClass({ url: failed }).origin ?? '';
+    return { url, title: info.title === '' ? '' : url };
+  }
+
+  errorTargetProjection(info) {
+    const fields = this.sealedTargetFields(info);
+    if (fields) return { ...info, ...fields };
+    if (info.url !== ERROR_PAGE) return null;
+    const observed = this.ownOrigins.get(info.targetId);
+    if (!info.title) return info;
+    const unverifiedHost =
+      info.type === 'page' &&
+      !observed?.failedUrl &&
+      typeof info.title === 'string' &&
+      /^[a-z0-9.-]+$/i.test(info.title) &&
+      this.is.url('https://' + info.title);
+    return !observed?.errorPage || unverifiedHost ? { ...info, title: ERROR_PAGE } : info;
+  }
+
   masking(info, stranded = false, fresh = false) {
     if (
       info.type === 'tab' &&
@@ -7432,6 +11707,8 @@ class Guard {
       const { openerId, openerFrameId, ...bare } = info;
       return { ...bare, url: '', title: '' };
     }
+    const projection = this.errorTargetProjection(info);
+    if (projection) return projection;
     if (stranded && this.is.url(info.url) && URL.canParse(info.url)) {
       const { origin } = new URL(info.url);
       return { ...info, url: origin, title: origin };
@@ -7441,20 +11718,10 @@ class Guard {
     const error =
       this.errorFrames.has(this.frameRoots.get(info.targetId)) ||
       entries.some((entry) => this.errorFrames.has(entry.frameId));
-    const frameOnError = entries.some((entry) =>
-      this.frames.get(entry.frameId)?.startsWith('chrome-error:')
-    );
-    if (this.errorPageUrl(info.url)) {
-      if (error || frameOnError) return { ...info, url: ERROR_PAGE, title: ERROR_PAGE };
-      if (info.title === undefined) return { ...info, url: ERROR_PAGE };
-      return { ...info, url: ERROR_PAGE, title: '' };
-    }
     if (error) return { ...info, url: ERROR_PAGE, title: ERROR_PAGE };
     if (info.url === undefined || failed === undefined) return info;
-    if (![failed, '', ERROR_PAGE].includes(bare(info.url))) return info;
-    const origin =
-      !this.is.url(failed) && URL.canParse(failed) ? new URL(failed).origin : ERROR_PAGE;
-    return { ...info, url: origin, title: origin };
+    if (failed !== bare(info.url) || !this.is.url(failed)) return info;
+    return { ...info, url: this.is.targetClass({ url: failed }).origin ?? ERROR_PAGE };
   }
 
   armed(sessionId) {
@@ -7498,7 +11765,14 @@ class Guard {
     return true;
   }
 
-  async confirmedPageWorld(message) {
+  extensionWorldFaults(targetId) {
+    if (this.route !== 'extension' || !this.failedProof.size) return [];
+    return [...this.failedProof].filter(
+      ([id, cause]) => this.relatedProof(targetId, id) || cause.parent?.targetId === targetId
+    );
+  }
+
+  async confirmedPageWorld(message, faults) {
     const {
       sessionId,
       params: { context },
@@ -7506,55 +11780,85 @@ class Guard {
     const arrival = this.contextOwners.get(message);
     const owner = arrival?.entry;
     const targetId = owner?.targetId;
-    const frame = context?.auxData?.frameId;
+    const frame = context.auxData?.frameId;
     const url = this.frames.get(frame);
-    const loader = this.frameLoaders.get(frame);
+    const doc = this.worldDocuments.get(context);
     const epoch = this.proofEpoch.get(targetId);
-    const attributed = () =>
-      this.contextOwner(message)?.entry === owner &&
-      [...this.failedProof].every(
+    const nav = this.navs.get(targetId);
+    const guardian = nav?.session;
+    const revision = this.revisions.get(targetId);
+    const epochs = new Map(faults.map(([id]) => [id, this.proofEpoch.get(id)]));
+    const attributed = (entries) =>
+      entries.length === faults.length &&
+      entries.every(
         ([id, cause]) =>
-          !this.relatedProof(targetId, id) || (id !== targetId && cause === 'attaching iframe')
+          id !== targetId &&
+          cause.parent === owner &&
+          cause.session === sessionId &&
+          epochs.has(id) &&
+          epochs.get(id) === this.proofEpoch.get(id)
       );
+    const token = () =>
+      context.auxData?.isDefault === true
+        ? this.contextChecks.get(sessionId)?.get(context.id)
+        : context.auxData?.type === 'isolated' && owner?.bindings?.get(context.id);
+    const world = token();
     if (
-      this.route !== 'extension' ||
       !owner ||
-      !attributed() ||
       this.targets.get(targetId)?.type !== 'page' ||
+      !attributed(faults) ||
       !frame ||
-      frame !== this.frameRoots.get(targetId) ||
-      !loader ||
+      !doc?.loaderId ||
+      doc.targetId !== targetId ||
+      doc.frameId !== frame ||
+      !world ||
+      (world.message && world.message !== message) ||
+      !context.uniqueId ||
+      typeof context.uniqueId !== 'string' ||
       !/^https?:/.test(url) ||
       !this.sameDocumentOrdinary(url) ||
       URL.parse(url)?.origin !== context.origin ||
-      typeof context.uniqueId !== 'string' ||
-      !context.uniqueId
+      !guardian
     )
       return false;
-    const token = () =>
-      context.auxData.isDefault
-        ? this.contextChecks.get(sessionId)?.get(context.id)
-        : owner.bindings?.get(context.id);
-    const world = token();
-    if (!world || (world.message && world.message !== message)) return false;
-    arrival.current = () =>
-      token() === world &&
-      this.frameLoaders.get(frame) === loader &&
-      this.frames.get(frame) === url &&
+    const current = () =>
+      this.contextOwner(message)?.entry === owner &&
+      this.frameRoots.get(targetId) === frame &&
+      this.frameLoaders.get(frame) === doc.loaderId &&
+      this.frameLocation(targetId, frame) === url &&
       this.targets.get(targetId)?.url === url &&
+      this.navs.get(targetId) === nav &&
+      this.navSessions.get(guardian) === nav &&
+      nav.session === guardian &&
+      nav.admitted &&
+      !nav.failed &&
+      !nav.retired &&
+      !this.gone.has(guardian) &&
+      this.revisions.get(targetId) === revision &&
       this.proofEpoch.get(targetId) === epoch &&
-      attributed();
-    const [answer, protectedPage] = await Promise.all([
-      this.contextAnswer({ message }, { uniqueContextId: context.uniqueId }),
-      this.answered(this.current(targetId)),
+      token() === world &&
+      this.worldStatus(sessionId, doc) === false &&
+      this.worlds.get(sessionId)?.ids.get(context.id) === doc &&
+      this.worlds.get(sessionId)?.uniques.get(context.uniqueId) === doc &&
+      attributed(this.extensionWorldFaults(targetId));
+    if (!current()) return false;
+    const [answer, fresh] = await Promise.all([
+      this.contextAnswer({ message, targetId }, { uniqueContextId: context.uniqueId }),
+      this.currentInfo(targetId),
     ]);
-    return (
-      protectedPage === false &&
-      !answer?.error &&
-      !answer?.result?.exceptionDetails &&
-      answer?.result?.result?.value === url &&
-      arrival.current()
-    );
+    if (
+      fresh?.type !== 'page' ||
+      fresh.url !== url ||
+      this.privateInfo(fresh) ||
+      answer?.sessionId !== sessionId ||
+      answer.error ||
+      answer.result?.exceptionDetails ||
+      answer.result?.result?.value !== url ||
+      !current()
+    )
+      return false;
+    arrival.current = current;
+    return true;
   }
 
   async contentEvent(message) {
@@ -7580,16 +11884,23 @@ class Guard {
         return true;
       }
     }
+    if (
+      message.method === 'Runtime.executionContextCreated' &&
+      this.route === 'extension' &&
+      this.failedProof.size
+    ) {
+      const targetId = this.sessionTarget(message.sessionId);
+      const faults = this.extensionWorldFaults(targetId);
+      if (faults.length) return !(await this.confirmedPageWorld(message, faults));
+    }
+    return this.unprovedContentEvent(message);
+  }
+
+  unprovedContentEvent(message) {
     const dropped = this.failedScope(message.sessionId) && contentRead(message.method);
     if (dropped && message.method.startsWith('Runtime.')) {
       const owner = this.sessions.get(message.sessionId)?.targetId;
-      const failed = [...this.failedProof.keys()].find((id) => this.relatedProof(owner, id));
-      if (
-        message.method === 'Runtime.executionContextCreated' &&
-        failed !== owner &&
-        (await this.confirmedPageWorld(message))
-      )
-        return false;
+      const failed = [...this.failedProof.keys()].find((id) => this.pageProof(owner, id));
       this.droppedContext(message, `failed proof of ${failed}`);
     }
     return dropped;
@@ -7603,12 +11914,52 @@ class Guard {
       !['suspended', 'revoked'].includes(
         this.debuggerLeases.get(this.scopeTarget(sessionId))?.state
       ) &&
-      !this.locked(sessionId) &&
+      !this.debuggerLocked(this.scopeTarget(sessionId)) &&
       !this.hidden(sessionId)
     )
       return true;
     if (method === 'Debugger.paused') void this.call('Debugger.resume', {}, sessionId);
     return false;
+  }
+
+  projectedFrameEvent(message) {
+    const frame = message.params?.frame;
+    if (message.method !== 'Page.frameNavigated' || !frame || this.frameLive(frame)) return false;
+    const { unreachableUrl, ...live } = frame;
+    if (!unreachableUrl || this.naming({ ...message, params: { ...message.params, frame: live } }))
+      return false;
+    if (!message.sessionId || this.pages.has(message.sessionId))
+      this.redacted(
+        { ...message, params: { ...message.params, frame: this.publicFrame(frame) } },
+        message
+      );
+    return true;
+  }
+
+  lockedEvent({ sessionId, method }) {
+    return this.locked(sessionId) && (pageScoped(method) || method === 'Page.screencastFrame');
+  }
+
+  reservedEvent(message) {
+    return !message.method?.startsWith('Target.') && this.cutReserved(message.sessionId);
+  }
+
+  protectedDocumentEvent(message) {
+    return (
+      this.hostLive(this.scopeTarget(message.sessionId)) ||
+      this.sealedErrorContent(message.sessionId, message.method) ||
+      this.mixedEvents.has(message) ||
+      this.mixedEventBlocked(message)
+    );
+  }
+
+  discardDocumentEvent(message) {
+    if (
+      message.method.startsWith('Runtime.') &&
+      Number.isInteger(message.params?.executionContextId)
+    )
+      this.droppedContext(message, 'protected document');
+    return this.discardEvent(message);
   }
 
   async event(message) {
@@ -7619,23 +11970,35 @@ class Guard {
       return this.navEvent(message, this.navSessions.get(sessionId));
     if (this.placements.has(sessionId)) return;
     this.noteDomEventMarkers(method, sessionId, message.params);
-    if (await this.settledRecoveryLoad(message))
-      return this.deliver({ method, sessionId, params: { timestamp: message.params.timestamp } });
+    if (this.reservedEvent(message)) return this.discardEvent(message);
+    if (await this.publishRecoveryLoad(message)) return;
     if (method.startsWith('Target.') && (await this.targetEvent(message))) return;
-    if (this.deferredStyle(message)) return;
-    if (this.locked(sessionId) && (pageScoped(method) || method === 'Page.screencastFrame')) return;
+    if (this.protectedDocumentEvent(message)) return this.discardDocumentEvent(message);
+    if (this.deferredStyle(message) || this.lockedEvent(message)) return;
     if (this.blocked.has(sessionId) && PAUSES.has(method)) return this.release(message);
-    if (await this.withheld(sessionId, foreign)) return;
+    if (await this.withheld(sessionId, foreign, message)) return;
     if (await this.contentEvent(message)) return;
     if (this.walked({ ...message, method })) return this.cut(sessionId);
     if (sessionId && method.startsWith('Runtime.') && !this.runtimes.has(sessionId)) return;
     if (await this.swallowed(message)) return;
     if (this.unreadableStored(message)) return;
     if (this.stored(message)) return;
+    if (this.projectedFrameEvent(message)) return;
     if (sessionId && this.naming({ ...message, method })) return;
     if (sessionId && method.startsWith('Page.') && !this.pages.has(sessionId)) return;
-    if (PAUSES.has(method)) this.offered.add(message.params?.requestId);
+    this.offer(message);
     this.redacted(message);
+  }
+
+  offer({ method, sessionId, params }) {
+    if (!PAUSES.has(method)) return;
+    this.offered.set(params.requestId, {
+      sessionId,
+      url: params.request?.url,
+      type: params.resourceType,
+      status: params.responseStatusCode,
+    });
+    if (this.offered.size > REMEMBERED) this.offered.delete(this.offered.keys().next().value);
   }
 
   async searched(method, params, sessionId) {
@@ -7688,6 +12051,11 @@ class Guard {
 
   async listed(message, result) {
     const infos = result.targetInfos;
+    for (const info of infos) this.learn(info);
+    for (const info of infos) {
+      this.heldPopup(info);
+      this.noteWorkerOwner(info);
+    }
     const early = new Array(infos.length);
     let cursor = 0;
     const workers = Array.from({ length: Math.min(LISTED_CHECKS, infos.length) }, async () => {
@@ -7711,19 +12079,28 @@ class Guard {
       const info = infos[index];
       this.learn(info);
       const guarded =
-        (await this.current(info.targetId, ANSWER_MS, early[index])) || this.is.url(info.url);
+        (await this.current(info.targetId, ANSWER_MS, early[index])) || this.privateTarget(info);
       const proof = guarded ? await this.stranded(info.targetId) : null;
       if (!guarded || proof) candidates.push({ info, proof });
     }
-    const targetInfos = candidates
-      .filter(({ info, proof }) => !this.heldInfo(info) && (!proof || this.fresh(proof)))
-      .map(({ info, proof }) => this.masked(info, Boolean(proof)));
-    return this.deliver({ ...message, result: { ...result, targetInfos } });
+    return this.deliver(
+      {
+        ...message,
+        result: {
+          ...result,
+          targetInfos: candidates
+            .map(({ info, proof }) => this.publicTarget(info, proof, message))
+            .filter(Boolean),
+        },
+      },
+      true,
+      message
+    );
   }
 
   pageAnswer(was) {
     if (
-      !pageScoped(was?.method) ||
+      !this.scopedRead(was?.method, was?.sessionId) ||
       (!was.locked && (!this.locked(was.sessionId) || this.blankAdmission(was)))
     )
       return false;
@@ -7762,7 +12139,9 @@ class Guard {
     return (
       this.unsafe.has(message) ||
       sticky ||
-      (contentRead(message.method) && this.errorDocument(message.sessionId, message.method))
+      (contentRead(message.method) &&
+        this.errorDocument(message.sessionId, message.method) &&
+        !(subscriptionAck(message.method) && this.rootSealed(message.sessionId)))
     );
   }
 
@@ -7827,7 +12206,7 @@ class Guard {
 
   async openShot(was) {
     const now = await this.surface(was?.sessionId);
-    return Boolean(now && !now.protected && !now.pendingTree);
+    return Boolean(now && !now.protected && !now.painted && !now.pendingTree);
   }
 
   async shotAnswer(message, was) {
@@ -7873,10 +12252,19 @@ class Guard {
     if (was?.method === 'Page.createIsolatedWorld' && result?.executionContextId !== undefined) {
       const world = this.world(was.sessionId);
       const hidden = was.params?.worldName === EXTENSION_WORLD;
-      if (!world.ids.has(result.executionContextId) || hidden)
-        world.ids.set(result.executionContextId, hidden);
+      const id = result.executionContextId;
+      const doc = this.worldDocuments.get(was);
+      if (!this.sameWorldDocument(was.sessionId, doc)) return;
+      const prior = world.ids.get(id);
+      if (hidden || !sameWorldDocument(prior, doc))
+        rememberWorld(
+          world,
+          { id, uniqueId: prior && sameWorldDocument(prior, doc) ? prior.uniqueId : undefined },
+          doc,
+          hidden
+        );
       if (hidden) world.names.add(EXTENSION_WORLD);
-      else if (world.ids.get(result.executionContextId) === false)
+      else if (this.worldStatus(was.sessionId, world.ids.get(result.executionContextId)) === false)
         world.isolated.add(result.executionContextId);
     }
     if (
@@ -7889,6 +12277,16 @@ class Guard {
     }
     if (was?.method === 'Page.removeScriptToEvaluateOnNewDocument')
       this.initScripts.get(was.sessionId)?.delete(was.params?.identifier);
+  }
+
+  async publishRecoveryLoad(message) {
+    if (!LOAD_SIGNALS.has(message.method)) return false;
+    if (this.readinessEvents.has(message)) this.deliver(message);
+    else if (await this.settledRecoveryLoad(message)) {
+      const { method, sessionId, params } = message;
+      this.deliver({ method, sessionId, params: { timestamp: params.timestamp } });
+    } else return false;
+    return true;
   }
 
   async settledRecoveryLoad(message) {
@@ -7957,33 +12355,79 @@ class Guard {
     await ticket.checking;
   }
 
+  publicTarget(info, proof, source, fresh = false) {
+    if (this.privateInfo(info, proof)) return null;
+    const latest = this.latestPublicInfo(info, source);
+    if (latest !== info && this.privateInfo(latest, proof)) return null;
+    return this.masked(latest, Boolean(proof), fresh);
+  }
+
   targetAnswer(message, was) {
     const proof = this.recoveries.get(was);
     const info = message.result.targetInfo;
-    const requested = was.params?.targetId ?? this.sessionTarget(was.sessionId) ?? info.targetId;
-    if (requested !== info.targetId || this.heldInfo(info)) return this.refuse(was);
-    const known = this.targets.get(info.targetId);
+    const requested =
+      was.params?.targetId ??
+      (was.sessionId === undefined ? info.targetId : this.sessionTarget(was.sessionId));
+    if (requested !== info.targetId) return this.refuse(was);
     if (
-      proof
-        ? !this.fresh(proof)
-        : this.is.target(info) || known?.guarded || (known && this.is.target(known))
+      typeof requested === 'string' &&
+      requested &&
+      (this.heldInfo(info) || this.surfaceHeld(info))
     )
+      return this.refuse(was, SIGNIN_HELD);
+    const targetInfo = this.publicTarget(info, proof, message, this.freshReads.delete(was));
+    if (!targetInfo) return this.refuse(was);
+    this.deliver({ ...message, result: { targetInfo } }, true, message);
+  }
+
+  async attachmentAnswer(message, was) {
+    const { params } = was;
+    const { result } = message;
+    const info = this.targets.get(params.targetId);
+    const owner = this.attachments.get(was);
+    const receipt = this.workerReceipts.get(was);
+    if (
+      this.revokedReceipt(was) ||
+      (receipt &&
+        info?.type === 'worker' &&
+        (!receipt.slot || this.workerSlots.get(result.sessionId) !== receipt.slot))
+    ) {
+      if (
+        receipt?.freshSlot &&
+        this.workerSlots.get(result.sessionId) === receipt.slot &&
+        !this.sessions.has(result.sessionId)
+      )
+        this.cancelWireAttach(was);
       return this.refuse(was);
-    this.deliver({
-      ...message,
-      result: {
-        targetInfo: this.masked(
-          message.result.targetInfo,
-          Boolean(proof),
-          this.freshReads.delete(was)
-        ),
-      },
-    });
+    }
+    const watch = this.watch(result.sessionId, params.targetId, was.sessionId, owner);
+    if (receipt && info?.type === 'worker') receipt.entry = this.sessions.get(result.sessionId);
+    const ok = await watch;
+    if ((owner && !this.attachLive(owner)) || !ok || this.ownOrigin(params.targetId))
+      return this.refuse(was);
+    if (WORKER_TYPES.has(info?.type)) {
+      const hosts = new Set(this.workerBindings.get(params.targetId));
+      for (const host of [info.parentId, info.openerId, this.scopeTarget(was.sessionId)])
+        if (host) hosts.add(host);
+      this.workerBindings.set(params.targetId, [...hosts]);
+    }
+    let proof = this.recoveries.get(was);
+    if (proof && !this.fresh(proof)) {
+      proof = await this.stranded(params.targetId, owner);
+      if (!this.fresh(proof)) return this.refuse(was);
+    }
+    const latest = this.targets.get(params.targetId)?.info;
+    if (!latest || !this.live(result.sessionId, params.targetId) || this.privateInfo(latest, proof))
+      return this.refuse(was);
+    this.touch(params.targetId, false, owner);
+    this.clientAttached.add(result.sessionId);
+    this.boundClientAttached();
+    this.releaseClientAttachHold(params.targetId, result.sessionId);
+    return this.deliver(message);
   }
 
   async answer(message, was) {
     await this.finishRecovery(was);
-    await this.freshCreators(was?.sessionId);
     await this.settledWorker(was?.sessionId);
     this.pendingContent.delete(was);
     if (this.endedAnswer(was) || !this.owns(was)) return;
@@ -7995,33 +12439,15 @@ class Guard {
     const { result } = message;
     this.noteDomAnswerMarkers(method, was.sessionId, params, result);
     this.worldReply(was, result);
-    if (method === 'Target.attachToTarget' && result?.sessionId) {
-      const ok = await this.watch(
-        result.sessionId,
-        params.targetId,
-        undefined,
-        this.heldAttachInfo(params.targetId, result.sessionId)
-      );
-      if (!ok) return this.refuse(was);
-      this.touch(params.targetId);
-      this.clientAttached.add(result.sessionId);
-      this.boundClientAttached();
-      this.releaseClientAttachHold(params.targetId, result.sessionId);
-      return this.deliver(message);
-    }
+    if (method === 'Target.attachToTarget' && result?.sessionId)
+      return this.attachmentAnswer(message, was);
     if (method === 'Target.getTargets' && Array.isArray(result?.targetInfos)) {
       return this.listed(message, result);
     }
     if (HISTORY.has(method) && Array.isArray(result?.entries)) {
-      const entries = result.entries.map((entry) => this.entry(entry));
-      return this.deliver({ ...message, result: { ...result, entries } });
+      return this.deliver({ ...message, result: this.history(result, message.sessionId) });
     }
-    if (TREES.has(method) && result?.frameTree) {
-      return this.deliver({
-        ...message,
-        result: { ...result, frameTree: this.tree(result.frameTree, message.sessionId) },
-      });
-    }
+    if (TREES.has(method)) return this.treeAnswer(message, was);
     if (this.contents(message, was)) return;
     if (method === 'Target.getTargetInfo' && result?.targetInfo)
       return this.targetAnswer(message, was);
@@ -8050,7 +12476,7 @@ class Guard {
       this.route === 'extension' &&
       method === 'Target.setAutoAttach' &&
       sessionId !== undefined &&
-      message.error?.message === NO_AUTO_ATTACH &&
+      message.error?.message === TRANSPORT_NO_AUTO_ATTACH &&
       (omitted(params) || wide(params, this.device))
     );
   }
@@ -8290,14 +12716,38 @@ class Guard {
     );
   }
 
-  unseen(method, params) {
+  redirectWrite(method, params, pause) {
+    const code = params.responseCode ?? pause.status;
+    if (!WRITES.has(method) || pause.type !== 'Document' || !(code >= 300 && code < 400))
+      return false;
+    const headers = params.responseHeaders ?? [];
+    const fields = Array.isArray(headers)
+      ? headers.map((h) => [h.name, h.value])
+      : Object.entries(headers);
+    if (params.binaryResponseHeaders !== undefined) {
+      if (!BASE64.test(params.binaryResponseHeaders)) return true;
+      for (const line of atob(params.binaryResponseHeaders).split(LINES)) {
+        const at = line.indexOf(':');
+        fields.push([line.slice(0, at), line.slice(at + 1)]);
+      }
+    }
+    return fields.some(([name, value]) => {
+      if (String(name).toLowerCase() !== 'location') return false;
+      const destination = URL.parse(value, pause.url);
+      return !destination || this.is.url(destination.href);
+    });
+  }
+
+  unseen(method, params, sessionId) {
     if (!BODIES.has(method) && !REQUESTS.has(method)) return null;
     const id = params.requestId ?? params.interceptionId;
     if (this.redirected.has(id) && BODIES.has(method)) return PROTECTED;
     if (!this.requests.has(id)) return UNSEEN;
     if (this.requests.get(id)) return PROTECTED;
     if (!REQUESTS.has(method)) return null;
-    if (!this.offered.has(id)) return UNSEEN;
+    const pause = this.offered.get(id);
+    if (!pause || pause.sessionId !== sessionId) return UNSEEN;
+    if (this.redirectWrite(method, params, pause)) return REDIRECT;
     this.offered.delete(id);
     return null;
   }
@@ -8325,19 +12775,19 @@ class Guard {
     for (;;) {
       await Promise.all(pending.values());
       const latest = this.placementPromises(sessionId);
-      if (!latest) return false;
+      if (latest === null) return false;
       if ([...latest].every(([id, promise]) => pending.get(id) === promise)) return true;
       pending = latest;
     }
   }
 
-  async placed(sessionId) {
+  async placed(sessionId, limit = NAV_MS) {
     const pending = this.placementPromises(sessionId);
     if (!pending) return false;
     if (!pending.size) return true;
     let timer;
     const expired = new Promise((resolve) => {
-      timer = setTimeout(resolve, NAV_MS);
+      timer = setTimeout(resolve, limit);
       timer.unref?.();
     });
     try {
@@ -8375,7 +12825,8 @@ class Guard {
   }
 
   async extensionProbeContext(guard, parent) {
-    const loaderId = this.frameLoaders.get(parent) ?? '';
+    const doc = this.worldDocument(guard, parent);
+    const loaderId = doc.loaderId ?? '';
     const key = `${guard}\0${parent}`;
     const cached = this.probeContexts.get(key);
     if (cached && cached.loaderId === loaderId && Number.isSafeInteger(cached.contextId)) {
@@ -8387,9 +12838,10 @@ class Guard {
       guard
     );
     const context = world.result?.executionContextId;
-    if (world.error || !Number.isSafeInteger(context)) return null;
+    if (world.error || !Number.isSafeInteger(context) || !this.sameWorldDocument(guard, doc))
+      return null;
     const book = this.world(guard);
-    book.ids.set(context, true);
+    rememberWorld(book, { id: context }, doc, true);
     book.names.add(EXTENSION_WORLD);
     this.probeContexts.set(key, { loaderId, contextId: context });
     return context;
@@ -8467,11 +12919,27 @@ class Guard {
   }
 
   async pageCheck(method, sessionId) {
-    if (!pageScoped(method)) return null;
+    if (!this.scopedRead(method, sessionId)) return null;
     const unguarded = await this.guarding(method, sessionId);
     if (unguarded) return unguarded;
-    if (!(await this.placed(sessionId))) return UNGUARDED;
+    if (this.needsSurfacePlacement(method)) {
+      const target = this.scopeTarget(sessionId);
+      const scope = this.scopes.get(target);
+      if (
+        scope?.remoteBackendOwners?.size &&
+        scope.privatePlacement &&
+        scope.privatePlacement.tabRevision !== this.revisions.get(target) &&
+        !this.placementsPending.has(target)
+      )
+        this.refresh(target);
+    }
+    const limit = typeof this.privateFrames === 'function' ? PROBE_WAIT : NAV_MS;
+    if (!(await this.placed(sessionId, limit))) return UNGUARDED;
     if (!(await this.reread(sessionId))) return UNGUARDED;
+    if (debuggerAdmitted(method) && this.debuggerLocked(this.scopeTarget(sessionId))) {
+      this.logPageLockRefusal(sessionId, method);
+      return PROTECTED;
+    }
     if (method === 'Page.captureScreenshot') {
       if (this.locked(sessionId, true)) {
         this.logPageLockRefusal(sessionId, method);
@@ -8514,7 +12982,11 @@ class Guard {
       const info = await this.reuse(`opener:${targetId}`, this.arrivals.get(message), () =>
         this.openerInfo(targetId)
       );
-      if (info?.type !== 'page' || (await this.surfaceOpener(info))) return PROTECTED;
+      if (info?.type !== 'page') return PROTECTED;
+      if (await this.sessionReserved(info)) {
+        this.cutReserved(message.sessionId);
+        return SIGNIN_HELD;
+      }
     }
     const frame = await this.reuse(
       `frame:${message.sessionId}`,
@@ -8593,16 +13065,33 @@ class Guard {
     return LATER.has(method) ? SCRIPTS : null;
   }
 
+  documentRefusal({ method, sessionId, params = {} }) {
+    return this.hostLive(this.scopeTarget(sessionId)) ||
+      this.sealedErrorContent(sessionId, method) ||
+      this.mixedRead({ method, sessionId, params }) ||
+      this.sealedFrameCommand(method, params.frameId) ||
+      this.lockedWorld(sessionId, method)
+      ? PROTECTED
+      : null;
+  }
+
+  navigationRefusal(method, url) {
+    if (method !== 'Page.navigate') return null;
+    if (this.is.unparseable(url)) return INVALID_URL;
+    return inherits(url) ? INHERITED : null;
+  }
+
   async check(message) {
     const { method, params = {}, sessionId } = message;
     if (typeof method !== 'string') return null;
-    const early = await this.precheck(message);
+    const early = this.documentRefusal(message) || (await this.precheck(message));
     if (early) return early;
     if (method.startsWith('Fetch.') && sessionId === undefined) return FETCH;
     if (this.device && (await this.workersAsked(method, params))) return NO_WORKERS;
     const later = await this.later(method, params, sessionId);
     if (later) return later;
-    if (method === 'Page.navigate' && inherits(params.url)) return INHERITED;
+    const navigation = this.navigationRefusal(method, params.url);
+    if (navigation) return navigation;
     if (FLAT.has(method) && params.flatten !== true) {
       const target = params.targetId !== undefined && (await this.current(params.targetId));
       return target ? PROTECTED : UNFLAT;
@@ -8624,6 +13113,66 @@ class Guard {
     return this.reaching(method, params, sessionId, message);
   }
 
+  async confirmPendingClose(message, revision) {
+    if (message.method !== 'Target.closeTarget' || message.sessionId !== undefined) return false;
+    const targetId = message.params.targetId;
+    const nav = this.navs.get(targetId);
+    const session = nav?.session;
+    const open = this.opening.get(session);
+    const root = open?.commit;
+    const address = this.targets.get(targetId)?.reported;
+    if (
+      !session ||
+      !root ||
+      !open.guardian ||
+      !ANSWERABLE.test(address) ||
+      !this.sameDocumentOrdinary(address)
+    )
+      return false;
+    const current = () =>
+      this.revisions.get(targetId) === revision &&
+      this.targets.get(targetId)?.reported === address &&
+      this.navs.get(targetId) === nav &&
+      nav.session === session &&
+      this.navSessions.get(session) === nav &&
+      nav.admitted &&
+      !nav.held &&
+      !nav.failed &&
+      !nav.retired &&
+      !this.retiredTargets.has(targetId) &&
+      this.opening.get(session) === open &&
+      this.pendingCommit.has(session) &&
+      open.commit === root &&
+      this.mainFrame(session) === root &&
+      !this.relatedHeld(targetId) &&
+      !this.pageLocked(targetId);
+    if (!current()) return false;
+    const [info, answer] = await Promise.all([
+      this.openerInfo(targetId),
+      this.call('Page.getFrameTree', {}, session, Date.now() + ANSWER_MS),
+    ]);
+    const frames = !answer.error && this.documentFrames(answer.result?.frameTree);
+    const frame = frames?.[0];
+    if (
+      info?.type !== 'page' ||
+      info.url !== address ||
+      this.privateTarget(info) ||
+      answer.sessionId !== session ||
+      frame?.id !== root ||
+      frame.parentId ||
+      frame.unreachableUrl !== undefined ||
+      frame.unreachableURL !== undefined ||
+      !this.sameDocumentOrdinary(frame.url) ||
+      address !== frame.url + (frame.urlFragment ?? '') ||
+      frames.some((f) => this.protectedFrame(f)) ||
+      (await this.confirmHeldAncestry(info)) ||
+      !current()
+    )
+      return false;
+    this.pendingCloseChecks.set(message, current);
+    return true;
+  }
+
   async reachTarget(message) {
     const { method, params = {} } = message;
     if (params.targetId === undefined) return false;
@@ -8631,21 +13180,28 @@ class Guard {
       method === 'Target.attachToTarget' && this.navs.get(params.targetId)?.admitted
         ? PROBE_WAIT
         : ANSWER_MS;
-    const guarded = await this.current(params.targetId, limit);
+    const owner = method === 'Target.attachToTarget' ? { message } : undefined;
+    if (owner) {
+      if (!this.attachLive(owner)) return true;
+      this.attachments.set(message, owner);
+    }
+    const revision = this.revisions.get(params.targetId);
+    const guarded = await this.current(params.targetId, limit, undefined, owner);
+    if (guarded && revision !== this.revisions.get(params.targetId)) return true;
+    if (owner && !this.attachLive(owner)) return true;
+    if (this.pendingTarget(params.targetId) && STRANDED.has(method))
+      return guarded || !(await this.confirmPendingClose(message, revision));
     const target = this.targets.get(params.targetId);
     if (target?.type === 'tab' && !this.ordinaryTab(params.targetId)) return true;
     if (method === 'Target.attachToTarget' && !guarded) {
-      this.renew(params.targetId);
-      this.touch(params.targetId);
+      await this.renew(params.targetId, owner);
+      if (!this.attachLive(owner) || this.retiredTargets.has(params.targetId)) return true;
+      this.touch(params.targetId, false, owner);
       await this.navs.get(params.targetId)?.ready;
     }
-    const nav = this.navs.get(params.targetId);
-    const error =
-      STRANDED.has(method) &&
-      nav?.admitted &&
-      (target?.url?.startsWith('chrome-error:') || nav.scrub);
-    if (!guarded && !error) return false;
-    const proof = STRANDED.has(method) ? await this.stranded(params.targetId) : null;
+    if (!guarded) return false;
+    if (this.sealedChild(this.targets.get(params.targetId)?.info)) return true;
+    const proof = STRANDED.has(method) ? await this.stranded(params.targetId, message) : null;
     if (!proof) return true;
     this.recoveries.set(message, proof);
     return false;
@@ -8655,7 +13211,9 @@ class Guard {
     if (!WINDOW_COMMANDS.has(method) && (await this.reachTarget(message))) return PROTECTED;
     const proof = this.recoveries.get(message);
     if (method === 'Target.attachToTarget') {
-      this.touch(params.targetId);
+      if (this.finished.has(message) || !this.owns(message)) return PROTECTED;
+      if (this.refusedSetups.has(params.targetId)) return UNGUARDED;
+      this.touch(params.targetId, false, this.attachments.get(message));
       const nav = this.navs.get(params.targetId);
       if (nav) await nav.ready;
       if (nav?.scrub && !proof) await nav.scrub;
@@ -8668,13 +13226,13 @@ class Guard {
     if (
       params.frameId !== undefined &&
       !(proof && params.frameId === this.frameRoots.get(proof.targetId) && NAVIGATES.has(method)) &&
-      (await this.frame(params.frameId, true))
+      (await this.frame(params.frameId))
     )
       return PROTECTED;
     if (method === 'Page.navigateToHistoryEntry' && (await this.back(params, sessionId))) {
       return PROTECTED;
     }
-    return this.unseen(method, params);
+    return this.unseen(method, params, sessionId);
   }
 
   async create(message) {
@@ -8702,19 +13260,20 @@ class Guard {
       this.rememberTab(targetId);
     }
     if (!nav.failed && !inherits(params.url)) {
-      const navigated = await this.call('Page.navigate', { url: params.url }, nav.session);
-      if (!navigated?.error) await this.createdReady(targetId);
+      await this.call('Page.navigate', { url: params.url }, nav.session);
     }
     await this.attachDecided(targetId);
     if (this.finished.has(message) || !this.owns(message)) return;
     this.deliver({ id, ...(sessionId ? { sessionId } : {}), result: answer.result });
   }
 
-  notePageUnderTab({ params = {}, sessionId }) {
+  notePageUnderTab(message) {
+    const { params = {}, sessionId } = message;
     if (!this.tabSessions.has(sessionId) || params.targetInfo?.type !== 'page') return;
     this.tabPages.set(sessionId, {
       targetId: params.targetInfo.targetId,
       session: params.sessionId,
+      receipt: message[TAB_ACQUISITION],
     });
     if (this.pausedSessions.has(sessionId))
       void this.resumeArmed(params.targetInfo, sessionId, this.sessions.get(sessionId)?.parent);
@@ -8753,6 +13312,7 @@ class Guard {
     let armed = true;
     if (NAV_TYPES.has(info.type)) {
       this.learn(info);
+      if (this.refusedSetups.has(info.targetId)) return;
       this.touch(info.targetId, !info.url);
       const nav = this.navs.get(info.targetId);
       if (nav) armed = await this.within(nav.fetched, ANSWER_MS);
@@ -8764,8 +13324,11 @@ class Guard {
   }
 
   forgetTab(sessionId) {
-    this.cutWorkersOf(sessionId, this.sessions.get(sessionId)?.targetId);
+    const subject = this.sessions.get(sessionId)?.targetId;
+    this.cutWorkersOf(sessionId, this.dedicatedOwners.has(subject) ? undefined : subject);
     this.workerCreators.delete(sessionId);
+    this.workerSubjects.delete(sessionId);
+    this.workerHosts.delete(sessionId);
     this.workerVerdicts.delete(sessionId);
     this.workerStates.delete(sessionId);
     this.tabSessions.delete(sessionId);
@@ -8852,7 +13415,7 @@ class Guard {
     }
     await this.queues.get(sessionId);
     const uniqueContextId = this.worlds.get(sessionId)?.main;
-    if (!uniqueContextId) return message;
+    if (!uniqueContextId || this.verdict([['uniques', uniqueContextId]], sessionId)) return message;
     return { ...message, params: { ...params, uniqueContextId } };
   }
 
@@ -8936,27 +13499,537 @@ class Guard {
     }
     const turn = this.turnRefusal(message);
     if (turn) return this.refuse(message, turn);
-    if (method === 'Page.startScreencast') this.casts.add(sessionId);
-    if (method === 'Page.stopScreencast') this.casts.delete(sessionId);
-    if (sessionId && method === 'Runtime.enable') this.runtimes.add(sessionId);
-    if (sessionId && method === 'Runtime.disable') {
-      this.runtimes.delete(sessionId);
-      this.worlds.delete(sessionId);
-      this.forgetProbeSession(sessionId);
+    if (method === 'Page.stopScreencast') {
+      this.casts.delete(sessionId);
+      this.privateCompositeCasts.delete(sessionId);
+      this.leasedCasts.delete(sessionId);
     }
+    this.noteRuntimeSubscription(method, sessionId);
     if (sessionId && method === 'Page.enable') this.pages.add(sessionId);
+    if (method === 'Page.disable') this.forgetPageSubscription(this.navSessions.get(sessionId));
     if (sessionId && method === 'Page.disable' && this.shown.has(sessionId)) {
       this.pages.delete(sessionId);
       return this.deliver({ id, sessionId, result: {} });
     }
     this.rememberFetchPattern(message, outgoing);
-    this.rememberBindingRequest(message);
+    if (TREES.has(method)) this.treeVersions.set(message, this.documentVersion);
+    this.sendOwned(message, outgoing);
+  }
+
+  noteRuntimeSubscription(method, sessionId) {
+    if (sessionId && method === 'Runtime.enable') this.runtimes.add(sessionId);
+    if (sessionId && method === 'Runtime.disable') {
+      const session = this.sessions.get(sessionId);
+      if (session) delete session.bindings;
+      this.runtimes.delete(sessionId);
+      this.worlds.delete(sessionId);
+      this.forgetProbeSession(sessionId);
+    }
+  }
+
+  recordDispatch(message) {
+    const plan = this.privateCompositeReads.get(message);
+    if (plan) plan.sent = true;
+    if (aggregateMethods.has(message.method)) {
+      const branch = this.aggregateBranches.get(this.scopeTarget(message.sessionId));
+      if (branch) {
+        const documents = new Set();
+        for (const group of branch)
+          for (const edge of group.edges.values())
+            if (edge.required && edge.placed?.shared) documents.add(edge.placed.shared);
+        if (documents.size) this.pendingCompositeReplies.set(message, { documents });
+      }
+    }
     this.asked.set(requestKey(message), message);
-    if (contentRead(method)) this.pendingContent.add(message);
-    if (!QUIET.has(method)) this.changed();
+  }
+
+  sendOwned(message, outgoing) {
+    if (this.finished.has(message) || !this.owns(message)) return;
+    if (this.heldCommand(message)) return this.refuseHeld(message);
+    const entry = this.sessions.get(message.sessionId);
+    if (
+      this.staleClose(message) ||
+      this.staleReplacementRead(message) ||
+      this.srcdocCommandHidden(message) ||
+      (entry?.workerOwner && this.workerAliasLost(entry)) ||
+      ((message.method === 'Target.attachToTarget' || message.method === 'Target.getTargetInfo') &&
+        this.revokedReceipt(message))
+    )
+      return this.refuse(message);
+    if (
+      this.aggregateDenied(message) ||
+      (typeof this.privateFrames === 'function' &&
+        aggregateMethods.has(message.method) &&
+        this.scopes.get(this.scopeTarget(message.sessionId))?.remoteBackendOwners?.size &&
+        this.unleasedRemoteOwner(message)) ||
+      this.pendingSurface(message) ||
+      this.hostLive(this.scopeTarget(message.sessionId)) ||
+      this.sealedErrorContent(message.sessionId, message.method) ||
+      this.mixedRead(outgoing) ||
+      this.lockedWorld(message.sessionId, message.method)
+    )
+      return this.refuse(message);
+    const { method, sessionId, params = {} } = outgoing;
+    const selectors = typeof method === 'string' ? selected(method, params) : [];
+    if (selectors.length) {
+      const refusal = this.verdict(selectors, sessionId);
+      if (refusal) return this.refuse(message, refusal);
+      const world = this.worlds.get(sessionId);
+      this.selectedWorlds.set(
+        message,
+        selectors.map(([kind, value]) => [kind, value, world[kind].get(value)])
+      );
+    }
+    if (TREES.has(method) && this.treeLocked(sessionId) && !this.treeReads.has(message))
+      return this.refuse(message);
+    if (method === 'Page.createIsolatedWorld')
+      this.worldDocuments.set(message, this.worldDocument(sessionId, params.frameId));
+    if (method === 'Page.startScreencast') this.startCast(message);
+    this.recordIssued(message);
+    this.timeAttach(message);
+    if (method === 'Target.closeTarget') this.rememberClosingPage(message);
+    this.rememberBindingRequest(message);
+    this.recordDispatch(message);
+    if (sealable(outgoing.method)) this.pendingContent.add(message);
+    if (!QUIET.has(outgoing.method)) this.changed();
     this.takeTurn(message);
-    this.connection.send(JSON.stringify(outgoing));
+    this.beginReadiness(message);
+    try {
+      this.connection.send(this.wire(message, outgoing));
+    } catch (error) {
+      if (!this.attachments.has(message)) throw error;
+      this.fatalClose();
+    }
     this.nudgePendingShot(message);
+  }
+
+  wire(message, outgoing) {
+    const { framesLease: _, ...plain } = outgoing;
+    const lease = this.leasedComposites.get(message);
+    return JSON.stringify(lease ? { ...plain, framesLease: lease.claim } : plain);
+  }
+
+  unleasedRemoteOwner(message) {
+    return (
+      this.unplacedRemoteOwner(message.sessionId) &&
+      !this.leaseHolds(this.leasedComposites.get(message))
+    );
+  }
+
+  liveGuardian(nav, session) {
+    return (
+      !!session &&
+      this.navSessions.get(session) === nav &&
+      nav?.session === session &&
+      nav.done &&
+      !nav.held &&
+      !nav.failed &&
+      !nav.retired &&
+      !nav.detached &&
+      this.privateSessions.has(session) &&
+      !this.gone.has(session) &&
+      !this.detachedSessions.has(session)
+    );
+  }
+
+  async childReadLocation(session, edge, deadline, current) {
+    if (!current()) return;
+    const reply = await this.call('Page.getFrameTree', {}, session, deadline, undefined, {
+      current,
+    });
+    const frames = this.documentFrames(reply.result?.frameTree),
+      root = frames?.[0];
+    if (
+      !reply.error &&
+      reply.sessionId === session &&
+      current() &&
+      frames?.length === 1 &&
+      root.id === edge.target &&
+      root.parentId === edge.parentFrame &&
+      root.loaderId === undefined &&
+      httpLocation(root.url) &&
+      this.sameDocumentOrdinary(root.url) &&
+      root.securityOrigin === URL.parse(root.url)?.origin &&
+      root.unreachableUrl === undefined &&
+      root.unreachableURL === undefined &&
+      !this.protectedFrame(root)
+    )
+      return documentLocation(root);
+  }
+
+  async confirmChildRead(ticket, deadline, current) {
+    const { edge } = ticket;
+    const url = await this.childReadLocation(edge.session, edge, deadline, current);
+    if (!url || !current()) return false;
+    const owner = this.watchOwner(edge.session);
+    this.touch(edge.target, false, owner);
+    const nav = this.navs.get(edge.target);
+    if (
+      !nav ||
+      !(await this.within(
+        nav.ready.then(() => !nav.failed),
+        Math.max(0, deadline - Date.now())
+      )) ||
+      !current()
+    )
+      return false;
+    const session = nav.session;
+    const armed = () => this.navs.get(edge.target) === nav && this.liveGuardian(nav, session);
+    if (
+      session === edge.session ||
+      this.sessions.has(session) ||
+      !armed() ||
+      (await this.childReadLocation(session, edge, deadline, current)) !== url
+    )
+      return false;
+    const seen = this.scopes.get(edge.target)?.placementDocument;
+    if (
+      !seen ||
+      seen.frame !== edge.target ||
+      seen.url !== url ||
+      seen.origin !== URL.parse(url)?.origin ||
+      seen.failed !== undefined ||
+      seen.loader !== undefined
+    )
+      return false;
+    return () =>
+      armed() &&
+      this.scopes.get(edge.target)?.placementDocument === seen &&
+      !this.linkSetupRefusalBlocks(edge.target, nav) &&
+      this.frames.get(edge.target) === url &&
+      this.parents.get(edge.target) === edge.parentFrame;
+  }
+
+  deferChildRead(message) {
+    const { sessionId } = message,
+      entry = this.sessions.get(sessionId),
+      ticket = entry?.unconfirmedChild;
+    if (
+      message.method !== 'Runtime.evaluate' ||
+      !ticket ||
+      !this.unpublishedChild(sessionId, entry)
+    )
+      return false;
+    const seal = this.errorRecord(entry.targetId);
+    if (!seal || seal.loaderId !== undefined || seal.unreachableUrl !== ticket.failed) return false;
+    const deadline = Date.now() + ANSWER_MS;
+    const epoch = this.proofEpoch.get(entry.targetId);
+    const live = () =>
+      entry.unconfirmedChild === ticket &&
+      this.proofEpoch.get(entry.targetId) === epoch &&
+      this.unconfirmedChildCurrent(ticket, entry);
+    const pinned = () =>
+      live() &&
+      this.unpublishedChild(sessionId, entry) &&
+      this.errorRecord(entry.targetId) === seal &&
+      Date.now() < deadline &&
+      this.owns(message) &&
+      !this.finished.has(message);
+    if (!pinned()) return false;
+    let confirmed;
+    const checking = this.confirmChildRead(ticket, deadline, pinned).then(
+      (matches) => {
+        if (!matches || !pinned() || this.unsafe.has(message) || !matches()) return false;
+        this.contentErrors.delete(ticket.edge.target);
+        confirmed = matches;
+        return true;
+      },
+      () => false
+    );
+    this.replacementReads.set(message, {
+      checking,
+      current: () => live() && !this.errorRecord(entry.targetId) && confirmed?.(),
+    });
+    return true;
+  }
+
+  deferReplacementRead(message, ticket) {
+    const { method, sessionId } = message;
+    const commit = ticket.replacement;
+    if (method !== 'Runtime.evaluate' || !commit?.accepted || !ticket.checking) return false;
+    const entry = this.sessions.get(sessionId);
+    if (!entry?.published) return false;
+    const { targetId } = entry;
+    const nav = commit.guardian;
+    const guardian = nav.session;
+    const revision = this.revisions.get(targetId);
+    const doc = { targetId, frameId: commit.id, loaderId: commit.loader };
+    const current = () =>
+      this.publishing(sessionId, targetId, entry) &&
+      this.shown.has(sessionId) &&
+      this.published.has(sessionId) &&
+      !this.retiredTargets.has(targetId) &&
+      this.navs.get(targetId) === nav &&
+      nav.session === guardian &&
+      this.navSessions.get(guardian) === nav &&
+      nav.admitted &&
+      !nav.retired &&
+      !nav.failed &&
+      this.proofCommits.get(targetId) === commit &&
+      nav.contextCommit === commit &&
+      commit.epoch === this.proofEpoch.get(targetId) &&
+      this.revisions.get(targetId) === revision &&
+      this.mainFrame(sessionId) === commit.id &&
+      this.sameWorldDocument(sessionId, doc) &&
+      !this.readiness.has(targetId) &&
+      !this.pendingTarget(targetId) &&
+      !this.relatedHeld(targetId);
+    if (!current()) return false;
+    this.replacementReads.set(message, {
+      checking: ticket.checking,
+      current: () => current() && !this.quarantined.has(sessionId),
+    });
+    return true;
+  }
+
+  staleReplacementRead(message) {
+    const read = this.replacementReads.get(message);
+    return read && !read.current();
+  }
+
+  unsafeAtReceipt(message) {
+    const { method, sessionId } = message;
+    if (sealable(method) && this.errorDocument(sessionId, method))
+      return !this.deferChildRead(message);
+    if (RECOVERS.has(method)) return false;
+    const state = this.readiness.size && this.readiness.get(this.scopeTarget(sessionId));
+    if (state && !state.done && state.sessionId === sessionId) return true;
+    const ticket = this.quarantined.get(sessionId);
+    return ticket && !this.deferReplacementRead(message, ticket);
+  }
+
+  beginReadiness(command) {
+    const { method, sessionId, params = {} } = command;
+    if (!MOVES.has(method)) return;
+    const entry = this.sessions.get(sessionId);
+    const target = entry?.targetId;
+    const root = this.mainFrame(sessionId);
+    if (!target || (params.frameId !== undefined && params.frameId !== root)) return;
+    const prior = this.readiness.get(target);
+    if (prior) {
+      this.endReadiness(prior, false);
+      this.readiness.delete(target);
+    }
+    if (
+      method !== 'Page.navigate' ||
+      !(
+        this.rootSealed(sessionId) ||
+        this.quarantined.has(sessionId) ||
+        this.recoveries.has(command) ||
+        prior?.failed
+      )
+    )
+      return;
+    const state = {
+      command,
+      entry,
+      target,
+      deadline: Date.now() + HINT_MS,
+      sessionId,
+      nav: this.navs.get(target),
+      before: this.ownOrigins.get(root)?.loader,
+      events: [],
+    };
+    this.readiness.set(target, state);
+    if (this.historyBlankAcknowledgement(state)) {
+      const { frame, loader } = state.nav.historySetup;
+      state.blankExitRoot = frame;
+      const seal = this.contentErrors.get(frame);
+      if (seal?.loaderId === loader) state.priorRootSeal = seal;
+    } else this.readinessReplies.set(command, state);
+    state.timer = setTimeout(() => this.endReadiness(state, false), HINT_MS);
+    state.timer.unref?.();
+  }
+
+  historyBlankAcknowledgement({ command, entry, nav }) {
+    return (
+      command.params.url === BLANKED &&
+      this.currentHistorySetup(nav) &&
+      entry.historyGuardian === nav &&
+      nav.historyPageRefusal === nav.session
+    );
+  }
+
+  matchesReadiness(state, frame, revision) {
+    const { target, root, loader, nav, entry, sessionId, owned } = state;
+    return Boolean(
+      owned?.accepted &&
+        loader &&
+        frame?.id === root &&
+        !frame.parentId &&
+        frame.loaderId === loader &&
+        frame.unreachableUrl === undefined &&
+        !this.protectedFrame(frame) &&
+        this.mainFrame(sessionId) === root &&
+        this.ownOrigins.get(root)?.loader === loader &&
+        owned.id === root &&
+        owned.loader === loader &&
+        this.framed(frame) === owned.url &&
+        this.proofCommits.get(target) === owned &&
+        owned.epoch === this.proofEpoch.get(target) &&
+        this.readiness.get(target) === state &&
+        Date.now() < state.deadline &&
+        this.revisions.get(target) === revision &&
+        this.publishing(sessionId, target, entry) &&
+        nav &&
+        this.navs.get(target) === nav &&
+        this.navSessions.get(nav.session) === nav &&
+        !nav.failed &&
+        !nav.retired &&
+        !this.relatedHeld(target) &&
+        !this.pendingTarget(target) &&
+        !this.rootSealed(sessionId) &&
+        !this.locked(sessionId)
+    );
+  }
+
+  readyToPublish(state) {
+    return Boolean(
+      state.verified &&
+        !state.failed &&
+        !this.quarantined.has(state.sessionId) &&
+        this.matchesReadiness(state, state.nav?.document, state.revision)
+    );
+  }
+
+  endReadiness(state, ok) {
+    if (state.done) return;
+    state.done = true;
+    state.failed = !ok || !this.readyToPublish(state);
+    clearTimeout(state.timer);
+    const events = state.events.splice(0);
+    if (!state.failed) {
+      for (const publish of events) publish();
+    } else if (this.readinessReplies.has(state.command)) this.refuse(state.command);
+    state.answer?.();
+    delete state.answer;
+  }
+
+  observeReadiness(state, message, was) {
+    const { method, params = {}, sessionId, result } = message;
+    const { nav, target, root } = state;
+    if (was === state.command) {
+      if (
+        message.error ||
+        !result ||
+        result.errorText ||
+        result.isDownload ||
+        typeof result.frameId !== 'string' ||
+        !result.frameId ||
+        (root && result.frameId !== root) ||
+        typeof result.loaderId !== 'string' ||
+        !result.loaderId ||
+        result.loaderId === state.before
+      )
+        return this.endReadiness(state, false);
+      state.root = result.frameId;
+      state.loader = result.loaderId;
+    }
+    if (method === 'Page.frameNavigated' && !params.frame?.parentId && nav?.session === sessionId) {
+      const owned = this.proofCommits.get(target);
+      if (
+        !owned?.accepted ||
+        !owned.id ||
+        (root && owned.id !== root) ||
+        owned.loader === state.before ||
+        (state.owned && owned !== state.owned)
+      )
+        return this.endReadiness(state, false);
+      state.root = owned.id;
+      state.owned = owned;
+    }
+    if (state.owned && this.mainStart(method, params, sessionId))
+      return this.endReadiness(state, false);
+    if (!state.loader || !state.owned) return;
+    if (state.owned.loader !== state.loader) return this.endReadiness(state, false);
+    if (
+      was !== state.command &&
+      method !== 'Target.targetInfoChanged' &&
+      method !== 'Page.frameNavigated'
+    )
+      return;
+    const ticket =
+      this.quarantined.get(state.sessionId) ??
+      this.quarantine(state.sessionId, {
+        params: { targetInfo: { targetId: target, url: state.owned.url } },
+      });
+    this.startHint(state.sessionId, ticket);
+  }
+
+  queueReadiness(message, was, task, failed) {
+    const key = message.sessionId ?? was?.sessionId ?? '';
+    if (!this.readiness.size) return this.queue(key, task, failed);
+    const queue = () => this.queue(key, task, failed);
+    const { method, params = {}, sessionId } = message;
+    const target =
+      method === 'Target.targetInfoChanged'
+        ? params.targetInfo?.targetId
+        : this.scopeTarget(sessionId);
+    const state = this.readiness.get(target);
+    if (!state) return queue();
+    if (
+      state.done &&
+      method === 'Page.frameNavigated' &&
+      sessionId === state.nav?.session &&
+      !params.frame?.parentId &&
+      params.frame?.loaderId &&
+      params.frame.loaderId !== state.loader &&
+      params.frame.loaderId !== state.owned?.loader &&
+      params.frame.loaderId !== state.before
+    ) {
+      this.readiness.delete(target);
+      return queue();
+    }
+    if (!state.done) {
+      if (was === state.command && this.readinessReplies.has(was)) {
+        state.answer = queue;
+        return this.observeReadiness(state, message, was);
+      }
+      this.observeReadiness(state, message, was);
+    }
+    const info = method === 'Target.targetInfoChanged' && params.targetInfo?.type === 'page';
+    const page =
+      sessionId === state.sessionId &&
+      ((method === 'Page.frameNavigated' && !params.frame?.parentId) ||
+        method === 'Page.lifecycleEvent' ||
+        method === 'Page.frameStoppedLoading' ||
+        method === 'Page.loadEventFired' ||
+        method === 'Page.domContentEventFired');
+    if ((!info && !page) || (state.done && !state.failed && this.finished.has(state.command)))
+      return queue();
+    const loader = params.frame?.loaderId ?? params.loaderId ?? state.owned?.loader;
+    const frame = params.frame?.id ?? params.frameId ?? state.owned?.id;
+    const tag = { state, frame, loader };
+    this.readinessEvents.set(message, tag);
+    if (info) return queue();
+    if (!frame || !loader) return;
+    return this.holdReadyEvent(tag, queue);
+  }
+
+  readyEvent({ state, frame, loader }) {
+    return frame === state.root && loader === state.loader && this.readyToPublish(state);
+  }
+
+  holdReadyEvent(tag, publish) {
+    const { state } = tag;
+    const checked = () => {
+      if (this.readyEvent(tag)) publish();
+    };
+    if (state.done) return checked();
+    if (state.events.length >= 32) return this.endReadiness(state, false);
+    state.events.push(checked);
+  }
+
+  timeAttach(command) {
+    if (!this.attachments.has(command)) return;
+    const timer = setTimeout(() => this.fatalClose(), NAV_MS);
+    timer.unref?.();
+    this.wireAttaches.set(requestKey(command), { command, timer });
+  }
+
+  cancelWireAttach(command) {
+    const wire = this.wireAttaches.get(requestKey(command));
+    if (wire?.command === command) wire.cancelled = true;
   }
 
   noteTurn(message) {
@@ -9158,7 +14231,7 @@ class Guard {
     for (const message of new Set([...this.asked.values(), ...this.answering])) {
       if (
         this.scopeTarget(message.sessionId) === targetId &&
-        pageScoped(message.method) &&
+        this.scopedRead(message.method, message.sessionId) &&
         !this.blankAdmission(message)
       ) {
         message.locked = true;
@@ -9199,7 +14272,7 @@ class Guard {
       const frameId = params.frameId;
       if (typeof frameId === 'string' && frameId && typeof url === 'string' && url)
         this.frames.set(frameId, url);
-      if (!this.sameDocumentOrdinary(url) || this.pageLocked(targetId)) {
+      if (!this.sameDocumentOrdinary(url) || this.debuggerLocked(targetId)) {
         if (lease && lease.state !== 'revoked') this.setDebuggerLease(targetId, 'suspended');
         this.refresh(targetId);
         return;
@@ -9209,6 +14282,22 @@ class Guard {
     }
     if (!lease || lease.state === 'revoked') return;
     this.setDebuggerLease(targetId, 'suspended');
+  }
+
+  childPlacementGeneration(target, { method, params }) {
+    if (!this.aggregateByChild.has(target)) return;
+    if (
+      method === 'Runtime.executionContextCreated' &&
+      !this.is.contextOrigin(params?.context?.origin)
+    )
+      return this.placementGeneration(target);
+    if (method === 'Target.targetInfoChanged') {
+      const info = params.targetInfo;
+      const before = this.hints.get(target)?.params.targetInfo ?? this.targets.get(target)?.info;
+      if (this.onlySkippableTargetChange(before, info) && !this.privateTarget(info))
+        return this.placementGeneration(target);
+    }
+    return {};
   }
 
   blankTitleUpdate({ method, params }) {
@@ -9224,6 +14313,26 @@ class Guard {
     return !before || this.onlySkippableTargetChange(before, info) ? info : undefined;
   }
 
+  sameSrcdocInfo(before, after) {
+    return (
+      before &&
+      after &&
+      before.title === after.title &&
+      this.onlySkippableTargetChange({ ...before, attached: after.attached }, after)
+    );
+  }
+
+  srcdocRevision(targetId, { method, params }, previous) {
+    if (!this.srcdocOwners.has(targetId)) return;
+    if (
+      method === 'Target.detachedFromTarget' ||
+      ((method === 'Target.attachedToTarget' || method === 'Target.targetInfoChanged') &&
+        this.sameSrcdocInfo(this.targets.get(targetId)?.info, params?.targetInfo))
+    )
+      return previous?.srcdoc;
+    return {};
+  }
+
   receiveNavigation(message) {
     const committed = this.noteNavigation(message.sessionId, message.method, message.params);
     const targetId =
@@ -9234,9 +14343,23 @@ class Guard {
       targetId &&
       (message.method?.startsWith('Target.target') ||
         NAVIGATED.has(message.method) ||
-        STRUCTURE.has(message.method))
-    )
+        STRUCTURE.has(message.method) ||
+        ((this.aggregateByChild.has(targetId) || this.srcdocOwners.has(targetId)) &&
+          message.method === 'Page.documentOpened'))
+    ) {
+      const placement = this.childPlacementGeneration(targetId, message);
+      const prev = this.revisions.get(targetId);
+      const sameLocation =
+        message.method === 'Page.navigatedWithinDocument' &&
+        this.aggregateByChild.has(targetId) &&
+        this.frameRoots.get(targetId) === message.params?.frameId &&
+        this.frames.get(message.params.frameId) === message.params.url &&
+        this.sameDocumentOrdinary(message.params.url);
       this.revisions.set(targetId, {
+        placement,
+        srcdoc: this.srcdocRevision(targetId, message, prev),
+        replyPlacement:
+          placement === prev?.placement || sameLocation ? prev?.replyPlacement : placement,
         token: Symbol(),
         previous: this.revisions.get(targetId)?.token,
         blankTitle: this.blankTitleUpdate(message),
@@ -9245,15 +14368,24 @@ class Guard {
             ? message.method
             : 'target',
       });
+    }
     if (targetId) this.reviseDebuggerLease(targetId, message.method, message.params);
     if (message.method !== 'Page.frameNavigated' || !message.params?.frame) return;
     const { frame } = message.params;
     const nav = this.navs.get(targetId);
-    const privateRoot = nav && this.navSessions.get(message.sessionId) === nav && !frame.parentId;
-    if (privateRoot) delete nav.contextCommit;
+    if (nav && !frame.parentId) {
+      if (this.navSessions.get(message.sessionId) === nav)
+        this.acceptContextCommit(nav, frame, committed?.has(message.sessionId));
+      nav.document = frame;
+    }
+    if (targetId && this.frameLive(frame)) this.commitScope(targetId);
+    this.refreshHint(message, committed);
+  }
+
+  acceptContextCommit(nav, frame, committed) {
+    delete nav.contextCommit;
     if (
-      privateRoot &&
-      committed?.has(message.sessionId) &&
+      committed &&
       typeof frame.id === 'string' &&
       frame.id &&
       !this.protectedFrame(frame) &&
@@ -9261,19 +14393,12 @@ class Guard {
       !inherits(frame.url) &&
       frame.unreachableUrl === undefined
     ) {
-      this.recalled.delete(targetId);
-      const owned = this.proofCommits.get(targetId);
+      const owned = this.proofCommits.get(nav.targetId);
       if (owned?.url === `${frame.url}${frame.urlFragment ?? ''}`) {
         owned.accepted = true;
         nav.contextCommit = owned;
       }
-      const record = this.tabs.get(targetId);
-      if (record) delete record.error;
     }
-    this.wiping(nav, frame);
-    if (nav && !frame.parentId) nav.document = frame;
-    if (targetId && this.frameLive(frame)) this.commitScope(targetId);
-    this.refreshHint(message, committed);
   }
 
   completeStopping(message) {
@@ -9345,40 +14470,294 @@ class Guard {
   }
 
   detachReceived(sessionId) {
+    const state = this.readiness.get(this.scopeTarget(sessionId));
+    if (state && (state.sessionId === sessionId || state.nav?.session === sessionId)) {
+      this.endReadiness(state, false);
+      this.readiness.delete(state.target);
+    }
     this.quarantined.delete(sessionId);
     this.blocked.add(sessionId);
+    this.revokeWorkerOwner(sessionId);
+    void this.finishWatch(sessionId);
+    this.workerSlots.delete(sessionId);
     this.contextChecks.delete(sessionId);
     this.detachedSessions.add(sessionId);
     this.discardPending(sessionId);
   }
 
-  received(text) {
-    const message = parse(text);
-    this.noteTurn(message);
-    this.noteTargetMove(message);
-    this.noteDocument(message);
-    this.noteListedEvent(message);
-    this.noteCookieSite(message);
-    this.stamp(message);
-    this.rememberFetchAnswer(message);
-    this.loadingEvent(message);
-    this.completeStopping(message);
-    this.noteSubscription(message);
-    this.receiveContext(message);
-    this.receiveAttachment(message);
-    this.receiveFrame(message);
-    this.receiveEstimate(message);
-    this.receiveNavigation(message);
-    this.signalProof(message);
-    if (message.method === 'Target.targetCreated' || message.method === 'Target.targetInfoChanged')
-      this.receiveHint(message);
-    if (message.method === 'Target.targetDestroyed') {
-      this.retireProof(message.params?.targetId);
-      this.tabs.delete(message.params?.targetId);
-      this.hints.delete(message.params?.targetId);
-      for (const [id, entry] of this.sessions)
-        if (entry.targetId === message.params?.targetId && this.quarantined.has(id)) this.cut(id);
+  consumeWireReply(key, wire, message) {
+    if (wire.answered) return true;
+    wire.answered = true;
+    clearTimeout(wire.timer);
+    const session = message.result?.sessionId;
+    if (!message.error && !(typeof session === 'string' && session)) {
+      this.fatalClose();
+      return true;
     }
+    if (!wire.cancelled) return false;
+    this.asked.delete(key);
+    void this.finishWireAttach(key, wire, session).then(() => this.finishAnswer(key, wire.command));
+    return true;
+  }
+
+  async finishWireAttach(key, wire, session) {
+    if (wire.cancelled && session && !this.closed && !this.published.has(session)) {
+      kept(this.gone, session);
+      await this.detachPrivate(session);
+      if (this.shown.has(session))
+        this.undoAdmission(session, wire.command.params.targetId, this.sessions.get(session));
+      this.sessions.delete(session);
+      this.shown.delete(session);
+      this.watching.delete(session);
+      this.workerSubjects.delete(session);
+    }
+    if (this.wireAttaches.get(key) === wire) this.wireAttaches.delete(key);
+  }
+
+  rememberClosingPage(command) {
+    const targetId = command.params?.targetId,
+      nav = this.navs.get(targetId);
+    if (
+      command.id === undefined ||
+      command.sessionId !== undefined ||
+      this.targets.get(targetId)?.type !== 'page' ||
+      !nav?.session ||
+      !nav.done ||
+      nav.failed ||
+      nav.retired ||
+      this.navSessions.get(nav.session) !== nav ||
+      !this.privateSessions.has(nav.session)
+    )
+      return;
+    const prior = this.closingPages.get(targetId);
+    if (prior) this.forgetClosingPage(prior);
+    const { promise, resolve } = Promise.withResolvers();
+    const ticket = { targetId, nav, session: nav.session, command, promise, resolve };
+    this.closingPages.set(targetId, ticket);
+    ticket.timer = setTimeout(() => this.forgetClosingPage(ticket), NAV_MS);
+    ticket.timer.unref?.();
+  }
+
+  forgetClosingPage(ticket) {
+    if (this.closingPages.get(ticket.targetId) !== ticket) return;
+    clearTimeout(ticket.timer);
+    this.closingPages.delete(ticket.targetId);
+    ticket.resolve(false);
+  }
+
+  closingPageEvent({ method, sessionId, params = {} }) {
+    if (!this.closingPages.size) return;
+    if (method === 'Target.attachedToTarget' || method === 'Target.targetCreated') {
+      for (const t of this.closingPages.values())
+        if (params.sessionId === t.session || params.targetInfo?.targetId === t.targetId)
+          this.forgetClosingPage(t);
+    }
+    if (method !== 'Target.targetDestroyed' || sessionId !== undefined) return;
+    const ticket = this.closingPages.get(params.targetId);
+    if (
+      ticket &&
+      this.navs.get(ticket.targetId) === ticket.nav &&
+      !ticket.nav.retired &&
+      this.navSessions.get(ticket.session) === ticket.nav &&
+      ticket.nav.session === ticket.session
+    )
+      ticket.destroyed = true;
+  }
+
+  async closedGuardian(ticket, session) {
+    if (
+      !ticket.destroyed ||
+      session !== ticket.session ||
+      !ticket.nav.retired ||
+      this.closingPages.get(ticket.targetId) !== ticket
+    )
+      return false;
+    const confirmed = await this.answered(ticket.promise);
+    return (
+      confirmed === true &&
+      !this.closed &&
+      this.closingPages.get(ticket.targetId) === ticket &&
+      this.retiredTargets.has(ticket.targetId) &&
+      ticket.nav.session === session &&
+      !this.navSessions.has(session) &&
+      (!this.navs.has(ticket.targetId) || this.navs.get(ticket.targetId) === ticket.nav)
+    );
+  }
+
+  namedWorkerReply(was, session) {
+    const receipt = this.workerReceipts.get(was);
+    if (receipt && this.targets.get(receipt.target)?.type === 'worker') {
+      receipt.freshSlot = !this.workerSlots.has(session) && !this.sessions.has(session);
+      receipt.slot = this.workerSlot(session, receipt.target);
+      if (!receipt.slot) return;
+      receipt.slot.named = true;
+    }
+    this.workerSubjects.set(session, was.params.targetId);
+  }
+
+  receivedEvidence(message, was) {
+    if ((message.method ?? was?.method)?.startsWith('Target.'))
+      this.recordWorkerMetadata(message, was);
+    if (was?.method === 'Target.closeTarget') {
+      const ticket = this.closingPages.get(was.params?.targetId);
+      if (ticket?.command === was) {
+        if (message.error || message.result?.success !== true) this.forgetClosingPage(ticket);
+        else ticket.resolve(true);
+      }
+    }
+    if (
+      was?.method === 'Target.attachToTarget' &&
+      message.result?.sessionId &&
+      WORKER_TYPES.has(this.targets.get(was.params.targetId)?.type)
+    )
+      this.namedWorkerReply(was, message.result.sessionId);
+    const tree = this.treeReads.get(was);
+    if (
+      TREES.has(was?.method) &&
+      (!tree || tree.bare?.size) &&
+      message.result?.frameTree &&
+      !this.observeDocuments(
+        this.scopeTarget(was.sessionId),
+        message.result.frameTree,
+        this.treeVersions.get(was),
+        was.method === 'Page.getResourceTree' ? 'resourceTree' : 'frameTree'
+      )
+    )
+      this.refuse(was);
+  }
+
+  noteTargetRemoval(message, targetId) {
+    const published = this.publishedInfo.get(targetId)?.info;
+    const info =
+      this.hints.get(targetId)?.params.targetInfo ?? this.targets.get(targetId)?.info ?? published;
+    if (this.needsEmbeddingOwner(info) && (!published || this.hiddenSrcdoc(info)))
+      this.hiddenTargetRemovals.add(message);
+    if (!WORKER_TYPES.has(info?.type)) return;
+    const worker = this.workerFor(targetId);
+    if (
+      published?.type !== info.type ||
+      this.privateWorker(targetId, info) ||
+      (worker !== undefined && !(this.shown.has(worker) && this.workerOpen(worker))) ||
+      this.workerAuthority(targetId).denied
+    )
+      this.hiddenTargetRemovals.add(message);
+  }
+
+  destroyed(message) {
+    const targetId = message.params?.targetId;
+    this.noteTargetRemoval(message, targetId);
+    this.srcdocOwners.delete(targetId);
+    for (const [id, entry] of this.sessions)
+      if (entry.targetId === targetId) this.revokeWorkerOwner(id);
+    for (const [id, slot] of this.workerSlots)
+      if (slot.target === targetId) this.workerSlots.delete(id);
+    this.dedicatedOwners.delete(targetId);
+    const recovery = this.readiness.get(targetId);
+    if (recovery) this.endReadiness(recovery, false);
+    this.readiness.delete(targetId);
+    this.refusedSetups.delete(targetId);
+    this.reloadCandidates.delete(targetId);
+    this.documentVersion++;
+    this.retireProof(targetId);
+    for (const command of this.attachments.keys())
+      if (command.params.targetId === targetId) {
+        this.cancelWireAttach(command);
+        this.refuse(command);
+      }
+    forgetFlight(targetId);
+    this.historyEntries.delete(targetId);
+    this.hostDocuments.delete(targetId);
+    this.tabs.delete(targetId);
+    this.hints.delete(targetId);
+    this.publishedInfo.delete(targetId);
+    for (const [id, entry] of this.sessions)
+      if (entry.targetId === targetId && this.quarantined.has(id)) this.cut(id);
+  }
+
+  interruptPlacedRemoval() {
+    const interrupted = this.removalTurn;
+    if (interrupted) this.removalTurn = undefined;
+    return interrupted;
+  }
+
+  receivePlacedRemoval(message, interrupted) {
+    if (
+      this.removalKeys &&
+      (message.method === 'Page.documentOpened' ||
+        message.method === 'Inspector.detached' ||
+        message.method === 'Inspector.targetCrashed' ||
+        message.method === 'Target.targetCrashed')
+    ) {
+      const targetId = message.params?.targetId ?? this.scopeTarget(message.sessionId);
+      this.forgetPageSubscription(this.navs.get(targetId));
+    }
+    let removal;
+    if (this.removalKeys && message.method === 'Page.frameDetached') {
+      if (!interrupted) removal = this.placedRemoval(message);
+      const frameKey = 'frame:' + message.params?.frameId;
+      if (this.removalKeys?.has(frameKey)) this.removalKeys.set(frameKey, null);
+    }
+    return removal;
+  }
+
+  castLeased({ method, sessionId }) {
+    return method === 'Page.screencastFrame' && this.leaseHolds(this.leasedCasts.get(sessionId));
+  }
+
+  tracksGoneChild() {
+    return this.releasesGoneChild() || this.framesLease;
+  }
+
+  loseLeasedCast({ method, sessionId }) {
+    if (method !== LEASE_LOST || !this.leasedCasts.has(sessionId)) return;
+    this.casts.delete(sessionId);
+    this.privateCompositeCasts.delete(sessionId);
+    this.leasedCasts.delete(sessionId);
+  }
+
+  receiveAggregateLifetime(message) {
+    this.loseLeasedCast(message);
+    if (aggregateEvents.has(message.method)) {
+      this.aggregateArrivals.set(
+        message,
+        this.scopes.get(this.scopeTarget(message.sessionId))?.aggregateVersion
+      );
+      if (
+        this.aggregateBlocked(
+          message.sessionId,
+          message.method === 'Page.screencastFrame' &&
+            this.privateCompositeCasts.get(message.sessionId),
+          false,
+          undefined,
+          this.castLeased(message)
+        )
+      )
+        this.aggregateTaint.add(message);
+    }
+    if (message.method === 'Target.targetDestroyed') {
+      for (const edge of [...(this.aggregateByChild.get(message.params?.targetId) ?? [])])
+        this.endAggregateEdge(edge, true);
+    }
+    if (
+      message.method === 'Page.frameDetached' &&
+      message.id === undefined &&
+      message.params?.reason !== 'swap' &&
+      this.tracksGoneChild()
+    ) {
+      for (const edge of [...(this.aggregateByChild.get(message.params?.frameId) ?? [])])
+        this.endAggregateEdge(edge, true);
+    }
+    if (message.method === 'Target.detachedFromTarget') {
+      const group = this.aggregateParents.get(this.scopeTarget(message.sessionId));
+      if (group)
+        for (const edge of group.edges.values()) {
+          if (edge.outer === message.sessionId && edge.session === message.params?.sessionId)
+            this.endAggregateEdge(edge);
+        }
+    }
+  }
+
+  updateFrameLinks(message) {
     if (
       message.method === 'Page.frameAttached' &&
       message.params?.frameId &&
@@ -9388,14 +14767,66 @@ class Guard {
       this.taintContent();
     }
     if (message.method === 'Page.frameDetached' && message.params?.reason === 'remove') {
+      this.documentVersion++;
+      this.forgetDocument(this.scopeTarget(message.sessionId), message.params.frameId);
+      this.ownOrigins.delete(message.params.frameId);
+      this.contentErrors.delete(message.params.frameId);
+      this.failedOriginReads.delete(message.params.frameId);
       this.retireProof(message.params.frameId);
       this.rememberUnsafe(message);
+      this.blankErrors.delete(message.params.frameId);
       this.errorFrames.delete(message.params.frameId);
       this.errorUrls.delete(message.params.frameId);
+      this.errorUrlLoaders.delete(message.params.frameId);
+      this.replacedLoaders.delete(message.params.frameId);
       this.parents.delete(message.params.frameId);
     }
+  }
+
+  received(text, eligible, tabReceipt) {
+    const message = parse(text);
+    if (
+      typeof eligible === 'function' &&
+      message.method === 'Target.attachedToTarget' &&
+      message.sessionId === undefined &&
+      message.params?.targetInfo?.type === 'page'
+    ) {
+      const nav = this.navs.get(message.params.targetInfo.targetId);
+      this.inventoryNotices.set(message, { eligible, nav, document: nav?.inventoryDocument });
+    }
+    const interrupted = this.interruptPlacedRemoval();
+    const frame = message.params?.frame;
+    if (message.method === 'Page.frameNavigated' && this.obsoleteFrame(frame)) return;
+    const removal = this.receivePlacedRemoval(message, interrupted);
+    this.receiveAggregateLifetime(message);
+    this.noteTurn(message);
+    this.closingPageEvent(message);
+    this.noteTargetMove(message);
+    this.noteDocument(message);
+    this.noteListedEvent(message);
+    this.noteCookieSite(message);
+    this.stamp(message);
+    this.rememberFetchAnswer(message);
+    this.loadingEvent(message);
+    this.completeStopping(message);
+    this.noteSubscription(message);
+    const notice = this.receiveAttachment(message, tabReceipt);
+    this.receiveFrame(message);
+    this.receiveNavigation(message);
+    this.receiveContext(message);
+    this.signalProof(message);
+    if (message.method === 'Target.targetCreated' || message.method === 'Target.targetInfoChanged')
+      this.receiveHint(message);
+    if (message.method === 'Target.targetDestroyed') this.destroyed(message);
+    this.updateFrameLinks(message);
     this.rememberUnsafe(message);
     if (STRUCTURE.has(message.method)) this.scopeEvent(message);
+    this.rememberMixedEvent(message);
+    if (removal) this.finishPlacedRemoval(removal);
+    return this.dispatchReceived(message, notice);
+  }
+
+  dispatchReceived(message, notice) {
     if (this.releasePendingDocument(message)) return;
     if (this.debuggerEventHeld(message)) return;
     if (this.internal.has(message.id)) {
@@ -9408,10 +14839,14 @@ class Guard {
     const key = requestKey(message);
     if (message.id !== undefined && !this.asked.has(key)) return;
     const was = message.id === undefined ? undefined : this.asked.get(key);
+    const wire = was && this.wireAttaches.get(key);
+    if (wire && this.consumeWireReply(key, wire, message)) return;
+    this.receivedEvidence(message, was);
     this.receiveBinding(message, was);
     const revision = this.revisions.get(this.scopeTarget(message.sessionId));
-    this.queue(
-      message.sessionId ?? was?.sessionId ?? '',
+    this.queueReadiness(
+      message,
+      was,
       async () => {
         if (this.asked.get(key) === was) this.asked.delete(key);
         if (message.id === undefined) {
@@ -9420,19 +14855,16 @@ class Guard {
             !(await this.debuggerEventReady(message, revision))
           )
             return;
-          return this.event(message);
+          return notice ? this.dispatchIframeNotice(message, notice) : this.event(message);
         }
         this.answering.add(was);
         try {
-          await this.answer(message, was);
+          if (!wire?.cancelled) await this.answer(message, was);
         } finally {
+          if (wire) await this.finishWireAttach(key, wire, message.result?.sessionId);
           this.answering.delete(was);
           this.blankReads.delete(key);
-          if (this.finished.has(was) && this.callerIds.get(key) === was) {
-            this.callerIds.delete(key);
-            this.moved.delete(key);
-            this.shots.delete(key);
-          }
+          this.finishAnswer(key, was);
         }
       },
       (error) => {
@@ -9442,7 +14874,31 @@ class Guard {
     );
   }
 
+  finishAnswer(key, was) {
+    if (this.finished.has(was) && this.callerIds.get(key) === was) {
+      this.callerIds.delete(key);
+      this.moved.delete(key);
+      this.shots.delete(key);
+    }
+  }
+
+  rememberMixedEvent(message) {
+    if (
+      message.method &&
+      !this.navSessions.has(message.sessionId) &&
+      !this.placements.has(message.sessionId) &&
+      this.mixedEventBlocked(message)
+    )
+      this.mixedEvents.add(message);
+  }
+
   stamp(message) {
+    if (
+      message.params?.targetInfo ||
+      message.result?.targetInfo ||
+      Array.isArray(message.result?.targetInfos)
+    )
+      this.infoOrder.set(message, ++this.infoClock);
     if (message.id === undefined) this.changed();
   }
 
@@ -9492,10 +14948,195 @@ class Guard {
     this.pendingContent.delete(message);
   }
 
+  treeLocked(sessionId) {
+    return (
+      this.rootSealed(sessionId) ||
+      this.pendingHistory.has(sessionId) ||
+      this.pendingTarget(this.scopeTarget(sessionId)) ||
+      this.uncommitted.has(sessionId)
+    );
+  }
+
+  treeFacts(sessionId, frames) {
+    const targetId = this.sessions.get(sessionId)?.targetId;
+    const root = frames[0];
+    if (
+      !targetId ||
+      !root?.id ||
+      root.parentId ||
+      this.targets.get(targetId)?.type !== 'page' ||
+      !this.shown.has(sessionId) ||
+      !this.published.has(sessionId) ||
+      this.blocked.has(sessionId) ||
+      this.gone.has(sessionId) ||
+      this.privateSessions.has(sessionId) ||
+      this.mainFrame(sessionId) !== root.id ||
+      !root.loaderId
+    )
+      return null;
+    const ids = new Set();
+    for (const frame of frames) {
+      if (!frame.id || ids.has(frame.id) || (frame !== root && !ids.has(frame.parentId)))
+        return null;
+      ids.add(frame.id);
+    }
+    const evidence = [];
+    let generation = this.documentVersion;
+    const placed = frames.map((frame) => {
+      const saved = this.savedDocument(targetId, frame);
+      const records = frame.loaderId
+        ? [saved]
+        : (this.hostDocuments.get(targetId)?.get(frame.id)?.values() ?? []);
+      for (const record of records)
+        if (record?.evidence) {
+          evidence.push(record.evidence);
+          generation = Math.max(generation, record.evidence.generation);
+        }
+      const error = this.contentErrors.get(frame.id);
+      const failed =
+        saved?.failed || (error && error.loaderId === frame.loaderId && error.unreachableUrl);
+      return {
+        id: frame.id,
+        parentId: frame.parentId,
+        loaderId: frame.loaderId,
+        url: frame.url ?? '',
+        securityOrigin: frame.securityOrigin,
+        unreachableUrl: frame.unreachableUrl ?? (failed || undefined),
+        ...(this.failedOriginReads.has(frame.id) ? { originRead: 'failed' } : {}),
+      };
+    });
+    if (this.rootSealed(sessionId) && !this.is.frameClass(placed[0]).sealed) return null;
+    const revision = String(this.documentVersion);
+    const documentLocked = this.treeLocked(sessionId);
+    const page = { frames: placed, evidence, protectedGeneration: generation, revision };
+    const addressed = {
+      sessionId,
+      revision,
+      documentLocked,
+      level: 'page',
+      visibility: 'public',
+      boundFrames: [root.id],
+      frame: { sessionId, revision, frameId: root.id, loaderId: root.loaderId },
+    };
+    return {
+      page,
+      addressed,
+      targetId,
+      revision: this.revisions.get(targetId),
+      root: root.id,
+      loader: root.loaderId,
+    };
+  }
+
+  newTreeEvidence(was) {
+    const at = this.treeVersions.get(was);
+    const records = this.hostDocuments.get(this.scopeTarget(was.sessionId));
+    if (records && at !== this.documentVersion)
+      for (const loaders of records.values()) {
+        for (const record of loaders.values()) if (record.evidence?.generation > at) return true;
+      }
+    return false;
+  }
+
+  treeNeedsEvidence(sessionId, frames) {
+    const documents = this.hostDocuments.get(this.scopeTarget(sessionId));
+    return (
+      documents &&
+      frames?.some(
+        (frame) =>
+          !this.frameLive(frame) &&
+          (frame.loaderId
+            ? documents.get(frame.id)?.get(frame.loaderId)?.evidence
+            : documents.get(frame.id)?.size)
+      )
+    );
+  }
+
+  needsTreeProjection(sessionId, now) {
+    return (
+      this.treeLocked(sessionId) ||
+      (!now.live && (now.painted || this.treeNeedsEvidence(sessionId, now.frames)))
+    );
+  }
+
+  prepareTree(message, now) {
+    const { sessionId, method, params = {} } = message;
+    const facts = this.treeFacts(sessionId, now.frames);
+    if (!facts) return false;
+    const { page, addressed } = facts;
+    const permission = this.is.command({ page, addressed, method, params });
+    if (permission.action !== 'allow' || permission.replyFilter !== 'frameTree') return false;
+    this.treeReads.set(message, {
+      ...facts,
+      frames: now.frames,
+      bare: addressed.documentLocked
+        ? undefined
+        : new Map(now.frames.filter((f) => f.parentId && this.frameLive(f)).map((f) => [f.id, f])),
+      observed: { revision: page.revision, mixed: this.is.page(page).mixed },
+      observedGeneration: page.protectedGeneration,
+    });
+    return true;
+  }
+
+  treeAnswer(message, was) {
+    const { result } = message;
+    if (this.treeReads.has(was)) {
+      if (!message.error && !result?.frameTree) return this.refuse(was);
+      return this.projectTreeReply(message, was);
+    }
+    const frames = this.documentFrames(result?.frameTree);
+    if (
+      !frames ||
+      message.error ||
+      this.treeLocked(was.sessionId) ||
+      this.newTreeEvidence(was) ||
+      frames.some((frame) => this.protectedFrame(frame)) ||
+      this.treeNeedsEvidence(was.sessionId, frames)
+    )
+      return this.refuse(was);
+    return this.deliver({
+      id: message.id,
+      sessionId: message.sessionId,
+      result: { frameTree: this.tree(result.frameTree, was.sessionId) },
+    });
+  }
+
+  projectTreeReply(message, was) {
+    const read = this.treeReads.get(was);
+    const facts = this.treeFacts(was.sessionId, read.frames);
+    if (
+      !facts ||
+      facts.targetId !== read.targetId ||
+      facts.revision !== read.revision ||
+      facts.root !== read.root ||
+      facts.loader !== read.loader ||
+      facts.addressed.documentLocked !== read.addressed.documentLocked
+    )
+      return this.refuse(was);
+    const projection = this.is.reply({
+      method: was.method,
+      params: was.params ?? {},
+      page: facts.page,
+      addressed: facts.addressed,
+      observed: read.observed,
+      observedGeneration: read.observedGeneration,
+      ...(message.error ? { backendError: message.error } : { result: message.result }),
+    });
+    if (!projection.result?.frameTree) return this.refuse(was);
+    let result = projection.result;
+    if (read.bare?.size) result = { frameTree: bareMixedTree(result.frameTree, read.bare) };
+    this.deliver({ id: message.id, sessionId: message.sessionId, result });
+  }
+
   async observing(message) {
     if (!OBSERVED.has(message.method)) return false;
     const { sessionId } = message;
-    if (!sessionId || this.pendingHistory.has(sessionId)) {
+    const lockedTree = TREES.has(message.method) && this.treeLocked(sessionId);
+    if (
+      !sessionId ||
+      (this.pendingHistory.has(sessionId) && !lockedTree) ||
+      (lockedTree && this.blocked.has(sessionId))
+    ) {
       this.refuse(message);
       return true;
     }
@@ -9512,7 +15153,20 @@ class Guard {
       return true;
     }
     this.note(sessionId, now);
-    if (await this.surfaceOpener(now.info, now.frames)) {
+    if (await this.sessionReserved(now.info)) {
+      this.refuseHeld(message);
+      return true;
+    }
+    if (
+      !now.frames[0]?.loaderId &&
+      now.frames[0]?.url !== ERROR_PAGE &&
+      this.is.url(now.frames[0]?.unreachableUrl)
+    ) {
+      this.refuse(message);
+      return true;
+    }
+    if (TREES.has(message.method) && this.needsTreeProjection(sessionId, now)) {
+      if (this.prepareTree(message, now)) return false;
       this.refuse(message);
       return true;
     }
@@ -9755,38 +15409,130 @@ class Guard {
     return true;
   }
 
+  fatalClose() {
+    this.disconnect(UNGUARDED, true);
+  }
+
+  disconnect(why, fatal = false) {
+    const { connection, guarded } = this;
+    if (this.disconnected) return;
+    this.disconnected = this.closing = this.closed = true;
+    for (const ticket of this.closingPages.values()) this.forgetClosingPage(ticket);
+    this.blankReads.clear();
+    for (const entry of this.debuggerLeases.values()) clearTimeout(entry.timer);
+    guarded.send = () => {};
+    guarded.onmessage = null;
+    for (const nav of this.navs.values()) nav.wiped?.();
+    this.autoAttachments.clear();
+    for (const state of this.readiness.values()) clearTimeout(state.timer);
+    this.readiness.clear();
+    this.landTurns();
+    for (const wire of this.wireAttaches.values()) clearTimeout(wire.timer);
+    this.wireAttaches.clear();
+    for (const nav of this.navs.values()) {
+      nav.retired = true;
+      nav.settle(true);
+    }
+    for (const [id, answer] of this.internal)
+      void answer({ id, error: { code: -32000, message: UNGUARDED } });
+    for (const map of [
+      this.aggregateBranches,
+      this.aggregateByChild,
+      this.aggregateParents,
+      this.privateCompositeCasts,
+      this.leasedCasts,
+      this.internal,
+      this.pendingAttachments,
+      this.attachments,
+      this.navs,
+      this.navSessions,
+      this.dedicatedOwners,
+      this.workerSlots,
+      this.srcdocOwners,
+      this.privateSessions,
+      this.commands,
+      this.asked,
+      this.callerIds,
+      this.placements,
+      this.placing,
+      this.reloadCandidates,
+      this.refusedSetups,
+      this.sessions,
+      this.shown,
+      this.published,
+      this.watching,
+    ])
+      map.clear();
+    try {
+      if (fatal) connection.close();
+    } finally {
+      guarded.onclose?.(why);
+    }
+  }
+
+  keyInUse(key) {
+    return this.callerIds.has(key) || this.wireAttaches.get(key)?.cancelled;
+  }
+
+  recordCommand(message, key) {
+    if (message.id !== undefined) {
+      if (this.keyInUse(key)) {
+        this.refuse(message, FAILED, false);
+        return false;
+      }
+      this.callerIds.set(key, message);
+    }
+    this.commands.set(key, message);
+    if (this.removalKeys && message.method === 'Target.attachToTarget') {
+      const frameKey = 'frame:' + message.params?.targetId;
+      if (this.removalKeys.has(frameKey)) this.removalKeys.set(frameKey, null);
+    }
+    if (
+      !this.device &&
+      (message.method === 'Target.attachToTarget' ||
+        (message.method === 'Target.getTargetInfo' &&
+          this.dedicatedOwners.has(message.params?.targetId)))
+    )
+      this.workerReceipts.set(message, this.workerAuthority(message.params?.targetId));
+    this.arrivals.set(message, ++this.clock);
+    if (message.method === 'Page.captureScreenshot')
+      for (const proof of this.pendingLocations)
+        if (this.currentContextLocation(proof)) this.bindLocationShot(message, proof);
+    return true;
+  }
+
+  async sendQueued(message, flight) {
+    if (this.finished.has(message) || !this.owns(message)) return;
+    if (flight?.active && (await this.flightPopup(flight, true)))
+      return this.refuse(message, SIGNIN_HELD);
+    if (this.heldCommand(message)) return this.refuseHeld(message);
+    const tab = this.tabSessions.has(message.sessionId);
+    if (neverForward(message.method))
+      return this.refuse(message, tab ? TAB_ONLY : sticky(message.method) ? HEADERS : PROTECTED);
+    if (tab) return this.tabCommand(message);
+    if (reviving(message) && (await this.revive(message))) return;
+    return this.forward(message);
+  }
+
   start() {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
-    connection.onmessage = (text) => this.received(text);
-    connection.onclose = (why) => {
-      this.closing = true;
-      this.closed = true;
-      this.blankReads.clear();
-      for (const entry of this.debuggerLeases.values()) clearTimeout(entry.timer);
-      guarded.send = () => {};
-      guarded.onmessage = null;
-      for (const nav of this.navs.values()) nav.wiped?.();
-      this.autoAttachments.clear();
-      this.landTurns();
-      guarded.onclose?.(why);
+    connection.onmessage = (text, eligible, tabReceipt) => {
+      if (!this.closed) return this.received(text, eligible, tabReceipt);
     };
+    connection.onclose = (why) => this.disconnect(why);
     guarded.send = (text) => {
       if (this.closing || this.closed) return;
+      this.interruptPlacedRemoval();
       const message = parse(text);
       const key = requestKey(message);
-      if (message.id !== undefined) {
-        if (this.callerIds.has(key)) return this.refuse(message, FAILED, false);
-        this.callerIds.set(key, message);
-      }
-      this.commands.set(key, message);
-      this.arrivals.set(message, ++this.clock);
-      if (
-        (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
-        (contentRead(message.method) && this.errorDocument(message.sessionId, message.method))
-      )
-        this.unsafe.add(message);
-      if (contentRead(message.method)) this.pendingContent.add(message);
+      if (!this.recordCommand(message, key)) return;
+      const held = this.heldCommand(message);
+      const flight = this.commandFlight(message);
+      if (held && !flight) return this.refuseHeld(message);
+      if (!this.beginComposite(message)) return this.refuse(message);
+      if (this.unsafeAtReceipt(message)) this.unsafe.add(message);
+      if (sealable(message.method)) this.pendingContent.add(message);
       if (
         (this.blocked.has(message.sessionId) || this.gone.has(message.sessionId)) &&
         !(
@@ -9797,18 +15543,7 @@ class Guard {
         return this.refusePass(message, this.blocked.has(message.sessionId) ? 'blocked' : 'gone');
       this.queue(
         `send:${message.sessionId ?? ''}`,
-        async () => {
-          if (this.finished.has(message) || !this.owns(message)) return;
-          const tab = this.tabSessions.has(message.sessionId);
-          if (neverForward(message.method))
-            return this.refuse(
-              message,
-              tab ? TAB_ONLY : sticky(message.method) ? HEADERS : PROTECTED
-            );
-          if (tab) return this.tabCommand(message);
-          if (reviving(message) && (await this.revive(message))) return;
-          return this.forward(message);
-        },
+        () => this.sendQueued(message, flight),
         (error) => {
           console.warn(`the CDP guard refused a command: ${error.message}`);
           this.refuse(message, FAILED);
@@ -9874,6 +15609,59 @@ function narrowed(message, device) {
     return { ...message, params: { ...params, filter } };
   }
   return message;
+}
+
+function bareMixedTree({ frame, childFrames, resources }, hiddenFrames) {
+  const hidden = hiddenFrames.get(frame.id);
+  const safe = hidden
+    ? { ...placeholder(hidden), id: frame.id, parentId: frame.parentId }
+    : { ...frame };
+  if (hiddenFrames.has(frame.parentId)) delete safe.name;
+  return {
+    frame: safe,
+    ...(childFrames
+      ? { childFrames: childFrames.map((child) => bareMixedTree(child, hiddenFrames)) }
+      : {}),
+    ...(resources ? { resources: hidden ? [] : resources } : {}),
+  };
+}
+
+function documentLocation({ url, urlFragment }) {
+  if (urlFragment === undefined || urlFragment === '') return url;
+  if (
+    typeof url === 'string' &&
+    !url.includes('#') &&
+    typeof urlFragment === 'string' &&
+    urlFragment.startsWith('#')
+  )
+    return url + urlFragment;
+}
+
+const httpLocation = (value) => typeof value === 'string' && ANSWERABLE.test(value);
+
+const matchingLocation = (a, b, redirect) =>
+  a === b || (redirect && httpLocation(a) && httpLocation(b) && bare(a) === bare(b));
+
+function hasRedirectLocation(value) {
+  return (
+    httpLocation(value) && value.includes('?') && URL.parse(value)?.searchParams.has('redirect_uri')
+  );
+}
+
+function maskedRedirectLocation(value, is) {
+  const query = value.indexOf('?');
+  if (query < 0) return;
+  const entries = value.slice(query + 1).split('&');
+  const redirects = new URLSearchParams(value.slice(query + 1)).getAll('redirect_uri');
+  const index = entries.findIndex((entry) => entry.startsWith('redirect_uri='));
+  if (redirects.length !== 1 || index < 0) return;
+  const encoded = entries[index].slice('redirect_uri='.length);
+  if (/%(?![0-9a-f]{2})/i.test(encoded)) return;
+  const redirect = URL.parse(redirects[0]);
+  if (!redirect || !['https:', 'http:'].includes(redirect.protocol) || !is.url(redirect.href))
+    return;
+  entries[index] = 'redirect_uri=' + redirect.origin;
+  return value.slice(0, query + 1) + entries.join('&');
 }
 
 const ordinaryFrame = (frame) =>
@@ -10044,11 +15832,23 @@ export async function passGate(guard, message, method, sessionId) {
     !(method === 'Page.captureScreenshot' && guard.shots.has(requestKey(message)))
   )
     return 'blocked';
-  if (pageScoped(method) && guard.locked(sessionId) && !guard.blankAdmission(message))
+  if (
+    guard.scopedRead(method, sessionId) &&
+    guard.locked(sessionId) &&
+    !guard.blankAdmission(message)
+  )
     return 'locked';
   return null;
 }
 
-export function guardProtected(connection, own, tabs = new Map(), route, privateFrames, caller) {
-  return new Guard(connection, own, tabs, route, privateFrames, caller).start();
+export function guardProtected(
+  connection,
+  own,
+  tabs = new Map(),
+  route,
+  privateFrames,
+  caller,
+  documentHost
+) {
+  return new Guard(connection, own, tabs, route, privateFrames, caller, documentHost).start();
 }

@@ -156,7 +156,7 @@ function client(route, tabs) {
 }
 
 const ROUTES = [
-  ['devtools', undefined],
+  ['devtools', { kind: 'devtools' }],
   ['link', { kind: 'link', version: '1.67.4' }],
 ];
 const PATHS = {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { guardProtected } from '../../src/seed/guard.js';
-import { hold } from '../../src/seed/held.js';
+import { guardProtected, SIGNIN_HELD } from '../../src/seed/guard.js';
+import { hold, isHeld } from '../../src/seed/held.js';
 import { flush, plainFrame, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
 
 const CROSS = 'https://cross.invalid/inner';
@@ -94,6 +94,18 @@ const listed = async (p, id) =>
 const evaluate = (p, sessionId) =>
   p.send('Runtime.evaluate', { expression: 'window.parent.postMessage("x", "*")' }, sessionId);
 
+async function reachable(p, id) {
+  assert.equal(await listed(p, id), true, `${id} is listed`);
+  assert.equal(
+    (await p.send('Target.getTargetInfo', { targetId: id })).error,
+    undefined,
+    `getTargetInfo of ${id} answers`
+  );
+  const attached = await p.send('Target.attachToTarget', { targetId: id, flatten: true });
+  assert.equal(attached.error, undefined, `attaching ${id} succeeds`);
+  assert.equal((await evaluate(p, attached.result.sessionId)).error, undefined);
+}
+
 async function unreachable(p, id) {
   assert.equal(await listed(p, id), false, `${id} is not listed`);
   assert.match(
@@ -105,41 +117,98 @@ async function unreachable(p, id) {
   assert.match(attached.error?.message ?? '', REFUSED, `attaching ${id} is refused`);
 }
 
-test('an ordinary iframe nested inside a protected iframe is cut, unlisted, undiscovered and unattachable', async (t) => {
+test('an ordinary iframe nested inside a protected iframe is ordinary: shown, listed, discovered and attachable, while the protected iframe stays hidden', async (t) => {
   const { p, session } = await placedPage(t);
   frame(p, 'secret', SECRET, 'root');
   frame(p, 'nested', NESTED, 'secret');
+  const secret = await attachUnder(p, 'secret', session);
+  assert.ok(!shown(p, secret), 'the protected iframe is never shown');
+  assert.ok(cutInChrome(p, secret), 'the protected iframe is detached');
   const child = await attachUnder(p, 'nested', session);
-  assert.ok(!shown(p, child), 'the nested iframe is never shown');
-  assert.ok(cutInChrome(p, child), 'the nested iframe is detached');
-  await unreachable(p, 'nested');
+  assert.ok(shown(p, child), 'the nested iframe is shown');
+  assert.ok(!cutInChrome(p, child), 'the nested iframe stays attached');
+  assert.equal((await evaluate(p, child)).error, undefined);
+  await reachable(p, 'nested');
+  await unreachable(p, 'secret');
   frame(p, 'cross', CROSS, 'root');
-  for (const id of ['nested', 'cross'])
+  for (const id of ['secret', 'nested', 'cross'])
     p.emit({ method: 'Target.targetCreated', params: { targetInfo: p.targets.get(id).info } });
   await settle();
   const created = p.delivered
     .filter((message) => message.method === 'Target.targetCreated')
     .map((message) => message.params.targetInfo.targetId);
-  assert.deepEqual(created, ['cross'], 'only the ordinary iframe is discovered');
-  assert.deepEqual(leaks(p, SECRET, NESTED), []);
+  assert.deepEqual(created, ['nested', 'cross'], 'both ordinary iframes are discovered');
+  assert.deepEqual(leaks(p, SECRET), []);
 });
 
-test("an srcdoc iframe whose TargetInfo has no parentId and whose frame tree names seven's page is unlisted and unattachable", async (t) => {
+test("an inherited srcdoc iframe whose tree reports seven's origin is unlisted and unattachable", async (t) => {
   const p = setup(t);
   p.target('seven', 'page', {
     ...plainFrame('seven'),
     url: `${protectedOrigin}/os/`,
     securityOrigin: protectedOrigin,
   });
-  frame(p, 'sprinkle', 'about:srcdoc', 'seven', null);
-  frame(p, 'framed', 'about:srcdoc', 'seven', null).info.parentFrameId = 'seven';
+  for (const id of ['sprinkle', 'framed']) {
+    const child = frame(p, id, 'about:srcdoc', 'seven', null);
+    child.tree.frame.securityOrigin = protectedOrigin;
+    if (id === 'framed') child.info.parentFrameId = 'seven';
+  }
   await unreachable(p, 'sprinkle');
   await unreachable(p, 'framed');
   assert.ok(
     !p.clients().some((message) => message.method === 'Runtime.evaluate'),
     'no command reaches the sprinkle frame'
   );
+  await unreachable(p, 'seven');
+  assert.deepEqual(leaks(p, protectedOrigin), []);
 });
+
+test('a srcdoc target in an ordinary page stays visible and attachable', {
+  timeout: 5000,
+}, async (t) => {
+  const { p } = await placedPage(t);
+  frame(p, 'srcdoc-child', 'about:srcdoc', 'root');
+  await reachable(p, 'srcdoc-child');
+});
+
+for (const protectedPage of [false, true]) {
+  test(`iframe discovery verifies the embedding page before announcing an empty URL: protected=${protectedPage}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const p = setup(t);
+    p.target('owner', 'page', frameAt('owner', undefined, protectedPage ? SECRET : CROSS));
+    const child = frame(p, 'provisional-srcdoc', '', 'owner');
+    child.info.parentFrameId = 'owner';
+    const g = p.inner();
+    const hint = g.targetHint.bind(g);
+    let done;
+    t.mock.method(g, 'targetHint', (message) => {
+      const work = hint(message);
+      done.resolve(work);
+      return work;
+    });
+    const announce = async (method) => {
+      done = Promise.withResolvers();
+      const mark = p.delivered.length;
+      p.emit({ method, params: { targetInfo: { ...child.info } } });
+      await done.promise;
+      return p.delivered
+        .slice(mark)
+        .filter((m) => m.params?.targetInfo?.targetId === child.info.targetId)
+        .map((m) => m.method);
+    };
+    assert.deepEqual(
+      await announce('Target.targetCreated'),
+      protectedPage ? [] : ['Target.targetCreated']
+    );
+    child.info.url = child.tree.frame.url = 'about:srcdoc';
+    child.tree.frame.securityOrigin = protectedPage ? protectedOrigin : new URL(CROSS).origin;
+    assert.deepEqual(
+      await announce('Target.targetInfoChanged'),
+      protectedPage ? [] : ['Target.targetInfoChanged']
+    );
+  });
+}
 
 test('an ordinary iframe with no parentId is admitted once its frame ancestry is recorded from its ordinary page', async (t) => {
   const { p, session } = await placedPage(t);
@@ -155,13 +224,15 @@ test('an ordinary iframe with no parentId is admitted once its frame ancestry is
   assert.equal((await evaluate(p, attached.result.sessionId)).error, undefined);
 });
 
-test('an iframe with no parent from any source is unlisted and unattachable', async (t) => {
+test('an iframe with no parent from any source is ordinary: listed and attachable', async (t) => {
   const { p } = await placedPage(t);
   frame(p, 'orphan', CROSS, null, null);
-  await unreachable(p, 'orphan');
+  frame(p, 'orphan-secret', SECRET, null, null);
+  await reachable(p, 'orphan');
+  await unreachable(p, 'orphan-secret');
 });
 
-test("an iframe attached from the browser session is cut when its owning page's session is cut", async (t) => {
+test("an iframe attached from the browser session stays drivable when its owning page's session is cut", async (t) => {
   const { p, root, session } = await placedPage(t);
   frame(p, 'cross', CROSS, 'root');
   const attached = await p.send('Target.attachToTarget', { targetId: 'cross', flatten: true });
@@ -172,22 +243,24 @@ test("an iframe attached from the browser session is cut when its owning page's 
   p.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: root.info } });
   await settle();
   assert.ok(detachedTo(p, session), 'the page session is cut');
-  assert.ok(detachedTo(p, child), 'the separately attached iframe session is cut too');
-  assert.match((await evaluate(p, child)).error?.message ?? '', REFUSED);
+  assert.ok(!detachedTo(p, child), 'the separately attached iframe session is kept');
+  assert.ok(!cutInChrome(p, child), 'the separately attached iframe is not detached');
+  assert.equal((await evaluate(p, child)).error, undefined);
 });
 
-test('an iframe attached from the browser session refuses commands once its owning page turns protected, with no event about it', async (t) => {
+test('an iframe attached from the browser session keeps taking commands once its owning page turns protected, with no event about it', async (t) => {
   const { p, root } = await placedPage(t);
   frame(p, 'cross', CROSS, 'root');
   const attached = await p.send('Target.attachToTarget', { targetId: 'cross', flatten: true });
   const child = attached.result.sessionId;
   assert.equal((await evaluate(p, child)).error, undefined);
   root.info.url = SECRET;
-  assert.match((await evaluate(p, child)).error?.message ?? '', REFUSED);
-  assert.ok(cutInChrome(p, child), 'the iframe session is cut');
+  assert.equal((await evaluate(p, child)).error, undefined);
+  assert.ok(!cutInChrome(p, child), 'the iframe session is kept');
+  assert.deepEqual(leaks(p, SECRET), []);
 });
 
-test('an iframe refuses commands, postMessage to its parent included, once its owning page is held', async (t) => {
+test('an iframe stops taking commands once its owning page is explicitly held', async (t) => {
   const { p } = await placedPage(t, 'owner');
   frame(p, 'held-cross', CROSS, 'owner');
   const attached = await p.send('Target.attachToTarget', { targetId: 'held-cross', flatten: true });
@@ -195,35 +268,60 @@ test('an iframe refuses commands, postMessage to its parent included, once its o
   assert.equal((await evaluate(p, child)).error, undefined);
   hold('owner');
   const before = p.sent.length;
-  assert.match((await evaluate(p, child)).error?.message ?? '', REFUSED);
-  assert.ok(
-    !p
-      .clients(before)
-      .some((message) => message.method === 'Runtime.evaluate' && message.sessionId === child),
-    'the evaluate never reaches Chrome'
+  assert.equal((await evaluate(p, child)).error?.message, SIGNIN_HELD);
+  assert.equal(
+    p.clients(before).some((m) => m.method === 'Runtime.evaluate'),
+    false
   );
 });
 
-test('an iframe whose reported parent disagrees with the session it attached under is never shown', async (t) => {
+test('an iframe whose reported parent disagrees with the session it attached under is ordinary and shown', async (t) => {
   const { p, session } = await placedPage(t);
   p.target('other', 'page');
   frame(p, 'cross', CROSS, 'root', 'other');
   const child = await attachUnder(p, 'cross', session);
-  assert.ok(!shown(p, child), 'the iframe is never shown');
-  assert.ok(cutInChrome(p, child));
+  assert.ok(shown(p, child), 'the iframe is shown');
+  assert.ok(!cutInChrome(p, child));
+  assert.equal((await evaluate(p, child)).error, undefined);
 });
 
-test('an iframe of a held sign-in page with no parentId is cut and never shown', async (t) => {
-  const { p, session } = await placedPage(t, 'signin');
-  hold('signin');
-  frame(p, 'idp-frame', CROSS, 'signin', null);
-  const child = await attachUnder(p, 'idp-frame', session);
-  assert.ok(!shown(p, child));
-  assert.ok(cutInChrome(p, child));
-  assert.deepEqual(leaks(p, CROSS), []);
-});
+for (const reserved of [false, true]) {
+  for (const before of [false, true]) {
+    test(`an iframe without a reported parentId follows its placed owner, not the carrying session: owner held ${reserved}, before attach ${before}`, async (t) => {
+      const p = setup(t),
+        id = `placed-${reserved}-${before}`,
+        owner = id + '-owner',
+        carrier = id + '-carrier',
+        child = id + '-child';
+      const root = 'physical-' + owner;
+      p.target(owner, 'page', { ...plainFrame(root), loaderId: 'owner' });
+      await p.attach(owner);
+      p.target(carrier);
+      const transport = await p.attach(carrier);
+      frame(p, child, CROSS, root, null);
+      const reserve = () => hold(reserved ? owner : carrier);
+      if (before) reserve();
+      const session = await attachUnder(p, child, transport);
+      if (before && reserved) assert.ok(!shown(p, session));
+      if (!before) reserve();
+      const mark = p.sent.length;
+      const read = await p.send('Runtime.evaluate', { expression: 'document.title' }, session);
+      assert.equal(isHeld(child), reserved);
+      if (reserved) {
+        assert.equal(read.error?.message, SIGNIN_HELD);
+        assert.ok(!p.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
+      } else {
+        const direct = await p.attach(child);
+        assert.equal(
+          (await p.send('Runtime.evaluate', { expression: 'document.title' }, direct)).error,
+          undefined
+        );
+      }
+    });
+  }
+}
 
-test('an iframe that finishes placement under a page session the guard already cut is cut', async (t) => {
+test('an ordinary iframe that finishes placement under a page session the guard already cut is not published on that session but stays reachable', async (t) => {
   const { p, root, session } = await placedPage(t);
   frame(p, 'cross', CROSS, 'root');
   root.info.url = SECRET;
@@ -232,8 +330,9 @@ test('an iframe that finishes placement under a page session the guard already c
   await settle();
   assert.ok(detachedTo(p, session));
   const child = await attachUnder(p, 'cross', session);
-  assert.ok(!shown(p, child));
-  assert.ok(cutInChrome(p, child));
+  assert.ok(!shown(p, child), 'the cut session carries no new attachment');
+  await reachable(p, 'cross');
+  assert.deepEqual(leaks(p, SECRET), []);
 });
 
 test('a shown iframe is cut with the page session it attached under', async (t) => {
@@ -266,7 +365,7 @@ test('an ordinary iframe whose parent frame is a same-process subframe is admitt
   assert.equal(attached.error, undefined);
 });
 
-test('a target hint about a shown iframe re-judges it, and one under a protected frame quarantines it', async (t) => {
+test('a target hint about a shown iframe re-judges it, and one under a page that turned protected stays drivable', async (t) => {
   const { p, root, session } = await placedPage(t);
   frame(p, 'cross', CROSS, 'root');
   const child = await attachUnder(p, 'cross', session);
@@ -291,10 +390,10 @@ test('a target hint about a shown iframe re-judges it, and one under a protected
     params: { targetInfo: p.targets.get('inner').info },
   });
   await settle();
-  assert.match((await evaluate(p, nested)).error?.message ?? '', REFUSED);
+  assert.equal((await evaluate(p, nested)).error, undefined);
 });
 
-test('an iframe under a protected frame in the recorded chain is refused', async (t) => {
+test('an ordinary iframe under a protected frame in the recorded chain is ordinary', async (t) => {
   const { p, session } = await placedPage(t);
   frame(p, 'cross', CROSS, 'secret-sub', null);
   p.emit({
@@ -316,7 +415,8 @@ test('an iframe under a protected frame in the recorded chain is refused', async
     params: { frameId: 'cross', parentFrameId: 'secret-sub' },
   });
   await settle();
-  await unreachable(p, 'cross');
+  await reachable(p, 'cross');
+  assert.deepEqual(leaks(p, SECRET), []);
 });
 
 test('an iframe session refuses commands once Chrome has detached the session it attached under', async (t) => {
@@ -339,7 +439,7 @@ test("an ordinary iframe whose parent frame is a page's root frame under another
 });
 
 for (const shape of ['parentId', 'recorded parent frame'])
-  test(`an iframe named by a browser-level request is refused once its owner turns protected without an event (${shape})`, async (t) => {
+  test(`an iframe named by a browser-level request stays ordinary once its owner turns protected without an event (${shape})`, async (t) => {
     const p = setup(t);
     const byFrame = shape !== 'parentId';
     const owner = p.target('stale-owner', 'page', {
@@ -354,38 +454,33 @@ for (const shape of ['parentId', 'recorded parent frame'])
       undefined
     );
     owner.info.url = `${protectedOrigin}/os/`;
-    assert.match(
-      (await p.send('Target.getTargetInfo', { targetId: 'stale-frame' })).error?.message ?? '',
-      REFUSED
+    assert.equal(
+      (await p.send('Target.getTargetInfo', { targetId: 'stale-frame' })).error,
+      undefined
     );
     const attached = await p.send('Target.attachToTarget', {
       targetId: 'stale-frame',
       flatten: true,
     });
-    assert.match(attached.error?.message ?? '', REFUSED);
+    assert.equal(attached.error, undefined);
+    assert.equal((await evaluate(p, attached.result.sessionId)).error, undefined);
   });
 
-test('a new iframe attachment under an owner that turned protected without an event reaches the client as nothing', async (t) => {
+test('a new ordinary iframe attachment under an owner that turned protected without an event is published, a protected one is not', async (t) => {
   const { p, root, session } = await placedPage(t, 'quiet-owner');
   frame(p, 'quiet-frame', CROSS, 'quiet-owner');
+  frame(p, 'quiet-secret', SECRET, 'quiet-owner');
   root.info.url = `${protectedOrigin}/os/`;
-  const before = p.delivered.length;
   const child = await attachUnder(p, 'quiet-frame', session);
-  assert.ok(!shown(p, child), 'the iframe attachment is never published');
-  assert.ok(cutInChrome(p, child), 'the iframe is detached');
-  assert.deepEqual(
-    p.delivered
-      .slice(before)
-      .filter(
-        (message) =>
-          JSON.stringify(message).includes(child) || JSON.stringify(message).includes(CROSS)
-      ),
-    [],
-    'nothing about the iframe reaches the client'
-  );
+  assert.ok(shown(p, child), 'the ordinary iframe attachment is published');
+  assert.ok(!cutInChrome(p, child), 'the ordinary iframe stays attached');
+  const secret = await attachUnder(p, 'quiet-secret', session);
+  assert.ok(!shown(p, secret), 'the protected iframe attachment is never published');
+  assert.ok(cutInChrome(p, secret), 'the protected iframe is detached');
+  assert.deepEqual(leaks(p, SECRET), []);
 });
 
-test('an iframe two levels below an owner that turns protected without an event refuses commands', async (t) => {
+test('an iframe two levels below an owner that turns protected without an event keeps taking commands', async (t) => {
   const { p, root } = await placedPage(t, 'deep-owner');
   frame(p, 'deep-mid', CROSS, 'deep-owner');
   frame(p, 'deep-kid', NESTED, 'deep-mid');
@@ -393,14 +488,11 @@ test('an iframe two levels below an owner that turns protected without an event 
   const child = attached.result.sessionId;
   assert.equal((await evaluate(p, child)).error, undefined);
   root.info.url = `${protectedOrigin}/os/`;
-  assert.match((await evaluate(p, child)).error?.message ?? '', REFUSED);
-  assert.match(
-    (await p.send('Target.getTargetInfo', { targetId: 'deep-kid' })).error?.message ?? '',
-    REFUSED
-  );
+  assert.equal((await evaluate(p, child)).error, undefined);
+  assert.equal((await p.send('Target.getTargetInfo', { targetId: 'deep-kid' })).error, undefined);
 });
 
-test('an iframe whose middle ancestor turns held without an event refuses commands', async (t) => {
+test('an iframe whose middle ancestor turns held without an event is reserved', async (t) => {
   const { p } = await placedPage(t, 'held-top');
   frame(p, 'held-mid', CROSS, 'held-top');
   frame(p, 'held-low', NESTED, 'held-mid');
@@ -408,5 +500,28 @@ test('an iframe whose middle ancestor turns held without an event refuses comman
   const child = attached.result.sessionId;
   assert.equal((await evaluate(p, child)).error, undefined);
   hold('held-mid');
-  assert.match((await evaluate(p, child)).error?.message ?? '', REFUSED);
+  assert.equal((await evaluate(p, child)).error?.message, SIGNIN_HELD);
 });
+
+for (const [variant, url, origin] of [
+  ['an https', NESTED, new URL(NESTED).origin],
+  ['a sandboxed srcdoc', 'about:srcdoc', 'null'],
+])
+  test(`${variant} grandchild attached on the never-published session of its protected parent never carries that session id`, async (t) => {
+    const { p, session } = await placedPage(t);
+    frame(p, 'secret', SECRET, 'root');
+    const entry = frame(p, 'nested', url, 'secret');
+    entry.tree.frame = { ...entry.tree.frame, securityOrigin: origin };
+    const secret = await attachUnder(p, 'secret', session);
+    assert.ok(!shown(p, secret), 'the protected iframe is never shown');
+    const child = await attachUnder(p, 'nested', secret);
+    assert.ok(
+      !p.delivered.some((message) => JSON.stringify(message).includes(secret)),
+      'no delivered envelope or param names the protected session'
+    );
+    assert.equal(shown(p, child), false, 'the hidden parent session carries no attachment');
+    await reachable(p, 'nested');
+    await unreachable(p, 'secret');
+    assert.ok(child);
+    assert.deepEqual(leaks(p, SECRET), []);
+  });

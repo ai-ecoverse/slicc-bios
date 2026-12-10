@@ -36,7 +36,7 @@ export function recoveryProtocol(t, hook = browserHook) {
     targets.set(id, entry);
     return entry;
   };
-  const commit = (id, url, { session, loader, origin } = {}) => {
+  const commit = (id, url, { session, loader, origin, type } = {}) => {
     const entry = targets.get(id);
     const frame = plain(id, url);
     if (loader !== undefined) frame.loaderId = loader;
@@ -45,7 +45,11 @@ export function recoveryProtocol(t, hook = browserHook) {
     entry.info = { ...entry.info, url, title: 'recovered' };
     for (const [sessionId, owner] of sessions)
       if (owner === id && enabled.has(sessionId) && (!session || session === sessionId))
-        emit({ method: 'Page.frameNavigated', sessionId, params: { frame } });
+        emit({
+          method: 'Page.frameNavigated',
+          sessionId,
+          params: { frame, ...(type ? { type } : {}) },
+        });
     emit({ method: 'Target.targetInfoChanged', params: { targetInfo: entry.info } });
   };
   const cdp = {

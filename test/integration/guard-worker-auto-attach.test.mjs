@@ -419,7 +419,7 @@ for (const route of [undefined, { kind: 'link' }]) {
     );
   });
 
-  test(`on the ${name} route, a kernel program's worker whose creator is held, protected or cut is cut, resumed and never shown`, async () => {
+  test(`on the ${name} route, a kernel program's worker whose creator is held, protected or cut is cut, resumed and never shown, and a worker is judged by its own url`, async () => {
     hold(`held-page-${name}`);
     const vault = 'https://vault.sliccy.ai/unlock';
     const infos = {
@@ -482,17 +482,18 @@ for (const route of [undefined, { kind: 'link' }]) {
       ['vault-page-worker-session', 'vault-page-worker', 'vault-session'],
       ['vault-data-worker-session', 'vault-data-worker', 'vault-session'],
       ['frame-worker-session', 'frame-worker', 'vault-frame-session'],
-      ['parented-worker-session', 'parented-worker', page],
       ['blob-vault-worker-session', 'blob-vault-worker', page],
     ];
     for (const [session, worker, parent] of unsafe) attach(session, worker, parent, true);
     attach('own-data-worker-session', 'own-data-worker', page, true);
+    attach('parented-worker-session', 'parented-worker', page, true);
     attach('plain-worker-session', 'plain-worker', page, true);
     await settle(
       () =>
         unsafe.every(([session]) => detached(session)) &&
         attachedTo(got, 'plain-worker-session') &&
-        attachedTo(got, 'own-data-worker-session'),
+        attachedTo(got, 'own-data-worker-session') &&
+        attachedTo(got, 'parented-worker-session'),
       600
     );
     for (const [session] of unsafe) {
@@ -516,6 +517,10 @@ for (const route of [undefined, { kind: 'link' }]) {
     assert.ok(
       attachedTo(got, 'own-data-worker-session'),
       "an ordinary page's own data: worker is shown"
+    );
+    assert.ok(
+      attachedTo(got, 'parented-worker-session'),
+      'an ordinary-url worker whose parentId names a vault iframe is shown'
     );
     assert.deepEqual(
       leaked('vault.sliccy.ai', 'Vault worker title', 'idp.example', 'from-vault'),
@@ -704,7 +709,7 @@ for (const route of [undefined, { kind: 'link' }]) {
       },
       [vaultWorker]: {
         type: 'worker',
-        url: `http://127.0.0.1:9222/vault-${name}.js`,
+        url: `https://vault.sliccy.ai/vault-${name}.js`,
         title: '',
         parentId: vaultId,
         parentFrameId: vaultId,

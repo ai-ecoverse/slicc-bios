@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTECTED } from '../../src/seed/guard.js';
-import { hold, isHeld } from '../../src/seed/held.js';
+import { PROTECTED, SIGNIN_HELD } from '../../src/seed/guard.js';
+import { explicitlyHeld, flying, hold, isHeld, landed } from '../../src/seed/held.js';
 import { flush, plainFrame, protocol } from './guard-state-fixture.mjs';
 
 const seven = 'https://seven.sliccy.ai/page';
@@ -9,6 +9,7 @@ const ordinary = 'https://ordinary.invalid/page';
 function page(wire, id, url = ordinary, extra = {}) {
   const entry = wire.target(id, 'page', {
     ...plainFrame(id),
+    loaderId: id + ':' + url,
     url,
     securityOrigin: new URL(url).origin,
   });
@@ -16,7 +17,7 @@ function page(wire, id, url = ordinary, extra = {}) {
   return entry;
 }
 const attach = (wire, id) => wire.send('Target.attachToTarget', { targetId: id, flatten: true });
-const refused = (answer) => assert.equal(answer.error?.message, PROTECTED);
+const refused = (answer, reason = PROTECTED) => assert.equal(answer.error?.message, reason);
 
 for (const relation of ['openerId', 'parentId', 'nested opener']) {
   test(`opener review checks fresh protected-opener ancestry: ${relation}`, async (t) => {
@@ -34,7 +35,7 @@ for (const relation of ['openerId', 'parentId', 'nested opener']) {
       openerId: parent.info.targetId,
       canAccessOpener: true,
     });
-    refused(await attach(wire, child.info.targetId));
+    refused(await attach(wire, child.info.targetId), SIGNIN_HELD);
     assert.equal(isHeld(parent.info.targetId), true);
     assert.equal(isHeld(child.info.targetId), true);
     assert.equal(
@@ -71,7 +72,11 @@ for (const access of [false, true]) {
       const answer = await attach(wire, child.info.targetId);
       assert.equal(answer.error, undefined, JSON.stringify(answer));
       assert.equal(isHeld(child.info.targetId), false);
-      assert.equal(failed, true);
+      assert.equal(
+        failed,
+        false,
+        'outside a flight the ordinary child needs no opener-document read'
+      );
     });
   }
   test(`opener review admits an unknown closed ordinary opener, access ${access}`, async (t) => {
@@ -135,12 +140,47 @@ for (const [method, params] of [
     child.info.openerId = parent.info.targetId;
     child.info.canAccessOpener = true;
     const mark = wire.clients().length;
-    refused(await wire.send(method, params, session));
+    refused(await wire.send(method, params, session), SIGNIN_HELD);
     assert.equal(
       wire
         .clients()
         .slice(mark)
         .some((message) => message.method === method),
+      false
+    );
+  });
+}
+
+for (const method of [
+  'Runtime.evaluate',
+  'CSS.enable',
+  'Page.getFrameTree',
+  'Page.getNavigationHistory',
+  'Page.handleJavaScriptDialog',
+]) {
+  test(`first ${method} after silent reparenting checks an undiscovered held ancestor`, async (t) => {
+    const wire = protocol(t),
+      id = 'cold-command-' + method;
+    const child = page(wire, id);
+    const session = await wire.attach(id);
+    const root = page(wire, id + '-root');
+    hold(root.info.targetId);
+    const middle = page(wire, id + '-middle', ordinary, { parentId: root.info.targetId });
+    child.info.openerId = middle.info.targetId;
+    const mark = wire.sent.length;
+    const answer = await wire.send(
+      method,
+      method === 'Runtime.evaluate'
+        ? { expression: '1' }
+        : method === 'Page.handleJavaScriptDialog'
+          ? { accept: false }
+          : {},
+      session
+    );
+    refused(answer, SIGNIN_HELD);
+    assert.ok(isHeld(id));
+    assert.equal(
+      wire.clients(mark).some((m) => m.method === method),
       false
     );
   });
@@ -154,43 +194,51 @@ for (const relation of [
   'inherited ancestor',
 ]) {
   for (const order of ['child first', 'parent first']) {
-    test(`opener review infers holds before admission: ${relation}, ${order}`, async (t) => {
-      const wire = protocol(t);
-      const prefix = `inferred-${relation}-${order}`;
-      const root = page(wire, `${prefix}-root`, seven);
-      let ancestor = root.info.targetId;
-      if (['nested', 'inferred parent', 'inherited ancestor'].includes(relation)) {
-        const middle = page(
-          wire,
-          `${prefix}-middle`,
-          relation === 'inherited ancestor' ? 'about:blank' : `${seven}/middle`,
-          { openerId: ancestor, canAccessOpener: true }
+    for (const reserved of [false, true])
+      test(`confirmed ancestry before admission: ${relation}, ${order}, reserved ${reserved}`, async (t) => {
+        const wire = protocol(t);
+        const prefix = `inferred-${relation}-${order}-${reserved}`;
+        const root = page(wire, `${prefix}-root`, seven);
+        if (reserved) hold(root.info.targetId);
+        let ancestor = root.info.targetId;
+        if (['nested', 'inferred parent', 'inherited ancestor'].includes(relation)) {
+          const middle = page(
+            wire,
+            `${prefix}-middle`,
+            relation === 'inherited ancestor' ? 'about:blank' : `${seven}/middle`,
+            { openerId: ancestor, canAccessOpener: true }
+          );
+          ancestor = middle.info.targetId;
+        }
+        const parent = page(wire, `${prefix}-parent`, `${seven}/parent`, {
+          [relation === 'inferred parent' ? 'parentId' : 'openerId']: ancestor,
+          canAccessOpener: true,
+        });
+        const child = page(wire, `${prefix}-child`, ordinary, {
+          [relation === 'parentId' ? 'parentId' : 'openerId']: parent.info.targetId,
+          canAccessOpener: true,
+        });
+        if (order === 'parent first')
+          refused(await attach(wire, parent.info.targetId), reserved ? SIGNIN_HELD : PROTECTED);
+        const answer = await attach(wire, child.info.targetId);
+        if (reserved) refused(answer, SIGNIN_HELD);
+        else assert.equal(answer.error, undefined);
+        assert.equal(isHeld(parent.info.targetId), reserved);
+        assert.equal(isHeld(child.info.targetId), reserved);
+        assert.equal(isHeld(root.info.targetId), reserved);
+        assert.deepEqual(
+          wire
+            .clients()
+            .filter((m) => m.method === 'Target.attachToTarget')
+            .map((m) => m.params.targetId),
+          reserved ? [] : [child.info.targetId]
         );
-        ancestor = middle.info.targetId;
-      }
-      const parent = page(wire, `${prefix}-parent`, `${seven}/parent`, {
-        [relation === 'inferred parent' ? 'parentId' : 'openerId']: ancestor,
-        canAccessOpener: true,
       });
-      const child = page(wire, `${prefix}-child`, ordinary, {
-        [relation === 'parentId' ? 'parentId' : 'openerId']: parent.info.targetId,
-        canAccessOpener: true,
-      });
-      if (order === 'parent first') refused(await attach(wire, parent.info.targetId));
-      refused(await attach(wire, child.info.targetId));
-      assert.equal(isHeld(parent.info.targetId), true);
-      assert.equal(isHeld(child.info.targetId), true);
-      assert.equal(isHeld(root.info.targetId), false);
-      assert.equal(
-        wire.clients().some((message) => message.method === 'Target.attachToTarget'),
-        false
-      );
-    });
   }
 }
 
 for (const access of [false, true]) {
-  test(`opener review retains a freshly observed protected opener across navigation, access ${access}`, async (t) => {
+  test(`opener review does not create a reservation from a formerly protected opener, access ${access}`, async (t) => {
     const wire = protocol(t);
     const parent = page(wire, `unseen-own-parent-${access}`, seven);
     const child = page(wire, `unseen-own-child-${access}`, ordinary, {
@@ -208,28 +256,34 @@ for (const access of [false, true]) {
       securityOrigin: new URL(ordinary).origin,
     };
     const mark = wire.clients().length;
-    refused(
-      await wire.send(
-        'Runtime.evaluate',
-        { expression: 'window.opener.document.body.textContent' },
-        answer.result.sessionId
-      )
+    assert.equal(
+      (
+        await wire.send(
+          'Runtime.evaluate',
+          { expression: 'document.title' },
+          answer.result.sessionId
+        )
+      ).error,
+      undefined
     );
     assert.equal(
       wire
         .clients()
         .slice(mark)
         .some((message) => message.method === 'Runtime.evaluate'),
-      false
+      true
     );
-    assert.equal(isHeld(child.info.targetId), true);
+    assert.equal(isHeld(child.info.targetId), false);
   });
 }
 
-test('opener review preserves a conflicting hint during the first protected lookup', async (t) => {
+test('opener review resolves conflicting flight metadata against the opener document', async (t) => {
   const wire = protocol(t);
   const parent = page(wire, 'first-proof-parent', seven);
   refused(await attach(wire, parent.info.targetId));
+  const marker = 'first-proof';
+  flying(Date.now, undefined, marker);
+  t.after(() => landed(marker));
   const child = page(wire, 'first-proof-child', ordinary, {
     openerId: parent.info.targetId,
     canAccessOpener: true,
@@ -245,14 +299,15 @@ test('opener review preserves a conflicting hint during the first protected look
   await flush();
   const first = wire.held[0];
   assert.ok(first);
-  wire.hold((message) => message.method === 'Target.getTargetInfo');
+  wire.hold(() => false);
   wire.emit({
     method: 'Target.targetInfoChanged',
     params: { targetInfo: { ...parent.info, url: 'https://conflict.invalid/page' } },
   });
   await flush();
   wire.release(first);
-  refused(await pending.answer);
+  refused(await pending.answer, SIGNIN_HELD);
+  assert.equal(explicitlyHeld(child.info.targetId), false);
   wire.hold(() => false);
   for (const message of wire.held.slice()) wire.release(message);
 });
@@ -347,7 +402,7 @@ test('opener review refuses a dialog answer while its session is quarantined', a
   wire.emit({
     method: 'Target.targetInfoChanged',
     params: {
-      targetInfo: { ...child.info, openerId: 'unknown-protected-opener', canAccessOpener: true },
+      targetInfo: { ...child.info, url: seven },
     },
   });
   const mark = wire.clients().length;

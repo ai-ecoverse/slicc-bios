@@ -3,16 +3,25 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
-import puppeteer from 'puppeteer-core';
+import { chromium, errors as playwrightErrors } from 'playwright-core';
+import puppeteer, { TimeoutError as PuppeteerTimeoutError } from 'puppeteer-core';
 import { WebSocket, WebSocketServer } from 'ws';
-import { boot } from './bios.mjs';
+import { boot, eventually } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
+import { closeSummary, observeClose, stockCloseStages } from './stock-close-stages.mjs';
+import { observedPlacement } from './stock-placement-trace.mjs';
+import { removalMarkup, removalWorkflow } from './stock-removal.mjs';
+import { removalResult, removalTraffic } from './stock-removal-client.mjs';
+import { RemovalDeadline, removalProgress } from './stock-removal-progress.mjs';
+import { removalWire } from './stock-removal-wire.mjs';
 
-const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
-const SETTINGS = /slicc: refused: settings for a whole session/;
-const OUT_OF_REACH = /slicc: refused: seven’s own pages and the vault are out of reach/;
+const SCRIPTS =
+  /slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\./;
+const SETTINGS =
+  /slicc: refused: this setting or script could remain active on a protected document\. Change only the current document or request\./;
+const OUT_OF_REACH =
+  /slicc: refused: this page or frame is protected and cannot be read or controlled\./;
 const STEP_MS = 30000;
 const PERMISSION_ORIGIN = 'https://ordinary.test';
 const SAME_SITE_IFRAMES_ONLY = new Set(['extension']);
@@ -57,6 +66,15 @@ const fixture = createServer((req, res) => {
       `<iframe id="frame" src="http://frame.test:${fixture.address().port}/inner"></iframe>`,
       '<title>framed</title>'
     );
+  if (url.pathname === '/stock-removal')
+    return html(
+      removalMarkup(
+        'http://frame.test:' +
+          fixture.address().port +
+          '/inner?case=' +
+          encodeURIComponent(url.searchParams.get('case'))
+      )
+    );
   if (url.pathname === '/framed-same')
     return html('<iframe id="frame" src="/inner"></iframe>', '<title>framed</title>');
   if (url.pathname === '/inner') return html('<p id="inner">inner</p>', '<title>inner</title>');
@@ -74,6 +92,7 @@ const chrome = await launch({
   tools: false,
   args: CHROME_ARGS,
 });
+let stockPlacementBuild;
 const { port } = await devtools(chrome);
 const browser = await debuggerUrl(port);
 const SEVEN = `${new URL(chrome.url).origin}/os/`;
@@ -135,17 +154,18 @@ const watched = (id, text, outgoing) => {
   }
   if (took > HELD_MS) answers.push(`${asked.by} held ${asked.method}: ${took} ms`);
 };
-async function step(route, client, name, work) {
+async function step(route, client, name, work, diagnose = true) {
   const started = Date.now();
   const stopped = new AbortController();
   let timer;
   try {
+    const Deadline = diagnose ? Error : RemovalDeadline;
     return await Promise.race([
       work(stopped.signal),
       new Promise((_, reject) => {
         timer = setTimeout(
           () =>
-            reject(new Error(`${client} ${name} on the ${route} route took over ${STEP_MS} ms`)),
+            reject(new Deadline(`${client} ${name} on the ${route} route took over ${STEP_MS} ms`)),
           STEP_MS
         );
       }),
@@ -154,7 +174,7 @@ async function step(route, client, name, work) {
     clearTimeout(timer);
     stopped.abort();
     const took = Date.now() - started;
-    if (took > HELD_MS) {
+    if (diagnose && took > HELD_MS) {
       holds.push(`${route} ${client} ${name}: ${took} ms`);
       snapshots.set(`held ${client} ${name}`, [...traffic]);
       chromeShots.set(`held ${client} ${name}`, await readChrome());
@@ -319,8 +339,73 @@ async function vaultOpen(t, ws, route) {
   );
 }
 
-async function bridge(t, route) {
+async function bridge(t, route, removal) {
+  const sample = (id, text, out) => {
+    if (!removal) return watched(id, text, out);
+    try {
+      return removal.traffic.packet(id, JSON.parse(text), out);
+    } catch {
+      removal.incomplete = true;
+      removal.traffic.lost(id);
+    }
+  };
+  const recorder =
+    removal && route === 'devtools'
+      ? 'window.stockRemoval=(' +
+        removalWire.toString() +
+        ')(' +
+        JSON.stringify(removal.url) +
+        ',' +
+        JSON.stringify(removal.inner) +
+        ');'
+      : '';
+  const stages = { enabled: false, role: null, steps: [] };
   const seven = await chrome.page(t);
+  if (process.env.GITHUB_ACTIONS === 'true' && removal && route !== 'link') {
+    try {
+      stockPlacementBuild ??= observedPlacement(
+        readFileSync(new URL('../../src/seed/guard.js', import.meta.url), 'utf8')
+      );
+      await seven.init(() => {
+        window.stockPlacementTickets = new WeakMap();
+        window.stockPlacementActors = new Map();
+      });
+      chrome.overrides.set('/seed/guard.js', stockPlacementBuild);
+      t.after(() => chrome.overrides.delete('/seed/guard.js'));
+    } catch {
+      chrome.overrides.delete('/seed/guard.js');
+    }
+    removal.preReport = () => {
+      const pub = removal.traffic.summary();
+      if (!pub.confirmed || !pub.before || pub.before.duplicate) return null;
+      return seven
+        .evaluate((actor) => {
+          const ticket = window.stockPlacementActors.get(actor);
+          return ticket?.seen
+            ? {
+                dispatchRecorded: !!ticket.dispatched,
+                dispatchAt: ticket.dispatchAt ?? null,
+                taint: ticket.taint ?? null,
+                refusal: ticket.refusal ?? null,
+              }
+            : null;
+        }, pub.actor)
+        .then((report) => {
+          if (!report) return null;
+          const timeout = removal.beforeTimeout;
+          return {
+            ...report,
+            timeout: timeout ?? null,
+            taintAfterDispatchMs:
+              report.taint && report.dispatchAt !== null
+                ? report.taint.at - report.dispatchAt
+                : null,
+            taintAfterObservedTimeoutMs:
+              report.taint && timeout ? report.taint.at - timeout.at : null,
+          };
+        });
+    };
+  }
   const extension = new WebSocket(browser, { maxPayload: 256 * 1024 * 1024 });
   await new Promise((resolve, reject) => {
     extension.once('open', resolve);
@@ -342,7 +427,7 @@ async function bridge(t, route) {
     if (extension.readyState === 1) extension.send(JSON.stringify(command));
   });
   await seven.send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `Object.defineProperty(globalThis, 'crestDevTools', { configurable: true, value: Object.freeze({ webSocketDebuggerUrl: ${JSON.stringify(browser)} }) });`,
+    source: `Object.defineProperty(globalThis, 'crestDevTools', { configurable: true, value: Object.freeze({ webSocketDebuggerUrl: ${JSON.stringify(browser)} }) });try{window.stockTry=(${observeClose.toString()});window.stockStages=(${stockCloseStages.toString()})();${recorder}}catch{}`,
   });
   await seven.init(() => {
     globalThis.sliccKernelDebug = true;
@@ -353,9 +438,30 @@ async function bridge(t, route) {
       constructor(...args) {
         super(...args);
         if (!String(args[0]).includes('/devtools/browser/')) return;
+        const sample = window.stockTry?.(() =>
+          String(args[0]) === globalThis.crestDevTools.webSocketDebuggerUrl
+            ? window.stockStages.socket()
+            : undefined
+        );
+        const wire = window.stockTry?.(
+          () =>
+            String(args[0]) === globalThis.crestDevTools.webSocketDebuggerUrl &&
+            window.stockRemoval?.socket()
+        );
+        const parse = wire
+          ? (text) => {
+              try {
+                return JSON.parse(text);
+              } catch (error) {
+                window.stockRemoval.incomplete();
+                throw error;
+              }
+            }
+          : JSON.parse;
         const send = this.send.bind(this);
         this.send = (text) => {
-          const command = JSON.parse(text);
+          const command = parse(text);
+          window.stockTry?.(() => sample?.(command, true));
           const entry = { method: command.method, sessionId: command.sessionId, at: Date.now() };
           window.stockWire.set(command.id, entry);
           window.stockRecent = [...(window.stockRecent ?? []).slice(-59), entry];
@@ -365,10 +471,20 @@ async function bridge(t, route) {
               ...(window.stockChrome ?? []).slice(-199),
               `> ${command.method} ${String(command.sessionId ?? '').slice(0, 6)}`,
             ];
-          return send(text);
+          if (!wire) return send(text);
+          try {
+            const result = send(text);
+            wire(command, true);
+            return result;
+          } catch (error) {
+            window.stockRemoval.incomplete();
+            throw error;
+          }
         };
         this.addEventListener('message', ({ data }) => {
-          const message = JSON.parse(data);
+          const message = parse(data);
+          window.stockTry?.(() => sample?.(message, false));
+          if (wire) wire(message, false);
           window.stockWire.delete(message.id);
           if (window.stockQuiet.delete(message.id)) return;
           const params = message.params ?? {};
@@ -438,38 +554,84 @@ async function bridge(t, route) {
     runtime = runtimes[0];
   }
   const sockets = new Map();
-  await seven.expose('stockOut', ({ id, text, closed }) => {
+  await seven.expose('stockOut', ({ id, text, closed, recorded }) => {
+    if (removal && recorded !== undefined && id === removal.traffic.summary().actor)
+      removal.raw = recorded;
     const socket = sockets.get(id);
     if (!socket) return;
-    if (closed !== undefined) socket.close(1011, closed.slice(0, 120));
-    else if (socket.readyState === 1) {
-      watched(id, text, false);
+    if (closed !== undefined) {
+      removal?.traffic.lost(id);
+      socket.close(1011, closed.slice(0, 120));
+    } else if (socket.readyState === 1) {
+      sample(id, text, false);
       socket.send(text);
     }
   });
   await seven.evaluate(() => {
     window.stockConnections = new Map();
-    window.stockOpen = async (id, runtime) => {
+    const samplers = new Map();
+    window.stockOpen = async (id, runtime, enabled) => {
+      const tap = window.stockTry?.(() => window.stockStages.open(runtime === 'devtools', enabled));
+      const rec = window.stockRemoval;
+      if (runtime === 'devtools') rec?.open(id);
       try {
-        const connection = await globalThis.sliccBrowserHook({
-          runtime,
-          caller: { kind: 'device', id: 'stock-clients', name: 'stock-clients' },
-        });
-        connection.onmessage = (text) => window.stockOut(JSON.stringify({ id, text }));
-        connection.onclose = (reason) =>
-          window.stockOut(JSON.stringify({ id, closed: String(reason ?? '') }));
+        const caller = { kind: 'device', id: 'stock-clients', name: 'stock-clients' };
+        if (window.stockPlacementTickets)
+          window.stockTry?.(() => {
+            const ticket = {};
+            window.stockPlacementTickets.set(caller, ticket);
+            window.stockPlacementActors.set(id, ticket);
+          });
+        const connection = await globalThis.sliccBrowserHook({ runtime, caller });
+        connection.onmessage = (text) => {
+          if (rec) {
+            try {
+              rec.delivered(id, JSON.parse(text));
+            } catch {
+              rec.incomplete();
+            }
+          }
+          if (enabled) window.stockTry?.(() => tap?.publicText(text, false));
+          return window.stockOut(JSON.stringify({ id, text, recorded: rec?.report() }));
+        };
+        connection.onclose = (reason) => {
+          rec?.end(id);
+          if (enabled) window.stockTry?.(() => tap?.end());
+          return window.stockOut(
+            JSON.stringify({ id, closed: String(reason ?? ''), recorded: rec?.report() })
+          );
+        };
+        if (enabled) window.stockTry?.(() => samplers.set(id, tap));
         window.stockConnections.set(id, connection);
         return true;
       } catch (error) {
         return String(error?.message ?? error);
+      } finally {
+        rec?.opened();
+        window.stockTry?.(() => window.stockStages.opened(tap));
       }
     };
-    window.stockSend = (id, text) => {
+    window.stockSend = (id, text, role, phase, child) => {
+      if (phase === 'before' && window.stockPlacementActors?.has(id))
+        window.stockTry?.(() => {
+          const m = JSON.parse(text);
+          window.stockPlacementActors.get(id).before ??= { id: m.id, session: m.sessionId, child };
+        });
+      if (phase && window.stockRemoval) {
+        try {
+          window.stockRemoval.mark(id, JSON.parse(text), phase);
+        } catch {
+          window.stockRemoval.incomplete();
+        }
+      }
+      window.stockTry?.(() => samplers.get(id)?.publicText(text, true, role));
       window.stockConnections.get(id)?.send(text);
       return true;
     };
     window.stockClose = (id) => {
+      window.stockRemoval?.end(id);
       window.stockConnections.get(id)?.close();
+      window.stockTry?.(() => samplers.delete(id));
       window.stockConnections.delete(id);
       return true;
     };
@@ -488,18 +650,38 @@ async function bridge(t, route) {
     const asked = at.searchParams.get('runtime') || decodeURIComponent(at.pathname.slice(1));
     sockets.set(id, socket);
     let chain = seven
-      .evaluate((id, runtime) => window.stockOpen(id, runtime), id, asked)
+      .evaluate(
+        (id, runtime, enabled) => window.stockOpen(id, runtime, enabled),
+        id,
+        asked,
+        stages.enabled
+      )
       .then((opened) => {
         if (opened !== true) socket.close(1011, String(opened).slice(0, 120));
       });
     socket.on('message', (data) => {
       const text = data.toString();
-      watched(id, text, true);
+      const phase = sample(id, text, true);
+      const role = stages.role;
       chain = chain
-        .then(() => seven.evaluate((id, text) => window.stockSend(id, text), id, text))
+        .then(() =>
+          phase
+            ? seven.evaluate(
+                (id, text, role, phase, child) => window.stockSend(id, text, role, phase, child),
+                id,
+                text,
+                role,
+                phase,
+                phase === 'before' && removal?.preReport
+                  ? (removal.traffic.summary().child ?? null)
+                  : null
+              )
+            : seven.evaluate((id, text, role) => window.stockSend(id, text, role), id, text, role)
+        )
         .catch(() => {});
     });
     socket.on('close', () => {
+      removal?.traffic.lost(id);
       sockets.delete(id);
       chain = chain.then(() => seven.evaluate((id) => window.stockClose(id), id)).catch(() => {});
     });
@@ -512,12 +694,18 @@ async function bridge(t, route) {
   readChrome = () => seven.evaluate(() => window.stockChrome ?? []).catch(() => []);
   const wire = async () => {
     const now = Date.now();
-    const devtools = await seven.evaluate(() => [...window.stockWire.values()]).catch(() => []);
+    const [devtools, samples] = await seven
+      .evaluate(() => [
+        [...window.stockWire.values()],
+        window.stockTry?.(() => window.stockStages.report()) ?? [],
+      ])
+      .catch(() => [[], []]);
     const devtoolsRecent = await seven.evaluate(() => window.stockRecent ?? []).catch(() => []);
     const line = (entry) => `${entry.method} ${entry.sessionId ?? 'browser'} -${now - entry.at} ms`;
     const chrome = await seven.evaluate(() => window.stockChrome ?? []).catch(() => []);
     return {
       chrome,
+      closes: observeClose(() => closeSummary(stages.steps, samples)),
       unanswered: [...devtools, ...relayed.values()]
         .filter((entry) => now - entry.at > HELD_MS)
         .map(line),
@@ -532,6 +720,7 @@ async function bridge(t, route) {
     driven,
     wire,
     seven,
+    stages,
   };
 }
 
@@ -645,7 +834,7 @@ async function visibility(route, client, page) {
   process.stdout.write(`STOCK-VISIBILITY ${route} ${client} ${JSON.stringify(seen)}\n`);
 }
 
-async function puppeteerFlow(route, endpoint) {
+async function puppeteerFlow(route, endpoint, stages) {
   const run = (name, work) => step(route, 'puppeteer', name, work);
   current = `${route} puppeteer`;
   const connected = await run('connect', () =>
@@ -720,7 +909,29 @@ async function puppeteerFlow(route, endpoint) {
       SCRIPTS
     );
     await assert.rejects(late.setRequestInterception(true), SETTINGS);
-    for (const open of [page, popup, late]) await run(`close ${open.url()}`, () => open.close());
+    for (const [role, open] of [
+      ['page', page],
+      ['popup', popup],
+      ['late', late],
+    ]) {
+      const step = observeClose(() => {
+        if (!stages.enabled) return;
+        const record = { role, complete: false };
+        stages.steps.push(record);
+        stages.role = role;
+        return record;
+      });
+      try {
+        await run(`close ${open.url()}`, () => open.close());
+        observeClose(() => {
+          if (step) step.complete = true;
+        });
+      } finally {
+        observeClose(() => {
+          stages.role = null;
+        });
+      }
+    }
   } finally {
     await connected.disconnect();
   }
@@ -748,8 +959,13 @@ for (const route of ['devtools', 'extension', 'link'])
       );
     });
     await t.test('Playwright', () => playwright(route, endpoint));
-    await t.test('Puppeteer', () => puppeteerFlow(route, endpoint));
+    opened.stages.enabled = route === 'devtools' || route === 'link';
+    await t.test('Puppeteer', () => puppeteerFlow(route, endpoint, opened.stages));
     const wired = await opened.wire();
+    if (opened.stages.enabled)
+      observeClose(() =>
+        console.log('STOCK-CLOSE-SAMPLE ' + route + ' ' + JSON.stringify(wired.closes ?? []))
+      );
     for (const [name, lines] of chromeShots)
       console.log(`STOCK-CHROME ${route} at ${name}\n${lines.join('\n')}`);
     chromeShots.clear();
@@ -800,7 +1016,6 @@ async function rawClient(t, endpoint, follow = false) {
       socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });
   const leaked = (...values) => values.filter((value) => JSON.stringify(received).includes(value));
-  const mentions = (targetId) => JSON.stringify(received).includes(targetId);
   const attachments = () =>
     received.filter((message) => message.method === 'Target.attachedToTarget');
   const attachedAt = (type, url) =>
@@ -810,31 +1025,68 @@ async function rawClient(t, endpoint, follow = false) {
           message.params.targetInfo.type === type && message.params.targetInfo.url.startsWith(url)
       )
     );
-  return { send, received, leaked, mentions, attachments, attachedAt };
+  return { send, received, leaked, attachments, attachedAt };
 }
 
-async function unreachableFrame(client, frame, ...secrets) {
-  const listed = await client.send('Target.getTargets', {});
-  assert.equal(listed.error, undefined);
+async function readableChild(client, child, origin) {
+  const listing = await client.send('Target.getTargets', {});
+  assert.equal(listing.error, undefined);
+  const listed = listing.result.targetInfos.find((item) => item.targetId === child.targetId);
+  assert.equal(listed?.type, 'iframe');
+  assert.equal(listed.url, child.url);
   assert.ok(
-    !listed.result.targetInfos.some((info) => info.targetId === frame.targetId),
-    'the frame is not listed'
+    !listing.result.targetInfos.some((item) => item.targetId === child.parentId),
+    'the protected embedding page is not listed'
   );
-  const info = await client.send('Target.getTargetInfo', { targetId: frame.targetId });
-  assert.ok(info.error, 'its target info is refused');
+  const info = await client.send('Target.getTargetInfo', { targetId: child.targetId });
+  assert.equal(info.error, undefined);
+  assert.equal(info.result.targetInfo.targetId, child.targetId);
+  assert.equal(info.result.targetInfo.url, child.url);
   const attached = await client.send('Target.attachToTarget', {
-    targetId: frame.targetId,
+    targetId: child.targetId,
     flatten: true,
   });
-  console.log(
-    `STOCK-FRAME attach ${frame.url}: ${JSON.stringify(attached.error ?? attached.result)}`
+  assert.equal(attached.error, undefined);
+  const session = attached.result.sessionId;
+  assert.ok(typeof session === 'string' && session.length, 'the client received an iframe session');
+  const read = await client.send(
+    'Runtime.evaluate',
+    { expression: '[location.href, self.origin]', returnByValue: true },
+    session
   );
-  assert.ok(attached.error, 'attaching it by id is refused');
-  assert.ok(!client.mentions(frame.targetId), 'its target id never reaches the client');
-  assert.deepEqual(client.leaked(...secrets), []);
+  assert.equal(read.error, undefined);
+  assert.deepEqual(
+    read.result.result.value,
+    [child.url, origin],
+    'the session reads the ordinary child document'
+  );
+  await eventually(() => {
+    const notices = client.received.filter(
+      ({ method, params }) =>
+        (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') &&
+        params?.targetInfo?.targetId === child.targetId
+    );
+    assert.ok(
+      notices.every(({ params }) => params.targetInfo.url),
+      'discovery withheld the provisional child ID'
+    );
+    assert.ok(
+      notices.some(({ params }) => params.targetInfo.url === child.url),
+      `expected ordinary iframe discovery; saw ${notices.length} matching target notices without its address`
+    );
+  });
+  const targetId = child.parentId;
+  for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
+    const reply = await client.send(
+      method,
+      method === 'Target.attachToTarget' ? { targetId, flatten: true } : { targetId }
+    );
+    assert.match(reply.error?.message ?? '', /^slicc: refused:/, `${method} on the protected page`);
+    assert.equal(reply.result, undefined);
+  }
 }
 
-test('a raw client on the devtools route gets no listing, discovery, target info or attach of an ordinary frame nested in the vault, or of a sandboxed srcdoc frame in seven', {
+test('a raw devtools client can read an ordinary cross-site iframe and an opaque srcdoc, but not their protected embedding pages', {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const opened = await bridge(t, 'devtools');
@@ -850,12 +1102,12 @@ test('a raw client on the devtools route gets no listing, discovery, target info
       (info) => info.type === 'iframe' && match(info)
     );
 
-  await t.test('an ordinary cross-site frame nested in a vault page', async () => {
+  await t.test('an ordinary cross-site frame nested in a vault page', async (subtest) => {
     const { targetId } = await plain.send('Target.createTarget', {
       url: `${VAULT_ORIGIN}/vault-nest`,
       background: true,
     });
-    t.after(() => plain.send('Target.closeTarget', { targetId }).catch(() => {}));
+    subtest.after(() => plain.send('Target.closeTarget', { targetId }).catch(() => {}));
     await until('the nested frame loading', () => hits.has('frame.test/inner?n=nested-in-vault'));
     const nested = await until('the nested frame as its own target', () =>
       frames((info) => info.url.startsWith(`${FRAME}/inner?n=nested-in-vault`))
@@ -863,25 +1115,32 @@ test('a raw client on the devtools route gets no listing, discovery, target info
     console.log(
       `STOCK-FRAME nested: ${JSON.stringify({ url: nested.url, parentId: nested.parentId, vault: targetId })}`
     );
-    await unreachableFrame(client, nested, 'nested-in-vault', 'vault-nest', 'vault.sliccy.ai');
+    assert.equal(nested.parentId, targetId, 'the ordinary iframe belongs to this vault page');
+    await readableChild(client, nested, new URL(nested.url).origin);
+    assert.deepEqual(client.leaked('vault-nest', 'vault.sliccy.ai'), []);
   });
 
   await t.test("a sandboxed srcdoc frame in seven's page, the shape of a sprinkle", async () => {
-    const marker = `sprinkle-secret-${Date.now()}`;
-    await opened.seven.evaluate((marker) => {
+    const before = new Set(
+      (await plain.send('Target.getTargets', {})).targetInfos.map((info) => info.targetId)
+    );
+    await opened.seven.evaluate(() => {
       const frame = document.createElement('iframe');
       frame.setAttribute('sandbox', 'allow-scripts allow-forms');
-      frame.srcdoc = `<p id="inner">${marker}</p>`;
+      frame.srcdoc = '<p>ordinary sandbox</p>';
       document.body.appendChild(frame);
       return true;
-    }, marker);
+    });
     const sprinkle = await until('the sprinkle frame as its own target', () =>
-      frames((info) => info.url.startsWith('about:srcdoc'))
+      frames((info) => !before.has(info.targetId) && info.url === 'about:srcdoc')
     );
     console.log(
       `STOCK-SPRINKLE own iframe target: yes ${JSON.stringify({ url: sprinkle.url, parentId: sprinkle.parentId })}`
     );
-    await unreachableFrame(client, sprinkle, marker);
+    const host = await plain.send('Target.getTargetInfo', { targetId: sprinkle.parentId });
+    assert.equal(host.targetInfo?.type, 'page');
+    assert.equal(new URL(host.targetInfo.url).origin, new URL(SEVEN).origin);
+    await readableChild(client, sprinkle, 'null');
   });
 });
 
@@ -986,3 +1245,107 @@ test("a raw client with Puppeteer's auto-attach reads a cross-site iframe throug
     }
   );
 });
+
+for (const route of ['devtools', 'extension', 'link']) {
+  for (const client of ['Playwright', 'Puppeteer']) {
+    test(`stock ${client} captures the unchanged ordinary parent after cross-site iframe removal on the ${route} route`, {
+      timeout: 10 * 60 * 1000,
+      skip:
+        route === 'link' && !cliAtLeast(SLICC_VERSION, STOCK_CLI_MIN)
+          ? `the link route needs @ai-ecoverse/slicc ${STOCK_CLI_MIN} or later (pinned ${SLICC_VERSION})`
+          : false,
+    }, async (t) => {
+      const label = client.toLowerCase() + '-' + route + '-removal',
+        url = ORDINARY + '/stock-removal?case=' + label,
+        inner = FRAME + '/inner?case=' + label;
+      const removal = { url, inner, traffic: removalTraffic(url) };
+      const progress = removalProgress(
+        (e) =>
+          e instanceof
+          (client === 'Playwright' ? playwrightErrors.TimeoutError : PuppeteerTimeoutError)
+      );
+      const bounded = (name, work) => step(route, client, name, work, false);
+      const run = (name, work) =>
+        progress.at(name, () => {
+          const result = bounded(name, work);
+          if (name !== 'before removal screenshot' || !removal.preReport) return result;
+          return result.catch((error) => {
+            const kind = progress.kind(error);
+            if (kind === 'client timeout' || kind === 'fixture deadline')
+              removal.beforeTimeout = { kind, at: Date.now() };
+            throw error;
+          });
+        });
+      let browser,
+        page,
+        workflow = 'not reached';
+      const errors = [],
+        cleanupFailures = [];
+      try {
+        const opened = await progress.at('bridge setup', () => bridge(t, route, removal));
+        await progress.at('security setup', () => vaultOpen(t, opened.driven, label));
+        if (client === 'Playwright') {
+          browser = await run('connect', () => chromium.connectOverCDP(opened.endpoint));
+          const [context] = browser.contexts();
+          assert.ok(context, 'the default context');
+          page = await run('create removal page', () => context.newPage());
+        } else {
+          browser = await run('connect', () =>
+            puppeteer.connect({ browserWSEndpoint: opened.endpoint, protocolTimeout: STEP_MS })
+          );
+          page = await run('create removal page', () => browser.newPage());
+        }
+        workflow = 'started, not completed';
+        await removalWorkflow(page, run, url, inner, removal.traffic, progress);
+        workflow = 'same-document post-removal image returned';
+      } catch (error) {
+        progress.fail(error);
+        errors.push(error);
+      } finally {
+        removal.traffic.end();
+        if (page)
+          try {
+            await bounded('close removal page', () => page.close());
+          } catch (error) {
+            cleanupFailures.push({ stage: 'close removal page', kind: progress.kind(error) });
+            errors.push(error);
+          }
+        if (browser)
+          try {
+            await bounded('disconnect removal client', () =>
+              client === 'Playwright' ? browser.close() : browser.disconnect()
+            );
+          } catch (error) {
+            cleanupFailures.push({
+              stage: 'disconnect removal client',
+              kind: progress.kind(error),
+            });
+            errors.push(error);
+          }
+        const pub = removal.traffic.summary();
+        if (removal.preReport) {
+          const flags = await bounded('read pre-capture flags', removal.preReport).catch(
+            () => null
+          );
+          console.log('STOCK-PRE-CAPTURE ' + label + ' ' + JSON.stringify(flags));
+        }
+        console.log(
+          'STOCK-REMOVAL ' +
+            label +
+            ' ' +
+            JSON.stringify({
+              ...removalResult(
+                workflow,
+                pub,
+                removal.incomplete || pub.postGap || pub.otherPost ? null : removal.raw
+              ),
+              ...progress.report(pub, removal.incomplete),
+              cleanupFailures,
+            })
+        );
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, 'stock removal workflow and cleanup');
+    });
+  }
+}
