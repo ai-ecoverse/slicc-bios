@@ -180,7 +180,7 @@ export async function fakeRegistry(cdp, releases, remotes = REMOTES, { large = n
     for (const release of releases) body ??= await release.serve(request.url).catch(() => null);
     if (body !== null) asked.push(request.url);
     body ??= await download(request.url).catch(() => null);
-    if (body === null)
+    if (body === null || body === false)
       return cdp.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
     const { status = 200, body: answer = body, headers = [] } = body.status ? body : {};
     const bytes = Buffer.from(answer);

@@ -11,6 +11,8 @@ const UPSKILL = '@ai-ecoverse/gh-upskill';
 const TOOLS = `/opt/slicc/tools/node_modules/${UPSKILL}`;
 const SKILLS = '/usr/share/skills';
 const REPO = 'ai-ecoverse/upskill-fixture';
+const RAW = `https://raw.githubusercontent.com/${REPO}/`;
+const CODELOAD = `https://codeload.github.com/${REPO}/`;
 const OLD = 'a'.repeat(40);
 const NEW = 'b'.repeat(40);
 const skill = (version) =>
@@ -44,15 +46,25 @@ function fakeGitHub() {
   };
   const serve = async (address) => {
     const url = new URL(address);
-    if (url.hostname !== 'api.github.com') return null;
-    asked.push(`${url.pathname}${url.search}`);
-    const base = `/repos/${REPO}`;
     const path = decodeURIComponent(url.pathname);
+    if (address.startsWith(CODELOAD)) {
+      asked.push(address);
+      return false;
+    }
+    if (address.startsWith(RAW)) {
+      asked.push(address);
+      const at = `/${REPO}/${NEW}/`;
+      const file = path.startsWith(at) && FILES[path.slice(at.length)];
+      return file ? file.text : { status: 404, body: '404: Not Found' };
+    }
+    if (url.hostname !== 'api.github.com') return null;
+    asked.push(address);
+    const base = `/repos/${REPO}`;
     const query = url.searchParams;
     if (path === base) return json({ full_name: REPO, default_branch: 'main' });
     if (path === `${base}/commits` && query.get('path') === 'skills/demo')
       return commits(query.get('sha') === OLD ? OLD : NEW);
-    if (path === `${base}/commits/main` || path === `${base}/commits/${NEW}`)
+    if ([`${base}/commits/HEAD`, `${base}/commits/main`, `${base}/commits/${NEW}`].includes(path))
       return json({ sha: NEW });
     if (path === `${base}/git/trees/${NEW}`) return json(tree);
     const file = path.startsWith(`${base}/contents/`) && path.slice(`${base}/contents/`.length);
@@ -74,7 +86,11 @@ const releases = env.SLICC_UPSKILL_TGZ
       }),
     ]
   : [];
-await fakeRegistry(chrome.cdp, [github, ...releases], [...REMOTES, 'https://api.github.com/']);
+await fakeRegistry(
+  chrome.cdp,
+  [github, ...releases],
+  [...REMOTES, 'https://api.github.com/', RAW, CODELOAD]
+);
 
 async function client(page) {
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
@@ -188,11 +204,23 @@ test('seven ships upskill root-owned in /usr/bin: a cone runs it and lists the o
   assert.notEqual(unprivileged.code, '0', unprivileged.out);
   assert.match(unprivileged.out, /Permission denied|EACCES/, unprivileged.out);
 
+  const asking = github.asked.length;
   await start(page, `sudo upskill update demo --dest ${SKILLS}`, 'update-sudo', 'cone');
   const asked = await decide(page, 'once');
   assert.match(asked.command, /upskill update demo --dest \/usr\/share\/skills/);
   const updated = await finish(page, 'update-sudo');
   assert.equal(updated.code, '0', updated.out);
+  const fetched = github.asked.slice(asking);
+  assert.deepEqual(
+    fetched.filter((url) => !url.includes('/commits?')),
+    [
+      `${CODELOAD}tar.gz/HEAD`,
+      `https://api.github.com/repos/${REPO}/commits/HEAD`,
+      `https://api.github.com/repos/${REPO}/git/trees/${NEW}?recursive=1`,
+      ...Object.keys(FILES).map((file) => `${RAW}${NEW}/${file}`),
+    ],
+    fetched.join('\n')
+  );
 
   const after = await sh(
     page,
@@ -211,9 +239,5 @@ test('seven ships upskill root-owned in /usr/bin: a cone runs it and lists the o
     'root',
     'All 1 tracked skill(s) are up to date.',
   ]);
-  assert.ok(
-    github.asked.some((at) => at.startsWith(`/repos/${REPO}/git/trees/${NEW}`)),
-    github.asked.join('\n')
-  );
   assert.deepEqual(page.errors, []);
 });
