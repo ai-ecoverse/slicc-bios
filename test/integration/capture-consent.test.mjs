@@ -402,7 +402,7 @@ test('a hidden tab marks its title while a click waits, and another tab shows th
   const [there] = await b.evaluate(() => window.clickItems());
   assert.equal(there.here, false);
   await b.until(
-    (selector) => /Click in seven’s tab\./.test(window.deep(selector)?.textContent ?? ''),
+    (selector) => /Click in SLICC’s tab\./.test(window.deep(selector)?.textContent ?? ''),
     CLICK
   );
   assert.equal(
