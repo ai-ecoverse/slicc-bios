@@ -356,6 +356,15 @@ async function receiptOf(path) {
   return JSON.parse(await (await read(`var/lib/bios/${path}.json`)).text());
 }
 
+async function receipted(path, { resolved, integrity }) {
+  const kept = await receiptOf(path).then(
+    (receipt) => receipt?.integrity === integrity,
+    (error) => (error?.name === 'NotFoundError' || error instanceof SyntaxError ? false : null)
+  );
+  if (kept === false)
+    await save(`var/lib/bios/${path}.json`, JSON.stringify({ resolved, integrity }));
+}
+
 async function marked(paths) {
   for (const path of paths) {
     const receipt = await receiptOf(path).catch(() => null);
@@ -387,7 +396,12 @@ async function repair(entries, fresh) {
 
 async function add([path, entry], changed, stamps, fresh, replacing, started = () => {}) {
   const { resolved, integrity: expected } = entry;
-  if (await current(path, entry, changed).catch(() => false)) return 0;
+  if (await current(path, entry, changed).catch(() => false)) {
+    await receipted(path, entry).catch((error) =>
+      console.warn(`receipt of ${path} not restored yet: ${error.message}`)
+    );
+    return 0;
+  }
   started(path);
   const bytes = await download(resolved);
   await verify(bytes, expected, path);
