@@ -61,7 +61,7 @@
     "@ai-ecoverse/slicc-shared-web": "3.11.2",
     "@ai-ecoverse/slicc-spectrum": "2.29.0",
     "@ai-ecoverse/slicc-vault": "1.32.0",
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "aws4fetch": "1.0.20",
     "es-module-lexer": "3.0.5",
     "fake-indexeddb": "6.2.8",
