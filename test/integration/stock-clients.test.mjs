@@ -1016,7 +1016,6 @@ async function rawClient(t, endpoint, follow = false) {
       socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });
   const leaked = (...values) => values.filter((value) => JSON.stringify(received).includes(value));
-  const mentions = (targetId) => JSON.stringify(received).includes(targetId);
   const attachments = () =>
     received.filter((message) => message.method === 'Target.attachedToTarget');
   const attachedAt = (type, url) =>
@@ -1026,31 +1025,68 @@ async function rawClient(t, endpoint, follow = false) {
           message.params.targetInfo.type === type && message.params.targetInfo.url.startsWith(url)
       )
     );
-  return { send, received, leaked, mentions, attachments, attachedAt };
+  return { send, received, leaked, attachments, attachedAt };
 }
 
-async function unreachableFrame(client, frame, ...secrets) {
-  const listed = await client.send('Target.getTargets', {});
-  assert.equal(listed.error, undefined);
+async function readableChild(client, child, origin) {
+  const listing = await client.send('Target.getTargets', {});
+  assert.equal(listing.error, undefined);
+  const listed = listing.result.targetInfos.find((item) => item.targetId === child.targetId);
+  assert.equal(listed?.type, 'iframe');
+  assert.equal(listed.url, child.url);
   assert.ok(
-    !listed.result.targetInfos.some((info) => info.targetId === frame.targetId),
-    'the frame is not listed'
+    !listing.result.targetInfos.some((item) => item.targetId === child.parentId),
+    'the protected embedding page is not listed'
   );
-  const info = await client.send('Target.getTargetInfo', { targetId: frame.targetId });
-  assert.ok(info.error, 'its target info is refused');
+  const info = await client.send('Target.getTargetInfo', { targetId: child.targetId });
+  assert.equal(info.error, undefined);
+  assert.equal(info.result.targetInfo.targetId, child.targetId);
+  assert.equal(info.result.targetInfo.url, child.url);
   const attached = await client.send('Target.attachToTarget', {
-    targetId: frame.targetId,
+    targetId: child.targetId,
     flatten: true,
   });
-  console.log(
-    `STOCK-FRAME attach ${frame.url}: ${JSON.stringify(attached.error ?? attached.result)}`
+  assert.equal(attached.error, undefined);
+  const session = attached.result.sessionId;
+  assert.ok(typeof session === 'string' && session.length, 'the client received an iframe session');
+  const read = await client.send(
+    'Runtime.evaluate',
+    { expression: '[location.href, self.origin]', returnByValue: true },
+    session
   );
-  assert.ok(attached.error, 'attaching it by id is refused');
-  assert.ok(!client.mentions(frame.targetId), 'its target id never reaches the client');
-  assert.deepEqual(client.leaked(...secrets), []);
+  assert.equal(read.error, undefined);
+  assert.deepEqual(
+    read.result.result.value,
+    [child.url, origin],
+    'the session reads the ordinary child document'
+  );
+  await eventually(() => {
+    const notices = client.received.filter(
+      ({ method, params }) =>
+        (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') &&
+        params?.targetInfo?.targetId === child.targetId
+    );
+    assert.ok(
+      notices.every(({ params }) => params.targetInfo.url),
+      'discovery withheld the provisional child ID'
+    );
+    assert.ok(
+      notices.some(({ params }) => params.targetInfo.url === child.url),
+      `expected ordinary iframe discovery; saw ${notices.length} matching target notices without its address`
+    );
+  });
+  const targetId = child.parentId;
+  for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
+    const reply = await client.send(
+      method,
+      method === 'Target.attachToTarget' ? { targetId, flatten: true } : { targetId }
+    );
+    assert.match(reply.error?.message ?? '', /^slicc: refused:/, `${method} on the protected page`);
+    assert.equal(reply.result, undefined);
+  }
 }
 
-test('a raw devtools client can read a cross-site ordinary iframe in the vault, but not its protected page or a sandboxed srcdoc in seven', {
+test('a raw devtools client can read an ordinary cross-site iframe and an opaque srcdoc, but not their protected embedding pages', {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const opened = await bridge(t, 'devtools');
@@ -1080,78 +1116,31 @@ test('a raw devtools client can read a cross-site ordinary iframe in the vault, 
       `STOCK-FRAME nested: ${JSON.stringify({ url: nested.url, parentId: nested.parentId, vault: targetId })}`
     );
     assert.equal(nested.parentId, targetId, 'the ordinary iframe belongs to this vault page');
-    const listing = await client.send('Target.getTargets', {});
-    assert.equal(listing.error, undefined);
-    const listed = listing.result.targetInfos.find((item) => item.targetId === nested.targetId);
-    assert.equal(listed?.type, 'iframe');
-    assert.equal(listed.url, nested.url);
-    assert.ok(
-      !listing.result.targetInfos.some((item) => item.targetId === targetId),
-      'the vault page is not listed'
-    );
-    const info = await client.send('Target.getTargetInfo', { targetId: nested.targetId });
-    assert.equal(info.error, undefined);
-    assert.equal(info.result.targetInfo.targetId, nested.targetId);
-    assert.equal(info.result.targetInfo.url, nested.url);
-    const attached = await client.send('Target.attachToTarget', {
-      targetId: nested.targetId,
-      flatten: true,
-    });
-    assert.equal(attached.error, undefined);
-    const session = attached.result.sessionId;
-    assert.ok(
-      typeof session === 'string' && session.length,
-      'the client received an iframe session'
-    );
-    const read = await client.send(
-      'Runtime.evaluate',
-      { expression: 'location.href', returnByValue: true },
-      session
-    );
-    assert.equal(read.error, undefined);
-    assert.equal(
-      read.result.result.value,
-      nested.url,
-      'the session reads the ordinary child document'
-    );
-    await eventually(() => {
-      const notices = client.received.filter(
-        ({ method, params }) =>
-          (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') &&
-          params?.targetInfo?.targetId === nested.targetId
-      );
-      assert.ok(
-        notices.some(({ params }) => params.targetInfo.url === nested.url),
-        `expected ordinary iframe discovery; saw ${notices.length} matching target notices without its address`
-      );
-    });
-    for (const method of ['Target.getTargetInfo', 'Target.attachToTarget']) {
-      const reply = await client.send(
-        method,
-        method === 'Target.attachToTarget' ? { targetId, flatten: true } : { targetId }
-      );
-      assert.match(reply.error?.message ?? '', /^slicc: refused:/, `${method} on the vault page`);
-      assert.equal(reply.result, undefined);
-    }
+    await readableChild(client, nested, new URL(nested.url).origin);
     assert.deepEqual(client.leaked('vault-nest', 'vault.sliccy.ai'), []);
   });
 
   await t.test("a sandboxed srcdoc frame in seven's page, the shape of a sprinkle", async () => {
-    const marker = `sprinkle-secret-${Date.now()}`;
-    await opened.seven.evaluate((marker) => {
+    const before = new Set(
+      (await plain.send('Target.getTargets', {})).targetInfos.map((info) => info.targetId)
+    );
+    await opened.seven.evaluate(() => {
       const frame = document.createElement('iframe');
       frame.setAttribute('sandbox', 'allow-scripts allow-forms');
-      frame.srcdoc = `<p id="inner">${marker}</p>`;
+      frame.srcdoc = '<p>ordinary sandbox</p>';
       document.body.appendChild(frame);
       return true;
-    }, marker);
+    });
     const sprinkle = await until('the sprinkle frame as its own target', () =>
-      frames((info) => info.url.startsWith('about:srcdoc'))
+      frames((info) => !before.has(info.targetId) && info.url === 'about:srcdoc')
     );
     console.log(
       `STOCK-SPRINKLE own iframe target: yes ${JSON.stringify({ url: sprinkle.url, parentId: sprinkle.parentId })}`
     );
-    await unreachableFrame(client, sprinkle, marker);
+    const host = await plain.send('Target.getTargetInfo', { targetId: sprinkle.parentId });
+    assert.equal(host.targetInfo?.type, 'page');
+    assert.equal(new URL(host.targetInfo.url).origin, new URL(SEVEN).origin);
+    await readableChild(client, sprinkle, 'null');
   });
 });
 

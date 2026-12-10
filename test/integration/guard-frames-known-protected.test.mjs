@@ -471,7 +471,7 @@ test('an ordinary iframe whose parent page info is still unanswered is shown wit
   assert.equal(shownInfo(p, child).title, 'Cross title');
 });
 
-test('host policy: a sandboxed srcdoc is not published through its protected owner', async (t) => {
+test('host policy: an opaque sandboxed srcdoc under Seven is listed, attachable and readable', async (t) => {
   const { p } = await underPage(t, SEVEN);
   const child = frame(p, 'sprinkle', 'about:srcdoc', 'root', {
     securityOrigin: '://',
@@ -482,10 +482,60 @@ test('host policy: a sandboxed srcdoc is not published through its protected own
     false,
     'document classification uses its own fields'
   );
-  assert.equal(await listed(p, 'sprinkle'), undefined);
+  assert.equal((await listed(p, 'sprinkle'))?.url, 'about:srcdoc');
+  const info = await p.send('Target.getTargetInfo', { targetId: 'sprinkle' });
+  assert.equal(info.result?.targetInfo.targetId, 'sprinkle');
   const attached = await p.send('Target.attachToTarget', { targetId: 'sprinkle', flatten: true });
-  assert.match(attached.error?.message ?? '', REFUSED);
-  assert.equal(attached.result, undefined);
+  assert.equal(attached.error, undefined);
+  assert.equal(
+    (await evaluate(p, attached.result.sessionId)).result?.result?.value,
+    'synthetic-content'
+  );
+  assert.equal(await listed(p, 'root'), undefined);
+  assert.match(
+    (await p.send('Target.attachToTarget', { targetId: 'root', flatten: true })).error?.message ??
+      '',
+    REFUSED
+  );
+});
+
+for (const [missing, fields] of [
+  ['security origin', { securityOrigin: undefined }],
+  ['loader', { securityOrigin: 'null', loaderId: '' }],
+  ['matching child frame', { securityOrigin: 'null', id: 'unrelated' }],
+])
+  test(`a srcdoc under Seven without a ${missing} is not listed`, async (t) => {
+    const { p } = await underPage(t, SEVEN);
+    frame(p, 'child', 'about:srcdoc', 'root', fields);
+    assert.equal(await listed(p, 'child'), undefined);
+  });
+
+test('an attachment status update during an opaque origin check shares the child tree read', {
+  timeout: 5000,
+}, async (t) => {
+  const { p } = await underPage(t, SEVEN);
+  const child = frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: '' });
+  const read = (m) => m.method === 'Page.getFrameTree' && p.sessions.get(m.sessionId) === 'child';
+  p.hold(read);
+  const entry = listed(p, 'child');
+  await eventually(() =>
+    assert.equal(p.held.filter(read).length, 1, 'one child tree read is outstanding')
+  );
+  child.info.attached = true;
+  p.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: { ...child.info } } });
+  p.hold(() => false);
+  p.release(p.held.find(read));
+  assert.equal((await entry)?.url, 'about:srcdoc');
+  await eventually(() =>
+    assert.ok(
+      p.delivered.some(
+        ({ method, params }) =>
+          method === 'Target.targetInfoChanged' && params?.targetInfo?.targetId === 'child'
+      ),
+      'the verified child is announced'
+    )
+  );
+  assert.equal(p.sent.filter(read).length, 1, 'discovery did not start a second inspection');
 });
 
 test('host policy: an about:blank iframe with no protected opener or parent is ordinary', async (t) => {

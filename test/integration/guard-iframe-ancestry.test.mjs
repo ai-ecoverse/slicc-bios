@@ -141,15 +141,18 @@ test('an ordinary iframe nested inside a protected iframe is ordinary: shown, li
   assert.deepEqual(leaks(p, SECRET), []);
 });
 
-test("an srcdoc iframe whose TargetInfo has no parentId and whose frame tree names seven's page is unlisted and unattachable", async (t) => {
+test("an inherited srcdoc iframe whose tree reports seven's origin is unlisted and unattachable", async (t) => {
   const p = setup(t);
   p.target('seven', 'page', {
     ...plainFrame('seven'),
     url: `${protectedOrigin}/os/`,
     securityOrigin: protectedOrigin,
   });
-  frame(p, 'sprinkle', 'about:srcdoc', 'seven', null);
-  frame(p, 'framed', 'about:srcdoc', 'seven', null).info.parentFrameId = 'seven';
+  for (const id of ['sprinkle', 'framed']) {
+    const child = frame(p, id, 'about:srcdoc', 'seven', null);
+    child.tree.frame.securityOrigin = protectedOrigin;
+    if (id === 'framed') child.info.parentFrameId = 'seven';
+  }
   await unreachable(p, 'sprinkle');
   await unreachable(p, 'framed');
   assert.ok(
@@ -199,6 +202,7 @@ for (const protectedPage of [false, true]) {
       protectedPage ? [] : ['Target.targetCreated']
     );
     child.info.url = child.tree.frame.url = 'about:srcdoc';
+    child.tree.frame.securityOrigin = protectedPage ? protectedOrigin : new URL(CROSS).origin;
     assert.deepEqual(
       await announce('Target.targetInfoChanged'),
       protectedPage ? [] : ['Target.targetInfoChanged']
@@ -515,10 +519,9 @@ for (const [variant, url, origin] of [
       !p.delivered.some((message) => JSON.stringify(message).includes(secret)),
       'no delivered envelope or param names the protected session'
     );
-    if (url === 'about:srcdoc') {
-      assert.equal(shown(p, child), false);
-      await unreachable(p, 'nested');
-    } else await reachable(p, 'nested');
+    assert.equal(shown(p, child), false, 'the hidden parent session carries no attachment');
+    await reachable(p, 'nested');
+    await unreachable(p, 'secret');
     assert.ok(child);
     assert.deepEqual(leaks(p, SECRET), []);
   });

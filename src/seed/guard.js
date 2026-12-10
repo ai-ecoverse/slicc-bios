@@ -47,6 +47,8 @@ export const RELOADED = 'slicc: refused: a reload of this tab was already reques
 const REVIVES = new Set(['targetId', 'ignoreCache']);
 const ANSWERABLE = /^https?:/i;
 const SRCDOC = /^about:srcdoc(?:[?#]|$)/i;
+const opaqueSrcdoc = (frame) =>
+  SRCDOC.test(frame.url) && ['null', '://', ''].includes(frame.securityOrigin);
 const TIMEOUTS = new WeakSet();
 export const RELOADS_FULL =
   'slicc: refused: the guard is reloading too many tabs at once; wait a few seconds before another reload';
@@ -1379,6 +1381,7 @@ class Guard {
   workerReceipts = new WeakMap();
   hiddenTargetRemovals = new WeakSet();
   srcdocOwners = new Map();
+  srcdocInspections = new WeakMap();
   closingPages = new Map();
   pendingCloseChecks = new WeakMap();
   readiness = new Map();
@@ -2440,7 +2443,7 @@ class Guard {
     if (owners.size === 1) return owners.values().next().value;
   }
 
-  ordinarySrcdocOwner(info) {
+  ordinaryFrameTarget(info) {
     return (
       info &&
       (info.type === 'iframe' || info.type === 'page') &&
@@ -2455,18 +2458,94 @@ class Guard {
     );
   }
 
-  async verifySrcdocOwners(info, limit = ANSWER_MS, placement) {
+  async readOpaqueSrcdoc(info, receipt, deadline, issued) {
+    const { targetId, url } = info;
+    if (!SRCDOC.test(url) || Date.now() >= deadline) return false;
+    const generation = this.revisions.get(targetId)?.srcdoc;
+    const eligible = () =>
+      this.srcdocOwners.get(targetId) === receipt &&
+      !this.closed &&
+      !this.closing &&
+      !this.retiredTargets.has(targetId) &&
+      this.revisions.get(targetId)?.srcdoc === generation &&
+      this.sameSrcdocInfo(this.targets.get(targetId)?.info, info);
+    if (!eligible()) return false;
+    const nav = this.navs.get(targetId);
+    const witness = issued ?? (this.liveGuardian(nav, nav?.session) ? nav.session : undefined);
+    const bound = () =>
+      !witness ||
+      (this.scopeTarget(witness) === targetId &&
+        !this.gone.has(witness) &&
+        !this.detachedSessions.has(witness) &&
+        (issued ? !this.blocked.has(issued) : this.liveGuardian(nav, witness)));
+    const read = async (session) => {
+      const current = () =>
+        eligible() &&
+        bound() &&
+        !this.gone.has(session) &&
+        !this.detachedSessions.has(session) &&
+        Date.now() < deadline;
+      if (!current()) return;
+      const observation = await this.replacementTree(session, deadline, current);
+      const root = observation?.tree.frame;
+      if (
+        observation?.session !== session ||
+        !current() ||
+        !root ||
+        root.id !== targetId ||
+        documentLocation(root) !== url ||
+        typeof root.loaderId !== 'string' ||
+        !root.loaderId ||
+        typeof root.parentId !== 'string' ||
+        !root.parentId ||
+        root.parentId === root.id ||
+        (info.parentFrameId && root.parentId !== info.parentFrameId) ||
+        !this.confirmReplacement(targetId, observation) ||
+        root.unreachableUrl !== undefined ||
+        root.unreachableURL !== undefined ||
+        !opaqueSrcdoc(root)
+      )
+        return;
+      const doc = this.ownOrigins.get(targetId);
+      if (!doc?.opaqueSrcdoc || doc.loader !== root.loaderId || doc.frame !== root.id) return;
+      return (subject) =>
+        eligible() &&
+        bound() &&
+        this.sameSrcdocInfo(subject, info) &&
+        this.documentRoots.get(targetId) === root.id &&
+        this.ownOrigins.get(root.id) === doc &&
+        this.ordinaryFrameTarget(subject);
+    };
+    const proof = witness
+      ? await read(witness)
+      : await this.withPrivate(targetId, undefined, read, deadline);
+    if (!proof?.(info) || Date.now() >= deadline) return false;
+    receipt.current = proof;
+    return true;
+  }
+
+  async verifySrcdocOwners(info, limit = ANSWER_MS, placement, session, inspection) {
     const { targetId } = info;
     if (
       info.type !== 'iframe' ||
       (!this.srcdocOwners.has(targetId) && this.srcdocOwners.size >= REMEMBERED)
     )
       return false;
-    const receipt = { placement };
+    if (inspection) {
+      return (
+        (await this.within(inspection.work, limit)) === true &&
+        inspection.receipt.current?.(info) === true
+      );
+    }
+    const receipt = { placement, info };
     this.srcdocOwners.set(targetId, receipt);
+    const deadline = Date.now() + limit;
     try {
-      return await this.readSrcdocOwners(info, receipt, Date.now() + limit);
+      if (await this.readSrcdocOwners(info, receipt, deadline)) return true;
+      receipt.opaque = this.readOpaqueSrcdoc(info, receipt, deadline, session);
+      return await receipt.opaque;
     } finally {
+      delete receipt.opaque;
       if (!receipt.current && this.srcdocOwners.get(targetId) === receipt)
         this.srcdocOwners.delete(targetId);
     }
@@ -2492,7 +2571,7 @@ class Guard {
       )
         return false;
       this.learn(owner);
-      if (!this.ordinarySrcdocOwner(owner)) return false;
+      if (!this.ordinaryFrameTarget(owner)) return false;
       path.push({ id, revision, url: owner.url, type: owner.type });
       child = owner;
     }
@@ -2511,7 +2590,7 @@ class Guard {
           return false;
         subject = this.targets.get(step.id)?.info;
         if (
-          !this.ordinarySrcdocOwner(subject) ||
+          !this.ordinaryFrameTarget(subject) ||
           subject.type !== step.type ||
           subject.url !== step.url
         )
@@ -2528,11 +2607,11 @@ class Guard {
     return this.needsEmbeddingOwner(info) && !this.srcdocOwners.get(info.targetId)?.current?.(info);
   }
 
-  async ownerRefusal(targetId, info, limit) {
+  async ownerRefusal(targetId, info, limit, session, inspection) {
     if (info && (await this.confirmHeldAncestry(info))) return SIGNIN_HELD;
     if (
       this.needsEmbeddingOwner(info ?? this.targets.get(targetId)?.info) &&
-      (!info || !(await this.verifySrcdocOwners(info, limit)))
+      (!info || !(await this.verifySrcdocOwners(info, limit, undefined, session, inspection)))
     )
       return PROTECTED;
     return null;
@@ -2822,9 +2901,11 @@ class Guard {
         return;
       this.replaceOwnDocument(id, frame);
     }
+    const opaque = opaqueSrcdoc(frame);
     const same = prior?.frame === frame.id && prior.loader === loader;
     if (
       same &&
+      prior.opaqueSrcdoc === opaque &&
       prior.positive === positive &&
       prior.errorPage === (frame.url === ERROR_PAGE) &&
       !committed &&
@@ -2837,6 +2918,7 @@ class Guard {
       frame: frame.id,
       loader,
       positive,
+      opaqueSrcdoc: opaque,
       origin: this.is.frameClass(inherited ?? frame).origin,
       errorPage: frame.url === ERROR_PAGE,
       failedUrl: frame.url === ERROR_PAGE ? frame.unreachableUrl : undefined,
@@ -6538,7 +6620,8 @@ class Guard {
 
   async current(targetId, limit = ANSWER_MS, early, attaching, hint) {
     const info = await this.currentInfo(targetId, limit, early);
-    if (await this.ownerRefusal(targetId, info, limit)) return true;
+    if (await this.ownerRefusal(targetId, info, limit, undefined, this.srcdocInspections.get(hint)))
+      return true;
     if (info && !attaching && this.refusedSetups.has(targetId)) {
       await this.checkRefusedSetup(targetId);
       if (this.refusedSetups.has(targetId)) return true;
@@ -8692,7 +8775,7 @@ class Guard {
       parent.frameId === parentFrame &&
       this.published.has(outer) &&
       this.targets.get(owner)?.type === 'page' &&
-      this.ordinarySrcdocOwner(this.targets.get(owner)?.info) &&
+      this.ordinaryFrameTarget(this.targets.get(owner)?.info) &&
       this.navs.get(owner) === guardian &&
       this.liveGuardian(guardian, guardian?.session) &&
       this.revisions.get(target) === revision &&
@@ -8729,7 +8812,7 @@ class Guard {
     )
       return this.uncertainProof(targetId);
     this.learn(info);
-    const refusal = await this.ownerRefusal(targetId, info);
+    const refusal = await this.ownerRefusal(targetId, info, undefined, sessionId);
     if (refusal) {
       this.cut(sessionId, parent, refusal === SIGNIN_HELD);
       return false;
@@ -9147,6 +9230,13 @@ class Guard {
   receiveHint(message) {
     const info = message.params?.targetInfo;
     if (!info?.targetId) return;
+    const inspection = this.srcdocOwners.get(info.targetId);
+    if (
+      message.method === 'Target.targetInfoChanged' &&
+      inspection?.opaque &&
+      this.sameSrcdocInfo(inspection.info, info)
+    )
+      this.srcdocInspections.set(message, { receipt: inspection, work: inspection.opaque });
     this.hints.set(info.targetId, message);
     if (info.type === 'page') {
       const doc = this.noticeDocument(info.targetId);
@@ -9304,7 +9394,11 @@ class Guard {
   hintCurrent(info, message) {
     if (this.hinted(info) || this.is.url(info?.url))
       return this.answered(this.current(info?.targetId, ANSWER_MS, undefined, undefined, message));
-    return this.within(this.current(info?.targetId, HINT_MS), HINT_MS + ANSWER_MS);
+    const inspection = this.srcdocInspections.has(message) ? message : undefined;
+    return this.within(
+      this.current(info?.targetId, HINT_MS, undefined, undefined, inspection),
+      HINT_MS + ANSWER_MS
+    );
   }
 
   learnTargetHint(info) {
@@ -9598,7 +9692,7 @@ class Guard {
     if (this.hiddenSrcdoc(info)) {
       const deadline = Date.now() + ANSWER_MS;
       const placement = await this.attachmentPlacement(sessionId, entry, notice, deadline);
-      if (!(await this.verifySrcdocOwners(info, deadline - Date.now(), placement))) {
+      if (!(await this.verifySrcdocOwners(info, deadline - Date.now(), placement, sessionId))) {
         if (this.publishing(sessionId, info.targetId, entry)) this.cut(sessionId, outer, false);
         return;
       }
@@ -14219,6 +14313,26 @@ class Guard {
     return !before || this.onlySkippableTargetChange(before, info) ? info : undefined;
   }
 
+  sameSrcdocInfo(before, after) {
+    return (
+      before &&
+      after &&
+      before.title === after.title &&
+      this.onlySkippableTargetChange({ ...before, attached: after.attached }, after)
+    );
+  }
+
+  srcdocRevision(targetId, { method, params }, previous) {
+    if (!this.srcdocOwners.has(targetId)) return;
+    if (
+      method === 'Target.detachedFromTarget' ||
+      ((method === 'Target.attachedToTarget' || method === 'Target.targetInfoChanged') &&
+        this.sameSrcdocInfo(this.targets.get(targetId)?.info, params?.targetInfo))
+    )
+      return previous?.srcdoc;
+    return {};
+  }
+
   receiveNavigation(message) {
     const committed = this.noteNavigation(message.sessionId, message.method, message.params);
     const targetId =
@@ -14230,7 +14344,8 @@ class Guard {
       (message.method?.startsWith('Target.target') ||
         NAVIGATED.has(message.method) ||
         STRUCTURE.has(message.method) ||
-        (this.aggregateByChild.has(targetId) && message.method === 'Page.documentOpened'))
+        ((this.aggregateByChild.has(targetId) || this.srcdocOwners.has(targetId)) &&
+          message.method === 'Page.documentOpened'))
     ) {
       const placement = this.childPlacementGeneration(targetId, message);
       const prev = this.revisions.get(targetId);
@@ -14242,6 +14357,7 @@ class Guard {
         this.sameDocumentOrdinary(message.params.url);
       this.revisions.set(targetId, {
         placement,
+        srcdoc: this.srcdocRevision(targetId, message, prev),
         replyPlacement:
           placement === prev?.placement || sameLocation ? prev?.replyPlacement : placement,
         token: Symbol(),
