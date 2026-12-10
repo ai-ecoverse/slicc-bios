@@ -561,6 +561,110 @@ test('a failed download shows Retry, and Retry installs it', async (t) => {
   assert.deepEqual(page.errors, []);
 });
 
+const OLD_XXD = '9.2.1167-1';
+const SYSTEM_GLOBAL = 'usr/local/share/pnpm/global/v11';
+const UPDATE_FAILED =
+  "Couldn't update xxd: pnpm stopped with an error, shown in the install log. Retry.";
+
+const onDisk = async (page, name) =>
+  (
+    await page.evaluate(
+      async ([global, name]) => {
+        const into = async (dir, path) => {
+          for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part);
+          return dir;
+        };
+        const groups = await into(await navigator.storage.getDirectory(), global).catch(() => null);
+        const found = [];
+        if (!groups) return found;
+        for await (const group of groups.values()) {
+          if (group.kind !== 'directory') continue;
+          const manifest = await into(group, `node_modules/${name}`)
+            .then(async (dir) => (await (await dir.getFileHandle('package.json')).getFile()).text())
+            .catch(() => null);
+          if (manifest !== null) found.push(JSON.parse(manifest).version);
+        }
+        return found;
+      },
+      [SYSTEM_GLOBAL, name]
+    )
+  ).sort(compare);
+
+test('an Update whose offered tarball answers 404 fails before pnpm extracts anything: the row and the disk keep the version it had, which still runs, a file in /home stays, and Retry installs the offered version', async (t) => {
+  const page = await chrome.page(t);
+  const offered = LATEST[XXD];
+  offer({ [XXD]: offered });
+  await boot(page);
+  await state(page, 'xxd', 'available');
+  await run(
+    page,
+    `printf 'draft 1\\n' > /home/notes.txt; pnpm add -g ${XXD}@${OLD_XXD} >/dev/null 2>&1; echo "by hand $((40+$?))"`
+  );
+  await shows(page, 'by hand 40', 300000);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await state(page, 'xxd', 'outdated');
+  assert.deepEqual(await onDisk(page, XXD), [OLD_XXD]);
+  assert.equal(await read(page, 'home/notes.txt'), 'draft 1\n');
+
+  const tarball = new RegExp(`/-/wasm-xxd-${offered.replaceAll('.', '\\.')}\\.tgz$`);
+  const before = registry.asked.length;
+  registry.only = tarball;
+  registry.tarballs = 404;
+  let failed;
+  try {
+    failed = await act(page, 'xxd', 'update');
+  } finally {
+    registry.tarballs = 0;
+    registry.only = null;
+  }
+  const asked404 = registry.asked
+    .slice(before)
+    .filter((url) => tarball.test(new URL(url).pathname)).length;
+  const [row] = await items(page);
+  const [{ log }] = await packageItems(page);
+  const disk = await onDisk(page, XXD);
+  console.log(JSON.stringify({ afterFailure: { failed, asked404, row, disk } }));
+  assert.equal(failed, UPDATE_FAILED);
+  assert.ok(asked404 > 0, `pnpm never asked for ${tarball}`);
+  assert.equal(
+    row.version,
+    disk.at(-1) ?? null,
+    `the row reads ${row.version}, the disk has ${disk.join(', ') || 'no xxd'}`
+  );
+  assert.deepEqual(disk, [OLD_XXD], 'a 404 before extraction leaves the version it had');
+  assert.deepEqual(row, {
+    id: 'xxd',
+    state: 'failed',
+    version: OLD_XXD,
+    offered,
+    actions: ['retry', 'remove'],
+    error: UPDATE_FAILED,
+  });
+  assert.ok(log.startsWith(`${XXD}@${offered}\n`), log);
+  assert.match(log, /\b404\b/);
+  await run(page, 'echo hi | xxd | sed "s/^/kept /"');
+  await shows(page, 'kept 00000000: 6869 0a');
+  assert.equal(await read(page, 'home/notes.txt'), 'draft 1\n');
+
+  assert.equal(await act(page, 'xxd', 'retry'), 'ok');
+  const [retried] = await items(page);
+  const updated = await onDisk(page, XXD);
+  console.log(JSON.stringify({ afterRetry: { row: retried, disk: updated } }));
+  assert.deepEqual(updated, [offered]);
+  assert.deepEqual(retried, {
+    id: 'xxd',
+    state: 'installed',
+    version: offered,
+    offered,
+    actions: ['remove'],
+    error: null,
+  });
+  await run(page, 'echo hi | xxd | sed "s/^/updated /"');
+  await shows(page, 'updated 00000000: 6869 0a');
+  assert.equal(await read(page, 'home/notes.txt'), 'draft 1\n');
+  assert.deepEqual(page.errors, []);
+});
+
 test('the Install / Update panel offers the catalog, in every state', async (t) => {
   const page = await chrome.page(t);
   registry.reset();
