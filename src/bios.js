@@ -6,6 +6,7 @@ import { resetInstaller, writers } from './seed/writers.js';
 import { disarmLine, disarmSix } from './sw/disarm.js';
 import { intercept } from './sw/register.js';
 import { sixStep } from './sw/six.js';
+import { showWorkerless, workerless } from './sw/workerless.js';
 
 neverCached();
 
@@ -13,6 +14,7 @@ const quiet = {
   begin() {},
   report() {},
   done() {},
+  stop: showWorkerless,
   fail(name, message) {
     const drawer = document.querySelector('.diagnostics');
     document.querySelector('.splash').dataset.state = 'failed';
@@ -29,6 +31,12 @@ const { splash } = await import('./sw/splash.js').catch((error) => {
   console.warn(`bios: booting without the splash, ${error.message}`);
   return { splash: quiet };
 });
+
+const missing = workerless();
+if (missing) {
+  splash.stop(missing);
+  throw new Error(`bios: stopped before the first step, ${missing.cause}`);
+}
 
 export function uiPage(hash) {
   return new URLSearchParams(hash.slice(1)).has('seat') ? 'os/join.html' : 'os/';
