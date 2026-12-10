@@ -4,8 +4,9 @@ import { after, test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { boot } from './bios.mjs';
 import { launch, RELEASES_KEY } from './chrome.mjs';
+import { fakeRegistry, REMOTES } from './fake-npm.mjs';
 
-const chrome = await launch({ tools: false });
+const chrome = await launch({ tools: false, intercept: [] });
 after(() => chrome.close());
 
 const current = await readFile(new URL('../../src/sw.js', import.meta.url), 'utf8');
@@ -13,6 +14,14 @@ const { dependencies } = JSON.parse(
   await readFile(new URL('../../src/packages/package.json', import.meta.url), 'utf8')
 );
 const NPM = `https://registry.npmjs.org/@ai-ecoverse%2Fslicc-kernel/${dependencies['@ai-ecoverse/slicc-kernel']}`;
+const TIMING = [['timing-allow-origin', '*']];
+const GITHUB = 'https://raw.githubusercontent.com/';
+const npm = {
+  async serve(url) {
+    return url === NPM ? { status: 200, body: await download(NPM), headers: TIMING } : null;
+  },
+};
+const registry = await fakeRegistry(chrome.cdp, [npm], [...REMOTES, GITHUB]);
 const HOLD = 5000;
 const SIZE = 64 * 1024 * 1024;
 let bump = 0;
@@ -76,12 +85,14 @@ async function updateWhileHolding(page, url, traffic = null) {
       performance.setResourceTimingBufferSize(100000);
       let busy = Boolean(traffic);
       let fetched = 0;
+      let failed = 0;
       const loop = async () => {
         while (busy) {
-          await fetch(traffic, { cache: 'no-store' })
-            .then((response) => response.arrayBuffer())
-            .catch(() => undefined);
-          fetched += 1;
+          const ok = await fetch(traffic, { cache: 'no-store' })
+            .then((response) => response.arrayBuffer().then(() => response.ok))
+            .catch(() => false);
+          if (ok) fetched += 1;
+          else failed += 1;
         }
       };
       const loops = [];
@@ -96,16 +107,17 @@ async function updateWhileHolding(page, url, traffic = null) {
       await until(hold);
       busy = false;
       await Promise.all(loops);
-      if (traffic) log.push(`${at()} fetched ${traffic} ${fetched} times`);
+      if (traffic) log.push(`${at()} fetched ${traffic} ${fetched} times, ${failed} failed`);
       const own = new URL('/os/notices.js', location.href).href;
       await (await fetch(own, { cache: 'no-store' })).text();
+      const entries = (name) => performance.getEntriesByName(new URL(name, location.href).href);
       const sources = (name) => [
-        ...new Set(
-          performance
-            .getEntriesByName(new URL(name, location.href).href)
-            .map((entry) => entry.workerMatchedSourceType)
-        ),
+        ...new Set(entries(name).map((entry) => entry.workerMatchedSourceType)),
       ];
+      if (traffic) {
+        const timed = entries(traffic).filter((entry) => entry.responseStart > 0).length;
+        log.push(`${at()} ${entries(traffic).length} entries, ${timed} with timing allowed`);
+      }
       return {
         log,
         held,
@@ -159,9 +171,11 @@ test('an update activates within 5 s of the cancel while the page keeps fetching
   chrome.overrides.set('/os/held.bin', Buffer.alloc(SIZE, 7));
   await download(NPM);
   const streamed = await updateWhileHolding(page, '/os/held.bin', NPM);
-  const log = streamed.log.join('\n');
+  const served = registry.asked.filter((url) => url === NPM).length;
+  const log = [...streamed.log, `the fixture answered ${NPM} ${served} times`].join('\n');
   assert.deepEqual([streamed.held, streamed.released], ['installed', 'activated'], log);
   assert.ok(streamed.fetched >= 20, log);
+  assert.ok(served >= streamed.fetched, log);
   assert.deepEqual(streamed.sources, { own: ['fetch-event'], traffic: ['network'] }, log);
   const kernel = await page.evaluate(() =>
     Promise.all(

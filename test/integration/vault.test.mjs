@@ -1256,12 +1256,12 @@ test('the live vault answers on vault.sliccy.ai (smoke)', async (t) => {
   t.diagnostic('the hello itself is answered only for seven’s origins, which the harness can’t be');
 });
 
-test('the vault’s endpoints entries show in Activity as named hosts, never "undefined", and Unpin shows on a live pin and sends the vault one unpin for its name', async (t) => {
+test('the vault’s endpoints entries show in Activity as named hosts, never "undefined", a scrub-only mcp entry as sent with no token and no name next to an ordinary mcp entry with its name, server and request, and Unpin shows on a live pin and sends the vault one unpin for its name', async (t) => {
   const now = Date.now();
   const entry = (seq, minutes, fields) => ({
     type: 'endpoints',
     seq,
-    id: `endpoints-${seq}`,
+    id: `audit-${seq}`,
     at: now - minutes * 60000,
     uid: null,
     tag: null,
@@ -1272,6 +1272,18 @@ test('the vault’s endpoints entries show in Activity as named hosts, never "un
     locked: false,
     secrets: ['HARBOR_MCP_TOKEN', 'TIDE_STATION_TOKEN'],
     audit: [
+      entry(16, 1, { type: 'mcp', uid: 0, server: 'tide-mcp', scrubOnly: true }),
+      entry(15, 1, {
+        type: 'mcp',
+        name: 'HARBOR_MCP_TOKEN',
+        uid: 1000,
+        tag: 'cone',
+        server: 'harbor-mcp',
+        domain: 'mcp.harbor.example',
+        method: 'POST',
+        path: '/mcp',
+        exit: 'page',
+      }),
       entry(14, 2, {
         unpinned: { name: 'TIDE_STATION_TOKEN', server: 'tide-mcp', host: 'mcp.tide.example' },
       }),
@@ -1294,7 +1306,7 @@ test('the vault’s endpoints entries show in Activity as named hosts, never "un
   await page.init(override(fake.origin));
   await boot(page);
   await page.evaluate(() => document.querySelector('slicc-app').show('settings'));
-  const rows = await page.within(60000, () => {
+  const activity = (count) => {
     const deep = (root) => {
       const found = root.querySelector('slicc-secrets');
       if (found) return found;
@@ -1305,29 +1317,46 @@ test('the vault’s endpoints entries show in Activity as named hosts, never "un
       return null;
     };
     const items = [
-      ...(deep(document)?.shadowRoot?.querySelectorAll('ol.audit li[data-type=endpoints]') ?? []),
-    ];
-    return items.length === 4
-      ? items.map((item) => ({
-          seq: Number(item.dataset.seq),
-          text: item.querySelector('.what').textContent.replace(/\s+/g, ' ').trim(),
-          unpin: !!item.querySelector('[data-action=unpin]'),
-        }))
-      : null;
+      ...(deep(document)?.shadowRoot?.querySelectorAll('ol.audit li[data-seq]') ?? []),
+    ].map((item) => ({
+      seq: Number(item.dataset.seq),
+      type: item.dataset.type,
+      text: item.querySelector('.what')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
+      unpin: !!item.querySelector('[data-action=unpin]'),
+    }));
+    return count === undefined || items.length === count ? items : null;
+  };
+  const rows = await page.within(60000, activity, 6).catch(async (cause) => {
+    throw new Error(
+      `Activity never listed the 6 entries; it lists ${JSON.stringify(await page.evaluate(activity))}; errors: ${JSON.stringify(page.errors)}`,
+      { cause }
+    );
   });
   assert.deepEqual(
-    rows.map(({ seq }) => seq),
-    [14, 13, 12, 11]
+    rows.map(({ seq, type }) => [seq, type]),
+    [
+      [16, 'mcp'],
+      [15, 'mcp'],
+      [14, 'endpoints'],
+      [13, 'endpoints'],
+      [12, 'endpoints'],
+      [11, 'endpoints'],
+    ]
   );
   for (const row of rows) assert.doesNotMatch(row.text, /undefined/, row.text);
   assert.deepEqual(
     rows.map(({ unpin }) => unpin),
-    [false, true, false, false]
+    [false, false, false, true, false, false]
   );
-  assert.match(rows[0].text, /mcp\.tide\.example/);
-  assert.match(rows[1].text, /mcp\.harbor\.example/);
-  assert.match(rows[2].text, /mcp\.harbor\.example/);
-  assert.match(rows[3].text, /models\.tide\.example/);
+  assert.equal(rows[0].text, 'Sent with no token to the MCP server tide-mcp by root');
+  assert.equal(
+    rows[1].text,
+    'HARBOR_MCP_TOKEN · Sent to the MCP server harbor-mcp at mcp.harbor.example: POST /mcp, through This page by cone'
+  );
+  assert.match(rows[2].text, /mcp\.tide\.example/);
+  assert.match(rows[3].text, /mcp\.harbor\.example/);
+  assert.match(rows[4].text, /mcp\.harbor\.example/);
+  assert.match(rows[5].text, /models\.tide\.example/);
   t.diagnostic(JSON.stringify(rows));
   await shoot(page, 'vault-endpoints-activity', { show: 'settings', target: '#secrets-audit' });
   const before = fake.log.length;
