@@ -55,7 +55,7 @@
     "@ai-ecoverse/slicc": "1.85.12",
     "@ai-ecoverse/slicc-browsers": "1.46.0",
     "@ai-ecoverse/slicc-browsers-engine": "npm:@ai-ecoverse/slicc-browsers@1.52.0",
-    "@ai-ecoverse/slicc-cdp": "2.15.12",
+    "@ai-ecoverse/slicc-cdp": "2.15.13",
     "@ai-ecoverse/slicc-kernel": "1.204.0",
     "@ai-ecoverse/slicc-serve-bridge": "1.5.4",
     "@ai-ecoverse/slicc-shared-web": "3.11.2",
