@@ -1,10 +1,11 @@
 export const MARKER = ['.slicc', 'agent-profile.json'];
 export const STARTED = 'slicc-os.agent-schema';
 export const STARTED_BY = 'slicc-os.agent-schema-by';
-export const KNOWN = 2;
+export const KNOWN = 3;
 const SCHEMAS = new Map([
-  [7, KNOWN],
-  [8, KNOWN],
+  [7, 2],
+  [8, 2],
+  [9, 3],
 ]);
 export const OLDER =
   'This profile was opened by a newer agent, and its sessions can’t be opened by the agent seven runs now. Seven didn’t start it. Turn on Developer mode and install the newer agent from Install / Update, or wait until seven ships it.';

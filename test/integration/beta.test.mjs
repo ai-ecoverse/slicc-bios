@@ -6,6 +6,7 @@ import {
   act,
   agentRow,
   BETA,
+  BEYOND,
   chrome,
   confirmWith,
   developer,
@@ -19,6 +20,7 @@ import {
   release,
   releases,
   runsAgent,
+  SCHEMA,
   sameSchema,
   tainted,
 } from './beta-fixture.mjs';
@@ -261,8 +263,11 @@ test('a release without provenance or with an uncertified gated dependency isnâ€
           await writable.write(data);
           await writable.close();
         }, data);
-      assert.equal(await page.evaluate(() => localStorage.getItem('slicc-os.agent-schema')), '2');
-      await marker(JSON.stringify({ durableSchema: 3, agent: major.version }));
+      assert.equal(
+        await page.evaluate(() => localStorage.getItem('slicc-os.agent-schema')),
+        String(SCHEMA)
+      );
+      await marker(JSON.stringify({ durableSchema: SCHEMA + 1, agent: major.version }));
       t.after(() => marker(null).catch(() => {}));
       if (sameSchema) {
         assert.equal(sameSchema.version, '8.0.0');
@@ -279,11 +284,11 @@ test('a release without provenance or with an uncertified gated dependency isnâ€
         assert.ok(!same.actions.includes('install-beta'));
         releases.splice(releases.indexOf(sameSchema), 1);
       }
-      assert.equal(major.version, '9.0.0');
+      assert.equal(major.version, BEYOND);
       await developer(page, false);
       await developer(page, true);
       await npmSays(page, 'offered');
-      assert.equal((await agentRow(page)).npm.latest, '9.0.0');
+      assert.equal((await agentRow(page)).npm.latest, BEYOND);
       const acting = act(page, 'install-beta');
       await confirmWith(page, 'Install beta');
       await acting;
@@ -292,9 +297,15 @@ test('a release without provenance or with an uncertified gated dependency isnâ€
       if ((await agentRow(page)).actions.includes('restart-agent'))
         await act(page, 'restart-agent');
       await runsAgent(page, major.version);
-      assert.equal(await page.evaluate(() => localStorage.getItem('slicc-os.agent-schema')), '3');
+      assert.equal(
+        await page.evaluate(() => localStorage.getItem('slicc-os.agent-schema')),
+        String(SCHEMA + 1)
+      );
       await marker(null);
-      await page.evaluate(() => localStorage.setItem('slicc-os.agent-schema', '2'));
+      await page.evaluate(
+        (schema) => localStorage.setItem('slicc-os.agent-schema', schema),
+        String(SCHEMA)
+      );
       await act(page, 'back-to-certified');
       await rowSettled(page, 'agent');
       assert.equal(await installedAgent(page), PINNED);
