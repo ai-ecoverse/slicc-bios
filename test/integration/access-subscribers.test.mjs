@@ -1057,6 +1057,76 @@ test("a secret ask's approvals and ended subscribers that throw, registered befo
   assert.deepEqual(warnings(warned), ['secrets: the panel broke']);
 });
 
+const secretAsk = (createdAt) => ({
+  kind: 'ask',
+  id: 7,
+  name: 'INERT_NAME',
+  uid: 1000,
+  requester: { kind: 'agent', name: 'cone', where: 'cone' },
+  createdAt,
+  expiresAt: createdAt + 60_000,
+});
+
+const arriving = { ask: 'a secret ask', sudo: "bios's own sudo request" };
+const named = { ask: 'the ask', sudo: 'the sudo request' };
+
+for (const first of ['ask', 'sudo'])
+  for (const gone of ['ask', 'sudo']) {
+    const second = first === 'ask' ? 'sudo' : 'ask';
+    const kept = gone === 'ask' ? 'sudo' : 'ask';
+    test(`with ${arriving[first]} waiting and then ${arriving[second]}, the sudo request is listed first, and the program withdrawing ${named[gone]} ends only it, leaving ${named[kept]} listed and undecided`, async (t) => {
+      const { approvals } = owner();
+      const tab = vaultTab(t);
+      const asking = withSecrets(approvals.port, tab.vault.port);
+      const ended = [];
+      asking.port.on('ended', (event) => ended.push(event));
+      tab.load();
+      tab.welcome({ locked: false, waiting: [] });
+      const id = biosApprovalId('both');
+      const leaving = new AbortController();
+      const at = Date.now();
+      let answer = null;
+      const arrive = {
+        sudo: (createdAt) => {
+          answer = watched(
+            approvals.approve(ask('both', { createdAt }), { signal: leaving.signal })
+          );
+        },
+        ask: (createdAt) =>
+          tab.post({
+            v: 1,
+            event: 'status',
+            status: { locked: false, waiting: [secretAsk(createdAt)] },
+          }),
+      };
+      const rows = { sudo: [id, 'sudo'], ask: ['7', 'secret'] };
+      const listed = () => asking.port.list().map((item) => [item.id, item.kind]);
+      arrive[first](at);
+      await eventually(() => assert.deepEqual(listed(), [rows[first]]));
+      arrive[second](at + 1000);
+      await eventually(() => assert.deepEqual(listed(), [rows.sudo, rows.ask]));
+      if (gone === 'sudo') leaving.abort();
+      else {
+        tab.post({ v: 1, event: 'cancelled', request: 7, state: 'withdrawn' });
+        tab.post({ v: 1, event: 'status', status: { locked: false, waiting: [] } });
+      }
+      await eventually(() => assert.deepEqual(listed(), [rows[kept]]));
+      const flushed = watched(tab.vault.call('list'));
+      await eventually(() => assert.equal(flushed.state, 'resolved'));
+      assert.deepEqual(tab.ops('cancel'), []);
+      assert.deepEqual(ended, [{ id: rows[gone][0], reason: 'withdrawn' }]);
+      assert.equal(
+        row(approvals.port.history(), id).state,
+        gone === 'sudo' ? 'withdrawn' : 'pending'
+      );
+      assert.deepEqual(
+        answer,
+        gone === 'sudo' ? { state: 'resolved', value: 'deny' } : { state: 'pending' }
+      );
+      assert.deepEqual(listed(), [rows[kept]]);
+    });
+  }
+
 const EXTRA = '/etc/slicc/secrets-policy.toml';
 const pausedFile = { path: EXTRA, sha256: null, accepted: true, absent: true, paused: true };
 
