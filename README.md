@@ -198,7 +198,7 @@ Every rule's `URLPattern` has all its parts explicit, with no base URL. Where `a
 
 ### Next to SLICC 6 (`www.sliccy.ai/7`)
 
-Seven can share its origin with another app: on `www.sliccy.ai` the BIOS is `/7/` and SLICC 6 keeps the rest of the origin, the first step of the in-place upgrade from six (#648; the routes are sliccy-ai#51).
+Seven can share its origin with another app: on `www.sliccy.ai` the BIOS is `/7/` and SLICC 6 keeps the rest of the origin, the first step of the in-place upgrade from six (#648; the routes are sliccy-ai#51). The exception is the root: at the network edge, a GET or HEAD of `https://www.sliccy.ai/` with no query answers `302` (`no-store`) to `/7/`, rather than serving the BIOS at `/` (sliccy-ai#235). `/?<query>` and the bare `sliccy.ai` aren't on that route and stay SLICC 6's, and a service worker already registered at `/` still sees `/` first (see **Retired** below).
 
 - **The BIOS's folder** is the folder of `sw.js`. On `seven.sliccy.ai` and the previews it's the origin's root, as before. The BIOS always registers `sw.js` at scope `/`, so the UI is `/os/` wherever the BIOS lives; outside the root that needs `Service-Worker-Allowed: /` on `sw.js`.
 - **Pages find the BIOS** through `os/site.js`: the folder of the service worker that controls them (`navigator.serviceWorker.controller.scriptURL`), or the origin's root when none does. The deployed lockfiles (`packages/…`), `certs.json`, the installer worker and every Reload that goes through the BIOS use it. `home()` is the BIOS without its trailing slash, and the base of follow (`#follow=`) and guest seat (`#seat=`) links.
