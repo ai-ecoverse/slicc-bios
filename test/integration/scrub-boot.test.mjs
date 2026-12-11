@@ -1117,6 +1117,31 @@ test('Restart agent admits the replacement before it imports anything: a refused
   assert.equal(judges(), true);
 });
 
+test('host version routing, not either release: judges() follows the version the start admitted, so an agent the update check left at 7.16.1 starts without the judge and one it left at 7.17.0 with it, each from a fresh profile and a stub loader', async (t) => {
+  const kept = new Map(stored);
+  t.after(() => {
+    stored.clear();
+    for (const [key, value] of kept) stored.set(key, value);
+  });
+  for (const [version, judging] of [
+    ['7.16.1', false],
+    ['7.17.0', true],
+  ]) {
+    stored.clear();
+    const files = checking(installed(version));
+    opfs(files);
+    const { load, starts } = agents();
+    assert.equal(await check(), false, version);
+    await whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+    assert.equal(starts.length, 1, version);
+    assert.equal(judges(), judging, version);
+    assert.equal(stored.get('slicc-os.agent-schema'), '2', version);
+  }
+});
+
 test("with Node's own Web Locks, a start that runs past its deadline keeps no worker once the lock goes, and seven starts again from a fresh lock and a fresh version read", async (t) => {
   const files = checking(installed(STARTS_FROM));
   opfs(files, true);
