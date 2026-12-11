@@ -6,6 +6,7 @@ import {
   movePth,
   normalizeProject,
   projectVersion,
+  receipt,
   removeProject,
 } from './projects.js';
 import { changeRuntimes, runtimeVersion } from './runtime-project.js';
@@ -999,18 +1000,24 @@ export function describe(listed, panel, running, installs = []) {
 
 async function panelVersions({ root, kernel, entries, retired, found }) {
   const installed = new Map();
+  const unknown = new Set();
+  const receipted = (entry) =>
+    projectVersion(root, entry.id).catch(() => {
+      unknown.add(entry.package);
+      return null;
+    });
   for (const { name, version } of found) {
     const before = installed.get(name);
     if (!before || compare(version, before) > 0) installed.set(name, version);
   }
   for (const entry of entries.filter((entry) => entry.kind === 'project')) {
-    const version = await projectVersion(root, entry.id);
+    const version = await receipted(entry);
     if (version) installed.set(entry.package, version);
     if (version) await movePth(root, entry.id);
     if (version) await normalizeProject(root, kernel, entry.id);
   }
   for (const entry of retired.filter((entry) => entry.kind === 'project')) {
-    const version = await projectVersion(root, entry.id);
+    const version = await receipted(entry);
     if (version) installed.set(entry.package, version);
   }
   for (const entry of [...entries, ...retired].filter((entry) => entry.kind === 'runtime')) {
@@ -1018,7 +1025,7 @@ async function panelVersions({ root, kernel, entries, retired, found }) {
     if (version) installed.set(entry.package, version);
     else installed.delete(entry.package);
   }
-  return installed;
+  return { installed, unknown };
 }
 
 export function installsOf(entry, { installed, owned, global }) {
@@ -1113,7 +1120,30 @@ export async function offeredNow(npm, entry) {
   return live;
 }
 
-async function freshFor(npm, listed, action) {
+const unreadReceipt = (entry) =>
+  `Seven can't read /${receipt(entry.id)}, the install receipt of ${entry.label}, so it can't tell what's installed. Fix or move that file in the terminal, then press Retry.`;
+
+function readReceipt(root, entry) {
+  return projectVersion(root, entry.id).catch((error) => {
+    throw Object.assign(new Error(`${receipt(entry.id)}: ${error.message}`), {
+      plain: unreadReceipt(entry),
+    });
+  });
+}
+
+function shown(entry, running, unread) {
+  if (!unread || (running && running.state !== 'failed')) return running;
+  return { state: 'failed', error: unreadReceipt(entry) };
+}
+
+async function recheck({ live, refresh }, entry, requested) {
+  if (requested !== 'retry') throw new Error(unreadReceipt(entry));
+  if (live.get(entry.id)?.state === 'failed') live.delete(entry.id);
+  await refresh();
+}
+
+async function freshFor(npm, listed, action, root) {
+  if (listed.kind === 'project') await readReceipt(root, listed);
   if (listed.kind === 'project' || action === 'remove') return listed;
   if (!listed.offered) throw unoffered(listed);
   return offeredNow(npm, listed);
@@ -1344,9 +1374,9 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
   const { retired = [], npm } = catalog;
   const { state, ready, check } = npmListing({ catalog, root, changed: () => changed() });
   const live = new Map();
-  let [installed, owned] = [new Map(), new Map()];
+  let [installed, owned, unknown] = [new Map(), new Map(), new Set()];
   const users = Boolean(kernel?.users) && kernel.users.mode !== 'off';
-  const present = (name) => installed.has(name) || owned.has(name);
+  const present = (name) => installed.has(name) || owned.has(name) || unknown.has(name);
 
   const missing = (entry) => missingOf(entry, state.byId, installed, owned);
   const moved = new Map();
@@ -1354,7 +1384,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     const described = describe(
       entry,
       installed.get(entry.package) ?? null,
-      live.get(entry.id),
+      shown(entry, live.get(entry.id), unknown.has(entry.package)),
       installsOf(entry, { installed, owned, global })
     );
     const warnings = described.version === null ? [] : missing(entry);
@@ -1370,12 +1400,12 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
 
   async function refresh() {
     await ready();
-    const globalsFound = await globals(root, global);
+    const found = await globals(root, global);
     owned = byUser(users ? await userGlobals(root) : []);
     const { entries } = state;
-    installed = await panelVersions({ root, kernel, entries, retired, found: globalsFound });
+    ({ installed, unknown } = await panelVersions({ root, kernel, entries, retired, found }));
     changed();
-    return globalsFound;
+    return found;
   }
 
   const reporter = reporting(live, () => changed());
@@ -1433,7 +1463,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     install(entry, state.byId, installed, { ...replacer(attempt, run, live, changed), add: next });
 
   async function perform(listed, action) {
-    const entry = await freshFor(npm, listed, action);
+    const entry = await freshFor(npm, listed, action, root);
     const own = { project, runtime }[entry.kind];
     if (action === 'update' && !own && !installed.has(entry.package)) {
       const start = () => {
@@ -1476,6 +1506,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
       await check().catch(() => undefined);
     const entry = state.byId.get(id);
     if (!entry) throw new Error(`${id} is not an optional package`);
+    if (unknown.has(entry.package)) return recheck({ live, refresh }, entry, requested);
     if (requested === 'retry' && entry.registry && !live.has(id)) return check({ force: true });
     const action = requested === 'retry' ? (live.get(id)?.action ?? 'install') : requested;
     if (entry.retired && action !== 'remove')
