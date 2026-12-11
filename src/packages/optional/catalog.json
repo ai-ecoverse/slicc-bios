@@ -46,7 +46,7 @@
     "kind": "project",
     "description": "numpy, pandas, matplotlib and scipy for Python, about 240 MB on disk.",
     "commands": [],
-    "size": 67059175,
+    "size": 67079806,
     "requires": ["python"],
     "notes": ["scipy lacks only the deprecated scipy.odr."]
   },
