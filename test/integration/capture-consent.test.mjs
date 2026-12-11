@@ -502,6 +502,12 @@ test('a terminal program that closes its microphone recording after reading its 
     });
     window.earlyState = () => {
       const last = window.recorders.at(-1);
+      const { dock } = document.querySelector('slicc-app');
+      const id = dock.api.panels
+        .map((panel) => panel.id)
+        .findLast((id) => id.startsWith('terminal:'));
+      const text = dock.content(id)?.screen.textContent ?? '';
+      const od = /early od (\d+) fields (\d+) \[/.exec(text);
       return {
         items: live.items().map(({ label, asker, endedAt }) => ({
           label,
@@ -515,20 +521,39 @@ test('a terminal program that closes its microphone recording after reading its 
         recorders: window.recorders.length - before.recorders,
         recorder: last?.recorder.state ?? 'none',
         chunks: last?.chunks ?? 0,
-        tracks: window.early.tracks.map((track) => track.readyState),
+        stream: (last?.recorder.stream?.getTracks() ?? []).map(
+          (track) => `${track.kind} ${track.readyState}`
+        ),
+        saved: window.early.tracks.map((track) => `${track.kind} ${track.readyState}`),
         clicks: window.clickItems().length,
+        terminal: {
+          head: /early head (\d+)/.exec(text)?.[1] ?? null,
+          od: od?.[1] ?? null,
+          fields: od?.[2] ?? null,
+          header: text.includes('fields 4 [1a 45 df a3]'),
+          closed: /early closed (\d+)/.exec(text)?.[1] ?? null,
+          input: /early closed \d+ after close/.test(text),
+          notFound: text.includes('command not found'),
+        },
       };
     };
   });
   const header = JSON.stringify({ kind: 'audio.record', gate: false });
   await run(
     page,
-    `exec 3<>/dev/embedder; printf '%s\\n' '${header}' >&3; head -c 4 <&3 > /tmp/early.webm; echo "early read $? $(od -An -tx1 -N4 /tmp/early.webm | tr -s ' ' | sed 's/^ //')"; read -r gate; exec 3<&-; echo "early closed $?"`
+    `exec 3<>/dev/embedder; printf '%s\\n' '${header}' >&3; head -c 4 <&3 > /tmp/early.webm; r=$?; echo "early head $r"; h=$(od -An -tx1 -N4 /tmp/early.webm); o=$?; set -- $h; echo "early od $o fields $# [$*]"; read -r gate; exec 3<&-; echo "early closed $? after $gate"`
   );
   await printed(
     page,
-    'early read 0 1a 45 df a3',
-    'the program to read the first four bytes of the recording, its WebM header'
+    'early od 0 fields 4 [1a 45 df a3]',
+    'head and od to report the first four bytes of the recording, its WebM header'
+  );
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const { head, od, fields, header } = window.earlyState().terminal;
+      return { head, od, fields, header };
+    }),
+    { head: '0', od: '0', fields: '4', header: true }
   );
   const held = await closing(
     page,
@@ -561,7 +586,11 @@ test('a terminal program that closes its microphone recording after reading its 
   assert.deepEqual(held.tracks, ['audio']);
 
   await run(page, 'close');
-  await printed(page, 'early closed 0', 'the program to go on after it closed the request');
+  await printed(
+    page,
+    'early closed 0 after close',
+    'the program to read the typed line, close the request and go on'
+  );
   await closing(
     page,
     'the microphone item and its chip to go',
