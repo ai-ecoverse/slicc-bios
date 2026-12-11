@@ -93,5 +93,9 @@
   "@ai-ecoverse/gh-upskill": {
     "id": "upskill",
     "label": "upskill (upskill, gh-upskill)"
+  },
+  "@ai-ecoverse/slicc-man": {
+    "id": "man",
+    "label": "slicc-man (man, apropos, whatis)"
   }
 }

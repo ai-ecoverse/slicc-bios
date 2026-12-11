@@ -15,6 +15,10 @@
     "repo": "ai-ecoverse/gh-upskill",
     "workflow": [".github/workflows/ci.yml"]
   },
+  "@ai-ecoverse/slicc-man": {
+    "repo": "ai-ecoverse/slicc-man",
+    "workflow": [".github/workflows/ci.yml"]
+  },
   "@ai-ecoverse/slicc-serve-darwin-arm64": {
     "repo": "ai-ecoverse/slicc-serve",
     "workflow": [".github/workflows/ci.yml"]
