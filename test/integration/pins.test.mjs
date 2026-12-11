@@ -182,6 +182,40 @@ test('the nested-copy check catches a package that pins an older copy of a base-
   ]);
 });
 
+const AGENT = '@ai-ecoverse/slicc-agent';
+const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+
+test('/opt/agent’s npm lock has its manifest’s dependencies at its root, and each exact pin there is the version of its top-level entry', async () => {
+  const manifest = JSON.parse(await read('agent/package.json')).dependencies;
+  const lock = JSON.parse(await read('agent/package-lock.json')).packages;
+  const root = lock['']?.dependencies ?? {};
+  const names = [...new Set([...Object.keys(manifest), ...Object.keys(root)])].sort();
+  assert.deepEqual(
+    names
+      .filter((name) => root[name] !== manifest[name])
+      .map(
+        (name) =>
+          `agent/package-lock.json root ${name} ${root[name] ?? 'missing'}, agent/package.json ${manifest[name] ?? 'missing'}`
+      ),
+    []
+  );
+  const exact = Object.entries(manifest).filter(([, version]) => EXACT.test(version));
+  assert.deepEqual(
+    [AGENT, KERNEL].filter((name) => !exact.some(([pinned]) => pinned === name)),
+    [],
+    'agent/package.json pins these to an exact version'
+  );
+  assert.deepEqual(
+    exact
+      .filter(([name, version]) => lock[`node_modules/${name}`]?.version !== version)
+      .map(
+        ([name, version]) =>
+          `agent/package-lock.json node_modules/${name} ${lock[`node_modules/${name}`]?.version ?? 'missing'}, agent/package.json ${version}`
+      ),
+    []
+  );
+});
+
 const SPECTRUM = '@ai-ecoverse/slicc-spectrum';
 
 test('the agent’s slicc-spectrum peer range accepts the base set’s slicc-spectrum, so page and agent agree on one spectrum', async () => {
