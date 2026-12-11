@@ -66,7 +66,7 @@ test(`slicc-extension ${FRAMEBUSTER_EXTENSION.version}: the extension lifts X-Fr
   assert.match(frame.src, /#:~:slicc-framebuster=[0-9a-f-]{36}$/);
   assert.equal(frame.src.split('#')[0], url);
   assert.equal(frame.credentialless, '');
-  assert.equal(frame[MARKER], undefined);
+  assert.equal(frame[MARKER], '');
 
   await page.evaluate(plainFrame, pages.refuses('unregistered'));
   await page.evaluate(plainFrame, pages.plain('control'));

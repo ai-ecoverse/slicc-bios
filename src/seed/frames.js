@@ -1,15 +1,17 @@
 import {
   acceptAnnotation,
   LIMITS,
+  MARK,
   NAME_PREFIX,
   plain,
-  SliccFramebuster,
+  TAG,
 } from '@ai-ecoverse/slicc-webcomponents/framebuster';
 import { guardOf } from './held.js';
 import { localLinks } from './link.js';
 
 export const CAP = 'framebuster';
-export const MARKER = 'data-slicc-framebuster';
+export const MARKER = MARK;
+export const ATTRIBUTES = Object.freeze({ credentialless: '' });
 export const LICK = 'annotations';
 export const HOST_CLOSED = 'host-closed';
 export const EXTENSION_FRAMES = '7.18.0';
@@ -25,6 +27,8 @@ export const BAD_PAGE =
 export const PROTECTED_PAGE = 'A page frame can’t show SLICC’s own sites.';
 export const MOVED = 'A page frame keeps the URL it opened with.';
 export const GONE = 'The page frame closed while it opened.';
+export const HOST_GONE =
+  'This page frame’s host stopped lifting its framing headers. Open the page again.';
 export const BAD_SRC = 'slicc-extension gave the page frame an address of another page.';
 
 export class FrameUnsupported extends Error {
@@ -90,23 +94,34 @@ export function documentsOf(value) {
     .map(({ url, origin }) => ({ url, origin }));
 }
 
-export function createFrames({ host, refuses = () => false, Event = globalThis.CustomEvent } = {}) {
-  const entries = new Map();
-  const names = new Map();
+export function frameElement(frame, root = globalThis.document) {
+  if (!root) return null;
+  for (const node of root.querySelectorAll('*')) {
+    if (node.localName === TAG && node.getAttribute('data-frame') === frame) return node;
+    const inner = node.shadowRoot ? frameElement(frame, node.shadowRoot) : null;
+    if (inner) return inner;
+  }
+  return null;
+}
 
-  const requestOf = (entry, name) => ({
-    id: name.slice(NAME_PREFIX.length),
-    frameName: name,
-    url: entry.url,
-    origin: new URL(entry.url).origin,
-  });
+export function createFrames({
+  host,
+  refuses = () => false,
+  Event = globalThis.CustomEvent,
+  locate = frameElement,
+} = {}) {
+  const entries = new Map();
 
   function tell(entry, type, detail) {
-    for (const [element, name] of entry.elements)
-      if (element.isConnected)
-        element.dispatchEvent(
-          new Event(type, { bubbles: true, detail: { ...requestOf(entry, name), ...detail } })
-        );
+    const element = locate(entry.frame);
+    if (!element) return;
+    const request = {
+      id: entry.name.slice(NAME_PREFIX.length),
+      frameName: entry.name,
+      url: entry.url,
+      origin: new URL(entry.url).origin,
+    };
+    element.dispatchEvent(new Event(type, { bubbles: true, detail: { ...request, ...detail } }));
   }
 
   function batch(entry, event) {
@@ -152,10 +167,6 @@ export function createFrames({ host, refuses = () => false, Event = globalThis.C
 
   function release(entry) {
     entries.delete(entry.key);
-    for (const name of entry.names) if (names.get(name) === entry) names.delete(name);
-    for (const frame of entry.iframes) frame.removeAttribute(MARKER);
-    entry.iframes.clear();
-    entry.elements.clear();
     entry.stop?.();
     if (entry.handle) shut(entry.handle);
   }
@@ -182,9 +193,7 @@ export function createFrames({ host, refuses = () => false, Event = globalThis.C
         stop: null,
         count: 0,
         gone: false,
-        names: new Set(),
-        iframes: new Set(),
-        elements: new Map(),
+        name,
       };
       if (via.kind === 'cli') {
         entry.stop = via.watch(() => ended(entry));
@@ -199,10 +208,13 @@ export function createFrames({ host, refuses = () => false, Event = globalThis.C
       throw error;
     }
     if (entries.get(key) !== entry) throw new Error(GONE);
+    if (entry.gone) {
+      if (!entry.count) release(entry);
+      throw new Error(HOST_GONE);
+    }
     entry.count += 1;
-    entry.names.add(name);
-    names.set(name, entry);
-    return { host: entry.kind, src: entry.src };
+    entry.name = name;
+    return { src: entry.src, attributes: { ...ATTRIBUTES } };
   }
 
   function close(sprinkle, frame) {
@@ -210,20 +222,6 @@ export function createFrames({ host, refuses = () => false, Event = globalThis.C
     if (!entry?.count) return;
     entry.count -= 1;
     if (entry.count === 0) release(entry);
-  }
-
-  function mount(iframe, element) {
-    const name = iframe.getAttribute('name');
-    const entry = names.get(name);
-    if (!entry) return;
-    iframe.setAttribute('credentialless', '');
-    if (entry.kind === 'cli') {
-      iframe.setAttribute(MARKER, entry.frame);
-      entry.iframes.add(iframe);
-    } else iframe.setAttribute('src', entry.src);
-    entry.elements.set(element, name);
-    if (entry.gone)
-      queueMicrotask(() => tell(entry, 'slicc-framebuster-refused', { reason: HOST_CLOSED }));
   }
 
   function port(target) {
@@ -245,39 +243,15 @@ export function createFrames({ host, refuses = () => false, Event = globalThis.C
     );
   }
 
-  return { open, close, mount, port, size: () => entries.size };
-}
-
-export function adapt(Component, frames) {
-  const attach = Component.prototype.attachShadow;
-  Object.defineProperty(Component.prototype, 'attachShadow', {
-    configurable: true,
-    writable: true,
-    value(init) {
-      const root = attach.call(this, init);
-      const element = this;
-      const append = root.append;
-      Object.defineProperty(root, 'append', {
-        configurable: true,
-        writable: true,
-        value(...nodes) {
-          for (const node of nodes) if (node?.localName === 'iframe') frames.mount(node, element);
-          return append.apply(root, nodes);
-        },
-      });
-      return root;
-    },
-  });
+  return { open, close, port, size: () => entries.size };
 }
 
 let page = null;
 
-export function pageFrames(Component = SliccFramebuster) {
-  if (page) return page;
-  page = createFrames({
+export function pageFrames() {
+  page ??= createFrames({
     host: framebusterHost(),
     refuses: guardOf(globalThis.location?.origin).url,
   });
-  adapt(Component, page);
   return page;
 }

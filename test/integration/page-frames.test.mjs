@@ -181,7 +181,7 @@ test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its re
   assert.deepEqual(lifted, ['framed']);
   const [frame, ...others] = await framebusters(session);
   assert.deepEqual(others, []);
-  assert.equal(frame[MARKER], id);
+  assert.equal(frame[MARKER], '');
   assert.equal(frame.credentialless, '');
   assert.equal(frame.sandbox, 'allow-scripts allow-same-origin allow-forms');
   assert.equal(frame.src, url);
@@ -225,16 +225,16 @@ test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its re
 
   await run(closeFrame(id));
   assert.deepEqual(await framebusters(session), []);
-  const again = await run(openFrame(pages.refuses('again')));
+  assert.match(String(await run(openFrame(pages.refuses('again')))), /^frame-/);
   await pages.reported('again', 'load');
-  assert.equal((await framebusters(session))[0]?.[MARKER], again);
+  assert.equal((await framebusters(session))[0]?.[MARKER], '');
   await page.evaluate(() => globalThis.review.remove());
   assert.deepEqual(await framebusters(session), []);
 
   const dropped = await mountSprinkle(page);
   const kept = await dropped(openFrame(pages.refuses('dropped')));
   await pages.reported('dropped', 'load');
-  assert.equal((await framebusters(session))[0]?.[MARKER], kept);
+  assert.equal((await framebusters(session))[0]?.[MARKER], '');
   await page.evaluate(() => globalThis.fakeCliPeer.close());
   await sprinkleSays(page, 'return shut', (value) => value?.length === 1);
   assert.deepEqual(await dropped('return shut;'), [kept]);
@@ -319,7 +319,7 @@ test("slicc-extension mode: the registered frame loads the extension's marked sr
   assert.deepEqual(others, []);
   assert.equal(frame.src, registered.src);
   assert.equal(frame.credentialless, '');
-  assert.equal(frame[MARKER], undefined);
+  assert.equal(frame[MARKER], '');
 
   const good = pin('e1', 'Wrong harbour');
   const documents = [{ url, origin: pages.origin }];
