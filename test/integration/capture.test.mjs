@@ -169,7 +169,22 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
   await run(page, 'sleep 12; screencapture -c; echo "clip $?"');
   await page.until(() => !!window.findConfirm(), undefined);
   await press(page, 'action');
-  await shows(page, 'KB to clipboard');
+  await shows(page, 'KB to clipboard').catch(async (error) => {
+    const seen = await page
+      .within(5000, () => {
+        const { dock } = document.querySelector('slicc-app');
+        const id = dock.api.panels
+          .map((panel) => panel.id)
+          .findLast((id) => id.startsWith('terminal:'));
+        const exit = /clip (\d{1,3})/.exec(dock.content(id).screen.textContent)?.[1];
+        return { copied: window.copied.length, exit: exit ?? null };
+      })
+      .catch(() => null);
+    throw new Error(
+      `${error.message}\n${seen === null ? "the stand-in clipboard and the terminal couldn't be read within 5 s" : `the stand-in clipboard had finished recording ${seen.copied || 'no'} item${seen.copied === 1 ? '' : 's'} and the terminal then showed ${seen.exit ? `clip exit ${seen.exit}` : 'no clip exit line'}`}`,
+      { cause: error }
+    );
+  });
   await shows(page, 'clip 0');
   const copied = await page.evaluate(() => window.copied);
   assert.equal(copied.length, 1, JSON.stringify(copied));
