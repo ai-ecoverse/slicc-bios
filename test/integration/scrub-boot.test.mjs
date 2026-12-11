@@ -20,6 +20,7 @@ import {
   UNVERSIONED,
   whileStarting,
 } from '../../src/seed/agent.js';
+import { OLDER } from '../../src/seed/durable.js';
 import { edit, PENDING, UNREAD, unfinished, userRows } from '../../src/seed/layer.js';
 import { installTailscale } from '../../src/seed/tailscale.js';
 import { adopt } from '../../src/seed/user.js';
@@ -1140,6 +1141,97 @@ test('host version routing, not either release: judges() follows the version the
     assert.equal(judges(), judging, version);
     assert.equal(stored.get('slicc-os.agent-schema'), '2', version);
   }
+});
+
+const PROFILE = '.slicc/agent-profile.json';
+const TEN = `${JSON.stringify({ durableSchema: 3, profile: 1, agent: '10.0.0' })}\n`;
+const NINE = `${JSON.stringify({ durableSchema: 3, agent: '9.0.0' })}\n`;
+
+function freshRecord(t) {
+  const kept = new Map(stored);
+  stored.clear();
+  t.after(() => {
+    stored.clear();
+    for (const [key, value] of kept) stored.set(key, value);
+  });
+}
+
+test('startChat refuses an installed 9.x before it loads anything on the marker 10.0.0 writes, schema 3 with profile 1, leaving marker and record as they were, and starts it on a valid schema 3 marker without the field, as 9.0.0 writes it', async (t) => {
+  freshRecord(t);
+  const files = { ...checking(installed('9.0.0')), [PROFILE]: TEN };
+  opfs(files);
+  stored.set('slicc-os.agent-schema', '3');
+  stored.set('slicc-os.agent-schema-by', JSON.stringify({ schema: 3, agent: '10.0.0' }));
+  const record = new Map(stored);
+  const loaded = [];
+  const { load: plain, starts } = agents();
+  const load = async (file) => {
+    loaded.push(file);
+    return plain(file);
+  };
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  await assert.rejects(chatWith(), (error) => {
+    assert.deepEqual([error.plain, error.older], [OLDER, true]);
+    assert.equal(error.message, 'agent 9.0.0 is older than this profile');
+    return true;
+  });
+  assert.deepEqual([loaded, starts.length], [[], 0]);
+  assert.equal(files[PROFILE], TEN);
+  assert.deepEqual(stored, record);
+  stored.clear();
+  files[PROFILE] = NINE;
+  await chatWith();
+  assert.deepEqual([loaded.length > 0, starts.length], [true, 1]);
+  assert.equal(files[PROFILE], NINE);
+  assert.equal(stored.get('slicc-os.agent-schema'), '3');
+});
+
+test('Restart agent onto a 9.x on a marker with profile 1 is refused before it imports anything, and the running 10.0.0 keeps its worker, keeps judging and is never released', async (t) => {
+  freshRecord(t);
+  const files = { ...checking(installed('10.0.0')), [PROFILE]: TEN };
+  opfs(files);
+  files[RECEIPT] = OTHER_LOCK;
+  made.length = 0;
+  const loaded = [];
+  const { load: plain, starts } = agents();
+  const load = async (file) => {
+    loaded.push(file);
+    return plain(file);
+  };
+  const running = await whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+    ms: 1000,
+    locks: navigator.locks,
+  });
+  assert.equal(judges(), true);
+  const [worker] = made;
+  assert.equal(made.length, 1);
+  loaded.length = 0;
+  starts.length = 0;
+  let releases = 0;
+  const release = running.release;
+  running.release = async () => {
+    releases += 1;
+    await release();
+  };
+  files[AGENT] = installed('9.0.0')[AGENT];
+  await assert.rejects(
+    whileStarting(() => restartChat({}, running, { vault: null, load }), {
+      ms: 1000,
+      locks: navigator.locks,
+    }),
+    (error) => {
+      assert.deepEqual([error.plain, error.kept], [`${OLDER} ${KEEPS}`, true]);
+      return true;
+    }
+  );
+  assert.deepEqual([loaded, releases, starts.length, made.length], [[], 0, 0, 1]);
+  assert.equal(worker.terminated, false, 'the refused restart stopped the running worker');
+  assert.equal(judges(), true, 'a refused restart stopped the running agent judging');
+  assert.equal(files[PROFILE], TEN);
 });
 
 test("with Node's own Web Locks, a start that runs past its deadline keeps no worker once the lock goes, and seven starts again from a fresh lock and a fresh version read", async (t) => {

@@ -302,7 +302,8 @@ function rawWire() {
       void pumpLink(pi, endpoint);
       return openRawLink(endpoint, { ms: 20000 });
     };
-    const held = (hold) => hold.error?.code ?? (hold.variant ? `held ${hold.variant}` : 'accepted');
+    const held = (hold) =>
+      hold.error?.code ?? (hold.granted.length ? `held ${hold.granted.join(' ')}` : 'accepted');
     const answered = (reply) => reply.error?.code ?? 'accepted';
     const link = await open();
     const holds = {};
@@ -328,12 +329,14 @@ function rawWire() {
       wire.link.close();
       wire.link = await open();
       wire.seat = await wire.link.hold('guest');
-      return wire.seat.variant === 'guest' ? outcome : `${outcome}, and the seat was gone after it`;
+      return !wire.seat.error && wire.seat.granted.includes('guestSeat')
+        ? outcome
+        : `${outcome}, and the seat was gone after it`;
     };
     window.wire = wire;
     return {
       holds,
-      variant: seat.variant,
+      granted: seat.granted,
       methods: seat.methods,
       open: answered(
         await seat.call('guestOpen', [
@@ -648,7 +651,7 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
     sudo: 'forbidden',
     claimingOwner: 'forbidden',
   });
-  assert.equal(wired.variant, 'guest');
+  assert.deepEqual(wired.granted, ['guestSeat']);
   assert.deepEqual(wired.methods, ['guestOpen', 'guestRevoke', 'propose']);
   assert.equal(wired.open, 'forbidden');
   assert.equal(wired.revoke, 'forbidden');

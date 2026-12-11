@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
-import { agentUp, boot, ready } from './bios.mjs';
+import { agentUp, boot, eventually, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
 const OLDER =
@@ -65,6 +65,26 @@ async function refused(page) {
   );
 }
 
+const BELOW_SCHEMA = ['6.19.15', '8.13.0'];
+const BELOW_PROFILE = [...BELOW_SCHEMA, '9.0.0'];
+
+const refusals = (page, label) =>
+  page.console.filter((line) => line.includes(`agent ${label} is older than this profile`)).length;
+
+async function refusesOlder(page, t, labels = BELOW_PROFILE) {
+  t.after(() => relabel(page, pinned).catch(() => {}));
+  for (const label of labels) {
+    const before = refusals(page, label);
+    await relabel(page, label);
+    const seen = await refused(page);
+    await eventually(() =>
+      assert.ok(refusals(page, label) > before, `seven didn't try the agent labelled ${label}`)
+    );
+    assert.equal(seen.error, OLDER, label);
+    assert.equal(seen.agents, 0, label);
+  }
+}
+
 const profile = (page) =>
   page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
@@ -74,6 +94,12 @@ const profile = (page) =>
   });
 
 const record = (page) => page.evaluate(() => localStorage.getItem('slicc-os.agent-schema'));
+
+const markerText = (page) =>
+  page.evaluate(async () => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('.slicc');
+    return (await (await dir.getFileHandle('agent-profile.json')).getFile()).text();
+  });
 
 function startGate() {
   const gate = { armed: false, held: false, warned: 0, past: 0 };
@@ -112,13 +138,13 @@ function startGate() {
   };
 }
 
-test('a profile a 6.x agent last opened upgrades to the pinned agent one way, and seven then never starts a 6.x agent on it, by the agent’s marker or by its own record, while a 7.x agent still starts after an 8.x one', {
+test('a profile a 6.x agent last opened upgrades to the pinned agent one way, and seven then never starts an agent labelled 6.x, 8.x or 9.x on it by the pinned agent’s marker, nor 6.x or 8.x by its own record, while an agent labelled 9.x starts on a 9.0.0 marker and one labelled 7.x after one labelled 8.x', {
   timeout: 20 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
   await boot(page);
   await agentUp(page);
-  assert.match(pinned, /^8\./);
+  assert.match(pinned, /^10\./);
 
   await t.test(
     'a profile a 6.x agent opened starts the pinned agent, which marks it, and seven records it',
@@ -128,8 +154,8 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       await page.goto('/');
       await ready(page);
       await agentUp(page);
-      assert.equal(await record(page), '2');
-      assert.deepEqual(await profile(page), { durableSchema: 2, agent: pinned });
+      assert.equal(await record(page), '3');
+      assert.deepEqual(await profile(page), { durableSchema: 3, profile: 1, agent: pinned });
       assert.equal(
         await page.evaluate(() =>
           document
@@ -143,26 +169,26 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
   );
 
   await t.test(
-    'a bare record of 3 that a seven before 8.x was known wrote for an 8.x start yields to the 8.x marker, so the pinned agent starts and the record heals to 2',
+    'a bare record above 3 that names no agent yields to a readable schema 3 marker, so the pinned agent starts and the record heals to 3',
     async () => {
-      await marker(page, JSON.stringify({ durableSchema: 2, agent: pinned }));
+      await marker(page, JSON.stringify({ durableSchema: 3, agent: pinned }));
       await page.evaluate(() => {
         localStorage.removeItem('slicc-os.agent-schema-by');
-        localStorage.setItem('slicc-os.agent-schema', '3');
+        localStorage.setItem('slicc-os.agent-schema', '4');
       });
       await page.goto('/');
       await ready(page);
       await agentUp(page);
-      assert.equal(await record(page), '2');
+      assert.equal(await record(page), '3');
       assert.deepEqual(
         await page.evaluate(() => JSON.parse(localStorage.getItem('slicc-os.agent-schema-by'))),
-        { schema: 2, agent: pinned }
+        { schema: 3, agent: pinned }
       );
     }
   );
 
   await t.test(
-    'an 8.x agent records schema 2, so the 7.x agent starts after it on the same profile',
+    'seven records schema 2 for an agent labelled 8.x, so one labelled 7.x starts after it over a synthetic 8.x marker, since the relabelled pinned agent writes its own schema',
     async (t) => {
       await marker(page, null);
       await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
@@ -172,6 +198,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       await ready(page);
       await agentUp(page, { label: 'the agent labelled 8.0.0' });
       assert.equal(await record(page), '2');
+      await marker(page, JSON.stringify({ durableSchema: 2, agent: '8.0.0' }));
       await relabel(page, '7.34.0');
       await page.goto('/');
       await ready(page);
@@ -189,37 +216,39 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
     }
   );
 
-  await t.test('the pinned agent’s own marker refuses a 6.x agent', async (t) => {
-    await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
-    await relabel(page, '6.19.15');
-    t.after(() => relabel(page, pinned).catch(() => {}));
-    const seen = await refused(page);
-    assert.equal(seen.error, OLDER);
-    assert.equal(seen.agents, 0);
-  });
+  await t.test(
+    'the marker the pinned agent writes, schema 3 with profile 1, refuses an agent labelled 6.x, 8.x or 9.x, and stays as the pinned agent wrote it',
+    async (t) => {
+      await marker(page, null);
+      await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
+      await page.goto('/');
+      await ready(page);
+      await agentUp(page);
+      assert.deepEqual(await profile(page), { durableSchema: 3, profile: 1, agent: pinned });
+      const written = await markerText(page);
+      await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
+      await refusesOlder(page, t);
+      assert.equal(await markerText(page), written);
+    }
+  );
 
-  await t.test('with no marker, seven’s own record refuses a 6.x agent', async (t) => {
-    await marker(page, null);
-    await page.evaluate(() => localStorage.setItem('slicc-os.agent-schema', '2'));
-    await relabel(page, '6.19.15');
-    t.after(() => relabel(page, pinned).catch(() => {}));
-    const seen = await refused(page);
-    assert.equal(seen.error, OLDER);
-    assert.equal(seen.agents, 0);
-  });
+  await t.test(
+    'with no marker, seven’s own record refuses an agent labelled 6.x or 8.x',
+    async (t) => {
+      await marker(page, null);
+      await page.evaluate(() => localStorage.setItem('slicc-os.agent-schema', '3'));
+      await refusesOlder(page, t, BELOW_SCHEMA);
+    }
+  );
 
-  await t.test('an unreadable marker refuses a 6.x agent too', async (t) => {
+  await t.test('an unreadable marker refuses an agent labelled 6.x, 8.x or 9.x too', async (t) => {
     await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
     await marker(page, 'not json');
-    await relabel(page, '6.19.15');
-    t.after(() => relabel(page, pinned).catch(() => {}));
-    const seen = await refused(page);
-    assert.equal(seen.error, OLDER);
-    assert.equal(seen.agents, 0);
+    await refusesOlder(page, t);
   });
 
   await t.test(
-    'a marker that exists but can’t be read as a file refuses a 6.x agent',
+    'a marker that exists but can’t be read as a file refuses an agent labelled 6.x, 8.x or 9.x',
     async (t) => {
       await marker(page, null);
       await page.evaluate(async () => {
@@ -236,17 +265,36 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
           })
           .catch(() => {});
       });
-      await relabel(page, '6.19.15');
-      t.after(() => relabel(page, pinned).catch(() => {}));
-      const seen = await refused(page);
-      assert.equal(seen.error, OLDER);
-      assert.equal(seen.agents, 0);
+      await refusesOlder(page, t);
     }
   );
 
-  await t.test('a marker above 2 refuses the pinned agent', async () => {
+  await t.test(
+    'a valid schema 3 marker without a profile number, as 9.0.0 writes it, lets an agent labelled 9.x start, so the refusal above comes from profile 1',
+    async (t) => {
+      await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
+      await marker(page, JSON.stringify({ durableSchema: 3, agent: '9.0.0' }));
+      await relabel(page, '9.0.0');
+      t.after(() => relabel(page, pinned).catch(() => {}));
+      await page.goto('/');
+      await ready(page);
+      await agentUp(page, { label: 'the agent labelled 9.0.0 on a 9.0.0 marker' });
+      assert.equal(await record(page), '3');
+      assert.equal(
+        await page.evaluate(() =>
+          document
+            .querySelector('slicc-app')
+            .model.notices.list()
+            .some((item) => item.id === 'agent:older')
+        ),
+        false
+      );
+    }
+  );
+
+  await t.test('a marker above 3 refuses the pinned agent', async () => {
     await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
-    await marker(page, JSON.stringify({ durableSchema: 3, agent: '9.0.0' }));
+    await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
     const seen = await refused(page);
     assert.equal(seen.error, OLDER);
     assert.equal(seen.agents, 0);
@@ -257,7 +305,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
     'an automatic check keeps a refused row failed, keeps the notice, and does not launch again',
     async (t) => {
       await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
-      await marker(page, JSON.stringify({ durableSchema: 3, agent: '9.0.0' }));
+      await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
       t.after(() => marker(page, null).catch(() => {}));
       const before = page.console.filter((line) => line.includes('the agent did not start')).length;
       const seen = await refused(page);
@@ -317,7 +365,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
     'after a profile change, two overlapping automatic checks try the refused agent once between them, even with storage held right after the refusal, and a later check not at all',
     async (t) => {
       await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
-      await marker(page, JSON.stringify({ durableSchema: 3, agent: '9.0.0' }));
+      await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
       const { identifier } = await page.init(startGate);
       t.after(async () => {
         await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => {});
@@ -328,7 +376,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       const seen = await refused(page);
       assert.equal(seen.error, OLDER);
       const booted = await page.until(() => window.sliccStartGate.past || null);
-      await marker(page, JSON.stringify({ durableSchema: 4, agent: '10.0.0' }));
+      await marker(page, JSON.stringify({ durableSchema: 5, agent: '12.0.0' }));
       assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
       await page.evaluate(() => {
         window.sliccStartGate.armed = true;
@@ -380,7 +428,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
 
   await t.test('a marker change after the refusal lets seven start the agent', async (t) => {
     await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
-    await marker(page, JSON.stringify({ durableSchema: 3, agent: '9.0.0' }));
+    await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
     const seen = await refused(page);
     assert.equal(seen.error, OLDER);
     assert.equal(seen.agents, 0);
@@ -406,14 +454,14 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       ),
       false
     );
-    assert.equal(await record(page), '2');
+    assert.equal(await record(page), '3');
   });
 
   await t.test(
     'an explicit Retry after a refusal attempts a start again with nothing changed',
     async (t) => {
       await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
-      await marker(page, JSON.stringify({ durableSchema: 3, agent: '9.0.0' }));
+      await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
       t.after(() => marker(page, null).catch(() => {}));
       const before = page.console.filter((line) => line.includes('the agent did not start')).length;
       const seen = await refused(page);
@@ -518,7 +566,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
         return row && row.state !== 'failed';
       });
       await agentUp(page);
-      assert.equal(await record(page), '2');
+      assert.equal(await record(page), '3');
       assert.equal(
         await page.evaluate(() =>
           document
@@ -539,8 +587,8 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       await page.goto('/');
       await ready(page);
       await agentUp(page);
-      assert.equal(await record(page), '2');
-      assert.deepEqual(await profile(page), { durableSchema: 2, agent: pinned });
+      assert.equal(await record(page), '3');
+      assert.deepEqual(await profile(page), { durableSchema: 3, profile: 1, agent: pinned });
       assert.deepEqual(page.errors, []);
     }
   );
