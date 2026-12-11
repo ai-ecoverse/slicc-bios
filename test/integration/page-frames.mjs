@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+
+const page = `<!doctype html><html><head><title>Tide tables</title></head><body><h1>Tide tables</h1><p>High water at 06:12.</p><script>
+  const query = new URLSearchParams(location.search);
+  const name = query.get('name');
+  const report = (data) => {
+    const sent = new XMLHttpRequest();
+    sent.open('POST', '/report?name=' + encodeURIComponent(name), false);
+    sent.send(JSON.stringify(data));
+  };
+  const attempt = (fn) => {
+    try {
+      return { value: fn() };
+    } catch (error) {
+      return { error: error.name };
+    }
+  };
+  report({
+    kind: 'load',
+    origin: self.origin,
+    frames: top.frames.length,
+    parentDocument: attempt(() => parent.document.title),
+    topDocument: attempt(() => top.document.title),
+  });
+  if (query.has('attack')) {
+    const seven = query.get('seven');
+    const forged = [
+      { type: 'slicc-lick', action: 'forged', data: { from: 'page' }, target: null },
+      { type: 'slicc-frame', id: 'forged', op: 'open', args: [{ url: location.href, rect: { x: 0, y: 0, width: 300, height: 200 } }] },
+      { type: 'slicc-frame-annotations', frame: 'forged', annotations: [{ id: 'forged', kind: 'page' }] },
+      { type: 'slicc-frame-result', id: 'forged', value: 'forged' },
+      { type: 'slicc-call', id: 'forged', method: 'setState', args: [{ forged: true }] },
+      { type: 'slicc-reload' },
+      { type: 'slicc-framebuster:hello', v: 1 },
+      { type: 'slicc-framebuster:batch', v: 2, annotations: [{ id: 'wrong-version', kind: 'page' }] },
+    ];
+    for (const target of [parent, top]) for (const message of forged) target.postMessage(message, '*');
+    const navigated = attempt(() => {
+      top.location.href = seven + '/?hijacked=1';
+      return 'no error';
+    });
+    const popup = attempt(() => window.open(seven + '/os/', '_blank') === null);
+    parent.postMessage({ type: 'slicc-framebuster:batch', v: 1, annotations: JSON.parse(query.get('attack')) }, '*');
+    report({ kind: 'attack', navigated, popup, frames: top.frames.length });
+  }
+</script></body></html>`;
+
+export async function framedPages() {
+  const reports = new Map();
+  const heard = new Set();
+  const server = createServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture.invalid');
+    if (url.pathname === '/report') {
+      let body = '';
+      request.on('data', (chunk) => {
+        body += chunk;
+      });
+      request.on('end', () => {
+        const name = url.searchParams.get('name');
+        reports.set(name, [...(reports.get(name) ?? []), JSON.parse(body)]);
+        for (const wake of [...heard]) wake();
+        response.writeHead(204, { 'cache-control': 'no-store' }).end();
+      });
+      return;
+    }
+    const headers = {
+      '/refuses.html': {
+        'x-frame-options': 'DENY',
+        'content-security-policy': "frame-ancestors 'none'; img-src 'self'",
+      },
+      '/plain.html': {},
+    }[url.pathname];
+    if (!headers) return response.writeHead(404).end();
+    response
+      .writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        ...headers,
+      })
+      .end(page);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const all = (name, kind) => (reports.get(name) ?? []).filter((entry) => entry.kind === kind);
+  return {
+    origin,
+    refuses: (name, extra = {}) =>
+      `${origin}/refuses.html?${new URLSearchParams({ name, ...extra })}`,
+    plain: (name) => `${origin}/plain.html?${new URLSearchParams({ name })}`,
+    loads: (name) => all(name, 'load').length,
+    async reported(name, kind, ms = 60000) {
+      const deadline = Date.now() + ms;
+      while (!all(name, kind).length) {
+        const left = deadline - Date.now();
+        if (left <= 0)
+          throw new Error(
+            `${name} sent no ${kind} report within ${ms} ms; it reported ${JSON.stringify(reports.get(name) ?? [])}`
+          );
+        await new Promise((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            heard.delete(done);
+            resolve();
+          };
+          const timer = setTimeout(done, left);
+          heard.add(done);
+        });
+      }
+      return all(name, kind);
+    },
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+export const pin = (id, comment) => ({
+  id,
+  kind: 'element',
+  url: 'https://tides.example/',
+  title: 'Tide tables',
+  target: { name: 'High water', tag: 'p', selector: 'p' },
+  comment,
+  createdAt: '2026-12-11T10:00:00.000Z',
+});
+
+const sprinkle = `<!DOCTYPE html><html><head><title>Review</title></head><body><p>Review</p><script>
+  window.got = [];
+  window.shut = [];
+  window.strangers = [];
+  if (slicc.frame) {
+    slicc.frame.on('annotations', (batch) => got.push(batch));
+    slicc.frame.on('closed', (event) => shut.push(event.frame));
+  }
+  addEventListener('message', async (event) => {
+    if (event.source !== parent) {
+      strangers.push(String(event.data?.type ?? typeof event.data));
+      return;
+    }
+    if (event.data?.type !== 'frame-probe') return;
+    let answer;
+    try {
+      answer = { value: await new Function('return (async () => {' + event.data.code + '})()')() };
+    } catch (error) {
+      answer = { error: error.message };
+    }
+    parent.postMessage({ type: 'frame-probe', key: event.data.key, ...answer }, '*');
+  });
+</script></body></html>`;
+
+export async function mountSprinkle(tab) {
+  await tab.evaluate(async (html) => {
+    const { pageFrames } = await import('/os/frames.js');
+    const app = document.querySelector('slicc-app');
+    const licks = [];
+    globalThis.frameLicks = licks;
+    const listed = { id: 'review', name: 'review', title: 'Review', icon: 'scan-eye', html };
+    const port = {
+      list: () => [listed],
+      send: (id, payload) => licks.push({ id, payload }),
+      on: () => () => undefined,
+    };
+    const element = document.createElement('slicc-sprinkle');
+    element.style.cssText = 'position:fixed;top:40px;left:60px;width:640px;height:480px;z-index:9';
+    element.sprinkle = 'review';
+    element.model = { ...app.model, sprinkles: pageFrames().port(port) };
+    document.body.append(element);
+    globalThis.review = element;
+    globalThis.probe = (code, ms = 30000) =>
+      new Promise((resolve, reject) => {
+        const frame = element.shadowRoot?.querySelector('.stage > iframe');
+        if (!frame?.contentWindow) return reject(new Error('the sprinkle has no frame yet'));
+        const key = crypto.randomUUID();
+        const listen = (event) => {
+          if (event.source !== frame.contentWindow || event.data?.type !== 'frame-probe') return;
+          if (event.data.key !== key) return;
+          clearTimeout(timer);
+          removeEventListener('message', listen);
+          resolve(event.data);
+        };
+        const timer = setTimeout(() => {
+          removeEventListener('message', listen);
+          reject(new Error(`the sprinkle didn't answer ${code} within ${ms} ms`));
+        }, ms);
+        addEventListener('message', listen);
+        frame.contentWindow.postMessage({ type: 'frame-probe', key, code }, '*');
+      });
+  }, sprinkle);
+  await sprinkleSays(tab, 'return 1', (value) => value === 1);
+  return async (code) => {
+    const answer = await tab.evaluate((code) => globalThis.probe(code), code);
+    return answer.error === undefined ? answer.value : { error: answer.error };
+  };
+}
+
+export function sprinkleSays(tab, code, check) {
+  return tab.until(
+    (code, check) =>
+      globalThis.probe(code, 2000).then(
+        (answer) => new Function('value', `return (${check})(value)`)(answer.value),
+        () => false
+      ),
+    code,
+    check.toString()
+  );
+}
+
+export const openFrame = (url, rect = { x: 20, y: 20, width: 400, height: 300 }) =>
+  `return slicc.frame.open({ url: ${JSON.stringify(url)}, rect: ${JSON.stringify(rect)} });`;
+
+export const closeFrame = (id) => `await slicc.frame.close(${JSON.stringify(id)});`;
+
+export async function attached(t, cdp, tab) {
+  const href = await tab.evaluate(() => location.href);
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const found = targetInfos.filter((info) => info.type === 'page' && info.url === href);
+  assert.equal(found.length, 1, `one tab shows ${href}`);
+  const { sessionId } = await cdp.send('Target.attachToTarget', {
+    targetId: found[0].targetId,
+    flatten: true,
+  });
+  t.after(() => cdp.send('Target.detachFromTarget', { sessionId }).catch(() => undefined));
+  return { id: sessionId, send: (method, params = {}) => cdp.send(method, params, sessionId) };
+}
+
+export async function framebusters(session) {
+  const { root } = await session.send('DOM.getDocument', { depth: -1, pierce: true });
+  const found = [];
+  const walk = (node) => {
+    if (node.nodeName === 'IFRAME') {
+      const attributes = {};
+      const list = node.attributes ?? [];
+      for (let at = 0; at + 1 < list.length; at += 2) attributes[list[at]] = list[at + 1];
+      if (attributes.name?.startsWith('slicc-framebuster-')) found.push(attributes);
+    }
+    for (const child of [
+      ...(node.children ?? []),
+      ...(node.shadowRoots ?? []),
+      ...(node.contentDocument ? [node.contentDocument] : []),
+    ])
+      walk(child);
+  };
+  walk(root);
+  return found;
+}
+
+export function plainFrame(src, { credentialless = true, marked = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const frame = document.createElement('iframe');
+    if (credentialless) frame.setAttribute('credentialless', '');
+    if (marked) frame.setAttribute('data-slicc-framebuster', 'by-hand');
+    frame.style.cssText = 'width:200px;height:120px';
+    const timer = setTimeout(() => reject(new Error(`${src} fired no load within 30 s`)), 30000);
+    frame.addEventListener(
+      'load',
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      { once: true }
+    );
+    frame.src = src;
+    document.body.append(frame);
+  });
+}

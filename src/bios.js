@@ -253,6 +253,7 @@ await step('seed', async () => {
     'follower.js',
     'followers.js',
     'forward.js',
+    'frames.js',
     'guard.js',
     'handoff.js',
     'held.js',

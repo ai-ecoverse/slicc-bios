@@ -37,6 +37,10 @@ export const UNSUPPORTED_EXTENSION = release(
   '7.9.16',
   '65efcc22918b32adda99bc4ff85e5856bead6530f43a3c6a558a2ddd8227bb2b'
 );
+export const FRAMEBUSTER_EXTENSION = release(
+  '7.18.0',
+  'f030c55b8507079bd498476cbbdd84949621abe4af14c66f951c9d7b3feb459b'
+);
 export const EXTENSIONS = [CURRENT_EXTENSION];
 export const EXTENSION = CURRENT_EXTENSION;
 export const SEVEN = 'https://seven.sliccy.ai/';
@@ -148,6 +152,7 @@ export async function realExtension({
   extension = EXTENSION,
   extensions = [],
   realistic = false,
+  tools = true,
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'seven-extension-'));
   let undisplay;
@@ -160,6 +165,7 @@ export async function realExtension({
     tls = await front(upstream);
     chrome = await launch({
       realistic,
+      tools,
       extensions: [root, ...extensions],
       args: [
         ...args,

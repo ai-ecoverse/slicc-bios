@@ -285,6 +285,7 @@ test('SIGN_IN_RELEASE comes only from the pin file; the fixed baseline and guard
     'CURRENT_EXTENSION',
     'FRAME_EXTENSION',
     'UNSUPPORTED_EXTENSION',
+    'FRAMEBUSTER_EXTENSION',
   ]);
   assert.deepEqual(await extracted([HARNESS]), []);
   for (const manager of [...config.customManagers, ...preset.customManagers])

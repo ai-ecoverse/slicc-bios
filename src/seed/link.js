@@ -1618,7 +1618,12 @@ export async function trustHostKey(kernel, link, peer, file = SSH_KNOWN_HOSTS) {
   return status === 0;
 }
 
+let local = null;
+
+export const localLinks = () => local;
+
 export function installLocal(links, scope = globalThis) {
+  local = links;
   scope.sliccLinkReceive = (text) =>
     links.receiveLocal(text, (out) => {
       if (typeof scope.sliccLinkSend === 'function') scope.sliccLinkSend(out);

@@ -1,0 +1,405 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import {
+  BAD_PAGE,
+  LICK,
+  MARKER,
+  NO_HOST,
+  OLD_CLI,
+  OLD_EXTENSION,
+  PROTECTED_PAGE,
+} from '../../src/seed/frames.js';
+import { boot } from './bios.mjs';
+import { launch } from './chrome.mjs';
+import {
+  attached,
+  closeFrame,
+  framebusters,
+  framedPages,
+  mountSprinkle,
+  openFrame,
+  pin,
+  plainFrame,
+  sprinkleSays,
+} from './page-frames.mjs';
+
+const chrome = await launch({ tools: false });
+const SEVEN = new URL(chrome.url).origin;
+const pages = await framedPages();
+after(async () => {
+  await pages.close();
+  await chrome.close();
+});
+
+async function liftLikeTheCli(t, session) {
+  const lifted = [];
+  const blocking = (headers) =>
+    headers.some(
+      ({ name, value }) =>
+        name.toLowerCase() === 'x-frame-options' ||
+        (name.toLowerCase() === 'content-security-policy' && /frame-ancestors/i.test(value))
+    );
+  const lift = (headers) =>
+    headers.flatMap(({ name, value }) => {
+      const lower = name.toLowerCase();
+      if (['x-frame-options', 'content-encoding', 'content-length'].includes(lower)) return [];
+      if (lower !== 'content-security-policy') return [{ name, value }];
+      const kept = value
+        .split(';')
+        .map((directive) => directive.trim())
+        .filter((directive) => directive && !/^frame-ancestors\b/i.test(directive))
+        .join('; ');
+      return kept ? [{ name, value: kept }] : [];
+    });
+  const marked = async (frameId) => {
+    const owner = await session.send('DOM.getFrameOwner', { frameId }).catch(() => null);
+    if (!owner?.backendNodeId) return false;
+    const { node } = await session.send('DOM.describeNode', { backendNodeId: owner.backendNodeId });
+    const names = (node.attributes ?? []).filter((_, at) => at % 2 === 0);
+    return node.nodeName === 'IFRAME' && names.includes(MARKER);
+  };
+  const stop = chrome.cdp.on(async ({ method, params, sessionId }) => {
+    if (sessionId !== session.id || method !== 'Fetch.requestPaused') return;
+    const { requestId } = params;
+    try {
+      const headers = params.responseHeaders ?? [];
+      if (!blocking(headers) || !(await marked(params.frameId)))
+        return await session.send('Fetch.continueRequest', { requestId });
+      const { body, base64Encoded } = await session.send('Fetch.getResponseBody', { requestId });
+      lifted.push(new URL(params.request.url).searchParams.get('name'));
+      await session.send('Fetch.fulfillRequest', {
+        requestId,
+        responseCode: params.responseStatusCode,
+        responseHeaders: lift(headers),
+        body: base64Encoded ? body : Buffer.from(body).toString('base64'),
+      });
+    } catch {
+      await session.send('Fetch.continueRequest', { requestId }).catch(() => undefined);
+    }
+  });
+  t.after(() => stop());
+  await session.send('Fetch.enable', {
+    patterns: [{ resourceType: 'Document', requestStage: 'Response' }],
+  });
+  return lifted;
+}
+
+function fakeCli(caps) {
+  const peer = new RTCPeerConnection();
+  const nonce = crypto.randomUUID();
+  globalThis.sliccLinkSend = async (text) => {
+    const message = JSON.parse(text);
+    if (message.nonce !== nonce) return;
+    if (message.t === 'offer') {
+      await peer.setRemoteDescription({ type: 'offer', sdp: message.sdp });
+      await peer.setLocalDescription(await peer.createAnswer());
+      globalThis.sliccLinkReceive(
+        JSON.stringify({ t: 'answer', nonce, sdp: peer.localDescription.sdp })
+      );
+    } else if (message.t === 'candidate' && message.candidate) {
+      await peer.addIceCandidate(message.candidate).catch(() => undefined);
+    }
+  };
+  peer.ondatachannel = ({ channel }) => {
+    if (channel.label !== 'slicc.link.v1') return;
+    channel.onmessage = ({ data }) => {
+      if (typeof data !== 'string') return;
+      channel.send(
+        JSON.stringify({
+          v: 1,
+          role: 'node',
+          name: 'fake cli',
+          host: 'Fake-Cli',
+          mode: 'local',
+          caps,
+          routes: { prefixes: [], exit: false },
+        })
+      );
+    };
+  };
+  peer.onicecandidate = ({ candidate }) =>
+    globalThis.sliccLinkReceive(
+      JSON.stringify({ t: 'candidate', nonce, candidate: candidate?.toJSON() ?? null })
+    );
+  globalThis.fakeCliPeer = peer;
+  globalThis.sliccLinkReceive(JSON.stringify({ t: 'hello', v: 1, nonce, node: 'fake-cli' }));
+}
+
+async function linkCli(page, caps) {
+  await page.evaluate(fakeCli, caps);
+  await page.until(() =>
+    (document.querySelector('slicc-app').model.network.status().links?.devices ?? []).some(
+      (device) => device.name === 'fake cli' && device.state === 'connected'
+    )
+  );
+}
+
+test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its registered frame is marked for the CLI, the page reaches SLICC only with annotations, and close drops the mark', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  const session = await attached(t, chrome.cdp, page);
+  const lifted = await liftLikeTheCli(t, session);
+  await session.send('Page.enable');
+  const { frameTree } = await session.send('Page.getFrameTree');
+  const navigations = [];
+  const stopNavigations = chrome.cdp.on(({ method, params, sessionId }) => {
+    if (sessionId !== session.id || params?.frameId !== frameTree.frame.id) return;
+    if (method === 'Page.frameRequestedNavigation' || method === 'Page.frameStartedNavigating')
+      navigations.push(params.url);
+  });
+  t.after(() => stopNavigations());
+  await linkCli(page, ['net', 'framebuster']);
+  const run = await mountSprinkle(page);
+  await page.evaluate((origin) => {
+    globalThis.sevenMarker = 'still here';
+    globalThis.heardBySeven = [];
+    const record = (phase) => (event) => {
+      if (event.origin !== origin) return;
+      globalThis.heardBySeven.push(`${phase} ${String(event.data?.type ?? typeof event.data)}`);
+    };
+    addEventListener('message', record('capture'), true);
+    addEventListener('message', record('bubble'));
+  }, pages.origin);
+  const tabs = async () =>
+    (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((info) => info.type === 'page')
+      .length;
+  const before = await tabs();
+
+  const sent = [pin('a1', 'The time is wrong')];
+  const url = pages.refuses('framed', { attack: JSON.stringify(sent), seven: SEVEN });
+  const id = await run(openFrame(url));
+  assert.match(String(id), /^frame-/);
+  const [load] = await pages.reported('framed', 'load');
+  const sevenFrames = await page.evaluate(() => window.frames.length);
+  assert.deepEqual(load, {
+    kind: 'load',
+    origin: pages.origin,
+    frames: sevenFrames,
+    parentDocument: { error: 'SecurityError' },
+    topDocument: { error: 'SecurityError' },
+  });
+  assert.deepEqual(lifted, ['framed']);
+  const [frame, ...others] = await framebusters(session);
+  assert.deepEqual(others, []);
+  assert.equal(frame[MARKER], id);
+  assert.equal(frame.credentialless, '');
+  assert.equal(frame.sandbox, 'allow-scripts allow-same-origin allow-forms');
+  assert.equal(frame.src, url);
+
+  await sprinkleSays(page, 'return got.length', (value) => value === 1);
+  const [attack] = await pages.reported('framed', 'attack');
+  assert.deepEqual(await run('return { got, shut, strangers };'), {
+    got: [{ frame: id, annotations: sent }],
+    shut: [],
+    strangers: [],
+  });
+  assert.deepEqual(await page.evaluate(() => globalThis.heardBySeven), []);
+  assert.deepEqual(await page.evaluate(() => globalThis.frameLicks), []);
+  assert.deepEqual(
+    { popup: attack.popup, frames: attack.frames },
+    { popup: { value: true }, frames: sevenFrames }
+  );
+  assert.deepEqual(
+    await page.evaluate(() => ({ path: location.pathname, marker: globalThis.sevenMarker })),
+    { path: '/os/', marker: 'still here' }
+  );
+  assert.deepEqual(navigations, [], `the page asked to navigate seven: ${JSON.stringify(attack)}`);
+  assert.equal(await tabs(), before);
+
+  await page.evaluate(plainFrame, pages.refuses('plain'));
+  await page.evaluate(plainFrame, pages.plain('control'));
+  await page.evaluate(plainFrame, pages.refuses('isolated'), {
+    credentialless: false,
+    marked: true,
+  });
+  assert.deepEqual(
+    {
+      plain: pages.loads('plain'),
+      control: pages.loads('control'),
+      isolated: pages.loads('isolated'),
+    },
+    { plain: 0, control: 1, isolated: 0 },
+    "an unmarked frame keeps the page's refusal, and seven's COEP needs a credentialless frame"
+  );
+  assert.ok(!lifted.includes('plain'), `lifted ${JSON.stringify(lifted)}`);
+
+  await run(closeFrame(id));
+  assert.deepEqual(await framebusters(session), []);
+  const again = await run(openFrame(pages.refuses('again')));
+  await pages.reported('again', 'load');
+  assert.equal((await framebusters(session))[0]?.[MARKER], again);
+  await page.evaluate(() => globalThis.review.remove());
+  assert.deepEqual(await framebusters(session), []);
+
+  const other = await page.tab();
+  await boot(other);
+  const elsewhere = await mountSprinkle(other);
+  assert.deepEqual(await elsewhere(openFrame(pages.refuses('elsewhere'))), { error: NO_HOST });
+  assert.equal(pages.loads('elsewhere'), 0);
+  assert.deepEqual(
+    lifted.filter((name) => name !== 'isolated'),
+    ['framed', 'again']
+  );
+});
+
+function fakeExtension() {
+  const frames = [];
+  globalThis.fakeFrames = frames;
+  const open = async (url, options) => {
+    const listeners = new Set();
+    let end;
+    const closed = new Promise((resolve) => {
+      end = resolve;
+    });
+    const frame = {
+      url,
+      options,
+      src: `${url}#:~:slicc-framebuster=${crypto.randomUUID()}`,
+      closes: 0,
+      listening: () => listeners.size,
+      emit: (event) => {
+        for (const listener of [...listeners]) listener(event);
+      },
+      end: () => end(),
+    };
+    frames.push(frame);
+    return Object.freeze({
+      src: frame.src,
+      closed,
+      close() {
+        frame.closes += 1;
+        end();
+        return closed;
+      },
+      annotations: Object.freeze({
+        on(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        mode: async () => true,
+      }),
+    });
+  };
+  Object.defineProperty(globalThis, 'sliccExtension', {
+    configurable: true,
+    writable: true,
+    value: Object.freeze({ version: '7.19.0', framebuster: Object.freeze({ version: 2, open }) }),
+  });
+}
+
+test("slicc-extension mode: the registered frame loads the extension's marked src, each annotation batch becomes one lick and reaches the sprinkle, and close or a lost rule releases the registration", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  const session = await attached(t, chrome.cdp, page);
+  await page.evaluate(fakeExtension);
+  const run = await mountSprinkle(page);
+  const url = pages.plain('extension');
+  const id = await run(openFrame(url));
+  await pages.reported('extension', 'load');
+  const [registered] = await page.evaluate(() =>
+    globalThis.fakeFrames.map(({ url, options, src, closes }) => ({ url, options, src, closes }))
+  );
+  assert.deepEqual(
+    { url: registered.url, options: registered.options, closes: registered.closes },
+    { url, options: { scope: 'tab' }, closes: 0 }
+  );
+  assert.match(registered.src, /#:~:slicc-framebuster=[0-9a-f-]{36}$/);
+  const [frame, ...others] = await framebusters(session);
+  assert.deepEqual(others, []);
+  assert.equal(frame.src, registered.src);
+  assert.equal(frame.credentialless, '');
+  assert.equal(frame[MARKER], undefined);
+
+  const good = pin('e1', 'Wrong harbour');
+  const documents = [{ url, origin: pages.origin }];
+  await page.evaluate(
+    (batch) => {
+      globalThis.fakeFrames[0].emit({ kind: 'mode', active: true });
+      globalThis.fakeFrames[0].emit(batch);
+    },
+    { kind: 'batch', documents, annotations: [good, { id: 'no-kind' }, 'text'] }
+  );
+  await sprinkleSays(page, 'return got.length', (value) => value === 1);
+  assert.deepEqual(await run('return got;'), [{ frame: id, annotations: [good] }]);
+  assert.deepEqual(await page.evaluate(() => globalThis.frameLicks), [
+    {
+      id: 'review',
+      payload: { action: LICK, data: { frame: id, url, documents, annotations: [good] } },
+    },
+  ]);
+
+  await run(closeFrame(id));
+  await page.until(() => globalThis.fakeFrames[0].closes === 1);
+  assert.equal(await page.evaluate(() => globalThis.fakeFrames[0].listening()), 0);
+  await page.evaluate((batch) => globalThis.fakeFrames[0].emit(batch), {
+    kind: 'batch',
+    documents,
+    annotations: [good],
+  });
+  assert.equal((await page.evaluate(() => globalThis.frameLicks)).length, 1);
+  assert.deepEqual(await framebusters(session), []);
+
+  const lost = await run(openFrame(pages.plain('lost')));
+  await pages.reported('lost', 'load');
+  await page.evaluate(() => globalThis.fakeFrames[1].end());
+  await sprinkleSays(page, 'return shut', (value) => value?.length === 1);
+  assert.deepEqual(await run('return shut;'), [lost]);
+  assert.deepEqual(await framebusters(session), []);
+  assert.equal(await page.evaluate(() => globalThis.fakeFrames[1].closes), 1);
+});
+
+test('without a host that lifts framing headers, frameOpen rejects with a typed error that names the update, and protected or malformed pages are refused', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  const session = await attached(t, chrome.cdp, page);
+  const run = await mountSprinkle(page);
+  assert.deepEqual(await run(openFrame(pages.refuses('none'))), { error: NO_HOST });
+  const direct = await page.evaluate(async (url) => {
+    const port = document.querySelector('slicc-app').model.sprinkles;
+    try {
+      await port.frameOpen('review', {
+        frame: 'frame-direct',
+        url,
+        name: `slicc-framebuster-${crypto.randomUUID()}`,
+      });
+      return 'opened';
+    } catch (error) {
+      return { name: error.name, code: error.code, message: error.message };
+    }
+  }, pages.refuses('direct'));
+  assert.deepEqual(direct, { name: 'FrameUnsupportedError', code: 'ENOTSUP', message: NO_HOST });
+
+  await page.evaluate(() =>
+    Object.defineProperty(globalThis, 'sliccExtension', {
+      configurable: true,
+      writable: true,
+      value: Object.freeze({ version: '7.17.10' }),
+    })
+  );
+  assert.deepEqual(await run(openFrame(pages.refuses('old-extension'))), {
+    error: OLD_EXTENSION,
+  });
+  await page.evaluate(() => delete globalThis.sliccExtension);
+
+  await linkCli(page, ['net', 'http']);
+  assert.deepEqual(await run(openFrame(pages.refuses('old-cli'))), { error: OLD_CLI });
+  assert.deepEqual(await run(openFrame('https://www.sliccy.ai/')), { error: PROTECTED_PAGE });
+  assert.deepEqual(await run(openFrame('https://vault.sliccy.ai/')), { error: PROTECTED_PAGE });
+  const malformed = await page.evaluate(async () => {
+    const port = document.querySelector('slicc-app').model.sprinkles;
+    try {
+      await port.frameOpen('review', {
+        frame: 'f',
+        url: 'ftp://files.example/',
+        name: 'slicc-framebuster-x',
+      });
+      return 'opened';
+    } catch (error) {
+      return error.message;
+    }
+  });
+  assert.equal(malformed, BAD_PAGE);
+  assert.deepEqual(await framebusters(session), []);
+  for (const name of ['none', 'direct', 'old-extension', 'old-cli'])
+    assert.equal(pages.loads(name), 0, name);
+});

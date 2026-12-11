@@ -1,4 +1,5 @@
 import { panelCommand } from '@ai-ecoverse/slicc-spectrum/ui';
+import { pageFrames } from './frames.js';
 import { osClient, skew, told } from './tabs.js';
 import { OWNER_ACTIONS } from './updates.js';
 
@@ -165,7 +166,9 @@ export function present({
   disk,
   guests = null,
   wrap = (agent) => agent,
+  frames = pageFrames,
 }) {
+  const framed = frames();
   const listeners = new Set();
   let generation = 0;
   let connection = null;
@@ -228,7 +231,10 @@ export function present({
         ...(model.tray ? { tray: joinTray(created.tray, model.tray) } : {}),
       };
     }
-    return { model, agent: Boolean(ports.agent) };
+    return {
+      model: { ...model, sprinkles: framed.port(model.sprinkles) },
+      agent: Boolean(ports.agent),
+    };
   }
 
   async function attach(owner) {
