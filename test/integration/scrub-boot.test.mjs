@@ -21,6 +21,7 @@ import {
   whileStarting,
 } from '../../src/seed/agent.js';
 import { edit, PENDING, UNREAD, unfinished, userRows } from '../../src/seed/layer.js';
+import { installTailscale } from '../../src/seed/tailscale.js';
 import { adopt } from '../../src/seed/user.js';
 import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
 
@@ -1400,4 +1401,49 @@ test("the agent seven ships is at or above the oldest agent its boot starts, so 
     await readFile(new URL('../../src/packages/agent/package.json', import.meta.url), 'utf8')
   ).dependencies['@ai-ecoverse/slicc-agent'];
   assert.equal(atFloor(pinned), true, `seven pins ${pinned}, below ${STARTS_FROM}`);
+});
+
+test("a Tailscale install whose pnpm fails keeps the lock saved before it, and the same install run again runs pnpm in /opt/tailscale once more and saves the deployment's lock only once pnpm succeeds", {
+  timeout: 10000,
+}, async (t) => {
+  const shipped = (name) =>
+    readFile(new URL(`../../src/packages/tailscale/${name}`, import.meta.url), 'utf8');
+  const manifest = await shipped('package.json');
+  const desired = await shipped('pnpm-lock.yaml');
+  const pinned = JSON.parse(manifest).dependencies['@ai-ecoverse/wasm-tailscale'];
+  const from = 'https://seven.example.test/packages/tailscale/';
+  const served = { [`${from}pnpm-lock.yaml`]: desired, [`${from}package.json`]: manifest };
+  const fetched = t.mock.method(globalThis, 'fetch', async (url) =>
+    Object.hasOwn(served, String(url))
+      ? new Response(served[String(url)])
+      : new Response(`the fixture serves nothing at ${url}`, { status: 404 })
+  );
+  const asked = () => fetched.mock.calls.map(({ arguments: [url] }) => String(url));
+  const receipt = 'var/lib/slicc/tailscale/pnpm-lock.yaml';
+  const notes = 'home/notes.txt';
+  const files = { [receipt]: OTHER_LOCK, [notes]: 'the user’s own notes\n' };
+  opfs(files, true);
+  const network = { up: false };
+  const { ran, started } = kernel(network);
+  const install = () => installTailscale(started, { root: directory(files), from, locks: LOCKS });
+  const pnpm = { argv: 'pnpm install --frozen-lockfile --trust-lockfile', cwd: '/opt/tailscale' };
+  const project = () => [
+    files['opt/tailscale/package.json'],
+    files['opt/tailscale/pnpm-lock.yaml'],
+  ];
+
+  await assert.rejects(install(), { message: OFFLINE, to: pinned });
+  assert.deepEqual(asked(), [`${from}pnpm-lock.yaml`, `${from}package.json`]);
+  assert.deepEqual(ran, [pnpm]);
+  assert.equal(files[receipt], OTHER_LOCK, 'the failed install changed the saved lock');
+  assert.deepEqual(project(), [manifest, desired], "/opt/tailscale isn't the deployed project");
+  assert.equal(files[notes], 'the user’s own notes\n');
+
+  network.up = true;
+  assert.equal(await install(), true);
+  assert.deepEqual(asked().slice(2), [`${from}pnpm-lock.yaml`, `${from}package.json`]);
+  assert.deepEqual(ran, [pnpm, pnpm], "the second install didn't run pnpm in /opt/tailscale");
+  assert.equal(files[receipt], desired, "the install pnpm finished didn't save the deployed lock");
+  assert.deepEqual(project(), [manifest, desired]);
+  assert.equal(files[notes], 'the user’s own notes\n');
 });
