@@ -101,6 +101,12 @@ async function press(page, which) {
 
 const magic = (file) => `od -An -tx1 -N4 ${file} | tr -s ' ' | sed 's/^ //'`;
 
+const late = (text) => {
+  const exit = /late exit (\d{1,3})/.exec(text)?.[1];
+  const line = RegExp(`late \\d+ ${PNG}`).test(text) ? 'with' : /late \d/.test(text) && 'without';
+  return `${exit ? `capture exit ${exit}` : 'no capture exit line'} and ${line ? `a result line ${line} the PNG signature` : 'no result line'}`;
+};
+
 test('screencapture through /dev/embedder: typed it captures the picked tab, delayed it asks first, Cancel refuses, and -c copies the PNG', async (t) => {
   const page = await freshChrome(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: helpers });
@@ -113,7 +119,7 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
 
   await run(
     page,
-    `sleep 8; screencapture -x /tmp/late.png; echo "late $? $(${magic('/tmp/late.png')})"`
+    `sleep 8; screencapture -x /tmp/late.png; s=$?; echo "late exit $s"; echo "late $s $(${magic('/tmp/late.png')})"`
   );
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
@@ -139,7 +145,20 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
   await page.send('Emulation.clearDeviceMetricsOverride');
   await page.until(() => document.querySelector('slicc-app').screen === 'desktop');
   await press(page, 'action');
-  await shows(page, `late 0 ${PNG}`);
+  await shows(page, `late 0 ${PNG}`).catch(async (error) => {
+    const text = await page
+      .within(5000, () => {
+        const { dock } = document.querySelector('slicc-app');
+        const id = dock.api.panels
+          .map((panel) => panel.id)
+          .findLast((id) => id.startsWith('terminal:'));
+        return dock.content(id).screen.textContent || ' ';
+      })
+      .catch(() => null);
+    throw new Error(
+      `${error.message}\n${text === null ? "the terminal couldn't be read within 5 s" : `the terminal then showed ${late(text)}`}`
+    );
+  });
 
   await run(page, `sleep 8; screencapture -x /tmp/no.png; echo "no $?"; ls /tmp/no.png`);
   await page.until(() => !!window.findConfirm(), undefined);
