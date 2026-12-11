@@ -54,14 +54,18 @@ async function recordOf(version, deployed) {
   };
 }
 
-async function seven(t) {
-  const deployed = { manifest: manifestOf(CERTIFIED), lock: lockOf(CERTIFIED) };
-  const files = {
+async function seven(t, before) {
+  const deployed = before?.deployed ?? {
+    manifest: manifestOf(CERTIFIED),
+    lock: lockOf(CERTIFIED),
+  };
+  const files = before?.files ?? {
     [APPLIED]: manifestOf(BETA),
     [RECEIPT]: lockOf(BETA),
     [INSTALLED]: JSON.stringify({ name: NAME, version: BETA }),
   };
-  const kept = new Map([[BETAS, JSON.stringify(await recordOf(BETA, deployed.lock))]]);
+  const kept =
+    before?.kept ?? new Map([[BETAS, JSON.stringify(await recordOf(BETA, deployed.lock))]]);
   const storage = {
     getItem: (key) => kept.get(key) ?? null,
     setItem: (key, value) => kept.set(key, String(value)),
@@ -92,6 +96,8 @@ async function seven(t) {
   updates.handle('restart-agent', async () => restarts.push(updates.get('agent').state));
   const installs = [];
   const world = {
+    deployed,
+    kept,
     files,
     storage,
     updates,
@@ -308,6 +314,46 @@ test('a changed certified lock drops the beta at once, and only an install that 
       assert.equal(world.drops().length, 1);
       assert.deepEqual(marked(world), { beta: null, warning: null });
       assert.deepEqual(world.restarts, []);
+    }
+  );
+
+  await t.test(
+    'failed, then a new model over the same storage and disk, as after a reload: no beta record is left, and while the install receipt keeps the beta’s manifest and lock, its check installs the certified deployment, and when that fails the row’s Retry does',
+    async (t) => {
+      const world = await seven(t);
+      world.deploy('8.8.4');
+      const offline =
+        'ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/@ai-ecoverse%2Fslicc-agent: offline';
+      world.fails = Object.assign(new Error(offline), { log: `${offline}\n`, to: '8.8.4' });
+      await world.offer();
+      await world.betas.check();
+      assert.equal(world.storage.getItem(BETAS), null);
+      const again = await seven(t, world);
+      const disk = () => ({
+        manifest: again.files[APPLIED],
+        lock: again.files[RECEIPT],
+        installed: JSON.parse(again.files[INSTALLED]).version,
+      });
+      const old = { manifest: manifestOf(BETA), lock: lockOf(BETA), installed: BETA };
+      const sources = () => again.installs.map(({ beta, record }) => ({ beta, record }));
+      const certified = { beta: false, record: false };
+      assert.deepEqual(disk(), old);
+      again.fails = world.fails;
+      await again.offer();
+      await again.betas.check();
+      assert.equal(again.updates.get('agent').state, 'failed');
+      assert.ok(again.updates.get('agent').actions.includes('retry'));
+      assert.deepEqual(sources(), [certified]);
+      assert.deepEqual(disk(), old);
+      again.fails = null;
+      await again.updates.act('agent', 'retry');
+      assert.deepEqual(sources(), [certified, certified]);
+      assert.deepEqual(disk(), {
+        manifest: manifestOf('8.8.4'),
+        lock: lockOf('8.8.4'),
+        installed: '8.8.4',
+      });
+      assert.equal(again.storage.getItem(BETAS), null);
     }
   );
 
