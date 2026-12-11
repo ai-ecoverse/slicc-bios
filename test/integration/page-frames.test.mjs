@@ -134,7 +134,7 @@ async function linkCli(page, caps) {
   );
 }
 
-test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its registered frame is marked for the CLI, the page reaches SLICC only with annotations, and close drops the mark', async (t) => {
+test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its registered frame is marked for the CLI, the page reaches SLICC only with annotations, and close or the CLI link dropping drops the mark', async (t) => {
   const page = await chrome.page(t);
   await boot(page);
   const session = await attached(t, chrome.cdp, page);
@@ -231,6 +231,17 @@ test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its re
   await page.evaluate(() => globalThis.review.remove());
   assert.deepEqual(await framebusters(session), []);
 
+  const dropped = await mountSprinkle(page);
+  const kept = await dropped(openFrame(pages.refuses('dropped')));
+  await pages.reported('dropped', 'load');
+  assert.equal((await framebusters(session))[0]?.[MARKER], kept);
+  await page.evaluate(() => globalThis.fakeCliPeer.close());
+  await sprinkleSays(page, 'return shut', (value) => value?.length === 1);
+  assert.deepEqual(await dropped('return shut;'), [kept]);
+  assert.deepEqual(await framebusters(session), []);
+  assert.deepEqual(await dropped(openFrame(pages.refuses('unlinked'))), { error: NO_HOST });
+  assert.equal(pages.loads('unlinked'), 0);
+
   const other = await page.tab();
   await boot(other);
   const elsewhere = await mountSprinkle(other);
@@ -238,7 +249,7 @@ test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its re
   assert.equal(pages.loads('elsewhere'), 0);
   assert.deepEqual(
     lifted.filter((name) => name !== 'isolated'),
-    ['framed', 'again']
+    ['framed', 'again', 'dropped']
   );
 });
 

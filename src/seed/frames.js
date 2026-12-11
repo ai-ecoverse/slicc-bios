@@ -37,6 +37,11 @@ export class FrameUnsupported extends Error {
 
 const offers = (link) => Array.isArray(link.peer?.caps) && link.peer.caps.includes(CAP);
 
+const localOf = (manager) =>
+  [...(manager?.links?.values() ?? [])].filter(
+    (link) => link.mode === 'local' && link.kind !== 'seven' && link.peer
+  );
+
 export function framebusterHost({
   extension = () => globalThis.sliccExtension,
   links = localLinks,
@@ -45,10 +50,16 @@ export function framebusterHost({
     const api = extension();
     if (typeof api?.framebuster?.open === 'function')
       return { kind: 'extension', open: (url) => api.framebuster.open(url, { scope: 'tab' }) };
-    const local = [...(links()?.links?.values() ?? [])].filter(
-      (link) => link.mode === 'local' && link.kind !== 'seven' && link.peer
-    );
-    if (local.some(offers)) return { kind: 'cli' };
+    const manager = links();
+    const local = localOf(manager);
+    if (local.some(offers))
+      return {
+        kind: 'cli',
+        watch: (gone) =>
+          manager.on(() => {
+            if (!localOf(manager).some(offers)) gone();
+          }),
+      };
     throw new FrameUnsupported(api ? OLD_EXTENSION : local.length ? OLD_CLI : NO_HOST);
   };
 }
@@ -115,7 +126,7 @@ export function createFrames({ host, refuses = () => false, Event = globalThis.C
   }
 
   function ended(entry) {
-    if (entries.get(entry.key) !== entry) return;
+    if (entries.get(entry.key) !== entry || entry.gone) return;
     entry.gone = true;
     tell(entry, 'slicc-framebuster-refused', { reason: HOST_CLOSED });
   }
@@ -175,7 +186,10 @@ export function createFrames({ host, refuses = () => false, Event = globalThis.C
         iframes: new Set(),
         elements: new Map(),
       };
-      entry.ready = via.kind === 'cli' ? Promise.resolve() : connect(entry, via);
+      if (via.kind === 'cli') {
+        entry.stop = via.watch(() => ended(entry));
+        entry.ready = Promise.resolve();
+      } else entry.ready = connect(entry, via);
       entries.set(key, entry);
     }
     try {
