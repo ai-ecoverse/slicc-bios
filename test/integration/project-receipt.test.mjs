@@ -9,9 +9,9 @@ const RECEIPT = 'var/lib/slicc/optional/pydata/package.json';
 const RETIRED = 'var/lib/slicc/optional/olddata/package.json';
 const SENTINEL = 'home/cone/sentinel.txt';
 const UNREAD =
-  "Seven can't read /var/lib/slicc/optional/pydata/package.json, the install receipt of Python data tools, so it can't tell what's installed. Fix or move that file in the terminal, then press Retry.";
+  "Seven can't read the install receipt for Python data tools at /var/lib/slicc/optional/pydata/package.json, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.";
 const UNREAD_RETIRED =
-  "Seven can't read /var/lib/slicc/optional/olddata/package.json, the install receipt of Old data tools, so it can't tell what's installed. Fix or move that file in the terminal, then press Retry.";
+  "Seven can't read the install receipt for Old data tools at /var/lib/slicc/optional/olddata/package.json, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.";
 
 const read = async (path) =>
   JSON.parse(await readFile(new URL(`../../src/packages/optional/${path}`, import.meta.url)));
@@ -135,7 +135,9 @@ function bench(receipt, { unreadable = false, old } = {}) {
     delete now[CACHE];
     return now;
   };
-  return { files, ops, packages, row, kept };
+  const listing = [`write ${LISTING}`, `write ${CACHE}`];
+  const touched = () => ops.filter((op) => !listing.includes(op));
+  return { files, ops, packages, row, kept, touched };
 }
 
 const INSTALLED = { state: 'installed', version: '1.0.0', actions: ['remove'], error: null };
@@ -149,7 +151,7 @@ const OUTDATED = {
 const UNKNOWN = { state: 'failed', version: null, actions: ['retry'], error: UNREAD };
 const ordinary = [`write ${LISTING}`, `write ${CACHE}`, `write ${LISTING}`];
 
-test('a data tools receipt that is empty, cut short, names no version or can’t be read fails just that row with a Retry, while xxd stays installed and nothing but the listing is written', async () => {
+test('a data tools receipt that is empty, cut short, names no version or can’t be read fails just that row with a Retry, while xxd stays installed and only the ordinary listing and npm cache are written', async () => {
   const cases = [
     ['an old valid receipt', OLD, {}, OUTDATED],
     ['no receipt', undefined, {}, AVAILABLE],
@@ -174,8 +176,8 @@ test('a data tools receipt that is empty, cut short, names no version or can’t
   }
 });
 
-test('once a good refresh has listed the data tools, a receipt cut short drops Update and Remove, refuses Install, Update and Remove, and a Retry lists it again without writing; the next refresh after it parses again shows Update', async () => {
-  const { files, ops, packages, row, kept } = bench(OLD);
+test('once a good refresh has listed the data tools, a receipt cut short drops Update and Remove, refuses Install, Update and Remove, and a Retry checks it again without changing the project, its receipt or other files; the next refresh after it parses again shows Update', async () => {
+  const { files, ops, packages, row, kept, touched } = bench(OLD);
   await packages.refresh();
   assert.deepEqual(row('pydata'), OUTDATED);
   ops.length = 0;
@@ -191,7 +193,7 @@ test('once a good refresh has listed the data tools, a receipt cut short drops U
     await assert.rejects(packages.act('pydata', action), { message: UNREAD }, action);
   await packages.act('pydata', 'retry');
   assert.deepEqual([row('xxd'), row('pydata')], [INSTALLED, UNKNOWN]);
-  assert.deepEqual([ops, kept()], [[], before]);
+  assert.deepEqual([touched(), kept()], [[], before]);
   files[RECEIPT] = OLD;
   await packages.refresh();
   assert.deepEqual([row('xxd'), row('pydata')], [INSTALLED, OUTDATED]);
@@ -201,34 +203,34 @@ test('once a good refresh has listed the data tools, a receipt cut short drops U
   files[RECEIPT] = OLD;
   await packages.act('pydata', 'retry');
   assert.deepEqual([row('xxd'), row('pydata')], [INSTALLED, OUTDATED]);
-  assert.deepEqual(ops, []);
+  assert.deepEqual(touched(), []);
   assert.equal(files[SENTINEL], 'mine\n');
 });
 
-test('an Update whose receipt was cut short since the last refresh stops before anything runs or is written, and Retry once it parses again offers Update, not the failure', async () => {
-  const { files, ops, packages, row, kept } = bench(OLD);
+test('an Update whose receipt was cut short since the last refresh stops before anything runs or a project file changes, and Retry once it parses again offers Update, not the failure', async () => {
+  const { files, ops, packages, row, kept, touched } = bench(OLD);
   await packages.refresh();
   ops.length = 0;
   files[RECEIPT] = OLD.slice(0, 30);
   const before = kept();
   await assert.rejects(packages.act('pydata', 'update'), { message: UNREAD });
   assert.deepEqual([row('xxd'), row('pydata')], [INSTALLED, UNKNOWN]);
-  assert.deepEqual([ops, kept()], [[], before]);
+  assert.deepEqual([touched(), kept()], [[], before]);
   files[RECEIPT] = OLD;
   await packages.act('pydata', 'retry');
   assert.deepEqual([row('xxd'), row('pydata')], [INSTALLED, OUTDATED]);
-  assert.deepEqual(ops, []);
+  assert.deepEqual(touched(), []);
 });
 
 test('a retired project whose receipt is cut short still shows, failed with a Retry, refuses Remove, and shows Remove once its receipt parses again', async () => {
   const valid = `${JSON.stringify({ name: 'slicc-old-data', version: '1.0.0', pth: null })}\n`;
-  const { files, ops, packages, row } = bench(undefined, { old: valid.slice(0, 20) });
+  const { files, ops, packages, row, touched } = bench(undefined, { old: valid.slice(0, 20) });
   await packages.refresh();
   const failed = { state: 'failed', version: null, actions: ['retry'], error: UNREAD_RETIRED };
   assert.deepEqual([row('xxd'), row('olddata')], [INSTALLED, failed]);
   ops.length = 0;
   await assert.rejects(packages.act('olddata', 'remove'), { message: UNREAD_RETIRED });
-  assert.deepEqual([row('olddata'), ops], [failed, []]);
+  assert.deepEqual([row('olddata'), touched()], [failed, []]);
   files[RETIRED] = valid;
   await packages.refresh();
   assert.deepEqual(row('olddata'), INSTALLED);

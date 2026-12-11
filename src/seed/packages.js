@@ -1121,7 +1121,7 @@ export async function offeredNow(npm, entry) {
 }
 
 const unreadReceipt = (entry) =>
-  `Seven can't read /${receipt(entry.id)}, the install receipt of ${entry.label}, so it can't tell what's installed. Fix or move that file in the terminal, then press Retry.`;
+  `Seven can't read the install receipt for ${entry.label} at /${receipt(entry.id)}, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.`;
 
 function readReceipt(root, entry) {
   return projectVersion(root, entry.id).catch((error) => {
