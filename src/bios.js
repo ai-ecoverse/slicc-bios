@@ -325,6 +325,7 @@ await step('seed', async () => {
     'tabs.js',
     'tags.js',
     'tailscale.js',
+    'tailscale-npm.js',
     'tailscale-worker.js',
     'terminal.js',
     'tools.js',

@@ -137,6 +137,7 @@ import {
   tailscaleConfig,
   tailscaleVersion,
 } from './tailscale.js';
+import { createTailscaleNpm } from './tailscale-npm.js';
 import { serveTerminal } from './terminal.js';
 import { createTools, loadTools, MODULES as TOOLS_MODULES } from './tools.js';
 import { pickTransport } from './transport.js';
@@ -591,6 +592,7 @@ const betas = createBetas({
   installed: agentVersion,
   from: agentDeployed,
 });
+const tailscaleNpm = createTailscaleNpm({ updates, root, developer: betas });
 
 function base(os) {
   const network = os ? mirrorNetwork(os, reach.port) : reach.port;
@@ -981,6 +983,7 @@ async function check() {
   await betas.check();
   await retire();
   await updateTailnet();
+  void tailscaleNpm.check();
   const packages = await optional;
   if (packages) await notes.packages(packages.list());
   await packages?.refresh().catch(() => undefined);
