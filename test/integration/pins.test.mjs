@@ -480,6 +480,7 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
     '@ai-ecoverse/slicc-devices',
     '@ai-ecoverse/slicc-kernel',
     '@ai-ecoverse/slicc-spectrum',
+    '@ai-ecoverse/slicc-webcomponents',
     '@ai-ecoverse/wasi-fnox',
     '@ai-ecoverse/wasi-pnpm',
     '@ai-ecoverse/wasm-bash',
