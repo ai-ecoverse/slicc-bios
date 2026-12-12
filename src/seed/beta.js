@@ -1,4 +1,4 @@
-import { KNOWN, profileSchema, schemaOf } from './durable.js';
+import { KNOWN, profileNumber, profileRefusal, profileSchema, schemaOf } from './durable.js';
 import { GATED } from './layer.js';
 import { compare, locked } from './packages.js';
 import { BIOS } from './site.js';
@@ -272,8 +272,11 @@ async function look(ctx) {
   if (compare(latest, deployed.pin) <= 0 || compare(latest, running) <= 0)
     return { npm: { state: 'current', latest }, offer: null };
   const [from, to] = [deployed.pin, latest].map((version) => Number(version.split('.')[0]));
-  const needed = await profileSchema(await navigator.storage.getDirectory(), ctx.storage);
-  const opens = schemaOf(latest) === needed || (needed > KNOWN && schemaOf(latest) > KNOWN);
+  const root = await navigator.storage.getDirectory();
+  const needed = await profileSchema(root, ctx.storage);
+  const opens =
+    (schemaOf(latest) === needed || (needed > KNOWN && schemaOf(latest) > KNOWN)) &&
+    !profileRefusal(latest, await profileNumber(root));
   if (to > from && !(needed > schemaOf(deployed.pin) && opens)) {
     const reason = `a new major version; seven ships ${from}.x`;
     return { npm: { state: 'not-offered', latest, reason }, offer: null };
