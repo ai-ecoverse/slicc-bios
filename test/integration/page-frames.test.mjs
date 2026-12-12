@@ -380,13 +380,13 @@ test('without a host that lifts framing headers, frameOpen rejects with a typed 
   }, pages.refuses('direct'));
   assert.deepEqual(direct, { name: 'FrameUnsupportedError', code: 'ENOTSUP', message: NO_HOST });
 
-  await page.evaluate(() =>
+  await page.evaluate(() => {
     Object.defineProperty(globalThis, 'sliccExtension', {
       configurable: true,
       writable: true,
       value: Object.freeze({ version: '7.17.10' }),
-    })
-  );
+    });
+  });
   assert.deepEqual(await run(openFrame(pages.refuses('old-extension'))), {
     error: OLD_EXTENSION,
   });
