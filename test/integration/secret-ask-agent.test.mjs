@@ -65,6 +65,7 @@ function seen() {
         dialog.textContent
           .replace(/\s+/g, ' ')
           .match(/\d+ more requests? (?:is|are) waiting\./)?.[0] ?? null,
+      names: ['REEF_TOKEN', '/usr/bin/true'].filter((name) => dialog.textContent.includes(name)),
     };
   });
   const { dock } = app;
@@ -78,6 +79,7 @@ function seen() {
     exits: {
       sudo: text.match(/SUDO-(\d+)\./)?.[1] ?? null,
       ask: text.match(/ASK-(\d+)\./)?.[1] ?? null,
+      sudo2: text.match(/SUDO2-(\d+)\./)?.[1] ?? null,
     },
     shut: text.includes('GATE-SHUT.'),
     ended: globalThis.agentAskEnded ?? null,
@@ -125,12 +127,14 @@ const one = (now, id) =>
   now.dialogs[0].modal &&
   now.dialogs[0].deny;
 
-test('with the agent running, a terminal’s sudo request the agent holds for the owner, then a secret ask the test gate lets in once that dialog’s Deny is under the pointer: both are listed under their own ids, the sudo request stays the one dialog open, saying 1 more request is waiting, its Deny ends only it, and the ask, still waiting under its id, is then the dialog shown until its own Deny', {
+test('with the agent running, a terminal’s sudo request the agent holds for the owner, then a secret ask the test gate lets in once that dialog’s Deny is under the pointer: both are listed under their own ids, the sudo request stays the one dialog open, saying 1 more request is waiting, its Deny ends only it, and the ask, still waiting under its id, is then the dialog shown; with it shown, a second gate lets in another sudo request the agent holds, from the same line: one dialog stays open, saying 1 more request is waiting, the Deny of the request it names ends only that one, and the other, still waiting under its id, is then the dialog shown until its own Deny', {
   timeout: 35 * 60 * 1000,
 }, async (t) => {
   const fake = chrome.vault;
   const gate = await startGate();
   t.after(() => gate.close());
+  const later = await startGate();
+  t.after(() => later.close());
   const page = await chrome.page(t);
   await page.goto(`/#${new URLSearchParams({ users: 'enforce' })}`);
   await ready(page, ['slicc:/home# ']);
@@ -147,7 +151,7 @@ test('with the agent running, a terminal’s sudo request the agent holds for th
 
   await run(
     page,
-    `clear; { sudo -u cone sudo true; echo "SUDO-$?."; } & G=$(curl -s --max-time ${GATE_CURL} ${gate.url}); if [ "$G" = ${GATE_OPEN} ]; then sealed ask REEF_TOKEN; echo "ASK-$?."; else echo "GATE-""SHUT."; fi; wait; echo "BOTH-""DONE."`
+    `clear; { sudo -u cone sudo true; echo "SUDO-$?."; H=$(curl -s --max-time ${GATE_CURL} ${later.url}); if [ "$H" = ${GATE_OPEN} ]; then sudo -u cone sudo true; echo "SUDO2-$?."; else echo "GATE-""SHUT."; fi; } & G=$(curl -s --max-time ${GATE_CURL} ${gate.url}); if [ "$G" = ${GATE_OPEN} ]; then sealed ask REEF_TOKEN; echo "ASK-$?."; else echo "GATE-""SHUT."; fi; wait; echo "BOTH-""DONE."`
   );
   const alone = await until(
     page,
@@ -279,8 +283,126 @@ test('with the agent running, a terminal’s sudo request the agent holds for th
   );
   assert.equal(next.exits.ask, null);
   assert.deepEqual(cancels(fake), []);
+  assert.deepEqual(next.dialogs[0].names, ['REEF_TOKEN'], JSON.stringify(next.dialogs));
+  assert.equal(next.exits.sudo2, null);
+  assert.equal(await later.holding(30000), 1);
 
-  await pressDeep(page, `dialog[data-approval="${ask.id}"] [data-action="deny"]`);
+  later.open();
+  const third = await until(
+    page,
+    `another request listed next to ${ask.id}, the dialog shown, or a program ended`,
+    60000,
+    (now) => now.list.length > 1 || now.exits.ask !== null || now.exits.sudo2 !== null || now.shut
+  );
+  t.diagnostic(
+    `listed with the ask shown and a second sudo request waiting, in the list's order: ${JSON.stringify(third.list.map((item) => item.kind))}`
+  );
+  assert.deepEqual(
+    [third.exits.ask, third.exits.sudo2, third.shut],
+    [null, null, false],
+    JSON.stringify(third)
+  );
+  assert.equal(third.list.length, 2, JSON.stringify(third.list));
+  assert.ok(
+    third.list.some((item) => item.id === ask.id),
+    `${ask.id} isn't listed any more: ${JSON.stringify(third.list)}`
+  );
+  const again = third.list.find((item) => item.id !== ask.id);
+  assert.equal(again.kind, 'sudo', JSON.stringify(again));
+  assert.ok(
+    again.id.startsWith('apr-') && again.id !== sudo.id,
+    `the second sudo request is ${again.id}, not a new one the agent holds (apr-…); the first was ${sudo.id}`
+  );
+  assert.deepEqual(
+    [again.command, again.target, again.requester],
+    ['/usr/bin/true', 'root', { kind: 'user', name: 'cone', where: 'a terminal' }]
+  );
+  t.diagnostic(`the agent’s second sudo request ${again.id}, judge ${JSON.stringify(again.judge)}`);
+
+  const held = await until(
+    page,
+    `one dialog open, saying another request is waiting, with ${ask.id} and ${again.id} listed`,
+    30000,
+    (now) => now.dialogs.length === 1 && now.dialogs[0].more !== null
+  );
+  const asking = { id: ask.id, exit: 'ask', names: ['REEF_TOKEN'] };
+  const sudoing = { id: again.id, exit: 'sudo2', names: ['/usr/bin/true'] };
+  const [shown, other] =
+    held.dialogs[0].approval === again.id ? [sudoing, asking] : [asking, sudoing];
+  t.diagnostic(
+    `with ${ask.id} shown before ${again.id} arrived, the dialog open is ${JSON.stringify(held.dialogs[0])}`
+  );
+  assert.equal(
+    held.dialogs[0].approval,
+    shown.id,
+    `the dialog open is ${JSON.stringify(held.dialogs)}, for neither of ${JSON.stringify(held.list.map((item) => [item.kind, item.id]))}`
+  );
+  assert.deepEqual(
+    [held.dialogs[0].more, held.dialogs[0].names],
+    ['1 more request is waiting.', shown.names],
+    JSON.stringify(held.dialogs)
+  );
+  assert.deepEqual(held.list.map((item) => item.id).sort(), [ask.id, again.id].sort());
+  assert.deepEqual([held.exits.ask, held.exits.sudo2], [null, null]);
+  assert.equal(
+    held.ended.some((event) => event.id === ask.id || event.id === again.id),
+    false,
+    JSON.stringify(held.ended)
+  );
+  assert.deepEqual(cancels(fake), []);
+
+  await pressDeep(page, `dialog[data-approval="${shown.id}"] [data-action="deny"]`);
+  const exited = await until(
+    page,
+    `a program’s exit after the Deny of ${shown.id}, the dialog shown`,
+    60000,
+    (now) => now.exits.ask !== null || now.exits.sudo2 !== null
+  );
+  assert.deepEqual(
+    [exited.exits[shown.exit], exited.exits[other.exit]],
+    ['1', null],
+    `after the Deny of ${shown.id}, the exits were ${JSON.stringify(exited.exits)}`
+  );
+  const remaining = await until(
+    page,
+    `${shown.id} gone from the approvals`,
+    30000,
+    (now, id) => !now.list.some((item) => item.id === id),
+    shown.id
+  );
+  assert.deepEqual(
+    remaining.list.map((item) => item.id),
+    [other.id]
+  );
+  assert.equal(remaining.exits[other.exit], null);
+  assert.equal(
+    remaining.ended.some((event) => event.id === other.id),
+    false,
+    JSON.stringify(remaining.ended)
+  );
+  await eventually(() =>
+    assert.deepEqual(cancels(fake), shown === asking ? [{ request: ask.id, reason: null }] : [])
+  );
+
+  const last = await until(
+    page,
+    `${other.id}, still waiting, then the one dialog open, with its Deny under the pointer`,
+    30000,
+    one,
+    other.id
+  );
+  assert.deepEqual(
+    [last.dialogs[0].more, last.dialogs[0].names],
+    [null, other.names],
+    JSON.stringify(last.dialogs)
+  );
+  assert.deepEqual(
+    last.list.map((item) => item.id),
+    [other.id]
+  );
+  assert.equal(last.exits[other.exit], null);
+
+  await pressDeep(page, `dialog[data-approval="${other.id}"] [data-action="deny"]`);
   await shows(page, 'BOTH-DONE.');
   const done = await until(
     page,
@@ -289,6 +411,7 @@ test('with the agent running, a terminal’s sudo request the agent holds for th
     (now) => now.list.length === 0 && now.dialogs.length === 0
   );
   assert.deepEqual([done.exits.sudo, done.exits.ask, done.shut], ['1', '1', false]);
+  assert.equal(done.exits.sudo2, '1');
   assert.match(await screen(page), /sealed: REEF_TOKEN: cancelled/);
   t.diagnostic(`ended events: ${JSON.stringify(done.ended)}`);
   await eventually(() => assert.deepEqual(cancels(fake), [{ request: ask.id, reason: null }]));
@@ -304,5 +427,6 @@ test('with the agent running, a terminal’s sudo request the agent holds for th
   );
   assert.doesNotMatch(await sudoers(page), /true/);
   assert.equal(gate.arrived(), 1);
+  assert.equal(later.arrived(), 1);
   assert.deepEqual(page.errors, []);
 });
