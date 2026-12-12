@@ -94,11 +94,6 @@ test('a seven that follows another over a link gives its sprinkles slicc.frame: 
   const owner = await lead(t, hub);
   const { joinUrl } = await model(owner, (network) => network.status().links);
   const page = await join(t, joinUrl);
-  t.after(() =>
-    owner.evaluate(() => {
-      localStorage.removeItem('slicc-os.tray-hub');
-    })
-  );
   assert.equal(
     await page.evaluate(
       () => typeof document.querySelector('slicc-app').model.sprinkles?.frameOpen
@@ -158,4 +153,7 @@ test('a seven that follows another over a link gives its sprinkles slicc.frame: 
   await page.evaluate(() => delete globalThis.sliccExtension);
   assert.deepEqual(await run(openFrame(pages.isolated('no-extension'))), { error: NO_HOST });
   assert.equal(pages.loads('no-extension'), 0);
+  await owner.evaluate(() => {
+    localStorage.removeItem('slicc-os.tray-hub');
+  });
 });

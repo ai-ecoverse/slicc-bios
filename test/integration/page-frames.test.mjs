@@ -10,7 +10,7 @@ import {
   PROTECTED_PAGE,
 } from '../../src/seed/frames.js';
 import { boot } from './bios.mjs';
-import { launch } from './chrome.mjs';
+import { devtools, launch } from './chrome.mjs';
 import {
   attached,
   closeFrame,
@@ -43,7 +43,78 @@ const header = (headers, wanted) =>
     ?.value.trim()
     .toLowerCase();
 
-async function liftLikeTheCli(t, session, { isolation }) {
+async function ownSession(t, page) {
+  const { browser } = await devtools(chrome);
+  const socket = new WebSocket(browser);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${browser} didn't open within 10 s`)), 10000);
+    socket.onopen = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    socket.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error(`${browser} refused the connection`));
+    };
+  });
+  t.after(() => socket.close());
+  const pending = new Map();
+  const listeners = new Set();
+  let next = 0;
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    const waiting = pending.get(message.id);
+    if (!waiting) {
+      for (const listener of [...listeners]) listener(message);
+      return;
+    }
+    pending.delete(message.id);
+    if (message.error) waiting.reject(new Error(`${waiting.method}: ${message.error.message}`));
+    else waiting.resolve(message.result);
+  };
+  const call = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const id = ++next;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`${method} got no answer within 30 s`));
+      }, 30000);
+      pending.set(id, {
+        method,
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  const href = await page.evaluate(() => location.href);
+  const { targetInfos } = await call('Target.getTargets');
+  const found = targetInfos.filter((info) => info.type === 'page' && info.url === href);
+  assert.equal(found.length, 1, `one tab shows ${href}`);
+  const { sessionId } = await call('Target.attachToTarget', {
+    targetId: found[0].targetId,
+    flatten: true,
+  });
+  return {
+    id: sessionId,
+    send: (method, params) => call(method, params, sessionId),
+    on(listener) {
+      const heard = (message) => {
+        if (message.sessionId === sessionId) listener(message);
+      };
+      listeners.add(heard);
+      return () => listeners.delete(heard);
+    },
+  };
+}
+
+async function liftLikeTheCli(t, page, { isolation }) {
+  const session = await ownSession(t, page);
   const lifted = [];
   const unisolated = (headers) =>
     isolation &&
@@ -86,8 +157,8 @@ async function liftLikeTheCli(t, session, { isolation }) {
     const names = (node.attributes ?? []).filter((_, at) => at % 2 === 0);
     return node.nodeName === 'IFRAME' && names.includes(MARKER);
   };
-  const stop = chrome.cdp.on(async ({ method, params, sessionId }) => {
-    if (sessionId !== session.id || method !== 'Fetch.requestPaused') return;
+  const stop = session.on(async ({ method, params }) => {
+    if (method !== 'Fetch.requestPaused') return;
     const { requestId } = params;
     try {
       const headers = params.responseHeaders ?? [];
@@ -107,6 +178,7 @@ async function liftLikeTheCli(t, session, { isolation }) {
     }
   });
   t.after(() => stop());
+  await session.send('DOM.enable');
   await session.send('Fetch.enable', {
     patterns: [{ resourceType: 'Document', requestStage: 'Response' }],
   });
@@ -169,7 +241,7 @@ test('slicc CLI 1.90.7 mode: a sprinkle frames a page that refuses framing, sign
   await boot(page);
   await signIn(page, pages.signInUrl);
   const session = await attached(t, chrome.cdp, page);
-  const lifted = await liftLikeTheCli(t, session, { isolation: true });
+  const lifted = await liftLikeTheCli(t, page, { isolation: true });
   await session.send('Page.enable');
   const { frameTree } = await session.send('Page.getFrameTree');
   const navigations = [];
@@ -417,7 +489,7 @@ test("older hosts, without seven's isolation headers: frameOpen asks for a crede
   await boot(page);
   await signIn(page, pages.signInUrl);
   const session = await attached(t, chrome.cdp, page);
-  const lifted = await liftLikeTheCli(t, session, { isolation: false });
+  const lifted = await liftLikeTheCli(t, page, { isolation: false });
   await linkCli(page, ['net', 'framebuster'], '1.90.6');
   const run = await mountSprinkle(page);
   const id = await run(openFrame(pages.refuses('older-cli')));
