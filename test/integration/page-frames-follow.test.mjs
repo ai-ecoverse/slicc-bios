@@ -128,7 +128,14 @@ test('a seven that follows another over a link gives its sprinkles slicc.frame: 
   await model(owner, (network, id) => network.setAccess(id, 'control', true), device.id);
   await page.until(() => document.querySelector('slicc-app').model.follow.state().access.control);
   const url = pages.isolated('follower');
-  assert.match(String(await run(openFrame(url))), /^frame-/);
+  const before = pages.sent('follower').length;
+  const opened = await run(openFrame(url)).catch((error) => {
+    t.diagnostic(
+      `follower open: the fixture server recorded ${pages.sent('follower').length - before} page requests for this case during the call`
+    );
+    throw error;
+  });
+  assert.match(String(opened), /^frame-/);
   const [load] = await pages.reported('follower', 'load');
   assert.deepEqual(
     { who: load.who, cookies: load.cookies },
