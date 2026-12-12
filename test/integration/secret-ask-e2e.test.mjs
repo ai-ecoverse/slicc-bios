@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { after, test } from 'node:test';
 import { boot, pressDeep, prompt, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { startFakeVault } from './fake-vault.mjs';
+import { GATE_CURL, GATE_OPEN, startGate } from './gate.mjs';
 
 const chrome = await launch({ vault: false });
 after(() => chrome.close());
@@ -812,60 +812,6 @@ test('a terminal’s ask made while the fake vault is locked keeps its id throug
   assert.ok(!page.console.some((line) => line.includes('shoal-fixture-value-3b7e')));
   assert.deepEqual(page.errors, []);
 });
-
-const GATE_OPEN = 'gate-open';
-const GATE_SHUT = 'gate-shut';
-const GATE_HOLD = 90000;
-const GATE_CURL = 120;
-
-async function startGate() {
-  const cors = {
-    'access-control-allow-origin': '*',
-    'access-control-allow-headers': '*',
-    'access-control-allow-methods': '*',
-  };
-  let arrived = 0;
-  let answer = null;
-  let held = null;
-  let timer = null;
-  const settle = (said) => {
-    if (answer) return false;
-    answer = said;
-    clearTimeout(timer);
-    held?.end(said);
-    return true;
-  };
-  const server = createServer((request, response) => {
-    if (request.method === 'OPTIONS') {
-      response.writeHead(204, cors);
-      response.end();
-      return;
-    }
-    arrived += 1;
-    response.writeHead(200, { ...cors, 'content-type': 'text/plain', 'cache-control': 'no-store' });
-    if (held || answer) {
-      response.end(GATE_SHUT);
-      return;
-    }
-    response.flushHeaders();
-    held = response;
-    timer = setTimeout(() => settle(GATE_SHUT), GATE_HOLD);
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return {
-    url: `http://host.slicc.internal:${server.address().port}/gate`,
-    arrived: () => arrived,
-    open() {
-      assert.ok(held, 'the gate opens only a request it holds');
-      assert.ok(settle(GATE_OPEN), `the gate already answered ${answer}`);
-    },
-    async close() {
-      settle(GATE_SHUT);
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
-    },
-  };
-}
 
 const approvalsOf = (page) =>
   page.evaluate(() => document.querySelector('slicc-app').model.approvals.list());
