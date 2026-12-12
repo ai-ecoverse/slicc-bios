@@ -50,12 +50,15 @@ const v2 = await pack('receipt-fixture', '2.0.0', { 'index.js': 'export default 
 const tarballs = new Map([neighbor, v1, v2].map(({ entry, bytes }) => [entry.resolved, bytes]));
 
 let deployed = '';
+let lock = 'fixture\n';
+let base = '';
 const fetched = [];
 globalThis.fetch = async (input) => {
   const url = String(input);
   fetched.push(url);
   const project = url.startsWith(`${ORIGIN}/packages/`) && !url.endsWith('/tools.json');
-  const body = url === FROM ? deployed : (tarballs.get(url) ?? (project ? 'fixture\n' : null));
+  const file = url.endsWith('/pnpm-lock.yaml') ? lock : 'fixture\n';
+  const body = url === FROM ? deployed : (tarballs.get(url) ?? (project ? file : null));
   const response = new Response(body, { status: body === null ? 404 : 200 });
   Object.defineProperty(response, 'type', { value: 'cors' });
   return response;
@@ -186,6 +189,8 @@ let instance = 0;
 
 async function profile() {
   root = folder('', '');
+  lock = 'fixture\n';
+  base = '';
   globalThis.indexedDB = new IDBFactory();
   put(`${KERNEL}/package.json`, JSON.stringify({ exports: { './meta': './meta.js' } }));
   put(
@@ -212,7 +217,7 @@ async function run(pkg, ...refusals) {
   const messages = [];
   const port = { postMessage: (message) => messages.push(message) };
   self.onconnect({ ports: [port] });
-  await port.onmessage({ data: { id: 1, op: 'packages', args: { from: FROM } } });
+  await port.onmessage({ data: { id: 1, op: 'packages', args: { from: FROM, base } } });
   assert.deepEqual(faults, [], 'the run reached every refusal');
   const { result, error } = messages.find((message) => 'result' in message || 'error' in message);
   return {
@@ -293,3 +298,37 @@ for (const [kind, before, after, refusal] of [
     assert.deepEqual(await others(ledger), untouched);
   });
 }
+
+test('a refused save of the deployed lockfile after the packages and their receipts were replayed fails the run and keeps the saved lockfile, and Try again downloads nothing and copies the project files and the lockfile', {
+  timeout: 30000,
+}, async () => {
+  const ledger = await profile();
+  const SAVED = 'var/lib/slicc/pnpm-lock.yaml';
+  base = 'opt/slicc/base';
+  lock = 'old lock\n';
+  assert.equal((await run(v1)).error, undefined);
+  const untouched = await others(ledger);
+  const kept = [text(SAVED), at(SAVED).lastModified];
+  lock = 'new lock\n';
+
+  const failed = await run(v2, ['write', SAVED]);
+  assert.equal(failed.error, `write of ${SAVED} refused`);
+  await holds(ledger, TARGET, v2);
+  const { resolved, integrity } = v2.entry;
+  assert.deepEqual(receipt(), { resolved, integrity, modes: true });
+  assert.equal(text(`${base}/pnpm-lock.yaml`), lock);
+  assert.deepEqual([text(SAVED), at(SAVED).lastModified], kept);
+  assert.deepEqual(await others(ledger), untouched);
+
+  const retried = await run(v2);
+  assert.deepEqual(
+    [retried.error, retried.result.downloaded, retried.tarballs],
+    [undefined, 0, []]
+  );
+  const copied = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
+  assert.deepEqual(writes, [...copied.map((name) => `${base}/${name}`), SAVED]);
+  assert.equal(text(SAVED), lock);
+  await holds(ledger, TARGET, v2);
+  assert.deepEqual(receipt(), { resolved, integrity, modes: true });
+  assert.deepEqual(await others(ledger), untouched);
+});
