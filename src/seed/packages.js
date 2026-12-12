@@ -947,11 +947,12 @@ function held(entry, version) {
     return { ...entry, offered: version };
   if (!entry.withheld) return entry;
   const { withheld, latest, ...rest } = entry;
-  const ahead = latest && compare(latest, version) > 0;
+  const order = latest ? compare(latest, version) : -1;
   return {
     ...rest,
     offered: version,
-    ...(ahead ? { newer: { version: latest, reason: withheld } } : {}),
+    ...(order > 0 ? { newer: { version: latest, reason: withheld } } : {}),
+    ...(order === 0 ? { withheld } : {}),
   };
 }
 
