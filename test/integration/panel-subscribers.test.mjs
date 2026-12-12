@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { signIn } from '../../src/seed/adobe.js';
 import { Bridge } from '../../src/seed/bridge.js';
 import { createBrowser, pageClient } from '../../src/seed/browser.js';
 import { PROTECTED } from '../../src/seed/guard.js';
@@ -177,6 +178,40 @@ test('support subscribers that throw, registered before healthy ones, leave sign
   assert.deepEqual(statuses, ['signed-out']);
   assert.deepEqual(threads, [[]]);
   assert.deepEqual(warnings(warned), ['support: the panel broke']);
+});
+
+test('after a blocked sign-in window, Support is signed out and a second sign-in asks for a new window', async (t) => {
+  let opens = 0;
+  const unused = t.mock.fn(() =>
+    assert.fail('a blocked window needs no options, channel or fetch')
+  );
+  const { grant } = signIn({
+    origin: 'https://seven.sliccy.ai',
+    base: async () => 'based',
+    open: () => {
+      opens += 1;
+      return null;
+    },
+    listen: unused,
+  });
+  const support = createSupport({ grant, options: unused, fetch: unused, watch() {} });
+  const states = [support.status().state];
+  support.on('status', ({ state }) => {
+    if (states.at(-1) !== state) states.push(state);
+  });
+  const blocked = { message: 'The browser blocked the sign-in window.' };
+  const attempt = ['signing-in', 'signed-out'];
+
+  await assert.rejects(support.signIn(), blocked);
+  assert.equal(opens, 1);
+  assert.deepEqual(states, ['signed-out', ...attempt]);
+  assert.equal(support.status().state, 'signed-out');
+
+  await assert.rejects(support.signIn(), blocked);
+  assert.equal(opens, 2);
+  assert.deepEqual(states, ['signed-out', ...attempt, ...attempt]);
+  assert.equal(support.status().state, 'signed-out');
+  assert.equal(unused.mock.callCount(), 0);
 });
 
 test('a folders subscriber that throws, registered before a healthy one, leaves an eject resolving and the healthy one hearing the new mounts', async (t) => {
