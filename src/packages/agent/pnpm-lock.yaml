@@ -14,8 +14,8 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/slicc-agent':
-        specifier: 10.1.0
-        version: 10.1.0(@ai-ecoverse/slicc-kernel@1.204.4)(@smithy/signature-v4@5.7.4)
+        specifier: 10.1.1
+        version: 10.1.1(@ai-ecoverse/slicc-kernel@1.204.4)(@smithy/signature-v4@5.7.4)
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.204.4
         version: 1.204.4
@@ -28,8 +28,8 @@ packages:
     peerDependencies:
       '@earendil-works/pi-durable': ^1.6.1
 
-  '@ai-ecoverse/slicc-agent@10.1.0':
-    resolution: {integrity: sha512-VHXhGLnik20NoyVdBxDhoc7+trclyHB/7YQ0Zs2jPbGseAfwQFk9zEvegDbbQeHA9hlV8W/4lKeOX4skM2C/tg==}
+  '@ai-ecoverse/slicc-agent@10.1.1':
+    resolution: {integrity: sha512-G0gr039jAtaI20skeyUyM1uJ2huy6CoCYWg1HjEZKY1OKFWgHTMTWllqPNnzq+jE7qXcEPsCusnCvQIj6wOemg==}
     engines: {node: '>=24'}
     peerDependencies:
       '@ai-ecoverse/slicc-kernel': '>=1.172.2 <2'
@@ -350,8 +350,8 @@ packages:
   tslib@2.8.1:
     resolution: {integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==}
 
-  typebox@1.4.7:
-    resolution: {integrity: sha512-KonYdBj3gOgG/rH96TlUs/f+eaEDqiKRW7KU4/LE/tEjEnRCcfpYLofBfHfNMBAiBosmY55e4YeCPuE+NXmJtg==}
+  typebox@1.4.8:
+    resolution: {integrity: sha512-f+JRzrqPeTFAPWt7V8GA5T42MZHOIpjLVAqZYo/wQ4Wze/hjd3xz4Vul2ps53Bky1Ko+fees1Pe7CWH121Rhaw==}
 
   unbash@6.0.6:
     resolution: {integrity: sha512-1PnNuUgmJofwJNBuwpzV2EbopxyF+Y2lx25oQQ/PnVHGXLrWKUOQKrZXK7es5eg1vPjprbpu7NBDSegtfryHdw==}
@@ -373,7 +373,7 @@ snapshots:
     dependencies:
       '@earendil-works/pi-durable': 1.9.1(@smithy/signature-v4@5.7.4)
 
-  '@ai-ecoverse/slicc-agent@10.1.0(@ai-ecoverse/slicc-kernel@1.204.4)(@smithy/signature-v4@5.7.4)':
+  '@ai-ecoverse/slicc-agent@10.1.1(@ai-ecoverse/slicc-kernel@1.204.4)(@smithy/signature-v4@5.7.4)':
     dependencies:
       '@ai-ecoverse/pi-durable-extras': 1.2.0(@earendil-works/pi-durable@1.9.1(@smithy/signature-v4@5.7.4))
       '@ai-ecoverse/slicc-kernel': 1.204.4
@@ -388,7 +388,7 @@ snapshots:
       '@sqlite.org/sqlite-wasm': 3.53.4-build2
       es-module-lexer: 3.0.5
       syntaxase-wasm: 0.1.8
-      typebox: 1.4.7
+      typebox: 1.4.8
       unbash: 6.0.6
       yaml: 2.9.1
     transitivePeerDependencies:
@@ -791,7 +791,7 @@ snapshots:
 
   tslib@2.8.1: {}
 
-  typebox@1.4.7: {}
+  typebox@1.4.8: {}
 
   unbash@6.0.6: {}
 
