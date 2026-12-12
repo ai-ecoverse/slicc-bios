@@ -14,12 +14,18 @@ import { launch } from './chrome.mjs';
 import {
   attached,
   closeFrame,
+  fakeExtension,
   framebusters,
   framedPages,
+  LAX_COOKIE,
   mountSprinkle,
+  NONE_COOKIE,
   openFrame,
   pin,
   plainFrame,
+  SIGNED_IN,
+  SIGNED_OUT,
+  signIn,
   sprinkleSays,
 } from './page-frames.mjs';
 
@@ -31,18 +37,33 @@ after(async () => {
   await chrome.close();
 });
 
-async function liftLikeTheCli(t, session) {
+const header = (headers, wanted) =>
+  headers
+    .find(({ name }) => name.toLowerCase() === wanted)
+    ?.value.trim()
+    .toLowerCase();
+
+async function liftLikeTheCli(t, session, { isolation }) {
   const lifted = [];
+  const unisolated = (headers) =>
+    isolation &&
+    !(
+      ['credentialless', 'require-corp'].includes(
+        header(headers, 'cross-origin-embedder-policy')
+      ) && header(headers, 'cross-origin-resource-policy') === 'cross-origin'
+    );
   const blocking = (headers) =>
     headers.some(
       ({ name, value }) =>
         name.toLowerCase() === 'x-frame-options' ||
         (name.toLowerCase() === 'content-security-policy' && /frame-ancestors/i.test(value))
     );
-  const lift = (headers) =>
-    headers.flatMap(({ name, value }) => {
+  const dropped = ['x-frame-options', 'content-encoding', 'content-length'];
+  const lift = (headers) => [
+    ...headers.flatMap(({ name, value }) => {
       const lower = name.toLowerCase();
-      if (['x-frame-options', 'content-encoding', 'content-length'].includes(lower)) return [];
+      if (dropped.includes(lower)) return [];
+      if (isolation && lower.startsWith('cross-origin-')) return [];
       if (lower !== 'content-security-policy') return [{ name, value }];
       const kept = value
         .split(';')
@@ -50,7 +71,14 @@ async function liftLikeTheCli(t, session) {
         .filter((directive) => directive && !/^frame-ancestors\b/i.test(directive))
         .join('; ');
       return kept ? [{ name, value: kept }] : [];
-    });
+    }),
+    ...(isolation
+      ? [
+          { name: 'Cross-Origin-Embedder-Policy', value: 'credentialless' },
+          { name: 'Cross-Origin-Resource-Policy', value: 'cross-origin' },
+        ]
+      : []),
+  ];
   const marked = async (frameId) => {
     const owner = await session.send('DOM.getFrameOwner', { frameId }).catch(() => null);
     if (!owner?.backendNodeId) return false;
@@ -63,7 +91,8 @@ async function liftLikeTheCli(t, session) {
     const { requestId } = params;
     try {
       const headers = params.responseHeaders ?? [];
-      if (!blocking(headers) || !(await marked(params.frameId)))
+      const due = blocking(headers) || unisolated(headers);
+      if (!due || !(await marked(params.frameId)))
         return await session.send('Fetch.continueRequest', { requestId });
       const { body, base64Encoded } = await session.send('Fetch.getResponseBody', { requestId });
       lifted.push(new URL(params.request.url).searchParams.get('name'));
@@ -84,7 +113,7 @@ async function liftLikeTheCli(t, session) {
   return lifted;
 }
 
-function fakeCli(caps) {
+function fakeCli(caps, version) {
   const peer = new RTCPeerConnection();
   const nonce = crypto.randomUUID();
   globalThis.sliccLinkSend = async (text) => {
@@ -111,6 +140,7 @@ function fakeCli(caps) {
           name: 'fake cli',
           host: 'Fake-Cli',
           mode: 'local',
+          version,
           caps,
           routes: { prefixes: [], exit: false },
         })
@@ -125,8 +155,8 @@ function fakeCli(caps) {
   globalThis.sliccLinkReceive(JSON.stringify({ t: 'hello', v: 1, nonce, node: 'fake-cli' }));
 }
 
-async function linkCli(page, caps) {
-  await page.evaluate(fakeCli, caps);
+async function linkCli(page, caps, version = '1.90.7') {
+  await page.evaluate(fakeCli, caps, version);
   await page.until(() =>
     (document.querySelector('slicc-app').model.network.status().links?.devices ?? []).some(
       (device) => device.name === 'fake cli' && device.state === 'connected'
@@ -134,11 +164,12 @@ async function linkCli(page, caps) {
   );
 }
 
-test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its registered frame is marked for the CLI, the page reaches SLICC only with annotations, and close or the CLI link dropping drops the mark', async (t) => {
+test('slicc CLI 1.90.7 mode: a sprinkle frames a page that refuses framing, signed in, only its registered frame is marked for the CLI, the page reaches SLICC only with annotations, and close or the CLI link dropping drops the mark', async (t) => {
   const page = await chrome.page(t);
   await boot(page);
+  await signIn(page, pages.signInUrl);
   const session = await attached(t, chrome.cdp, page);
-  const lifted = await liftLikeTheCli(t, session);
+  const lifted = await liftLikeTheCli(t, session, { isolation: true });
   await session.send('Page.enable');
   const { frameTree } = await session.send('Page.getFrameTree');
   const navigations = [];
@@ -174,15 +205,31 @@ test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its re
   assert.deepEqual(load, {
     kind: 'load',
     origin: pages.origin,
+    who: SIGNED_IN,
+    cookies: [NONE_COOKIE],
     frames: sevenFrames,
     parentDocument: { error: 'SecurityError' },
     topDocument: { error: 'SecurityError' },
   });
+  await t.test(
+    'a SameSite=None; Secure cookie reaches the framed page, which renders signed in',
+    () => {
+      assert.equal(load.who, SIGNED_IN);
+      assert.ok(pages.sent('framed')[0].includes(NONE_COOKIE));
+    }
+  );
+  await t.test(
+    'a SameSite=Lax cookie is not sent to the cross-site frame, to the server or to its script',
+    () => {
+      assert.deepEqual(pages.sent('framed'), [[NONE_COOKIE]]);
+      assert.ok(!load.cookies.includes(LAX_COOKIE));
+    }
+  );
   assert.deepEqual(lifted, ['framed']);
   const [frame, ...others] = await framebusters(session);
   assert.deepEqual(others, []);
   assert.equal(frame[MARKER], '');
-  assert.equal(frame.credentialless, '');
+  assert.equal(frame.credentialless, undefined);
   assert.equal(frame.sandbox, 'allow-scripts allow-same-origin allow-forms');
   assert.equal(frame.src, url);
 
@@ -208,19 +255,12 @@ test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its re
 
   await page.evaluate(plainFrame, pages.refuses('plain'));
   await page.evaluate(plainFrame, pages.plain('control'));
-  await page.evaluate(plainFrame, pages.refuses('isolated'), {
-    credentialless: false,
-    marked: true,
-  });
   assert.deepEqual(
-    {
-      plain: pages.loads('plain'),
-      control: pages.loads('control'),
-      isolated: pages.loads('isolated'),
-    },
-    { plain: 0, control: 1, isolated: 0 },
-    "an unmarked frame keeps the page's refusal, and seven's COEP needs a credentialless frame"
+    { plain: pages.loads('plain'), control: pages.loads('control') },
+    { plain: 0, control: 1 },
+    "an unmarked frame keeps the page's refusal"
   );
+  assert.deepEqual(pages.sent('control'), [[]], 'a credentialless frame sends no cookie');
   assert.ok(!lifted.includes('plain'), `lifted ${JSON.stringify(lifted)}`);
 
   await run(closeFrame(id));
@@ -247,66 +287,23 @@ test('slicc CLI mode: a sprinkle frames a page that refuses framing, only its re
   const elsewhere = await mountSprinkle(other);
   assert.deepEqual(await elsewhere(openFrame(pages.refuses('elsewhere'))), { error: NO_HOST });
   assert.equal(pages.loads('elsewhere'), 0);
-  assert.deepEqual(
-    lifted.filter((name) => name !== 'isolated'),
-    ['framed', 'again', 'dropped']
-  );
+  assert.deepEqual(lifted, ['framed', 'again', 'dropped']);
 });
 
-function fakeExtension() {
-  const frames = [];
-  globalThis.fakeFrames = frames;
-  const open = async (url, options) => {
-    const listeners = new Set();
-    let end;
-    const closed = new Promise((resolve) => {
-      end = resolve;
-    });
-    const frame = {
-      url,
-      options,
-      src: `${url}#:~:slicc-framebuster=${crypto.randomUUID()}`,
-      closes: 0,
-      listening: () => listeners.size,
-      emit: (event) => {
-        for (const listener of [...listeners]) listener(event);
-      },
-      end: () => end(),
-    };
-    frames.push(frame);
-    return Object.freeze({
-      src: frame.src,
-      closed,
-      close() {
-        frame.closes += 1;
-        end();
-        return closed;
-      },
-      annotations: Object.freeze({
-        on(listener) {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-        mode: async () => true,
-      }),
-    });
-  };
-  Object.defineProperty(globalThis, 'sliccExtension', {
-    configurable: true,
-    writable: true,
-    value: Object.freeze({ version: '7.19.0', framebuster: Object.freeze({ version: 2, open }) }),
-  });
-}
-
-test("slicc-extension mode: the registered frame loads the extension's marked src, each annotation batch becomes one lick and reaches the sprinkle, and close or a lost rule releases the registration", async (t) => {
+test("slicc-extension 7.19.1 mode: the registered frame loads the extension's marked src as a plain, signed-in frame, each annotation batch becomes one lick and reaches the sprinkle, and close or a lost rule releases the registration", async (t) => {
   const page = await chrome.page(t);
   await boot(page);
+  await signIn(page, pages.signInUrl);
   const session = await attached(t, chrome.cdp, page);
-  await page.evaluate(fakeExtension);
+  await page.evaluate(fakeExtension, '7.19.1');
   const run = await mountSprinkle(page);
-  const url = pages.plain('extension');
+  const url = pages.isolated('extension');
   const id = await run(openFrame(url));
-  await pages.reported('extension', 'load');
+  const [load] = await pages.reported('extension', 'load');
+  assert.deepEqual(
+    { who: load.who, cookies: load.cookies },
+    { who: SIGNED_IN, cookies: [NONE_COOKIE] }
+  );
   const [registered] = await page.evaluate(() =>
     globalThis.fakeFrames.map(({ url, options, src, closes }) => ({ url, options, src, closes }))
   );
@@ -318,7 +315,7 @@ test("slicc-extension mode: the registered frame loads the extension's marked sr
   const [frame, ...others] = await framebusters(session);
   assert.deepEqual(others, []);
   assert.equal(frame.src, registered.src);
-  assert.equal(frame.credentialless, '');
+  assert.equal(frame.credentialless, undefined);
   assert.equal(frame[MARKER], '');
 
   const good = pin('e1', 'Wrong harbour');
@@ -350,7 +347,7 @@ test("slicc-extension mode: the registered frame loads the extension's marked sr
   assert.equal((await page.evaluate(() => globalThis.frameLicks)).length, 1);
   assert.deepEqual(await framebusters(session), []);
 
-  const lost = await run(openFrame(pages.plain('lost')));
+  const lost = await run(openFrame(pages.isolated('lost')));
   await pages.reported('lost', 'load');
   await page.evaluate(() => globalThis.fakeFrames[1].end());
   await sprinkleSays(page, 'return shut', (value) => value?.length === 1);
@@ -413,4 +410,48 @@ test('without a host that lifts framing headers, frameOpen rejects with a typed 
   assert.deepEqual(await framebusters(session), []);
   for (const name of ['none', 'direct', 'old-extension', 'old-cli'])
     assert.equal(pages.loads(name), 0, name);
+});
+
+test("older hosts, without seven's isolation headers: frameOpen asks for a credentialless frame, so a page that refuses framing still loads, signed out", async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  await signIn(page, pages.signInUrl);
+  const session = await attached(t, chrome.cdp, page);
+  const lifted = await liftLikeTheCli(t, session, { isolation: false });
+  await linkCli(page, ['net', 'framebuster'], '1.90.6');
+  const run = await mountSprinkle(page);
+  const id = await run(openFrame(pages.refuses('older-cli')));
+  const [load] = await pages.reported('older-cli', 'load');
+  assert.deepEqual({ who: load.who, cookies: load.cookies }, { who: SIGNED_OUT, cookies: [] });
+  assert.deepEqual(pages.sent('older-cli'), [[]]);
+  const [frame, ...others] = await framebusters(session);
+  assert.deepEqual(others, []);
+  assert.deepEqual(
+    { marker: frame[MARKER], credentialless: frame.credentialless },
+    { marker: '', credentialless: '' }
+  );
+  await page.evaluate(plainFrame, pages.refuses('coep'), { credentialless: false, marked: true });
+  assert.equal(
+    pages.loads('coep'),
+    0,
+    "an older CLI lifts only the framing headers, so seven's COEP refuses a plain frame"
+  );
+  assert.deepEqual(
+    lifted.filter((name) => name !== 'coep'),
+    ['older-cli']
+  );
+  await run(closeFrame(id));
+  assert.deepEqual(await framebusters(session), []);
+
+  await page.evaluate(fakeExtension, '7.19.0');
+  const url = pages.plain('older-extension');
+  await run(openFrame(url));
+  const [older] = await pages.reported('older-extension', 'load');
+  assert.deepEqual({ who: older.who, cookies: older.cookies }, { who: SIGNED_OUT, cookies: [] });
+  const [registered] = await framebusters(session);
+  const [opened] = await page.evaluate(() => globalThis.fakeFrames.map(({ src }) => src));
+  assert.deepEqual(
+    { src: registered.src, credentialless: registered.credentialless },
+    { src: opened, credentialless: '' }
+  );
 });

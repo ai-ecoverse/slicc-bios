@@ -7,9 +7,13 @@ import {
   closeFrame,
   framebusters,
   framedPages,
+  LAX_COOKIE,
   mountSprinkle,
+  NONE_COOKIE,
   openFrame,
   plainFrame,
+  SIGNED_IN,
+  signIn,
 } from './page-frames.mjs';
 import { FRAMEBUSTER_EXTENSION, realExtension, SEVEN } from './real-extension.mjs';
 
@@ -48,11 +52,12 @@ async function refusedAfterClose(tab, src, name, ms = 30000) {
   }
 }
 
-test(`slicc-extension ${FRAMEBUSTER_EXTENSION.version}: the extension lifts X-Frame-Options and frame-ancestors only for the frame seven registered, in its own tab, until the frame closes`, {
+test(`slicc-extension ${FRAMEBUSTER_EXTENSION.version}: the registered frame loads a page that refuses framing as a plain, signed-in frame under seven's isolation, the headers are lifted only for it, in its own tab, until it closes`, {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const page = await real.page(t);
   await seven(page);
+  await signIn(page, pages.signInUrl);
   const session = await attached(t, real.cdp, page);
   const run = await mountSprinkle(page);
   const url = pages.refuses('real');
@@ -61,11 +66,26 @@ test(`slicc-extension ${FRAMEBUSTER_EXTENSION.version}: the extension lifts X-Fr
   const [load] = await pages.reported('real', 'load');
   assert.equal(load.origin, pages.origin);
   assert.deepEqual(load.topDocument, { error: 'SecurityError' });
+  await t.test(
+    'a SameSite=None; Secure cookie reaches the framed page, which renders signed in',
+    () => {
+      assert.equal(load.who, SIGNED_IN);
+      assert.deepEqual(load.cookies, [NONE_COOKIE]);
+      assert.ok(pages.sent('real')[0].includes(NONE_COOKIE));
+    }
+  );
+  await t.test(
+    'a SameSite=Lax cookie is not sent to the cross-site frame, to the server or to its script',
+    () => {
+      assert.deepEqual(pages.sent('real'), [[NONE_COOKIE]]);
+      assert.ok(!load.cookies.includes(LAX_COOKIE));
+    }
+  );
   const [frame, ...others] = await framebusters(session);
   assert.deepEqual(others, []);
   assert.match(frame.src, /#:~:slicc-framebuster=[0-9a-f-]{36}$/);
   assert.equal(frame.src.split('#')[0], url);
-  assert.equal(frame.credentialless, '');
+  assert.equal(frame.credentialless, undefined);
   assert.equal(frame[MARKER], '');
 
   await page.evaluate(plainFrame, pages.refuses('unregistered'));

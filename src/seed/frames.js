@@ -11,11 +11,13 @@ import { localLinks } from './link.js';
 
 export const CAP = 'framebuster';
 export const MARKER = MARK;
-export const ATTRIBUTES = Object.freeze({ credentialless: '' });
+export const UNISOLATED = Object.freeze({ credentialless: '' });
 export const LICK = 'annotations';
 export const HOST_CLOSED = 'host-closed';
 export const EXTENSION_FRAMES = '7.18.0';
 export const CLI_FRAMES = '1.90.0';
+export const EXTENSION_ISOLATES = '7.19.1';
+export const CLI_ISOLATES = '1.90.7';
 
 export const NO_HOST = `This tab can’t show web pages in a sprinkle: that needs slicc-extension ${EXTENSION_FRAMES} or later, or slicc ${CLI_FRAMES} or later running this tab.`;
 export const OLD_EXTENSION = `This tab’s slicc-extension can’t show web pages in a sprinkle: update it to ${EXTENSION_FRAMES} or later.`;
@@ -41,6 +43,21 @@ export class FrameUnsupported extends Error {
 
 const offers = (link) => Array.isArray(link.peer?.caps) && link.peer.caps.includes(CAP);
 
+export function atLeast(version, minimum) {
+  const parts = (value) =>
+    /^(\d+)\.(\d+)\.(\d+)(?:-.*)?$/
+      .exec(typeof value === 'string' ? value : '')
+      ?.slice(1)
+      .map(Number);
+  const have = parts(version);
+  const want = parts(minimum);
+  if (!have || !want) return false;
+  const at = have.findIndex((part, index) => part !== want[index]);
+  return at < 0 || have[at] > want[at];
+}
+
+const isolates = (link) => link.peer.version === 'dev' || atLeast(link.peer.version, CLI_ISOLATES);
+
 const localOf = (manager) =>
   [...(manager?.links?.values() ?? [])].filter(
     (link) => link.mode === 'local' && link.kind !== 'seven' && link.peer
@@ -53,12 +70,18 @@ export function framebusterHost({
   return () => {
     const api = extension();
     if (typeof api?.framebuster?.open === 'function')
-      return { kind: 'extension', open: (url) => api.framebuster.open(url, { scope: 'tab' }) };
+      return {
+        kind: 'extension',
+        isolated: atLeast(api.version, EXTENSION_ISOLATES),
+        open: (url) => api.framebuster.open(url, { scope: 'tab' }),
+      };
     const manager = links();
     const local = localOf(manager);
-    if (local.some(offers))
+    const offering = local.filter(offers);
+    if (offering.length)
       return {
         kind: 'cli',
+        isolated: offering.some(isolates),
         watch: (gone) =>
           manager.on(() => {
             if (!localOf(manager).some(offers)) gone();
@@ -189,6 +212,7 @@ export function createFrames({
         src: page,
         port,
         kind: via.kind,
+        isolated: via.isolated === true,
         handle: null,
         stop: null,
         count: 0,
@@ -214,7 +238,7 @@ export function createFrames({
     }
     entry.count += 1;
     entry.name = name;
-    return { src: entry.src, attributes: { ...ATTRIBUTES } };
+    return entry.isolated ? { src: entry.src } : { src: entry.src, attributes: { ...UNISOLATED } };
   }
 
   function close(sprinkle, frame) {

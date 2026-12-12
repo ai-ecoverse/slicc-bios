@@ -38,6 +38,10 @@ export const UNSUPPORTED_EXTENSION = release(
   '65efcc22918b32adda99bc4ff85e5856bead6530f43a3c6a558a2ddd8227bb2b'
 );
 export const FRAMEBUSTER_EXTENSION = release(
+  '7.19.1',
+  '6aa67f95f354eb03187ebdf8894fa6dc8d505c4926340e1b67171d63386839aa'
+);
+export const OLDER_FRAMEBUSTER_EXTENSION = release(
   '7.18.0',
   'f030c55b8507079bd498476cbbdd84949621abe4af14c66f951c9d7b3feb459b'
 );

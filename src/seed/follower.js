@@ -4,6 +4,7 @@ import { confirm, surfaces } from '@ai-ecoverse/slicc-spectrum/ui';
 import { followAgent, installAgent, loadChat } from './agent.js';
 import { APPROVALS_LAYOUT } from './approvals.js';
 import { createFollow, deviceName, hubClient, keepFollow, takeFollow } from './follow.js';
+import { pageFrames } from './frames.js';
 import { createNotices } from './notices.js';
 import { joinTray } from './present.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
@@ -211,9 +212,12 @@ export function preparer(root, { install = installAgent } = {}) {
   };
 }
 
-export const shower = (app, base) => (agent) => {
-  app.model = agent ? { ...base, ...agent, tray: joinTray(agent.tray, base.tray) } : base;
-};
+export const shower =
+  (app, base, frames = pageFrames()) =>
+  (agent) => {
+    const model = agent ? { ...base, ...agent, tray: joinTray(agent.tray, base.tray) } : base;
+    app.model = { ...model, sprinkles: frames.port(model.sprinkles) };
+  };
 
 export const chatModel =
   (storage, notices, load = loadChat) =>
@@ -285,10 +289,11 @@ export function startFollower({
     follow: port,
     tray: followTray(follow, port),
   };
-  app.model = base;
+  const show = shower(app, base);
+  show(null);
   agentFollower({
     follow,
-    show: shower(app, base),
+    show,
     prepare: preparer(root),
     create: chatModel(storage, base.notices),
     notices: base.notices,

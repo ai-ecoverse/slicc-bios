@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 
-const page = `<!doctype html><html><head><title>Tide tables</title></head><body><h1>Tide tables</h1><p>High water at 06:12.</p><script>
+const page = (
+  who
+) => `<!doctype html><html><head><title>Tide tables</title></head><body><h1>Tide tables</h1><p id="who">${who}</p><p>High water at 06:12.</p><script>
   const query = new URLSearchParams(location.search);
   const name = query.get('name');
   const report = (data) => {
@@ -19,6 +21,8 @@ const page = `<!doctype html><html><head><title>Tide tables</title></head><body>
   report({
     kind: 'load',
     origin: self.origin,
+    who: document.getElementById('who').textContent,
+    cookies: document.cookie.split('; ').filter(Boolean).map((pair) => pair.split('=')[0]).sort(),
     frames: top.frames.length,
     parentDocument: attempt(() => parent.document.title),
     topDocument: attempt(() => top.document.title),
@@ -46,11 +50,37 @@ const page = `<!doctype html><html><head><title>Tide tables</title></head><body>
   }
 </script></body></html>`;
 
+export const SIGNED_IN = 'Signed in as the harbour master';
+export const SIGNED_OUT = 'Signed out';
+export const NONE_COOKIE = 'fb-none';
+export const LAX_COOKIE = 'fb-lax';
+
+const cookiesOf = (request) =>
+  (request.headers.cookie ?? '')
+    .split(';')
+    .map((pair) => pair.trim().split('=')[0])
+    .filter(Boolean)
+    .sort();
+
 export async function framedPages() {
   const reports = new Map();
+  const requests = new Map();
   const heard = new Set();
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://fixture.invalid');
+    if (url.pathname === '/sign-in') {
+      response
+        .writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'set-cookie': [
+            `${NONE_COOKIE}=harbour-master; Path=/; Secure; SameSite=None`,
+            `${LAX_COOKIE}=harbour-master; Path=/; Secure; SameSite=Lax`,
+          ],
+        })
+        .end('<!doctype html><title>Signed in</title><p>Signed in</p>');
+      return;
+    }
     if (url.pathname === '/report') {
       let body = '';
       request.on('data', (chunk) => {
@@ -64,30 +94,40 @@ export async function framedPages() {
       });
       return;
     }
-    const headers = {
-      '/refuses.html': {
-        'x-frame-options': 'DENY',
-        'content-security-policy': "frame-ancestors 'none'; img-src 'self'",
-      },
-      '/plain.html': {},
-    }[url.pathname];
-    if (!headers) return response.writeHead(404).end();
+    if (url.pathname !== '/page.html') return response.writeHead(404).end();
+    const name = url.searchParams.get('name');
+    const cookies = cookiesOf(request);
+    requests.set(name, [...(requests.get(name) ?? []), cookies]);
     response
       .writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
-        ...headers,
+        ...(url.searchParams.has('refuse')
+          ? {
+              'x-frame-options': 'DENY',
+              'content-security-policy': "frame-ancestors 'none'; img-src 'self'",
+            }
+          : {}),
+        ...(url.searchParams.has('isolate')
+          ? {
+              'cross-origin-embedder-policy': 'credentialless',
+              'cross-origin-resource-policy': 'cross-origin',
+            }
+          : {}),
       })
-      .end(page);
+      .end(page(cookies.includes(NONE_COOKIE) ? SIGNED_IN : SIGNED_OUT));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const origin = `http://localhost:${server.address().port}`;
   const all = (name, kind) => (reports.get(name) ?? []).filter((entry) => entry.kind === kind);
+  const at = (name, extra) => `${origin}/page.html?${new URLSearchParams({ name, ...extra })}`;
   return {
     origin,
-    refuses: (name, extra = {}) =>
-      `${origin}/refuses.html?${new URLSearchParams({ name, ...extra })}`,
-    plain: (name) => `${origin}/plain.html?${new URLSearchParams({ name })}`,
+    refuses: (name, extra = {}) => at(name, { refuse: '1', ...extra }),
+    plain: (name) => at(name, {}),
+    isolated: (name) => at(name, { isolate: '1' }),
+    signInUrl: `${origin}/sign-in`,
+    sent: (name) => requests.get(name) ?? [],
     loads: (name) => all(name, 'load').length,
     async reported(name, kind, ms = 60000) {
       const deadline = Date.now() + ms;
@@ -243,6 +283,12 @@ export async function framebusters(session) {
   return found;
 }
 
+export async function signIn(tab, url) {
+  const signing = await tab.tab();
+  await signing.goto(url);
+  await signing.close();
+}
+
 export function plainFrame(src, { credentialless = true, marked = false } = {}) {
   return new Promise((resolve, reject) => {
     const frame = document.createElement('iframe');
@@ -260,5 +306,50 @@ export function plainFrame(src, { credentialless = true, marked = false } = {}) 
     );
     frame.src = src;
     document.body.append(frame);
+  });
+}
+
+export function fakeExtension(version) {
+  const frames = [];
+  globalThis.fakeFrames = frames;
+  const open = async (url, options) => {
+    const listeners = new Set();
+    let end;
+    const closed = new Promise((resolve) => {
+      end = resolve;
+    });
+    const frame = {
+      url,
+      options,
+      src: `${url}#:~:slicc-framebuster=${crypto.randomUUID()}`,
+      closes: 0,
+      listening: () => listeners.size,
+      emit: (event) => {
+        for (const listener of [...listeners]) listener(event);
+      },
+      end: () => end(),
+    };
+    frames.push(frame);
+    return Object.freeze({
+      src: frame.src,
+      closed,
+      close() {
+        frame.closes += 1;
+        end();
+        return closed;
+      },
+      annotations: Object.freeze({
+        on(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        mode: async () => true,
+      }),
+    });
+  };
+  Object.defineProperty(globalThis, 'sliccExtension', {
+    configurable: true,
+    writable: true,
+    value: Object.freeze({ version, framebuster: Object.freeze({ version: 2, open }) }),
   });
 }
