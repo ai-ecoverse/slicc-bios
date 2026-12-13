@@ -81,6 +81,7 @@ export function createUpdates({
   let packageHandler = null;
   let ownHandler = null;
   let developerHandler = null;
+  let unapplied = null;
   const betas = new Map();
   const listed = () => {
     const all = [...own, ...packages];
@@ -199,10 +200,14 @@ export function createUpdates({
         });
     },
     checked(id, patch = {}) {
+      const kept = id === 'bios' ? unapplied : null;
       const reset = SETTLE.has(port.get(id).state)
-        ? { state: 'current', progress: null, error: null, actions: [] }
+        ? { state: 'current', progress: null, error: null, actions: [], ...kept }
         : {};
       port.set(id, { ...reset, checkedAt: now(), ...patch });
+      if (id !== 'bios' || !('state' in patch)) return;
+      const { state, actions, log } = items.find((item) => item.id === id);
+      unapplied = state === 'ready' ? { state, actions, log } : null;
     },
     fail(id, error) {
       const item = port.get(id);
