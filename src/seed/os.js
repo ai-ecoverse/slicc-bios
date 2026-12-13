@@ -150,7 +150,6 @@ import {
   PROTECTED,
   protectInstalls,
   protection,
-  remove,
   text,
   update,
   useKernelFiles,
@@ -957,15 +956,6 @@ async function checkPackages(
   }
 }
 
-const RETIRED = ['opt/grammars', 'var/lib/slicc/grammars'];
-const GRAMMARS_RECEIPT = 'var/lib/slicc/grammars/pnpm-lock.yaml';
-
-async function retire() {
-  if ((await text(root, GRAMMARS_RECEIPT)) === null) return;
-  for (const path of RETIRED)
-    await remove(root, path).catch((error) => console.warn(`retire /${path}: ${error.message}`));
-}
-
 async function updateTailnet() {
   if (tailscale.panel.status().state !== 'running') return;
   const changed = await installTailnet().catch(() => false);
@@ -981,7 +971,6 @@ async function check() {
   await yours.tidy().catch((error) => console.warn(`your packages: ${error.message}`));
   await offerChat(offerChatOptions(true));
   await betas.check();
-  await retire();
   await updateTailnet();
   void tailscaleNpm.check();
   const packages = await optional;

@@ -201,7 +201,7 @@ async function startSettled(page) {
     .within(PACKAGE_BUDGET, () => import('/os/start.js').then(() => true))
     .catch((error) => {
       throw new Error(
-        `seven's /os/start.js didn't settle its top-level await start() within ${PACKAGE_BUDGET / 1000} s; it settles once os.js's boot check() has offered the agent, the betas, the grammars, the tailnet and the optional packages\n${error.message}`,
+        `seven's /os/start.js didn't settle its top-level await start() within ${PACKAGE_BUDGET / 1000} s; it settles once os.js's boot check() has offered the agent, the betas, the tailnet and the optional packages\n${error.message}`,
         { cause: error }
       );
     });
