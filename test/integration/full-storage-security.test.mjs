@@ -26,7 +26,7 @@ import {
   trayPort,
   UNLINKED_KEY,
 } from '../../src/seed/tray.js';
-import { protectInstalls } from '../../src/seed/update.js';
+import { protectInstalls, update } from '../../src/seed/update.js';
 import { createUpdates } from '../../src/seed/updates.js';
 import { dropProtectedMounts } from '../../src/seed/users.js';
 
@@ -1966,6 +1966,77 @@ test("the owner's Install / Update subscribers that throw, registered before the
     'updates: the owner panel broke',
     'packages: the owner packages broke',
   ]);
+});
+
+test('the BIOS packages row keeps the reason, the install log and Retry of an update whose write the browser refuses, without pointing at the network, and still points there when the deployment was not reachable', async (t) => {
+  const FROM = 'https://seven.invalid/packages/';
+  const deployed = { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n", 'package.json': '{}\n' };
+  const refused = new DOMException(
+    'the browser refused to write package.json',
+    'QuotaExceededError'
+  );
+  const missing = (name) => new DOMException(`${name} isn't there`, 'NotFoundError');
+  const root = {
+    getDirectoryHandle: async (name) => {
+      throw missing(name);
+    },
+    getFileHandle: async (name, { create = false } = {}) => {
+      if (!create) throw missing(name);
+      return {
+        createWritable: async () => {
+          throw refused;
+        },
+      };
+    },
+  };
+  const was = {
+    navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+    fetch: globalThis.fetch,
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { locks: globalThis.navigator.locks, storage: { getDirectory: async () => root } },
+    configurable: true,
+    writable: true,
+  });
+  t.after(() => {
+    globalThis.fetch = was.fetch;
+    Object.defineProperty(globalThis, 'navigator', was.navigator);
+  });
+  const row = async (answer) => {
+    globalThis.fetch = answer;
+    const updates = createUpdates({ ready: true });
+    await bounded(
+      update(null, { from: FROM, report: updates.track('bios') }).then(
+        () => assert.fail('the update resolved'),
+        (error) => updates.fail('bios', error)
+      ),
+      'the BIOS packages update'
+    );
+    const { state, error, log, actions } = updates.get('bios');
+    return { state, error, log, actions };
+  };
+  assert.deepEqual(
+    await row(async (url) => new Response(deployed[String(url).slice(FROM.length)])),
+    {
+      state: 'failed',
+      error:
+        "Couldn't check the BIOS packages for updates (the browser refused to write package.json). Retry.",
+      log: 'the browser refused to write package.json',
+      actions: ['retry'],
+    }
+  );
+  assert.deepEqual(
+    await row(async () => {
+      throw new TypeError('Failed to fetch');
+    }),
+    {
+      state: 'failed',
+      error:
+        "Couldn't check the BIOS packages for updates: the network wasn't reachable. Retry, or check the network.",
+      log: `Failed to fetch ${FROM}pnpm-lock.yaml`,
+      actions: ['retry'],
+    }
+  );
 });
 
 test("links subscribers that throw, registered before the Network port's, still leaves the Network port's subscribers hearing the change", async (t) => {

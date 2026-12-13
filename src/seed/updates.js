@@ -31,7 +31,8 @@ export function explain(item, error) {
   if (error.plain) return error.plain;
   if (error.log === undefined) {
     const why = error.hop ? `: ${error.hop}` : ` (${error.message})`;
-    return `Couldn't check ${NAMES[item.id]} for updates${why}. Retry, or check the network.`;
+    const next = error.hop || item.id !== 'bios' ? 'Retry, or check the network.' : 'Retry.';
+    return `Couldn't check ${NAMES[item.id]} for updates${why}. ${next}`;
   }
   const subject = `${NAMES[item.id]}${item.from === null ? '' : ' update'}${error.to ? ` ${error.to}` : ''}`;
   const raw = `${error.message}\n${error.log}`;
