@@ -529,14 +529,31 @@ export async function versions(dir, names, prefix = '') {
   return found;
 }
 
+let unreported = null;
+
+function changes(names, before, after) {
+  return names
+    .filter((name) => before[name] !== after[name])
+    .map((name) => ({ name, from: before[name], to: after[name] }));
+}
+
+async function reported(root) {
+  if (!unreported) return null;
+  const { names, before } = unreported;
+  const found = changes(names, before, await versions(root, names));
+  unreported = null;
+  return found.length ? found : null;
+}
+
 async function install(kernel, from, report, record, ready) {
   const root = await navigator.storage.getDirectory();
   const lock = await fetchText('pnpm-lock.yaml', from, AGAIN);
-  if (lock === (await text(root, 'var/lib/slicc/pnpm-lock.yaml'))) return null;
+  if (lock === (await text(root, 'var/lib/slicc/pnpm-lock.yaml'))) return reported(root);
   await ready();
   const manifest = await fetchText('package.json', from, AGAIN);
   const names = Object.keys(JSON.parse(manifest).dependencies ?? {});
-  const before = await versions(root, names);
+  const before = { ...(await versions(root, names)), ...unreported?.before };
+  unreported = { names, before };
   const { folder, cwd, flags } = project();
   await write(root, `${folder}package.json`, manifest);
   await write(root, `${folder}pnpm-lock.yaml`, lock);
@@ -559,10 +576,9 @@ async function install(kernel, from, report, record, ready) {
   const base = guard.on ? { base: BASE } : {};
   await record('packages', { from: new URL('package-lock.json', from).href, held: true, ...base });
   await write(root, 'var/lib/slicc/pnpm-lock.yaml', lock);
-  const after = await versions(root, names);
-  return names
-    .filter((name) => before[name] !== after[name])
-    .map((name) => ({ name, from: before[name], to: after[name] }));
+  const found = changes(names, before, await versions(root, names));
+  unreported = null;
+  return found;
 }
 
 export function update(

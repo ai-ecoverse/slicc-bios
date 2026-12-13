@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { IDBFactory } from 'fake-indexeddb';
 import { packTar } from 'modern-tar';
+import { installer, update } from '../../src/seed/update.js';
 import { openIntegrity } from '../../src/sw/integrity.js';
 
 const INSTALLER = new URL('../../src/installer.js', import.meta.url);
@@ -50,6 +51,7 @@ const v2 = await pack('receipt-fixture', '2.0.0', { 'index.js': 'export default 
 const tarballs = new Map([neighbor, v1, v2].map(({ entry, bytes }) => [entry.resolved, bytes]));
 
 let deployed = '';
+let manifest = '';
 let lock = 'fixture\n';
 let base = '';
 const fetched = [];
@@ -57,7 +59,11 @@ globalThis.fetch = async (input) => {
   const url = String(input);
   fetched.push(url);
   const project = url.startsWith(`${ORIGIN}/packages/`) && !url.endsWith('/tools.json');
-  const file = url.endsWith('/pnpm-lock.yaml') ? lock : 'fixture\n';
+  const file = url.endsWith('/pnpm-lock.yaml')
+    ? lock
+    : url.endsWith('/package.json')
+      ? manifest
+      : 'fixture\n';
   const body = url === FROM ? deployed : (tarballs.get(url) ?? (project ? file : null));
   const response = new Response(body, { status: body === null ? 404 : 200 });
   Object.defineProperty(response, 'type', { value: 'cors' });
@@ -205,11 +211,21 @@ async function profile() {
   return openIntegrity();
 }
 
-async function run(pkg, ...refusals) {
+function deploy(pkg) {
   deployed = JSON.stringify({
     lockfileVersion: 3,
     packages: { '': {}, [NEIGHBOR]: neighbor.entry, ...(pkg && { [TARGET]: pkg.entry }) },
   });
+  manifest = JSON.stringify({
+    dependencies: {
+      'neighbor-fixture': neighbor.entry.version,
+      ...(pkg && { 'receipt-fixture': pkg.entry.version }),
+    },
+  });
+}
+
+async function run(pkg, ...refusals) {
+  deploy(pkg);
   faults = refusals.map(([op, path, name = 'QuotaExceededError']) => ({ op, path, name }));
   fetched.length = 0;
   writes.length = 0;
@@ -331,4 +347,108 @@ test('a refused save of the deployed lockfile after the packages and their recei
   await holds(ledger, TARGET, v2);
   assert.deepEqual(receipt(), { resolved, integrity, modes: true });
   assert.deepEqual(await others(ledger), untouched);
+});
+
+const LOCKED = 'var/lib/slicc/pnpm-lock.yaml';
+const DEPLOYMENT = `${ORIGIN}/packages/`;
+const LOST = 'the integrity ledger lost its IndexedDB connection';
+let pinned = null;
+let pnpmed = 0;
+let replays = 0;
+let late = null;
+
+const kernel = {
+  run: async () => {
+    pnpmed += 1;
+    for (const [name, body] of Object.entries(pinned.files)) put(`${TARGET}/${name}`, body);
+    return { status: 0, stderr: '' };
+  },
+};
+
+async function record(op, args) {
+  replays += 1;
+  const result = await installer(op, args, () => {
+    const { port1, port2 } = new MessageChannel();
+    self.onconnect({ ports: [port2] });
+    return { port: port1 };
+  });
+  if (!late) return result;
+  const error = late;
+  late = null;
+  throw error;
+}
+
+function check() {
+  fetched.length = 0;
+  return update(kernel, { from: DEPLOYMENT, record });
+}
+
+async function installed(pkg, next) {
+  const ledger = await profile();
+  lock = 'old lock\n';
+  assert.equal((await run(v1)).error, undefined);
+  const untouched = await others(ledger);
+  [pinned, pnpmed, replays] = [pkg, 0, 0];
+  lock = next;
+  deploy(pkg);
+  return { ledger, untouched };
+}
+
+const refused = { op: 'write', path: `${TARGET}/index.js`, name: 'QuotaExceededError' };
+
+for (const [when, fail, error, saved, again] of [
+  ['rejects after it saved the deployed lockfile', () => (late = new Error(LOST)), LOST, 'new', 1],
+  [
+    'is refused a package file, twice as the installer tries it again',
+    () => (faults = [refused, { ...refused }]),
+    `write of ${refused.path} refused`,
+    'old',
+    2,
+  ],
+]) {
+  test(`an update check that installs a new version with pnpm and whose installer run ${when} fails with that error, and the next check that succeeds reports the version installed before the failed check, so the rows offer Reload`, {
+    timeout: 30000,
+  }, async () => {
+    const { ledger, untouched } = await installed(v2, 'new lock\n');
+    fail();
+    await assert.rejects(check(), { message: error });
+    assert.deepEqual([faults, pnpmed, replays], [[], 1, 1]);
+    assert.equal(text(LOCKED), `${saved} lock\n`);
+
+    const { version: from } = v1.entry;
+    const { version: to } = v2.entry;
+    assert.deepEqual(await check(), [{ name: 'receipt-fixture', from, to }]);
+    assert.deepEqual([text(LOCKED), pnpmed, replays], [lock, again, again]);
+    await holds(ledger, TARGET, v2);
+    assert.equal(await check(), null);
+    assert.deepEqual(fetched, [`${DEPLOYMENT}pnpm-lock.yaml`]);
+    assert.deepEqual(await others(ledger), untouched);
+  });
+}
+
+test('an update check that rejects after it saved a deployed lockfile that changes no version reports no change on the next check', {
+  timeout: 30000,
+}, async () => {
+  const { ledger, untouched } = await installed(v1, 'relocked\n');
+  late = new Error(LOST);
+  await assert.rejects(check(), { message: LOST });
+  assert.equal(await check(), null);
+  assert.equal(await check(), null);
+  assert.deepEqual([text(LOCKED), pnpmed, replays], [lock, 1, 1]);
+  await holds(ledger, TARGET, v1);
+  assert.deepEqual(await others(ledger), untouched);
+});
+
+test('another page, which has no versions from before the failed check, reports no change after it, and the page whose check failed still does', {
+  timeout: 30000,
+}, async () => {
+  await installed(v2, 'new lock\n');
+  late = new Error(LOST);
+  await assert.rejects(check(), { message: LOST });
+  const page = await import('../../src/seed/update.js?page=other');
+  assert.equal(await page.update(kernel, { from: DEPLOYMENT, record }), null);
+  const { version: from } = v1.entry;
+  const { version: to } = v2.entry;
+  assert.deepEqual(await check(), [{ name: 'receipt-fixture', from, to }]);
+  assert.deepEqual([pnpmed, replays], [1, 1]);
 });
