@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
+import { OWNER_LOCK } from '../../src/seed/tabs.js';
 import { agentUp, boot, eventually, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
@@ -101,14 +102,29 @@ const markerText = (page) =>
     return (await (await dir.getFileHandle('agent-profile.json')).getFile()).text();
   });
 
-function startGate() {
-  const gate = { armed: false, held: false, warned: 0, past: 0 };
+const SCHEDULED = 15 * 60 * 1000;
+const CHECKED = 5 * 60 * 1000;
+
+function startGate({ lock, every }) {
+  const gate = {
+    armed: false,
+    held: false,
+    released: false,
+    warned: 0,
+    owned: null,
+    timers: [],
+    calls: [],
+    check: null,
+  };
   let holding = false;
   let release;
   const released = new Promise((resolve) => {
     release = resolve;
   });
-  gate.release = () => release();
+  gate.release = () => {
+    gate.released = true;
+    release();
+  };
   window.sliccStartGate = gate;
   const warn = console.warn;
   console.warn = function (...args) {
@@ -131,11 +147,100 @@ function startGate() {
     gate.held = true;
     return released.then(() => directory.apply(this, args));
   };
-  const lookup = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
-  FileSystemDirectoryHandle.prototype.getDirectoryHandle = function (name, ...rest) {
-    if (name === 'grammars') gate.past += 1;
-    return lookup.call(this, name, ...rest);
+  const request = LockManager.prototype.request;
+  LockManager.prototype.request = function (...args) {
+    const [name, options, callback] = args;
+    if (
+      name !== lock ||
+      gate.owned !== null ||
+      !options?.ifAvailable ||
+      typeof callback !== 'function'
+    )
+      return request.apply(this, args);
+    return request.call(this, name, options, (taken) => {
+      gate.owned = Boolean(taken);
+      return callback(taken);
+    });
   };
+  const repeat = window.setInterval;
+  window.setInterval = function (...args) {
+    const [handler, delay] = args;
+    if (delay === every) gate.timers.push({ handler, stack: String(new Error().stack) });
+    return repeat.apply(this, args);
+  };
+  const moment = () => ({ warned: gate.warned, held: gate.held, released: gate.released });
+  gate.seen = () => ({
+    ...moment(),
+    owned: gate.owned,
+    calls: gate.calls.map((call) => ({ ...call })),
+  });
+  gate.pick = () => {
+    const from = `${new URL('/os/os.js', location.href).href}:`;
+    const caller = (stack) => stack.split('\n')[2]?.trim() ?? '';
+    const mine = gate.timers.filter(
+      ({ handler, stack }) => typeof handler === 'function' && caller(stack).includes(from)
+    );
+    if (mine.length === 1) gate.check = mine[0].handler;
+    return {
+      ...gate.seen(),
+      from,
+      matched: mine.length,
+      timers: gate.timers.map(({ handler, stack }) => ({
+        handler: typeof handler === 'function' ? handler.name || 'anonymous' : typeof handler,
+        caller: caller(stack),
+      })),
+    };
+  };
+  gate.tick = (label) => {
+    const call = { label, state: 'pending', error: null, at: moment(), settled: null };
+    gate.calls.push(call);
+    const settle = (state, error) => {
+      call.state = state;
+      call.error = error === undefined ? null : String(error?.message ?? error);
+      call.settled = moment();
+    };
+    let result;
+    try {
+      result = gate.check.call(window);
+    } catch (error) {
+      settle('threw', error);
+      return call.state;
+    }
+    if (typeof result?.then !== 'function') {
+      settle('not a promise', result);
+      return call.state;
+    }
+    result.then(
+      () => settle('fulfilled'),
+      (error) => settle('rejected', error)
+    );
+    return call.state;
+  };
+}
+
+async function checkedBoot(page) {
+  const booted = await page
+    .within(CHECKED, () => import('/os/start.js').then(() => window.sliccStartGate.pick()))
+    .catch((error) => {
+      throw new Error(
+        `seven's /os/start.js didn't settle its top-level await start() within ${CHECKED / 1000} s, so the boot's update check() didn't finish\n${error.message}`,
+        { cause: error }
+      );
+    });
+  const seen = JSON.stringify(booted);
+  assert.equal(
+    booted.owned,
+    true,
+    `the page didn't take seven's owner lock as it loaded, so its settled start() didn't wait for its own boot check(): ${seen}`
+  );
+  assert.equal(
+    booted.matched,
+    1,
+    `expected exactly one ${SCHEDULED / 1000} s setInterval called from ${booted.from}, the update check's timer: ${seen}`
+  );
+  assert.equal(booted.warned, 1, `the boot's refused start warns once: ${seen}`);
+  assert.deepEqual(booted.calls, [], seen);
+  return booted;
 }
 
 test('a profile a 6.x agent last opened upgrades to the pinned agent one way, and seven then never starts an agent labelled 6.x, 8.x or 9.x on it by the pinned agent’s marker, nor 6.x or 8.x by its own record, while an agent labelled 9.x starts on a 9.0.0 marker and one labelled 7.x after one labelled 8.x', {
@@ -362,11 +467,13 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
   );
 
   await t.test(
-    'after a profile change, two overlapping automatic checks try the refused agent once between them, even with storage held right after the refusal, and a later check not at all',
+    'after a profile change, two overlapping automatic checks, called as the 15-minute timer calls them, try the refused agent once between them, even with storage held right after the refusal, and a later one not at all',
     async (t) => {
       await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
       await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
-      const { identifier } = await page.init(startGate);
+      const { identifier } = await page.init(
+        `() => (${startGate})(${JSON.stringify({ lock: OWNER_LOCK, every: SCHEDULED })})`
+      );
       t.after(async () => {
         await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => {});
         await page.evaluate(() => window.sliccStartGate?.release()).catch(() => {});
@@ -375,28 +482,59 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       const before = page.console.filter((line) => line.includes('the agent did not start')).length;
       const seen = await refused(page);
       assert.equal(seen.error, OLDER);
-      const booted = await page.until(() => window.sliccStartGate.past || null);
+      const booted = await checkedBoot(page);
       await marker(page, JSON.stringify({ durableSchema: 5, agent: '12.0.0' }));
-      assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
-      await page.evaluate(() => {
-        window.sliccStartGate.armed = true;
-        document.dispatchEvent(new Event('visibilitychange'));
-      });
-      const first = await page.until(() => {
-        const { warned, held } = window.sliccStartGate;
-        return warned >= 2 && { warned, held };
-      });
-      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-      const overlapped = await page.until((booted) => {
-        const { warned, held, past } = window.sliccStartGate;
-        return past > booted && { warned, held, past };
-      }, booted);
+      const tick = (label) =>
+        page.evaluate((label) => {
+          const gate = window.sliccStartGate;
+          if (label === 'first') gate.armed = true;
+          return { state: gate.tick(label), ...gate.seen() };
+        }, label);
+      const watched = (what, predicate, ...args) =>
+        page.until(predicate, ...args).catch(async (error) => {
+          const now = await page
+            .evaluate(() => window.sliccStartGate?.seen() ?? null)
+            .catch((failed) => failed.message);
+          const said = `waited for ${what}: ${JSON.stringify({ booted, now })}`;
+          throw new Error(`${said}\n${error.message}`, { cause: error });
+        });
+      const settled = (index) =>
+        watched(
+          `the ${['first', 'second', 'third'][index]} check's promise to settle`,
+          (index) => {
+            const gate = window.sliccStartGate;
+            return gate.calls[index].state !== 'pending' && gate.seen();
+          },
+          index
+        );
+      const started = await tick('first');
+      assert.equal(started.state, 'pending', JSON.stringify({ booted, started }));
+      const first = await watched(
+        "the first check's refused start, or its promise to settle",
+        () => {
+          const gate = window.sliccStartGate;
+          return (gate.warned >= 2 || gate.calls[0].state !== 'pending') && gate.seen();
+        }
+      );
+      assert.equal(first.warned, 2, JSON.stringify({ booted, first }));
+      const second = await tick('second');
+      assert.equal(second.state, 'pending', JSON.stringify({ booted, first, second }));
+      const overlapped = await settled(1);
       await page.evaluate(() => window.sliccStartGate.release());
-      const both = await page.until((booted) => {
-        const { warned, held, past } = window.sliccStartGate;
-        return past >= booted + 2 && { warned, held, past };
-      }, booted);
+      const both = await watched('both checks’ promises to settle after the release', () => {
+        const gate = window.sliccStartGate;
+        return gate.calls.every((call) => call.state !== 'pending') && gate.seen();
+      });
       const seenBy = JSON.stringify({ booted, first, overlapped, both });
+      assert.equal(overlapped.released, false, seenBy);
+      assert.deepEqual(
+        both.calls.map((call) => [call.label, call.state]),
+        [
+          ['first', 'fulfilled'],
+          ['second', 'fulfilled'],
+        ],
+        seenBy
+      );
       const after = await page.evaluate(() => {
         const { updates, notices, agent } = document.querySelector('slicc-app').model;
         const row = updates.list().find((item) => item.id === 'agent');
@@ -412,12 +550,12 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       assert.equal(after.error, OLDER);
       assert.equal(after.notice, true);
       assert.equal(after.agents, 0);
-      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-      const later = await page.until((booted) => {
-        const { warned, held, past } = window.sliccStartGate;
-        return past >= booted + 3 && { warned, held, past };
-      }, booted);
-      assert.equal(later.warned, 2, JSON.stringify({ ...JSON.parse(seenBy), later }));
+      const third = await tick('third');
+      assert.equal(third.state, 'pending', JSON.stringify({ ...JSON.parse(seenBy), third }));
+      const later = await settled(2);
+      const seenLater = JSON.stringify({ ...JSON.parse(seenBy), later });
+      assert.equal(later.calls[2].state, 'fulfilled', seenLater);
+      assert.equal(later.warned, 2, seenLater);
       assert.equal(
         page.console.filter((line) => line.includes('the agent did not start')).length - before,
         2,

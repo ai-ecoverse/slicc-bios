@@ -5,6 +5,7 @@ import { REGISTRY as NPM } from '../../src/seed/beta.js';
 import { PENDING as PENDING_IN } from '../../src/seed/layer.js';
 import { loadCatalog } from '../../src/seed/packages.js';
 import { OWNER, REGISTRY } from '../../src/seed/releases.js';
+import { OWNER_LOCK } from '../../src/seed/tabs.js';
 import { loadTools } from '../../src/seed/tools.js';
 import {
   boot,
@@ -260,12 +261,17 @@ async function updateCheck() {
   return (url) => latest.has(url) || doc(new URL(url)) || releases(new URL(url));
 }
 
-test('code is highlighted offline by spectrum’s own highlighter, and a profile’s old /opt/grammars goes', async (t) => {
-  const page = await chrome.page(t);
-  const background = await updateCheck();
-  await boot(page);
-  await page.evaluate(async () => {
-    const put = async (path, text) => {
+const GRAMMARS = ['opt/grammars', 'var/lib/slicc/grammars'];
+
+const OLD_GRAMMARS = {
+  'opt/grammars/node_modules/@shikijs/langs/package.json': '{"version":"4.5.0"}',
+  'opt/grammars/mine/notes.txt': 'mine\n',
+  'var/lib/slicc/grammars/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+};
+
+const plant = (page, files) =>
+  page.evaluate(async (files) => {
+    for (const [path, text] of Object.entries(files)) {
       let dir = await navigator.storage.getDirectory();
       const names = path.split('/');
       const name = names.pop();
@@ -273,38 +279,81 @@ test('code is highlighted offline by spectrum’s own highlighter, and a profile
       const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
       await writable.write(text);
       await writable.close();
-    };
-    await put('opt/grammars/node_modules/@shikijs/langs/package.json', '{"version":"4.5.0"}');
-    await put('var/lib/slicc/grammars/pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
-  });
-  await page.reload();
-  await ready(page);
-  const exists = (path) =>
-    page.evaluate(async (path) => {
-      let dir = await navigator.storage.getDirectory();
-      try {
-        for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part);
-        return true;
-      } catch {
-        return false;
-      }
-    }, path);
-  await page.within(5 * 60 * 1000, async () => {
-    const gone = async (path) => {
-      let dir = await navigator.storage.getDirectory();
-      try {
-        for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part);
-        return false;
-      } catch {
-        return true;
+    }
+  }, files);
+
+const grammarFiles = (page) =>
+  page.evaluate(async (roots) => {
+    const found = {};
+    const walk = async (dir, at) => {
+      for await (const [name, handle] of dir.entries()) {
+        const path = `${at}/${name}`;
+        if (handle.kind === 'directory') await walk(handle, path);
+        else {
+          const file = await handle.getFile();
+          found[path] = { text: await file.text(), modified: file.lastModified };
+        }
       }
     };
-    return (await gone('opt/grammars')) && (await gone('var/lib/slicc/grammars'));
-  });
+    for (const root of roots) {
+      let dir = await navigator.storage.getDirectory();
+      try {
+        for (const part of root.split('/')) dir = await dir.getDirectoryHandle(part);
+      } catch (error) {
+        found[root] = error.name;
+        continue;
+      }
+      await walk(dir, root);
+    }
+    return found;
+  }, GRAMMARS);
+
+const texts = (found) =>
+  Object.fromEntries(Object.entries(found).map(([path, entry]) => [path, entry?.text ?? entry]));
+
+const CHECKED = 5 * 60 * 1000;
+
+const OWNED = `() => {
+  const request = LockManager.prototype.request;
+  LockManager.prototype.request = function (name, options, callback) {
+    if (name !== ${JSON.stringify(OWNER_LOCK)} || !options?.ifAvailable || typeof callback !== 'function' || 'sliccOwnedAtLoad' in window)
+      return request.apply(this, arguments);
+    return request.call(this, name, options, (lock) => {
+      window.sliccOwnedAtLoad = Boolean(lock);
+      return callback(lock);
+    });
+  };
+}`;
+
+async function bootChecked(page) {
+  await page.init(OWNED);
+  await boot(page);
+  const seen = await page
+    .within(CHECKED, () =>
+      import('/os/start.js').then(() => ({ owned: window.sliccOwnedAtLoad ?? null }))
+    )
+    .catch((error) => {
+      throw new Error(
+        `seven's /os/start.js didn't settle its top-level await start() within ${CHECKED / 1000} s, so the boot's update check() didn't finish\n${error.message}`,
+        { cause: error }
+      );
+    });
   assert.deepEqual(
-    [await exists('opt/grammars'), await exists('var/lib/slicc/grammars')],
-    [false, false]
+    seen,
+    { owned: true },
+    'the page didn’t take seven’s owner lock as it loaded, so its settled start() didn’t wait for its own boot update check()'
   );
+}
+
+test('code is highlighted offline by spectrum’s own highlighter, and a profile’s old /opt/grammars and its receipt stay as they were through a finished update check', async (t) => {
+  const page = await chrome.page(t);
+  const background = await updateCheck();
+  await boot(page);
+  await plant(page, OLD_GRAMMARS);
+  const planted = await grammarFiles(page);
+  assert.deepEqual(texts(planted), OLD_GRAMMARS);
+  await bootChecked(page);
+  assert.deepEqual(await grammarFiles(page), planted);
   assert.equal(await row(page, 'grammars'), undefined);
   assert.equal(
     await page.evaluate(() => document.querySelector('slicc-app').grammarBase),
@@ -367,46 +416,24 @@ test('code is highlighted offline by spectrum’s own highlighter, and a profile
     chrome.cdn.requests.filter((url) => !background(url)),
     []
   );
-  assert.equal((await opfs(page)).filter((path) => path.includes('@shikijs')).length, 0);
+  assert.deepEqual(
+    (await opfs(page)).filter((path) => path.includes('@shikijs')),
+    Object.keys(OLD_GRAMMARS).filter((path) => path.includes('@shikijs'))
+  );
   assert.deepEqual(page.errors, []);
 });
 
-test('a profile without the old grammars receipt keeps its own /opt/grammars through an update check', async (t) => {
+test('a profile without the old grammars receipt keeps its own /opt/grammars through a finished update check', async (t) => {
   const page = await chrome.page(t);
   await boot(page);
-  await page.evaluate(async () => {
-    let dir = await navigator.storage.getDirectory();
-    for (const part of ['opt', 'grammars'])
-      dir = await dir.getDirectoryHandle(part, { create: true });
-    const writable = await (await dir.getFileHandle('keep', { create: true })).createWritable();
-    await writable.write('mine\n');
-    await writable.close();
+  await plant(page, { 'opt/grammars/keep': 'mine\n' });
+  const planted = await grammarFiles(page);
+  assert.deepEqual(texts(planted), {
+    'opt/grammars/keep': 'mine\n',
+    'var/lib/slicc/grammars': 'NotFoundError',
   });
-  await page.reload();
-  chrome.cdn.requests.length = 0;
-  await ready(page);
-  const notes = (url) =>
-    /^https:\/\/registry\.npmjs\.org\/@ai-ecoverse%2Fwas(m|i|ix)-[^/]+\/\d/.test(url);
-  const end = Date.now() + 5 * 60 * 1000;
-  while (!chrome.cdn.requests.some(notes)) {
-    assert.ok(
-      Date.now() < end,
-      `no release-notes fetch after the update check in 5 min, last requests: ${chrome.cdn.requests.slice(-5).join(', ')}`
-    );
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  assert.equal(
-    await page.evaluate(async () => {
-      try {
-        const opt = await (await navigator.storage.getDirectory()).getDirectoryHandle('opt');
-        const grammars = await opt.getDirectoryHandle('grammars');
-        return await (await (await grammars.getFileHandle('keep')).getFile()).text();
-      } catch (error) {
-        return error.name;
-      }
-    }),
-    'mine\n'
-  );
+  await bootChecked(page);
+  assert.deepEqual(await grammarFiles(page), planted);
   assert.deepEqual(page.errors, []);
 });
 
