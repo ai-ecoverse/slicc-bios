@@ -218,7 +218,10 @@ async function prepare(open, options, address, signal, hold, base) {
   if ((await abortable(Promise.resolve(base(marker, signal)), signal)) === 'unheld')
     throw new Error(UNHELD);
   const popup = open(markerUrl(marker));
-  if (!popup) throw new Error('the browser blocked the sign-in window');
+  if (!popup)
+    throw new Error(
+      "The browser blocked the sign-in window. Try signing in again when seven's main tab is ready."
+    );
   try {
     const held = abortable(Promise.resolve(hold(marker, signal)), signal);
     held.catch(() => {});

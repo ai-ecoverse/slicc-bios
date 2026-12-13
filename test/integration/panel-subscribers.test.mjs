@@ -199,7 +199,10 @@ test('after a blocked sign-in window, Support is signed out and a second sign-in
   support.on('status', ({ state }) => {
     if (states.at(-1) !== state) states.push(state);
   });
-  const blocked = { message: 'The browser blocked the sign-in window.' };
+  const blocked = {
+    message:
+      "The browser blocked the sign-in window. Try signing in again when seven's main tab is ready.",
+  };
   const attempt = ['signing-in', 'signed-out'];
 
   await assert.rejects(support.signIn(), blocked);
