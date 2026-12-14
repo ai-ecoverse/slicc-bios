@@ -177,6 +177,7 @@ const sprinkle = `<!DOCTYPE html><html><head><title>Review</title></head><body><
       return;
     }
     if (event.data?.type !== 'frame-probe') return;
+    if (event.data.receipt === true) parent.postMessage({ type: 'frame-probe-receipt', key: event.data.key }, '*');
     let answer;
     try {
       answer = { value: await new Function('return (async () => {' + event.data.code + '})()')() };
@@ -205,30 +206,59 @@ export async function mountSprinkle(tab) {
     element.model = { ...app.model, sprinkles: pageFrames().port(port) };
     document.body.append(element);
     globalThis.review = element;
-    globalThis.probe = (code, ms = 30000) =>
+    globalThis.probe = (code, ms = 30000, receipt = false) =>
       new Promise((resolve, reject) => {
         const frame = element.shadowRoot?.querySelector('.stage > iframe');
         if (!frame?.contentWindow) return reject(new Error('the sprinkle has no frame yet'));
         const key = crypto.randomUUID();
+        const heard = (event) => {
+          if (event.source !== frame.contentWindow) return;
+          if (event.data?.type !== 'frame-probe-receipt' || event.data.key !== key) return;
+          removeEventListener('message', heard);
+          globalThis.frameProbeReceipt?.('true');
+        };
         const listen = (event) => {
           if (event.source !== frame.contentWindow || event.data?.type !== 'frame-probe') return;
           if (event.data.key !== key) return;
           clearTimeout(timer);
           removeEventListener('message', listen);
+          removeEventListener('message', heard);
           resolve(event.data);
         };
         const timer = setTimeout(() => {
           removeEventListener('message', listen);
+          removeEventListener('message', heard);
           reject(new Error(`the sprinkle didn't answer ${code} within ${ms} ms`));
         }, ms);
         addEventListener('message', listen);
-        frame.contentWindow.postMessage({ type: 'frame-probe', key, code }, '*');
+        if (receipt) addEventListener('message', heard);
+        frame.contentWindow.postMessage(
+          { type: 'frame-probe', key, code, ...(receipt && { receipt }) },
+          '*'
+        );
       });
   }, sprinkle);
   await sprinkleSays(tab, 'return 1', (value) => value === 1);
-  return async (code) => {
-    const answer = await tab.evaluate((code) => globalThis.probe(code), code);
-    return answer.error === undefined ? answer.value : { error: answer.error };
+  let exposed = false;
+  let tracked = null;
+  return async (code, receipt) => {
+    if (receipt && !exposed) {
+      await tab.expose('frameProbeReceipt', () => {
+        if (tracked) tracked.received = true;
+      });
+      exposed = true;
+    }
+    tracked = receipt ?? null;
+    try {
+      const answer = await tab.evaluate(
+        (code, receipt) => globalThis.probe(code, undefined, receipt),
+        code,
+        Boolean(receipt)
+      );
+      return answer.error === undefined ? answer.value : { error: answer.error };
+    } finally {
+      tracked = null;
+    }
   };
 }
 

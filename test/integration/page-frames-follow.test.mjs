@@ -129,9 +129,13 @@ test('a seven that follows another over a link gives its sprinkles slicc.frame: 
   await page.until(() => document.querySelector('slicc-app').model.follow.state().access.control);
   const url = pages.isolated('follower');
   const before = pages.sent('follower').length;
-  const opened = await run(openFrame(url)).catch((error) => {
+  const receipt = { received: false };
+  const opened = await run(openFrame(url), receipt).catch((error) => {
     t.diagnostic(
       `follower open: the fixture server recorded ${pages.sent('follower').length - before} page requests for this case during the call`
+    );
+    t.diagnostic(
+      `follower open: the sprinkle acknowledged this call before its deadline: ${receipt.received}`
     );
     throw error;
   });
