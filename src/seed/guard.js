@@ -1315,7 +1315,6 @@ class Guard {
     this.proofCommits = new Map();
     this.proofEpoch = new Map();
     this.errored = new Map();
-    this.offered = new Set();
     this.contexts = new Set();
     this.worlds = new Map();
     this.bindingEvents = new WeakMap();
@@ -1437,7 +1436,7 @@ class Guard {
 
   discardEvent(message) {
     if (PAUSES.has(message.method)) {
-      this.offered.delete(message.params?.requestId);
+      this.sessions.get(message.sessionId)?.offered?.delete(message.params?.requestId);
       this.release(message);
     }
   }
@@ -4023,16 +4022,45 @@ class Guard {
     return this.verify(sessionId);
   }
 
+  pauseRegistration(message) {
+    const { method, sessionId, params = {} } = message;
+    if (
+      method !== 'Fetch.requestPaused' ||
+      typeof params.requestId !== 'string' ||
+      !params.requestId ||
+      params.responseStatusCode !== undefined ||
+      params.responseErrorReason !== undefined
+    )
+      return;
+    const entry = this.sessions.get(sessionId);
+    if (
+      entry?.published &&
+      entry.documentPattern?.accepted &&
+      this.publishing(sessionId, entry.targetId, entry) &&
+      this.shown.has(sessionId) &&
+      !this.privateSessions.has(sessionId) &&
+      this.strandable(entry.targetId) &&
+      !this.targets.get(entry.targetId)?.guarded &&
+      this.currentDocumentOrdinary(sessionId) &&
+      !this.eventError(message)
+    )
+      return entry.documentPattern;
+  }
+
   noteSubscription(message) {
     if (message.id !== undefined || !/^(?:Network|Fetch)\./.test(message.method)) return;
     const entry = this.sessions.get(message.sessionId);
     const commit = entry?.contextTurn && this.navs.get(entry.targetId)?.contextCommit;
-    if (entry?.contextTurn)
-      this.subscriptionArrivals.set(message, { turn: entry.contextTurn, commit });
-    if (
-      this.failedScope(message.sessionId, commit) &&
-      !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
-    )
+    const failed = this.failedScope(message.sessionId, commit);
+    const registration = this.pauseRegistration(message);
+    if (entry?.contextTurn || registration)
+      this.subscriptionArrivals.set(message, {
+        turn: entry.contextTurn,
+        commit,
+        failed,
+        registration,
+      });
+    if (failed && !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method))
       this.unsafe.add(message);
   }
 
@@ -5576,11 +5604,30 @@ class Guard {
   async paused(message) {
     const { params = {} } = message;
     const marked = this.requests.get(params.networkId) === true || (await this.request(params));
-    this.remember(params.requestId, marked);
-    if (params.networkId !== undefined && marked) this.settle(params.networkId, true);
     if (!marked) return false;
+    this.remember(params.requestId, true);
+    if (params.networkId !== undefined) this.settle(params.networkId, true);
     this.release(message);
     return true;
+  }
+
+  offerPause(message) {
+    const { sessionId, params = {} } = message;
+    const { requestId } = params;
+    const entry = this.sessions.get(sessionId);
+    const arrival = this.subscriptionArrivals.get(message);
+    if (
+      arrival?.registration &&
+      (arrival.failed || this.subscriptionWithheld(sessionId, message)) &&
+      this.pauseRegistration(message) === arrival.registration
+    ) {
+      entry.offered?.delete(requestId);
+      void this.call('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
+      return;
+    }
+    this.remember(requestId, false);
+    if (entry) (entry.offered ??= new Set()).add(requestId);
+    this.redacted(message);
   }
 
   async intercepted(message) {
@@ -7634,7 +7681,7 @@ class Guard {
     if (this.stored(message)) return;
     if (sessionId && this.naming({ ...message, method })) return;
     if (sessionId && method.startsWith('Page.') && !this.pages.has(sessionId)) return;
-    if (PAUSES.has(method)) this.offered.add(message.params?.requestId);
+    if (PAUSES.has(method)) return this.offerPause(message);
     this.redacted(message);
   }
 
@@ -8290,15 +8337,14 @@ class Guard {
     );
   }
 
-  unseen(method, params) {
+  unseen(method, params, sessionId) {
     if (!BODIES.has(method) && !REQUESTS.has(method)) return null;
     const id = params.requestId ?? params.interceptionId;
     if (this.redirected.has(id) && BODIES.has(method)) return PROTECTED;
     if (!this.requests.has(id)) return UNSEEN;
     if (this.requests.get(id)) return PROTECTED;
     if (!REQUESTS.has(method)) return null;
-    if (!this.offered.has(id)) return UNSEEN;
-    this.offered.delete(id);
+    if (!this.sessions.get(sessionId)?.offered?.delete(id)) return UNSEEN;
     return null;
   }
 
@@ -8674,7 +8720,7 @@ class Guard {
     if (method === 'Page.navigateToHistoryEntry' && (await this.back(params, sessionId))) {
       return PROTECTED;
     }
-    return this.unseen(method, params);
+    return this.unseen(method, params, sessionId);
   }
 
   async create(message) {

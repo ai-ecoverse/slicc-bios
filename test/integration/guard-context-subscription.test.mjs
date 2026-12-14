@@ -41,7 +41,9 @@ async function subscription(t, id = 'page') {
     root.tree.frame = frame;
     p.emit({ method: 'Page.frameNavigated', sessionId: owner, params: { frame } });
   };
-  async function asset(requestId, delivered, owner = session, frameId = id) {
+  async function asset(requestId, disposition, owner = session, frameId = id, extra = {}) {
+    const start = p.sent.length;
+    const shown = p.delivered.length;
     const message = {
       method: 'Fetch.requestPaused',
       sessionId: owner,
@@ -50,22 +52,32 @@ async function subscription(t, id = 'page') {
         frameId,
         resourceType: 'Stylesheet',
         request: { url: 'https://ordinary.invalid/asset' },
+        ...extra,
       },
     };
     p.emit(message);
     await flush();
     assert.deepEqual(
-      p.delivered.filter((m) => m.method === message.method && m.params.requestId === requestId),
-      delivered ? [message] : []
+      p.delivered.slice(shown).filter((m) => m.params?.requestId === requestId),
+      disposition === 'offer' ? [message] : []
     );
-    assert.equal(
-      p.sent.some(
-        (m) =>
-          m.sessionId === owner &&
-          m.method === 'Fetch.continueRequest' &&
-          m.params.requestId === requestId
-      ),
-      !delivered
+    assert.deepEqual(
+      p.sent
+        .slice(start)
+        .filter((m) => m.params?.requestId === requestId)
+        .map(({ id, ...m }) => m),
+      disposition === 'offer'
+        ? []
+        : [
+            {
+              method: disposition,
+              sessionId: owner,
+              params: {
+                requestId,
+                ...(disposition === 'Fetch.failRequest' ? { errorReason: 'BlockedByClient' } : {}),
+              },
+            },
+          ]
     );
   }
   return { p, id, session, root, emit, commit, retire, finish, asset, context, probe };
@@ -79,7 +91,7 @@ for (const late of [false, true])
     row.commit('second');
     await flush();
     if (late) row.finish();
-    await row.asset('replacement', true);
+    await row.asset('replacement', 'offer');
     const request = {
       requestId: 'ordinary-style',
       frameId: row.id,
@@ -111,15 +123,14 @@ test('retirement after the new document is placed does not revoke the subscripti
   await flush();
   row.emit('Runtime.executionContextsCleared', {});
   row.finish();
-  await row.asset('current', true);
+  await row.asset('current', 'offer');
   assert.equal(
     row.p.delivered.some((m) => m.params?.requestId === 'previous'),
     false
   );
-  assert.ok(
-    row.p.sent.some(
-      (m) => m.method === 'Fetch.continueRequest' && m.params.requestId === 'previous'
-    )
+  assert.deepEqual(
+    row.p.sent.filter((m) => m.params?.requestId === 'previous').map((m) => m.method),
+    ['Fetch.failRequest']
   );
 });
 
@@ -132,16 +143,28 @@ test('notifications received before placement stay withheld and another target k
   row.finish();
   row.p.hold((m) => m.sessionId === 'guard-page' && m.method === 'Page.getFrameTree');
   row.commit('second');
-  await row.asset('while-placing', false);
-  await row.asset('unrelated-asset', true, other, 'unrelated');
+  await row.asset('style', 'offer', other, 'unrelated');
+  await row.asset('style', 'Fetch.failRequest');
   const [tree] = row.p.held;
   assert.equal(tree?.method, 'Page.getFrameTree');
   row.p.release(tree);
   await flush();
-  await row.asset('after-placement', true);
+  await row.asset('after-placement', 'offer');
+  assert.ok((await row.p.send('Fetch.continueRequest', { requestId: 'style' }, row.session)).error);
   assert.equal(
-    row.p.delivered.some((m) => m.params?.requestId === 'while-placing'),
-    false
+    (await row.p.send('Fetch.continueRequest', { requestId: 'style' }, other)).error,
+    undefined
+  );
+  assert.deepEqual(
+    row.p
+      .clients()
+      .filter((m) => m.params?.requestId === 'style')
+      .map((m) => m.sessionId),
+    [other]
+  );
+  assert.deepEqual(
+    row.p.delivered.filter((m) => m.params?.requestId === 'style').map((m) => m.sessionId),
+    [other]
   );
 });
 
@@ -152,7 +175,7 @@ test('a detached session’s pending check does not affect a new attachment', as
   const session = await row.p.attach(row.id);
   assert.equal((await row.p.send('Fetch.enable', {}, session)).error, undefined);
   row.finish();
-  await row.asset('reattached', true, session);
+  await row.asset('reattached', 'offer', session);
 });
 
 test('a current context failure cannot be retired by another context’s late answer', async (t) => {
@@ -171,8 +194,65 @@ test('a current context failure cannot be retired by another context’s late an
   row.commit('second');
   row.finish();
   await flush();
-  await row.asset('failed-scope', false);
+  await row.asset('failed-scope', 'Fetch.failRequest');
 });
+
+test('an unproved current context fails the client’s request-stage pause without offering it', async (t) => {
+  const row = await subscription(t);
+  row.p.release(row.probe, { error: { code: -32000, message: 'fixture context unavailable' } });
+  await flush();
+  await row.asset('unproved-style', 'Fetch.failRequest');
+  await row.asset('response', 'Fetch.continueResponse', row.session, row.id, {
+    responseStatusCode: 200,
+  });
+  await row.asset('private-document', 'Fetch.continueRequest', `guard-${row.id}`, row.id, {
+    resourceType: 'Document',
+  });
+  await row.asset('protected-asset', 'Fetch.continueRequest', row.session, row.id, {
+    networkId: 'protected-network',
+    request: { url: `${protectedOrigin}/asset` },
+  });
+  assert.ok(
+    (await row.p.send('Fetch.continueRequest', { requestId: 'unproved-style' }, row.session)).error
+  );
+  assert.deepEqual(
+    row.p.clients().filter((m) => m.params?.requestId === 'unproved-style'),
+    []
+  );
+});
+
+for (const phase of ['before arrival', 'after arrival'])
+  test(`a client cannot claim a withheld pause across re-enabling Fetch ${phase}`, async (t) => {
+    const row = await subscription(t);
+    row.p.hold((m) => m.method === 'Fetch.enable');
+    const enable = () =>
+      row.p.request('Fetch.enable', { patterns: [{ urlPattern: '*asset*' }] }, row.session);
+    const request = phase === 'before arrival' ? enable() : undefined;
+    await flush();
+    row.emit('Fetch.requestPaused', {
+      requestId: 'in-transition',
+      frameId: row.id,
+      resourceType: 'Stylesheet',
+      request: { url: 'https://ordinary.invalid/asset' },
+    });
+    const pending = request ?? enable();
+    await flush();
+    row.p.release(row.p.held.find((m) => m.method === 'Fetch.enable'));
+    row.retire();
+    row.finish();
+    assert.equal((await pending.answer).error, undefined);
+    await flush();
+    assert.equal(
+      row.p.delivered.some((m) => m.params?.requestId === 'in-transition'),
+      false
+    );
+    assert.deepEqual(
+      row.p.sent
+        .filter((m) => m.params?.requestId === 'in-transition')
+        .map((m) => [m.sessionId, m.method]),
+      [[row.session, 'Fetch.continueRequest']]
+    );
+  });
 
 test('retirement during a context’s frame-tree check leaves the replacement proof intact', async (t) => {
   const row = await subscription(t);
@@ -186,7 +266,7 @@ test('retirement during a context’s frame-tree check leaves the replacement pr
   row.commit('second');
   await flush();
   row.p.release(tree, { error: { code: -32000, message: 'retired tree unavailable' } });
-  await row.asset('current-tree', true);
+  await row.asset('current-tree', 'offer');
 });
 
 for (const state of [
@@ -231,5 +311,7 @@ for (const state of [
     if (state === 'different tree loader')
       row.root.tree.frame = { ...row.root.tree.frame, loaderId: 'third' };
     await flush();
-    await row.asset('withheld', false);
+    await row.asset('withheld', state === 'held' ? 'Fetch.continueRequest' : 'Fetch.failRequest');
+    if (state === 'protected child')
+      await row.asset('child-style', 'Fetch.continueRequest', row.session, 'child');
   });
