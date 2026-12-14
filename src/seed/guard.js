@@ -2540,10 +2540,14 @@ class Guard {
     const receipt = { placement, info };
     this.srcdocOwners.set(targetId, receipt);
     const deadline = Date.now() + limit;
+    const owner = this.targets.get(info.parentId)?.info;
+    const childFirst = SRCDOC.test(info.url) && owner && this.privateTarget(owner);
     try {
-      if (await this.readSrcdocOwners(info, receipt, deadline)) return true;
+      if (!childFirst && (await this.readSrcdocOwners(info, receipt, deadline))) return true;
       receipt.opaque = this.readOpaqueSrcdoc(info, receipt, deadline, session);
-      return await receipt.opaque;
+      if (await receipt.opaque) return true;
+      delete receipt.opaque;
+      return Boolean(childFirst) && (await this.readSrcdocOwners(info, receipt, deadline));
     } finally {
       delete receipt.opaque;
       if (!receipt.current && this.srcdocOwners.get(targetId) === receipt)

@@ -59,11 +59,13 @@ function listing(raw, infos) {
   return raw;
 }
 
-function setup(t) {
+function setup(t, route) {
   const p = protocol(t, (raw, own) =>
     guardProtected(
       listing(raw, () => [...p.targets.values()]),
-      own
+      own,
+      undefined,
+      route
     )
   );
   return p;
@@ -497,6 +499,43 @@ test('host policy: an opaque sandboxed srcdoc under Seven is listed, attachable 
       '',
     REFUSED
   );
+});
+
+test('link: a verified opaque child attaches without an answer about its protected embedding page', {
+  timeout: 5000,
+}, async (t) => {
+  const p = setup(t, { kind: 'link', version: '1.92.2' });
+  p.distinctSessions();
+  page(p, 'root', SEVEN);
+  frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: 'null' });
+  assert.equal((await listed(p, 'child'))?.url, 'about:srcdoc');
+  assert.equal(
+    (await p.send('Target.getTargetInfo', { targetId: 'child' })).result?.targetInfo.targetId,
+    'child'
+  );
+  p.hold((m) => m.method === 'Target.getTargetInfo' && m.params?.targetId === 'root');
+  const reply = await p.send('Target.attachToTarget', { targetId: 'child', flatten: true });
+  assert.equal(reply.error, undefined);
+  assert.ok(reply.result?.sessionId, 'the client received its own child session');
+  assert.equal(
+    (await evaluate(p, reply.result.sessionId)).result?.result?.value,
+    'synthetic-content'
+  );
+});
+
+test('link: an earlier opaque child cannot authorize attachment after the child inherits the protected origin', async (t) => {
+  const p = setup(t, { kind: 'link', version: '1.92.2' });
+  page(p, 'root', SEVEN);
+  const child = frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: 'null' });
+  assert.equal((await listed(p, 'child'))?.url, 'about:srcdoc');
+  child.tree.frame = {
+    ...child.tree.frame,
+    loaderId: 'replacement',
+    securityOrigin: protectedOrigin,
+  };
+  const reply = await p.send('Target.attachToTarget', { targetId: 'child', flatten: true });
+  assert.match(reply.error?.message ?? '', REFUSED);
+  assert.equal(reply.result, undefined);
 });
 
 for (const [missing, fields] of [
