@@ -1,3 +1,5 @@
+import { showWorkerless } from './workerless.js';
+
 const steps = [
   {
     id: 'opfs',
@@ -115,6 +117,11 @@ export const splash = {
     write('error', id, message);
     open(true);
   },
+  stop(found) {
+    failed = true;
+    showWorkerless(found);
+    write('error', 'bios', found.body);
+  },
 };
 
 const boot = {
@@ -134,7 +141,9 @@ const boot = {
 
 for (const button of retries) button.addEventListener('click', () => location.reload());
 
-export function visit(controller = navigator.serviceWorker?.controller) {
+export function visit(container = navigator.serviceWorker) {
+  if (!container) return 'no service workers';
+  const { controller } = container;
   if (!controller) return 'first install';
   const url = new URL(controller.scriptURL);
   url.search = '';

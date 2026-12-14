@@ -61,6 +61,26 @@ function loaded(page, path) {
   return page.responses.some((response) => new URL(response.url).pathname === path);
 }
 
+async function running(page) {
+  try {
+    await page.until(() => document.querySelector('.splash').dataset.scene === 'running');
+  } catch (cause) {
+    const seen = await page
+      .evaluate(() => ({
+        scene: document.querySelector('.splash')?.dataset.scene ?? 'unset',
+        render: document.querySelector('[data-key="render"]')?.textContent.slice(0, 200) ?? 'none',
+        visibility: document.visibilityState,
+        path: location.pathname,
+      }))
+      .catch((error) => ({ unread: String(error.message).slice(0, 200) }));
+    seen.module = loaded(page, '/sw/scene.js');
+    throw new Error(
+      `the scene never reported running, and the page showed ${JSON.stringify(seen)}: ${cause.message}`,
+      { cause }
+    );
+  }
+}
+
 test('the steps report as before while the scene loads beside them, after the first paint', async (t) => {
   const page = await chrome.page(t);
   const bios = await watch(page);
@@ -154,7 +174,7 @@ test('the scene keeps running across a tab that is hidden for longer than its fr
   await page.init(parallelCompile);
   chrome.cdn.status = 404;
   await page.goto('/');
-  await page.until(() => document.querySelector('.splash').dataset.scene === 'running');
+  await running(page);
   const other = await page.tab();
   const hold = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   for (let round = 0; round < 2; round++) {

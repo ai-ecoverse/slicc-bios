@@ -12,14 +12,15 @@ export const PINNED = JSON.parse(
 export const MAJOR = Number(PINNED.split('.')[0]);
 export const BETA = `${MAJOR}.99.0`;
 const MAJORS = {
-  7: { sameSchema: '8.0.0', beyond: '9.0.0' },
-  8: { sameSchema: null, beyond: '9.0.0' },
+  7: { schema: 2, sameSchema: '8.0.0', beyond: '9.0.0' },
+  8: { schema: 2, sameSchema: null, beyond: '9.0.0' },
+  10: { schema: 3, sameSchema: null, beyond: '11.0.0' },
 };
 if (!MAJORS[MAJOR])
   throw new Error(
     `beta-fixture knows no profile schemas for slicc-agent ${MAJOR}.x: add it to MAJORS`
   );
-export const { sameSchema: SAME_SCHEMA, beyond: BEYOND } = MAJORS[MAJOR];
+export const { schema: SCHEMA, sameSchema: SAME_SCHEMA, beyond: BEYOND } = MAJORS[MAJOR];
 export const ELSEWHERE = 'Only the tab running SLICC can install a beta or leave one.';
 
 export const release = await fakeRelease({

@@ -123,7 +123,7 @@ const followed = (page) =>
     NOTICE
   );
 
-test('a 7.x follower of an 8.x owner only sees its link close: no chat, no other-version warning, it keeps trying while the owner answers, and it follows once it takes the pin', {
+test('a 7.x follower of a 10.x owner only sees its link close: no chat, no other-version warning, it keeps trying while the owner answers, and it follows once it takes the pin', {
   timeout: 60 * 60 * 1000,
 }, async (t) => {
   const hub = await startHub();
@@ -142,7 +142,7 @@ test('a 7.x follower of an 8.x owner only sees its link close: no chat, no other
     agentUp(owner, { label: 'owner agent' }),
     agentUp(page, { label: 'follower agent' }),
   ]);
-  assert.match(await agentVersion(owner), /^8\./);
+  assert.match(await agentVersion(owner), /^10\./);
   assert.equal(await agentVersion(page), OLD_VERSION);
   await listsAccount(owner, 'amazon-bedrock');
   await connectAccount(owner, 'amazon-bedrock', KEY);
@@ -188,7 +188,7 @@ test('a 7.x follower of an 8.x owner only sees its link close: no chat, no other
     await new Promise((resolve) => setTimeout(resolve, 500));
   assert.ok(
     attempts(page).length > before,
-    `waited 60 s for the 7.x follower to try again after attempt ${before}, and saw ${attempts(page).length} attempts, so it joined the 8.x owner or gave up:\n${attempts(page).join('\n')}`
+    `waited 60 s for the 7.x follower to try again after attempt ${before}, and saw ${attempts(page).length} attempts, so it joined the 10.x owner or gave up:\n${attempts(page).join('\n')}`
   );
   const tried = await followed(page);
   assert.equal(tried.link, 'connected', JSON.stringify(tried));

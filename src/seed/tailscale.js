@@ -10,10 +10,10 @@ import { AGAIN, fetchText, pnpm, text, versions, write } from './update.js';
 
 const CONFIG = 'tailscale';
 const STATE = 'tailscale-state';
-const PACKAGE = '@ai-ecoverse/wasm-tailscale';
+export const PACKAGE = '@ai-ecoverse/wasm-tailscale';
 const FOLDER = 'opt/tailscale';
-const RECEIPT = 'var/lib/slicc/tailscale/pnpm-lock.yaml';
-const deployed = new URL('packages/tailscale/', BIOS);
+export const RECEIPT = 'var/lib/slicc/tailscale/pnpm-lock.yaml';
+export const deployed = new URL('packages/tailscale/', BIOS);
 const SOURCES = ['/mnt/tailscale', `/${FOLDER}/node_modules/${PACKAGE}/dist`, `/${FOLDER}`];
 const IDLE_MS = 30000;
 const HEAD_MS = 60000;

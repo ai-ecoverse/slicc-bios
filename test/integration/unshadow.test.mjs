@@ -85,6 +85,7 @@ function fixture(name, at) {
     `printf '#!/bin/sh\\n# /node_modules/${scoped}/\\necho ${name}\\n' > "${dir}/${name}"`,
     `chmod 755 "${dir}/${name}"`,
     `n=0; until [ -e ${entry} ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n + 1)); done`,
+    `if [ -e ${entry} ]; then echo ${name}-entry-after-$n; else echo "no ${name} entry in $PNPM_HOME/bin after $n waits as uid $(id -u)"; ls -a "$PNPM_HOME/bin" "${project}" "${dir}"; exit 1; fi`,
   ];
 }
 
@@ -334,6 +335,11 @@ test('bios#1153: a cone’s own kernel command that rm -f leaves in place, and a
         `[ -e ${entry} ] && echo left`,
       ].join('; ')
     )
+  );
+  assert.match(
+    made.out,
+    /^selfish-entry-after-\d+$/m,
+    `cone's own selfish entry never appeared in its pnpm bin, so rm -f didn't run: ${made.out}`
   );
   t.diagnostic(`rm -f on the kernel's own entry: ${made.out}`);
   assert.match(made.out, /\nleft$/, made.out);

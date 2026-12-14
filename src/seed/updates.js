@@ -31,7 +31,8 @@ export function explain(item, error) {
   if (error.plain) return error.plain;
   if (error.log === undefined) {
     const why = error.hop ? `: ${error.hop}` : ` (${error.message})`;
-    return `Couldn't check ${NAMES[item.id]} for updates${why}. Retry, or check the network.`;
+    const next = error.hop || item.id !== 'bios' ? 'Retry, or check the network.' : 'Retry.';
+    return `Couldn't check ${NAMES[item.id]} for updates${why}. ${next}`;
   }
   const subject = `${NAMES[item.id]}${item.from === null ? '' : ' update'}${error.to ? ` ${error.to}` : ''}`;
   const raw = `${error.message}\n${error.log}`;
@@ -81,6 +82,7 @@ export function createUpdates({
   let packageHandler = null;
   let ownHandler = null;
   let developerHandler = null;
+  let unapplied = null;
   const betas = new Map();
   const listed = () => {
     const all = [...own, ...packages];
@@ -199,10 +201,14 @@ export function createUpdates({
         });
     },
     checked(id, patch = {}) {
+      const kept = id === 'bios' ? unapplied : null;
       const reset = SETTLE.has(port.get(id).state)
-        ? { state: 'current', progress: null, error: null, actions: [] }
+        ? { state: 'current', progress: null, error: null, actions: [], ...kept }
         : {};
       port.set(id, { ...reset, checkedAt: now(), ...patch });
+      if (id !== 'bios' || !('state' in patch)) return;
+      const { state, actions, log } = items.find((item) => item.id === id);
+      unapplied = state === 'ready' ? { state, actions, log } : null;
     },
     fail(id, error) {
       const item = port.get(id);

@@ -16,8 +16,25 @@ export async function loadProject(id, from) {
   return { files, name: manifest.name, version: manifest.version };
 }
 
+async function stored(root, path) {
+  const names = path.split('/');
+  const name = names.pop();
+  try {
+    let dir = root;
+    for (const part of names) dir = await dir.getDirectoryHandle(part);
+    return await (await (await dir.getFileHandle(name)).getFile()).text();
+  } catch (error) {
+    if (error?.name === 'NotFoundError') return null;
+    throw error;
+  }
+}
+
 export async function projectVersion(root, id) {
-  return JSON.parse((await text(root, receipt(id))) ?? '{}').version ?? null;
+  const data = await stored(root, receipt(id));
+  if (data === null) return null;
+  const { version } = JSON.parse(data) ?? {};
+  if (typeof version !== 'string' || !version) throw new Error(`${receipt(id)} names no version`);
+  return version;
 }
 
 async function handle(dir, path, create = false) {

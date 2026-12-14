@@ -1,3 +1,5 @@
+import { workerless, workersLine } from './workerless.js';
+
 const pitch = [
   {
     headline: 'An operating system that works for you.',
@@ -113,8 +115,10 @@ const SIX_LOCKS = ['slicc-six-kernel', 'slicc-tray-leader-active'];
 
 const path = (url) => (url ? new URL(url).pathname : 'none');
 
-async function workers(container = navigator.serviceWorker) {
-  if (!container) return 'unavailable';
+async function workers() {
+  const found = workerless();
+  if (found) return workersLine(found);
+  const container = navigator.serviceWorker;
   const registrations = await container.getRegistrations();
   const listed = registrations.map((registration) => {
     const worker = registration.active ?? registration.waiting ?? registration.installing;

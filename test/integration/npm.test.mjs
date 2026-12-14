@@ -757,6 +757,43 @@ test('the walk-back skips an older version with no valid integrity and still off
   });
 });
 
+test('a row installed at the latest the gate withholds, with no older release that passes, stays installed with its actions and says why that release isn’t offered (#2515)', async () => {
+  const name = '@ai-ecoverse/wasm-xxd';
+  const entry = { id: 'xxd', label: 'xxd', package: name, requires: [] };
+  const why = 'npm has no record of where it was built';
+  const { npm } = gate([
+    { name, version: '9.2.1192-2', provenance: false },
+    { name, version: '9.2.1192-3', provenance: false },
+  ]);
+  const info = (await npm.lookAll([entry], new Map())).get(name);
+  assert.deepEqual([info.version, info.withheld, info.newer], ['9.2.1192-3', why, undefined]);
+  const row = (panel, installs) => {
+    const found = describe(withNpm(entry, info), panel, undefined, installs);
+    const { state, version, offered, withheld, newer, actions } = found;
+    return { state, version, offered, withheld, newer, actions };
+  };
+  const shown = {
+    state: 'installed',
+    version: '9.2.1192-3',
+    offered: '9.2.1192-3',
+    withheld: why,
+    newer: undefined,
+  };
+  const panel = { version: '9.2.1192-3', where: '/usr/local/share/pnpm', manager: 'panel' };
+  assert.deepEqual(row('9.2.1192-3', [panel]), { ...shown, actions: ['remove'] });
+  const cone = {
+    version: '9.2.1192-3',
+    where: '/home/cone/.local/share/pnpm',
+    user: 'cone',
+    manager: 'pnpm',
+  };
+  assert.deepEqual(
+    row(null, [cone]),
+    { ...shown, actions: [] },
+    'a user’s own copy gets no action'
+  );
+});
+
 const OPTIONAL = new URL('../../src/packages/optional/', import.meta.url);
 const OUTSIDE = "it didn't come from SLICC's own build";
 const CLI = { repository: 'ai-ecoverse/slicc-cli', path: '.github/workflows/release.yml' };

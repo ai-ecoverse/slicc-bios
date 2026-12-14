@@ -887,14 +887,12 @@ test('the real slicc CLI: ssh into it with its pinned host key, and as the exit,
   await shoot(page, 'network-whole-web', {
     show: 'network',
     before: () => {
+      const summaries = [];
       const walk = (root) => {
         for (const element of root.querySelectorAll('details')) {
-          if (
-            /Other ways to reach the whole web/.test(
-              element.querySelector('summary')?.textContent ?? ''
-            )
-          )
-            return element;
+          const summary = element.querySelector('summary')?.textContent ?? '';
+          summaries.push(summary.trim());
+          if (/Other ways to reach every site/.test(summary)) return element;
         }
         for (const element of root.querySelectorAll('*')) {
           const inner = element.shadowRoot && walk(element.shadowRoot);
@@ -903,10 +901,12 @@ test('the real slicc CLI: ssh into it with its pinned host key, and as the exit,
         return null;
       };
       const details = walk(document);
-      if (details) {
-        details.open = true;
-        details.scrollIntoView({ block: 'start' });
-      }
+      if (!details)
+        throw new Error(
+          `Network shows no "Other ways to reach every site" details; summaries: ${JSON.stringify(summaries)}`
+        );
+      details.open = true;
+      details.scrollIntoView({ block: 'start' });
     },
   });
   await page.evaluate(() => document.querySelector('slicc-app').show('terminal'));

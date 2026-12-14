@@ -137,6 +137,7 @@ import {
   tailscaleConfig,
   tailscaleVersion,
 } from './tailscale.js';
+import { createTailscaleNpm } from './tailscale-npm.js';
 import { serveTerminal } from './terminal.js';
 import { createTools, loadTools, MODULES as TOOLS_MODULES } from './tools.js';
 import { pickTransport } from './transport.js';
@@ -149,7 +150,6 @@ import {
   PROTECTED,
   protectInstalls,
   protection,
-  remove,
   text,
   update,
   useKernelFiles,
@@ -591,6 +591,7 @@ const betas = createBetas({
   installed: agentVersion,
   from: agentDeployed,
 });
+const tailscaleNpm = createTailscaleNpm({ updates, root, developer: betas });
 
 function base(os) {
   const network = os ? mirrorNetwork(os, reach.port) : reach.port;
@@ -955,15 +956,6 @@ async function checkPackages(
   }
 }
 
-const RETIRED = ['opt/grammars', 'var/lib/slicc/grammars'];
-const GRAMMARS_RECEIPT = 'var/lib/slicc/grammars/pnpm-lock.yaml';
-
-async function retire() {
-  if ((await text(root, GRAMMARS_RECEIPT)) === null) return;
-  for (const path of RETIRED)
-    await remove(root, path).catch((error) => console.warn(`retire /${path}: ${error.message}`));
-}
-
 async function updateTailnet() {
   if (tailscale.panel.status().state !== 'running') return;
   const changed = await installTailnet().catch(() => false);
@@ -979,8 +971,8 @@ async function check() {
   await yours.tidy().catch((error) => console.warn(`your packages: ${error.message}`));
   await offerChat(offerChatOptions(true));
   await betas.check();
-  await retire();
   await updateTailnet();
+  void tailscaleNpm.check();
   const packages = await optional;
   if (packages) await notes.packages(packages.list());
   await packages?.refresh().catch(() => undefined);

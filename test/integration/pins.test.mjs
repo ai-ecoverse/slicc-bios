@@ -19,7 +19,7 @@ test('/opt/agent pins the same slicc-kernel as the base set, and pnpm resolves o
   assert.deepEqual([...new Set(resolved)], [base]);
 });
 
-const SHIPPED_AT_ROOT = ['@ai-ecoverse/slicc-spectrum'];
+const SHIPPED_AT_ROOT = ['@ai-ecoverse/slicc-spectrum', '@ai-ecoverse/slicc-browsers'];
 
 test('a package whose shipped code the unit tests load from the root is pinned at the root as in the base set', async () => {
   const root = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -176,6 +176,40 @@ test('the nested-copy check catches a package that pins an older copy of a base-
   assert.deepEqual(nestedCopies(flat), [
     '@ai-ecoverse/wasm-xz@5.8.4-8 wants @ai-ecoverse/wasm-coreutils >=9.12.0-16, the base set has 9.12.0-15',
   ]);
+});
+
+const AGENT = '@ai-ecoverse/slicc-agent';
+const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+
+test('/opt/agent’s npm lock has its manifest’s dependencies at its root, and each exact pin there is the version of its top-level entry', async () => {
+  const manifest = JSON.parse(await read('agent/package.json')).dependencies;
+  const lock = JSON.parse(await read('agent/package-lock.json')).packages;
+  const root = lock['']?.dependencies ?? {};
+  const names = [...new Set([...Object.keys(manifest), ...Object.keys(root)])].sort();
+  assert.deepEqual(
+    names
+      .filter((name) => root[name] !== manifest[name])
+      .map(
+        (name) =>
+          `agent/package-lock.json root ${name} ${root[name] ?? 'missing'}, agent/package.json ${manifest[name] ?? 'missing'}`
+      ),
+    []
+  );
+  const exact = Object.entries(manifest).filter(([, version]) => EXACT.test(version));
+  assert.deepEqual(
+    [AGENT, KERNEL].filter((name) => !exact.some(([pinned]) => pinned === name)),
+    [],
+    'agent/package.json pins these to an exact version'
+  );
+  assert.deepEqual(
+    exact
+      .filter(([name, version]) => lock[`node_modules/${name}`]?.version !== version)
+      .map(
+        ([name, version]) =>
+          `agent/package-lock.json node_modules/${name} ${lock[`node_modules/${name}`]?.version ?? 'missing'}, agent/package.json ${version}`
+      ),
+    []
+  );
 });
 
 const SPECTRUM = '@ai-ecoverse/slicc-spectrum';
@@ -441,6 +475,7 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
     '@ai-ecoverse/slicc-devices',
     '@ai-ecoverse/slicc-kernel',
     '@ai-ecoverse/slicc-spectrum',
+    '@ai-ecoverse/slicc-webcomponents',
     '@ai-ecoverse/wasi-fnox',
     '@ai-ecoverse/wasi-pnpm',
     '@ai-ecoverse/wasm-bash',
@@ -471,7 +506,7 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
     [...needed].sort()
   );
   const tools = JSON.parse(await read('tools.json'));
-  assert.equal(Object.keys(tools).length, 22);
+  assert.equal(Object.keys(tools).length, 23);
   assert.deepEqual(
     Object.entries(tools)
       .filter(([, entry]) => entry.first)

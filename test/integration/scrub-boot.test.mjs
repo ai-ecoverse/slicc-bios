@@ -20,7 +20,9 @@ import {
   UNVERSIONED,
   whileStarting,
 } from '../../src/seed/agent.js';
+import { OLDER } from '../../src/seed/durable.js';
 import { edit, PENDING, UNREAD, unfinished, userRows } from '../../src/seed/layer.js';
+import { installTailscale } from '../../src/seed/tailscale.js';
 import { adopt } from '../../src/seed/user.js';
 import { createVault, SCRUB_KEY } from '../../src/seed/vault.js';
 
@@ -1116,6 +1118,122 @@ test('Restart agent admits the replacement before it imports anything: a refused
   assert.equal(judges(), true);
 });
 
+test('host version routing, not either release: judges() follows the version the start admitted, so an agent the update check left at 7.16.1 starts without the judge and one it left at 7.17.0 with it, each from a fresh profile and a stub loader', async (t) => {
+  const kept = new Map(stored);
+  t.after(() => {
+    stored.clear();
+    for (const [key, value] of kept) stored.set(key, value);
+  });
+  for (const [version, judging] of [
+    ['7.16.1', false],
+    ['7.17.0', true],
+  ]) {
+    stored.clear();
+    const files = checking(installed(version));
+    opfs(files);
+    const { load, starts } = agents();
+    assert.equal(await check(), false, version);
+    await whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+    assert.equal(starts.length, 1, version);
+    assert.equal(judges(), judging, version);
+    assert.equal(stored.get('slicc-os.agent-schema'), '2', version);
+  }
+});
+
+const PROFILE = '.slicc/agent-profile.json';
+const TEN = `${JSON.stringify({ durableSchema: 3, profile: 1, agent: '10.0.0' })}\n`;
+const NINE = `${JSON.stringify({ durableSchema: 3, agent: '9.0.0' })}\n`;
+
+function freshRecord(t) {
+  const kept = new Map(stored);
+  stored.clear();
+  t.after(() => {
+    stored.clear();
+    for (const [key, value] of kept) stored.set(key, value);
+  });
+}
+
+test('startChat refuses an installed 9.x before it loads anything on the marker 10.0.0 writes, schema 3 with profile 1, leaving marker and record as they were, and starts it on a valid schema 3 marker without the field, as 9.0.0 writes it', async (t) => {
+  freshRecord(t);
+  const files = { ...checking(installed('9.0.0')), [PROFILE]: TEN };
+  opfs(files);
+  stored.set('slicc-os.agent-schema', '3');
+  stored.set('slicc-os.agent-schema-by', JSON.stringify({ schema: 3, agent: '10.0.0' }));
+  const record = new Map(stored);
+  const loaded = [];
+  const { load: plain, starts } = agents();
+  const load = async (file) => {
+    loaded.push(file);
+    return plain(file);
+  };
+  const chatWith = () =>
+    whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+  await assert.rejects(chatWith(), (error) => {
+    assert.deepEqual([error.plain, error.older], [OLDER, true]);
+    assert.equal(error.message, 'agent 9.0.0 is older than this profile');
+    return true;
+  });
+  assert.deepEqual([loaded, starts.length], [[], 0]);
+  assert.equal(files[PROFILE], TEN);
+  assert.deepEqual(stored, record);
+  stored.clear();
+  files[PROFILE] = NINE;
+  await chatWith();
+  assert.deepEqual([loaded.length > 0, starts.length], [true, 1]);
+  assert.equal(files[PROFILE], NINE);
+  assert.equal(stored.get('slicc-os.agent-schema'), '3');
+});
+
+test('Restart agent onto a 9.x on a marker with profile 1 is refused before it imports anything, and the running 10.0.0 keeps its worker, keeps judging and is never released', async (t) => {
+  freshRecord(t);
+  const files = { ...checking(installed('10.0.0')), [PROFILE]: TEN };
+  opfs(files);
+  files[RECEIPT] = OTHER_LOCK;
+  made.length = 0;
+  const loaded = [];
+  const { load: plain, starts } = agents();
+  const load = async (file) => {
+    loaded.push(file);
+    return plain(file);
+  };
+  const running = await whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+    ms: 1000,
+    locks: navigator.locks,
+  });
+  assert.equal(judges(), true);
+  const [worker] = made;
+  assert.equal(made.length, 1);
+  loaded.length = 0;
+  starts.length = 0;
+  let releases = 0;
+  const release = running.release;
+  running.release = async () => {
+    releases += 1;
+    await release();
+  };
+  files[AGENT] = installed('9.0.0')[AGENT];
+  await assert.rejects(
+    whileStarting(() => restartChat({}, running, { vault: null, load }), {
+      ms: 1000,
+      locks: navigator.locks,
+    }),
+    (error) => {
+      assert.deepEqual([error.plain, error.kept], [`${OLDER} ${KEEPS}`, true]);
+      return true;
+    }
+  );
+  assert.deepEqual([loaded, releases, starts.length, made.length], [[], 0, 0, 1]);
+  assert.equal(worker.terminated, false, 'the refused restart stopped the running worker');
+  assert.equal(judges(), true, 'a refused restart stopped the running agent judging');
+  assert.equal(files[PROFILE], TEN);
+});
+
 test("with Node's own Web Locks, a start that runs past its deadline keeps no worker once the lock goes, and seven starts again from a fresh lock and a fresh version read", async (t) => {
   const files = checking(installed(STARTS_FROM));
   opfs(files, true);
@@ -1400,4 +1518,49 @@ test("the agent seven ships is at or above the oldest agent its boot starts, so 
     await readFile(new URL('../../src/packages/agent/package.json', import.meta.url), 'utf8')
   ).dependencies['@ai-ecoverse/slicc-agent'];
   assert.equal(atFloor(pinned), true, `seven pins ${pinned}, below ${STARTS_FROM}`);
+});
+
+test("a Tailscale install whose pnpm fails keeps the lock saved before it, and the same install run again runs pnpm in /opt/tailscale once more and saves the deployment's lock only once pnpm succeeds", {
+  timeout: 10000,
+}, async (t) => {
+  const shipped = (name) =>
+    readFile(new URL(`../../src/packages/tailscale/${name}`, import.meta.url), 'utf8');
+  const manifest = await shipped('package.json');
+  const desired = await shipped('pnpm-lock.yaml');
+  const pinned = JSON.parse(manifest).dependencies['@ai-ecoverse/wasm-tailscale'];
+  const from = 'https://seven.example.test/packages/tailscale/';
+  const served = { [`${from}pnpm-lock.yaml`]: desired, [`${from}package.json`]: manifest };
+  const fetched = t.mock.method(globalThis, 'fetch', async (url) =>
+    Object.hasOwn(served, String(url))
+      ? new Response(served[String(url)])
+      : new Response(`the fixture serves nothing at ${url}`, { status: 404 })
+  );
+  const asked = () => fetched.mock.calls.map(({ arguments: [url] }) => String(url));
+  const receipt = 'var/lib/slicc/tailscale/pnpm-lock.yaml';
+  const notes = 'home/notes.txt';
+  const files = { [receipt]: OTHER_LOCK, [notes]: 'the user’s own notes\n' };
+  opfs(files, true);
+  const network = { up: false };
+  const { ran, started } = kernel(network);
+  const install = () => installTailscale(started, { root: directory(files), from, locks: LOCKS });
+  const pnpm = { argv: 'pnpm install --frozen-lockfile --trust-lockfile', cwd: '/opt/tailscale' };
+  const project = () => [
+    files['opt/tailscale/package.json'],
+    files['opt/tailscale/pnpm-lock.yaml'],
+  ];
+
+  await assert.rejects(install(), { message: OFFLINE, to: pinned });
+  assert.deepEqual(asked(), [`${from}pnpm-lock.yaml`, `${from}package.json`]);
+  assert.deepEqual(ran, [pnpm]);
+  assert.equal(files[receipt], OTHER_LOCK, 'the failed install changed the saved lock');
+  assert.deepEqual(project(), [manifest, desired], "/opt/tailscale isn't the deployed project");
+  assert.equal(files[notes], 'the user’s own notes\n');
+
+  network.up = true;
+  assert.equal(await install(), true);
+  assert.deepEqual(asked().slice(2), [`${from}pnpm-lock.yaml`, `${from}package.json`]);
+  assert.deepEqual(ran, [pnpm, pnpm], "the second install didn't run pnpm in /opt/tailscale");
+  assert.equal(files[receipt], desired, "the install pnpm finished didn't save the deployed lock");
+  assert.deepEqual(project(), [manifest, desired]);
+  assert.equal(files[notes], 'the user’s own notes\n');
 });

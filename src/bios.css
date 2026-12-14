@@ -449,6 +449,18 @@ button {
   visibility: hidden;
 }
 
+.stop {
+  width: min(46ch, 52cqi);
+}
+
+.splash[data-stop] .story:not(.stop) {
+  visibility: hidden;
+}
+
+.stop .headline {
+  color: var(--bad);
+}
+
 .six-title {
   margin: 0;
   font-size: 20px;

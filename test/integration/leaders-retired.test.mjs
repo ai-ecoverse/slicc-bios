@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { actPackage, ready, run, screen } from './bios.mjs';
+import { actPackage, failedPackage, ready, run, screen } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { leader, model, startHub } from './fake-hub.mjs';
 
@@ -111,7 +111,11 @@ test('a live link’s retired fingerprint stays while seven’s own leaders mint
       .model.updates.packages()
       .some((item) => item.id === 'slicc' && item.state === 'available')
   );
-  assert.equal(await actPackage(page, 'slicc'), 'ok');
+  const install = await actPackage(page, 'slicc');
+  if (install !== 'ok')
+    assert.fail(
+      `setup: installing the slicc CLI failed before any link or certificate check: ${install}\nthe slicc row: ${await failedPackage(page, 'slicc')}`
+    );
   const joinUrl = await page.within(
     60000,
     () => document.querySelector('slicc-app').model.network.status().links?.joinUrl
