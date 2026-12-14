@@ -1,6 +1,6 @@
 # slicc-bios
 
-README.md is the contract. It is long: find the sections a change touches with `grep -n '^#' README.md`, and change them with the code. Repo rules are in its "Rules" section; the reviewers' standards are the `review-prompt` in `.github/workflows/ci.yml`.
+Behaviour is specified by the integration tests in `test/integration/`: a behaviour change comes with an integration test that covers it, through the public surface. README.md is for people: update it when what users see or type changes. Repo rules are in README.md's "Develop" section; the reviewers' standards are the `review-prompt` in `.github/workflows/ci.yml`.
 
 - No local browser. `npm run test:node` runs the integration files that launch none; the others run in CI.
 - The pre-commit coverage hook links the browser-free integration tests you changed. Write a gitignored `test/unit/` test only for lines they don't run.
