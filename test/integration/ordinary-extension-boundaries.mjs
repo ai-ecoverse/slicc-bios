@@ -1,7 +1,14 @@
 export async function observeOrdinaryPage(destination) {
   const client = await globalThis.sliccKernelClient();
   const extension = globalThis.sliccExtension.cdp;
-  const seen = { start: false, documentPause: false, commit: false, load: false };
+  const seen = {
+    start: false,
+    documentPause: false,
+    commit: false,
+    load: false,
+    pausePairs: 'unseen',
+  };
+  let firstPause;
   const committed = new Set();
   const off = extension.on(({ method, params, sessionId }) => {
     if (method === 'Page.frameStartedNavigating' && params?.url === destination) seen.start = true;
@@ -11,8 +18,26 @@ export async function observeOrdinaryPage(destination) {
       params.request?.url === destination &&
       params.responseStatusCode === undefined &&
       params.responseErrorReason === undefined
-    )
+    ) {
       seen.documentPause = true;
+      const request = params.requestId;
+      if (typeof sessionId !== 'string' || !sessionId || typeof request !== 'string' || !request) {
+        seen.pausePairs = 'unknown';
+      } else if (seen.pausePairs === 'unseen') {
+        firstPause = { sessionId, request };
+        seen.pausePairs = 'one';
+      } else if (seen.pausePairs === 'one') {
+        const sameRequest = request === firstPause.request;
+        seen.pausePairs =
+          sessionId === firstPause.sessionId
+            ? sameRequest
+              ? 'same-pair'
+              : 'different-request'
+            : sameRequest
+              ? 'different-session'
+              : 'different-session-and-request';
+      } else if (seen.pausePairs !== 'unknown') seen.pausePairs = 'multiple';
+    }
     if (method === 'Page.frameNavigated' && params?.frame && !params.frame.parentId) {
       if (params.frame.url === destination) {
         seen.commit = true;
@@ -47,6 +72,12 @@ export async function observeOrdinaryPage(destination) {
       continuation:
         lines.find((line) =>
           /^continue-phase reply=(success|error|unseen|unknown) laterPause=(helper-document|fixture-owner|unknown|unseen|multiple)$/.test(
+            line
+          )
+        ) ?? 'no receipt',
+      rejectionWording:
+        lines.find((line) =>
+          /^continue-error class=(request-not-seen|out-of-reach|check-held-back|unguarded-tab|unanswered-page|session-no-record|surface-protected|navigation-unsettled|frames-unanswered|relay-disconnected|target-detached|session-detached|unknown)$/.test(
             line
           )
         ) ?? 'no receipt',

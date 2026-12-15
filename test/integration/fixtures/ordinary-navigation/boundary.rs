@@ -29,12 +29,34 @@ struct Boundary {
     answer: bool,
     continue_id: Option<i64>,
     continue_reply: Option<&'static str>,
+    rejection: Option<&'static str>,
     later_role: Option<&'static str>,
     committed: bool,
     current_commit: bool,
     loaded: bool,
     helper_commit: bool,
     reply_error: bool,
+}
+
+fn rejection(error: &Value, session: &str) -> &'static str {
+    if error["code"].as_i64() != Some(-32000) {
+        return "unknown";
+    }
+    match error["message"].as_str() {
+        Some("slicc: refused: this request wasn’t seen, so it could be seven’s or the vault’s") => "request-not-seen",
+        Some("slicc: refused: seven’s own pages and the vault are out of reach of browser automation") => "out-of-reach",
+        Some("slicc: refused: the CDP guard couldn’t check this answer, so it held it back") => "check-held-back",
+        Some("slicc: refused: the guard couldn’t keep seven’s pages and the vault out of this tab, so it refuses commands there") => "unguarded-tab",
+        Some("slicc: refused: the guard couldn’t keep seven’s pages and the vault out of this tab, so it refuses commands there: the page isn’t answering, and a dialog may be waiting in it") => "unanswered-page",
+        Some("slicc: refused: this session has no record of that request. Use a request ID reported to this session.") => "session-no-record",
+        Some("slicc: refused: this page or frame is protected and cannot be read or controlled.") => "surface-protected",
+        Some("slicc: refused: navigation not settled, retry") => "navigation-unsettled",
+        Some("slicc: refused: this tab's page isn't answering, so the guard couldn't check its frames; a dialog may be waiting in the tab") => "frames-unanswered",
+        Some("slicc-extension: relay disconnected") => "relay-disconnected",
+        Some("Target detached") => "target-detached",
+        Some(message) if message.strip_prefix("No tab attached for sessionId: ").and_then(|s| s.strip_suffix(". Attach to a target first.")) == Some(session) => "session-detached",
+        _ => "unknown",
+    }
 }
 
 impl Boundary {
@@ -80,7 +102,11 @@ impl Boundary {
         {
             self.continue_reply = Some(
                 match (self.continue_reply, m.get("error"), m.get("result")) {
-                    (None, Some(Value::Object(_)), None) => "error",
+                    (None, Some(error @ Value::Object(_)), None) => {
+                        self.rejection =
+                            Some(rejection(error, m["sessionId"].as_str().unwrap_or("")));
+                        "error"
+                    }
                     (None, None, Some(Value::Object(_))) => "success",
                     _ => "unknown",
                 },
@@ -318,6 +344,9 @@ fn navigate(
         "unknown"
     });
     println!("continue-phase reply={continue_reply} laterPause={later_pause}");
+    if continue_reply == "error" {
+        println!("continue-error class={}", b.rejection.unwrap_or("unknown"));
+    }
     println!("navigation-result sent={sent} returned={returned} reply={reply} load={load}");
     if sent && returned && reply && load && !read_error {
         Ok(())
