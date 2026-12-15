@@ -177,6 +177,8 @@ playwright-cli open https://example.com && playwright-cli snapshot
 
 Every connection goes through seven's guard, which keeps seven's pages, the vault and `sliccy.ai` out of reach (no driving, reading, closing, cookies or storage) and holds sign-in popups for life so no program reads a token. The **Browser** panel shows the tabs programs drive and what they did. See [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp) for the commands and [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers) for what counts as protected.
 
+On a native CLI link that supports placement records, the guard uses records from its own connection only. Same-origin code with a raw link session can open a separate stream and observe the order and timing of placement changes, including changes whose details are hidden. Those records cannot authorize a request on the guard’s stream. Ordinary CDP clients receive no placement records.
+
 **Read-only leases:** `lease start --allow <https origin> --for <duration>` asks another machine's owner to let an agent read pages where they're signed in; the owner approves with `slicc lease review` and can revoke. Only `goto` and `snapshot` work, and what the agent reads becomes part of the conversation.
 
 ## Secrets

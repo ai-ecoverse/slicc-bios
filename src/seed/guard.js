@@ -4,6 +4,7 @@ import { protectedOrigins as engineOrigins } from '@ai-ecoverse/slicc-browsers-e
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
 import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
+import { nativeSubscriptions } from './link-child-proof.js';
 
 export const PROTECTED =
   'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
@@ -1312,6 +1313,7 @@ class Guard {
     this.contextChecks = new Map();
     this.contextOwners = new WeakMap();
     this.subscriptionArrivals = new WeakMap();
+    this.nativeFenced = new WeakSet();
     this.proofCommits = new Map();
     this.proofEpoch = new Map();
     this.errored = new Map();
@@ -1553,6 +1555,7 @@ class Guard {
     if (
       message.id === undefined &&
       /^(?:Network|Fetch)\./.test(message.method) &&
+      !this.nativeFenced.delete(source) &&
       this.subscriptionWithheld(message.sessionId, source) &&
       !(message.method === 'Network.loadingFailed' && source !== message)
     )
@@ -1628,7 +1631,7 @@ class Guard {
     }
   }
 
-  call(method, params, sessionId, deadline, current) {
+  call(method, params, sessionId, deadline, current, observe = true) {
     if (this.closed || this.gone.has(sessionId))
       return Promise.resolve({ error: { code: -32000, message: UNGUARDED } });
     const placement = this.placements.get(sessionId);
@@ -1640,7 +1643,7 @@ class Guard {
       let timer;
       const answer = async (message) => {
         clearTimeout(timer);
-        if (current && !current()) return resolve(message);
+        if (!observe || (current && !current())) return resolve(message);
         if (!this.closed && method === 'Page.getFrameTree' && !message.error) {
           const tree = message.result?.frameTree;
           if (nav?.session === sessionId) this.recordDocument(nav.targetId, tree?.frame);
@@ -4053,14 +4056,20 @@ class Guard {
     const commit = entry?.contextTurn && this.navs.get(entry.targetId)?.contextCommit;
     const failed = this.failedScope(message.sessionId, commit);
     const registration = this.pauseRegistration(message);
+    const native = registration && failed && this.native?.arrival(message, entry);
     if (entry?.contextTurn || registration)
       this.subscriptionArrivals.set(message, {
         turn: entry.contextTurn,
         commit,
         failed,
         registration,
+        native,
       });
-    if (failed && !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method))
+    if (
+      failed &&
+      !native &&
+      !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
+    )
       this.unsafe.add(message);
   }
 
@@ -4072,10 +4081,10 @@ class Guard {
     );
   }
 
-  failedScope(sessionId, commit) {
+  failedScope(sessionId, commit, except) {
     const entry = this.sessions.get(sessionId);
     for (const [id, cause] of this.failedProof) {
-      if (!this.relatedProof(entry?.targetId, id)) continue;
+      if (cause === except || !this.relatedProof(entry?.targetId, id)) continue;
       if (
         commit &&
         commit === cause.nav?.contextCommit &&
@@ -4231,6 +4240,24 @@ class Guard {
     const nav = this.navs.get(targetId);
     const loader = nav?.contextCommit?.loader ?? this.scopes.get(targetId)?.loader;
     const record = { message, entry, nav, targetId, loader, done: false };
+    const root = this.frameRoots.get(targetId);
+    const frame = context.auxData.frameId;
+    if (
+      this.native &&
+      entry &&
+      nav &&
+      loader &&
+      root &&
+      typeof context.uniqueId === 'string' &&
+      context.uniqueId &&
+      this.contextOwners.get(message)?.entry === entry &&
+      frame !== root &&
+      this.scopes.get(targetId)?.treeFrames?.has(frame) &&
+      !this.failedScope(sessionId) &&
+      !this.locked(sessionId) &&
+      !this.contextRetryBlocked(record)
+    )
+      record.child = { root, url: this.targets.get(targetId)?.url };
     records.set(context.id, record);
     record.promise = this.checkContext(record).finally(() => {
       record.done = true;
@@ -4375,6 +4402,7 @@ class Guard {
     if (!this.verifiedReplacement(record, this.navs.get(targetId))) {
       this.uncertainProof(targetId, true, failed ? 'unverified' : record);
       record.epoch = this.proofEpoch.get(targetId);
+      if (!failed && record.child) this.native.retired(record);
     }
   }
 
@@ -5611,11 +5639,24 @@ class Guard {
     return true;
   }
 
-  offerPause(message) {
+  async offerPause(message) {
     const { sessionId, params = {} } = message;
     const { requestId } = params;
     const entry = this.sessions.get(sessionId);
     const arrival = this.subscriptionArrivals.get(message);
+    if (arrival?.native) {
+      const end = await this.native.confirm(arrival.native);
+      if (
+        end &&
+        this.native.admits(arrival.native, end) &&
+        this.pauseRegistration(message) === arrival.registration &&
+        !this.unsafe.has(message) &&
+        !this.eventError(message)
+      ) {
+        this.nativeFenced.add(message);
+        return this.publishPause(message, entry, requestId);
+      }
+    }
     if (
       arrival?.registration &&
       (arrival.failed || this.subscriptionWithheld(sessionId, message)) &&
@@ -5625,6 +5666,21 @@ class Guard {
       void this.call('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
       return;
     }
+    if (arrival?.native) {
+      if (
+        this.publishing(
+          sessionId,
+          arrival.native.proof.record.targetId,
+          arrival.native.proof.record.entry
+        )
+      )
+        this.discardEvent(message);
+      return;
+    }
+    this.publishPause(message, entry, requestId);
+  }
+
+  publishPause(message, entry, requestId) {
     this.remember(requestId, false);
     if (entry) (entry.offered ??= new Set()).add(requestId);
     this.redacted(message);
@@ -9398,8 +9454,9 @@ class Guard {
     this.discardPending(sessionId);
   }
 
-  received(text) {
+  received(text, receipt) {
     const message = parse(text);
+    this.native?.receive(message, receipt);
     this.noteTurn(message);
     this.noteTargetMove(message);
     this.noteDocument(message);
@@ -9804,7 +9861,8 @@ class Guard {
   start() {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
-    connection.onmessage = (text) => this.received(text);
+    this.native = nativeSubscriptions(this);
+    connection.onmessage = (text, receipt) => this.received(text, receipt);
     connection.onclose = (why) => {
       this.closing = true;
       this.closed = true;
