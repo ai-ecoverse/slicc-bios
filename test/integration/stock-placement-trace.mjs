@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 
 function placementCauses(guard, pin, causes) {
-  const { target, owner, commit, observed } = pin;
+  const { target, owner, commit, document: doc, observed } = pin;
   const scope = guard.scopes.get(target),
     next = guard.proofCommits.get(target);
   const root = scope?.placementDocument;
@@ -11,7 +11,9 @@ function placementCauses(guard, pin, causes) {
     pin.nav.retired ||
     pin.guardian.retired ||
     [...pin.members.keys()].some(
-      (e) => e.retired || guard.gone.has(e.session) || guard.detachedSessions.has(e.session)
+      (e) =>
+        e !== pin.picture?.retired &&
+        (e.retired || guard.gone.has(e.session) || guard.detachedSessions.has(e.session))
     )
   )
     causes.add('retired-or-detached');
@@ -19,23 +21,24 @@ function placementCauses(guard, pin, causes) {
     guard.targets.get(target)?.guarded ||
     scope?.knownProtectedOwner ||
     scope?.privateProtected ||
-    guard.ownOrigins.get(commit.id)?.positive ||
+    guard.ownOrigins.get(doc.id)?.positive ||
     guard.workerOrigins.has(target)
   )
     causes.add('protected');
   if (
-    [
-      next?.loader,
-      scope?.loader,
-      scope?.bindingLoaders?.get(commit.id),
-      root?.loader,
-      guard.frameLoaders.get(commit.id),
-    ].some((v) => v && v !== commit.loader)
+    [next?.loader, scope?.loader, scope?.bindingLoaders?.get(doc.id), root?.loader].some(
+      (v) => v && v !== doc.loader
+    )
   )
     causes.add('loader-changed');
-  if (!next?.loader || !scope?.loader || !root?.loader || !scope.bindingLoaders?.get(commit.id))
+  if (
+    (commit?.loader && !next?.loader) ||
+    !scope?.loader ||
+    !root?.loader ||
+    !scope.bindingLoaders?.get(doc.id)
+  )
     causes.add('loader-absent');
-  if ((root?.url && root.url !== commit.url) || (root?.origin && root.origin !== observed.origin))
+  if ((root?.url && root.url !== doc.url) || (root?.origin && root.origin !== observed.origin))
     causes.add('url-or-origin-changed');
   if (
     guard.proofEpoch.get(owner) !== pin.parentEpoch ||
@@ -121,31 +124,48 @@ function placementMeter(tickets, causesFor, describeEdge) {
       }
     } catch {}
   }
-  function taint(guard, m, site, action = 'taint-set') {
+  function taint(added, value, guard, m, site) {
     try {
       const obs = observers.get(guard);
-      if (!obs || obs.command !== m || obs.ticket.taint) return;
-      const at = Date.now(),
-        causes = new Set();
+      if (!obs || obs.command !== m || obs.ticket.taint || !added) return value;
+      const record = { at: Date.now(), site, action: 'taint-set', causes: ['other-or-unmeasured'] };
+      obs.ticket.taint = record;
+      const causes = new Set();
       const pending = guard.pendingCompositeReplies?.get(m);
       const documents =
         pending?.documents ?? guard.privateCompositeReads.get(m)?.documents?.values();
       for (const pin of documents ?? []) causesFor(guard, pin, causes);
       if (site.startsWith('checkPendingComposite@')) causes.add('recheck-unconfirmed');
-      obs.ticket.taint = {
-        at,
-        site,
-        action,
-        causes: causes.size ? [...causes] : ['other-or-unmeasured'],
-      };
+      if (causes.size) record.causes = [...causes];
+    } catch {}
+    return value;
+  }
+  function terminal(guard, m, pin, stage, reason, session) {
+    try {
+      const obs = observers.get(guard);
+      if (
+        !obs ||
+        obs.command !== m ||
+        obs.ticket.dispatched ||
+        obs.ticket.refusal ||
+        obs.failure ||
+        !pin.picture ||
+        guard.privateCompositeReads.get(m)?.documents.get(pin.target) !== pin
+      )
+        return;
+      let role = 'unmeasured';
+      if (stage === 'child-enable' || stage === 'child-tree') {
+        if (session === pin.nav.session) role = 'guardian';
+        else if (session === pin.picture.issued.session) role = 'published';
+        else if (guard.placements.get(session) === pin.target) role = 'placement';
+      }
+      obs.failure = { stage, role, reason };
     } catch {}
   }
   function stop(guard, m, site) {
     try {
       const obs = observers.get(guard);
       if (!obs || obs.command !== m || guard.finished.has(m) || obs.ticket.refusal) return;
-      if (!obs.ticket.taint && site.startsWith('stopCasts@'))
-        taint(guard, m, site, 'refusal-without-recorded-taint');
       const caller = m.sessionId,
         owner = guard.sessions.get(caller)?.targetId;
       const branch = guard.aggregateBranches.get(owner),
@@ -171,6 +191,9 @@ function placementMeter(tickets, causesFor, describeEdge) {
       obs.ticket.refusal = {
         site,
         at: Date.now(),
+        ...(obs.failure &&
+          !obs.ticket.dispatched &&
+          site.startsWith('forward@') && { admissionFailure: obs.failure }),
         commandChecks: flags(m),
         observedChildChecks: flags(guard.sessions.get(publicChild?.session)),
         tainted: guard.aggregateTaint.has(m),
@@ -182,7 +205,44 @@ function placementMeter(tickets, causesFor, describeEdge) {
       };
     } catch {}
   }
-  return { bind, claim, sent, stop, taint, sample };
+  function newTaint(guard, m) {
+    try {
+      const obs = observers.get(guard);
+      return !!obs && obs.command === m && !obs.ticket.taint && !guard.aggregateTaint.has(m);
+    } catch {
+      return false;
+    }
+  }
+  return { bind, claim, sent, stop, newTaint, taint, terminal, sample };
+}
+
+const proofReturns = [
+  ['!current()', 'entry', 'not-current'],
+  ["!current() || child?.type !== 'iframe' ||", 'child-metadata'],
+  ["!current() || parent?.type !== 'page' ||", 'parent-metadata'],
+  ['!sessions', 'child-session-set'],
+  ['!current() || enabled.error ||', 'child-enable'],
+  ['(checking && !this.sameCompositeTree(pin, session, reply)) ||', 'child-tree'],
+  ['pin.picture && reply.result.frameTree.childFrames?.length', 'child-tree', 'additional-frames'],
+];
+
+function terminalReturn(name, node, source, insert) {
+  if (name !== 'proveSharedDocument' && name !== 'provePrivateComposite') return;
+  const value = node.consequent.argument;
+  if (node.consequent.type !== 'ReturnStatement' || value?.value !== false) return;
+  const test = source.slice(node.test.start, node.test.end).replace(/\s+/g, ' ');
+  const match =
+    name === 'proveSharedDocument'
+      ? proofReturns.find(([key]) => (key.endsWith('||') ? test.startsWith(key) : test === key))
+      : test === '!(await this.proveSharedDocument(message, pin, deadline))' && [
+          test,
+          'shared-document',
+        ];
+  if (!match) return;
+  const [, stage, reason = 'unmeasured'] = match;
+  const session = stage === 'child-enable' || stage === 'child-tree' ? ',session' : '';
+  insert(value.start, `(stockMeter.terminal(this,message,pin,"${stage}","${reason}"${session}),`);
+  insert(value.end, ')');
 }
 
 const subjects = {
@@ -262,6 +322,7 @@ export function observedPlacement(source) {
     }
     simple(body, {
       IfStatement(n) {
+        terminalReturn(name, n, source, insert);
         condition(n.test);
       },
       ReturnStatement(n) {
@@ -285,11 +346,8 @@ export function observedPlacement(source) {
           arg?.type === 'Identifier' &&
           ['stopCasts', 'checkPendingComposite'].includes(name)
         ) {
-          insert(
-            n.start,
-            '(stockMeter.taint(this,' + arg.name + ',"' + name + '@' + site(n) + '"),'
-          );
-          insert(n.end, ')');
+          insert(n.start, 'stockMeter.taint(stockMeter.newTaint(this,' + arg.name + '),');
+          insert(n.end, ',this,' + arg.name + ',"' + name + '@' + site(n) + '")');
         }
         if (
           c.object?.type !== 'ThisExpression' ||
