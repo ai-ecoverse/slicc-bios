@@ -27,6 +27,9 @@ struct Boundary {
     pause: Option<(String, String)>,
     role: &'static str,
     answer: bool,
+    continue_id: Option<i64>,
+    continue_reply: Option<&'static str>,
+    later_role: Option<&'static str>,
     committed: bool,
     current_commit: bool,
     loaded: bool,
@@ -52,7 +55,14 @@ impl Boundary {
             && self.deadline.is_some_and(|end| Instant::now() <= end)
         {
             if let Some((session, request)) = &self.pause {
-                self.answer |= m["sessionId"] == *session && m["params"]["requestId"] == *request;
+                if m["sessionId"] == *session && m["params"]["requestId"] == *request {
+                    if self.answer || self.role != "helper-document" || m["id"].as_i64().is_none() {
+                        self.continue_reply = Some("unknown");
+                    } else {
+                        self.continue_id = m["id"].as_i64();
+                    }
+                    self.answer = true;
+                }
             }
         }
     }
@@ -60,6 +70,21 @@ impl Boundary {
     fn received(&mut self, m: &Value, owner: &str) {
         if !self.deadline.is_some_and(|end| Instant::now() <= end) {
             return;
+        }
+        if self.continue_id.is_some()
+            && self.continue_id == m["id"].as_i64()
+            && self
+                .pause
+                .as_ref()
+                .is_some_and(|(sid, _)| m["sessionId"] == *sid)
+        {
+            self.continue_reply = Some(
+                match (self.continue_reply, m.get("error"), m.get("result")) {
+                    (None, Some(Value::Object(_)), None) => "error",
+                    (None, None, Some(Value::Object(_))) => "success",
+                    _ => "unknown",
+                },
+            );
         }
         if m["method"] == "Fetch.requestPaused"
             && m["params"]["resourceType"] == "Document"
@@ -70,18 +95,25 @@ impl Boundary {
             if let (Some(session), Some(id)) =
                 (m["sessionId"].as_str(), m["params"]["requestId"].as_str())
             {
-                if self.pause.is_some() {
-                    self.role = "multiple";
-                } else {
-                    self.role = if self.document_enabled
-                        && Some(session) == self.document_session.as_deref()
-                    {
+                let role =
+                    if self.document_enabled && Some(session) == self.document_session.as_deref() {
                         "helper-document"
                     } else if session == owner {
                         "fixture-owner"
                     } else {
                         "unknown"
                     };
+                if self.pause.is_some() {
+                    if self.continue_id.is_some() {
+                        self.later_role = Some(if self.later_role.is_some() {
+                            "multiple"
+                        } else {
+                            role
+                        });
+                    }
+                    self.role = "multiple";
+                } else {
+                    self.role = role;
                     self.pause = Some((session.to_owned(), id.to_owned()));
                 }
             }
@@ -275,6 +307,17 @@ fn navigate(
         match (b.role,b.answer) { ("",_) | ("multiple",_) => "unknown", (_,true) => "sent", _ => "not-seen" },
         b.helper_commit
     );
+    let continue_reply = b.continue_reply.unwrap_or(if b.continue_id.is_some() {
+        "unseen"
+    } else {
+        "unknown"
+    });
+    let later_pause = b.later_role.unwrap_or(if b.continue_id.is_some() {
+        "unseen"
+    } else {
+        "unknown"
+    });
+    println!("continue-phase reply={continue_reply} laterPause={later_pause}");
     println!("navigation-result sent={sent} returned={returned} reply={reply} load={load}");
     if sent && returned && reply && load && !read_error {
         Ok(())

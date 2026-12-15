@@ -44,6 +44,12 @@ export async function observeOrdinaryPage(destination) {
       started: lines.includes('navigation-start'),
       atResult,
       afterExit: { ...seen },
+      continuation:
+        lines.find((line) =>
+          /^continue-phase reply=(success|error|unseen|unknown) laterPause=(helper-document|fixture-owner|unknown|unseen|multiple)$/.test(
+            line
+          )
+        ) ?? 'no receipt',
       wire:
         lines.find((line) =>
           /^wire-phase reply=(success|error|unsuccessful-result|not-seen|ambiguous) documentEnabled=(true|false) commit=(true|false) load=(true|false) pause=(helper-document|fixture-owner|unknown|multiple|not-seen) continueWrite=(sent|unknown|not-seen) helperCommit=(true|false)$/.test(

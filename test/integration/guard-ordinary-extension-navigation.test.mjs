@@ -15,7 +15,7 @@ const extension = {
 };
 const binary = new URL('fixtures/ordinary-navigation/ordinary-navigation.wasm', import.meta.url);
 const wasmSha = 'e16fce635802cc2080d37be3fad7ebf149672139cb6ce57630ed82e73b65edfd';
-const boundarySha = '67ce0d6a73642b1a85069eb847d493b82e23679ff715aa145f9703a085faec03';
+const boundarySha = 'e80b2c6464387371894b330423cbe26df17e9866a58617385f4e8d6802f5c204';
 
 async function install(encoded) {
   const client = await globalThis.sliccKernelClient();
@@ -115,7 +115,7 @@ for (const mode of ['notify', 'await', 'notify-boundary'])
     );
     if (observe)
       t.diagnostic(
-        `notify-boundary ${JSON.stringify({ extensionAtResult: result.atResult ?? 'unknown', extensionAfterExit: result.afterExit, serverAtResultDelivery: atResult, serverAfterExit: requests !== 0, wire: result.wire })}`
+        `notify-boundary ${JSON.stringify({ extensionAtResult: result.atResult ?? 'unknown', extensionAfterExit: result.afterExit, serverAtResultDelivery: atResult, serverAfterExit: requests !== 0, wire: result.wire, continuation: result.continuation })}`
       );
     assert.equal(
       result.receipt,
