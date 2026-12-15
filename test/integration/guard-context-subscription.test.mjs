@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { guardProtected } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 import {
   flush,
@@ -82,6 +83,103 @@ async function subscription(t, id = 'page') {
   }
   return { p, id, session, root, emit, commit, retire, finish, asset, context, probe };
 }
+
+for (const [label, securityOrigin, contextOrigin] of [
+  ['confirmed opaque origin', '://', '://'],
+  ['missing frame origin', undefined, '://'],
+  ['conflicting context origin', '://', 'https://ordinary.invalid'],
+])
+  test(`extension: the first ordinary document pause from a blank tab: ${label}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const p = protocol(t, (raw, own) =>
+      guardProtected(raw, own, new Map(), { kind: 'extension', version: '7.15.8' })
+    );
+    p.distinctSessions();
+    const frame = { id: 'new-tab', url: 'about:blank', securityOrigin, loaderId: 'initial-blank' };
+    p.target(frame.id, 'page', frame);
+    const session = await p.attach(frame.id);
+    const driver = await p.attach(frame.id);
+    assert.equal(
+      (
+        await p.send(
+          'Fetch.enable',
+          { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] },
+          session
+        )
+      ).error,
+      undefined
+    );
+    assert.equal((await p.send('Runtime.enable', {}, session)).error, undefined);
+    const uniqueId = 'blank-default-world';
+    p.hold((m) => m.method === 'Runtime.evaluate' && m.params.uniqueContextId === uniqueId);
+    p.emit({
+      method: 'Runtime.executionContextCreated',
+      sessionId: session,
+      params: {
+        context: {
+          id: 7,
+          uniqueId,
+          name: '',
+          origin: contextOrigin,
+          auxData: { frameId: frame.id, type: 'default', isDefault: true },
+        },
+      },
+    });
+    await flush();
+    const [probe] = p.held;
+    assert.equal(probe?.params.expression, 'self.origin');
+    p.release(probe, { result: { result: { type: 'string', value: 'null' } } });
+    const navigate = (m) => m.method === 'Page.navigate' && m.sessionId === driver;
+    p.hold(navigate);
+    const pending = p.request('Page.navigate', { url: ordinary }, driver);
+    await flush();
+    const navigation = p.held.find(navigate);
+    assert.ok(navigation, 'ordinary navigation reached the browser');
+    p.hold(() => false);
+    const params = {
+      frameId: frame.id,
+      url: ordinary,
+      loaderId: 'seed',
+      navigationType: 'differentDocument',
+    };
+    p.emit({ method: 'Page.frameStartedNavigating', sessionId: 'guard-' + frame.id, params });
+    const requestId = 'seed-request';
+    p.emit({
+      method: 'Fetch.requestPaused',
+      sessionId: session,
+      params: {
+        frameId: frame.id,
+        requestId,
+        resourceType: 'Document',
+        request: { url: ordinary },
+      },
+    });
+    await flush();
+    const offered = p.delivered.some(
+      (m) =>
+        m.method === 'Fetch.requestPaused' &&
+        m.sessionId === session &&
+        m.params.requestId === requestId
+    );
+    assert.equal(
+      offered,
+      label === 'confirmed opaque origin',
+      'the client subscription gets only its proved ordinary pause'
+    );
+    if (offered) {
+      assert.equal(
+        (await p.send('Fetch.continueRequest', { requestId }, session)).error,
+        undefined
+      );
+    }
+    assert.deepEqual(
+      p.sent.filter((m) => m.params?.requestId === requestId).map((m) => [m.method, m.sessionId]),
+      [[offered ? 'Fetch.continueRequest' : 'Fetch.failRequest', session]]
+    );
+    p.release(navigation, { result: { frameId: frame.id, loaderId: 'seed' } });
+    assert.equal((await pending.answer).error, undefined);
+  });
 
 for (const late of [false, true])
   test(`an ordinary subscription survives a retired context answer ${late ? 'after' : 'before'} a verified replacement`, async (t) => {

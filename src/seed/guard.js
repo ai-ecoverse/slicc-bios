@@ -2563,7 +2563,6 @@ class Guard {
         release.started >= deadline
       )
         return false;
-      // Discount only the time on the subscribed session, never the gap from detach notice to reply.
       const expires = release.detachedAt + (deadline - release.started);
       if (Date.now() >= expires) return false;
       receipt.metadataOnly = receipt.metadata;
@@ -2590,7 +2589,6 @@ class Guard {
     }
     release.session = session;
     this.srcdocReleases.set(session, release);
-    // A slow or refused subscription must not stall an otherwise timely metadata read.
     let subscribed = false;
     void this.call('Page.enable', {}, session, deadline).then(
       (ack) => {
@@ -2600,7 +2598,6 @@ class Guard {
     );
     const first = await read(session);
     if (!first || !subscribed || release.changed) return first;
-    // Only a tree requested after Page.enable answered can witness the document through release.
     const proof = await read(session);
     if (!proof || proof.loader !== first.loader || proof.parent !== first.parent) return;
     release.watched = true;
@@ -5232,6 +5229,12 @@ class Guard {
     const all = framed(tree);
     scope.root = tree?.frame?.id;
     scope.loader = tree?.frame?.loaderId;
+    scope.opaqueBlank =
+      tree?.frame?.url === 'about:blank' &&
+      tree.frame.parentId === undefined &&
+      ['://', 'null', ''].includes(tree.frame.securityOrigin) &&
+      tree.frame.unreachableUrl === undefined &&
+      tree.frame.unreachableURL === undefined;
     scope.treeFrames = new Set(all.map((frame) => frame.id));
     scope.bindingLoaders = new Map();
     scope.fragments = undefined;
@@ -7725,6 +7728,40 @@ class Guard {
     return true;
   }
 
+  opaqueBlankOrigin(record, answer) {
+    const { targetId, loader, message, nav } = record;
+    const { context } = message.params;
+    const frame = context.auxData?.frameId;
+    const scope = this.scopes.get(targetId);
+    return (
+      record.originOnly &&
+      record.reported === 'about:blank' &&
+      answer?.sessionId === message.sessionId &&
+      !answer.error &&
+      !answer.result?.exceptionDetails &&
+      answer.result?.result?.type === 'string' &&
+      answer.result.result.value === 'null' &&
+      ['://', 'null', ''].includes(context.origin) &&
+      typeof context.uniqueId === 'string' &&
+      !!context.uniqueId &&
+      context.auxData.isDefault === true &&
+      this.targets.get(targetId)?.type === 'page' &&
+      this.navs.get(targetId) === nav &&
+      this.liveGuardian(nav, record.guardian) &&
+      typeof loader === 'string' &&
+      !!loader &&
+      scope?.opaqueBlank &&
+      scope.ready &&
+      scope.loader === loader &&
+      scope.root === frame &&
+      this.revisions.get(targetId) === record.revision &&
+      this.documentRoots.get(targetId) === frame &&
+      this.frames.get(frame) === 'about:blank' &&
+      !this.ownOrigin(targetId) &&
+      !this.hostSealed(targetId, frame)
+    );
+  }
+
   async checkContext(record) {
     const {
       sessionId,
@@ -7758,12 +7795,8 @@ class Guard {
     if (!current()) return false;
     const value = answer?.result?.exceptionDetails ? undefined : answer?.result?.result?.value;
     if (
-      answer?.error ||
-      typeof value !== 'string' ||
-      !URL.canParse(value) ||
-      this.unsafeUrl(value) ||
-      this.is.url(value) ||
-      URL.parse(value)?.protocol === 'chrome-error:'
+      (answer?.error || this.unsafeUrl(value) || URL.parse(value)?.protocol === 'chrome-error:') &&
+      !this.opaqueBlankOrigin(record, answer)
     )
       this.subscriptionProof.set(record.targetId, true);
     if (

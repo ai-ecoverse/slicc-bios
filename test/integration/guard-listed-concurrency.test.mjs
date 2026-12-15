@@ -18,22 +18,27 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const seedDir = fileURLToPath(new URL('../../src/seed/', import.meta.url));
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const serialListedSource = `async listed(message, result) {
-    const targetInfos = [];
-    for (const info of result.targetInfos) this.learn(info);
-    for (const info of result.targetInfos) {
-      this.heldPopup(info);
-      this.noteWorkerOwner(info);
-    }
-    for (const info of result.targetInfos) {
-      this.learn(info);
-      const guarded = (await this.current(info.targetId)) || this.privateTarget(info);
-      const proof = guarded ? await this.stranded(info.targetId) : null;
-      if (!guarded || proof) targetInfos.push({ info, proof });
-    }
-    const shown = targetInfos.map(({ info, proof }) => this.publicTarget(info, proof, message)).filter(Boolean);
-    return this.deliver({ ...message, result: { ...result, targetInfos: shown } }, true, message);
-  }`;
+async function serialListed(message, result, caller) {
+  const targetInfos = [];
+  for (const info of result.targetInfos) this.learn(info);
+  for (const info of result.targetInfos) {
+    this.heldPopup(info);
+    this.noteWorkerOwner(info);
+  }
+  for (const info of result.targetInfos) {
+    this.learn(info);
+    const guarded =
+      (await this.current(info.targetId, undefined, undefined, undefined, {
+        metadata: this.srcdocMetadataCommand(caller),
+      })) || this.privateTarget(info);
+    const proof = guarded ? await this.stranded(info.targetId) : null;
+    if (!guarded || proof) targetInfos.push({ info, proof });
+  }
+  const shown = targetInfos
+    .map(({ info, proof }) => this.publicTarget(info, proof, message, caller))
+    .filter(Boolean);
+  return this.deliver({ ...message, result: { ...result, targetInfos: shown } }, true, message);
+}
 
 function rewriteSeedImports(text) {
   return text.replace(/from ['"]\.\/([^'"]+)['"]/g, (_, file) => {
@@ -51,17 +56,6 @@ function tempGuardModule(t, name, transform) {
   const path = join(dir, name);
   writeFileSync(path, patched);
   return `${pathToFileURL(path).href}?t=${Date.now()}`;
-}
-
-function serialOracleModule(t) {
-  return tempGuardModule(t, 'listed-serial-oracle-guard.js', (text) => {
-    const replaced = text.replace(
-      /async listed\(message, result\) \{[\s\S]*?\n {2}\}\n\n {2}pageAnswer/,
-      `${serialListedSource}\n\n  pageAnswer`
-    );
-    assert.notEqual(replaced, text, 'serial oracle must replace listed()');
-    return replaced;
-  });
 }
 
 function spyGuardModule(t) {
@@ -153,6 +147,9 @@ async function protocol(t, options = {}) {
       else queueMicrotask(finish);
     },
     close() {},
+    captureGuard(instance) {
+      if (options.serial) instance.listed = serialListed;
+    },
   };
   const guard = guardProtected(raw, protectedOrigin);
   guard.onmessage = (text) => {
@@ -307,11 +304,10 @@ function openerPair(wire, childFirst) {
 test('listed concurrency matches serial oracle for mixed targets', {
   timeout: 30000,
 }, async (t) => {
-  const oraclePath = serialOracleModule(t);
   const count = 45;
   const latencies = Array.from({ length: count }, (_, i) => 1 + ((i * 11) % 17));
-  async function run(source) {
-    const wire = await protocol(t, { guardSource: source });
+  async function run(serial) {
+    const wire = await protocol(t, { serial });
     const kinds = seedMix(wire, count);
     await strandedSetup(wire, 'stranded');
     wire.latency((message) => {
@@ -330,8 +326,8 @@ test('listed concurrency matches serial oracle for mixed targets', {
     assert.equal(answer.error, undefined);
     return answer.result.targetInfos;
   }
-  const concurrent = await run(pathToFileURL(guardSource).href);
-  const serial = await run(oraclePath);
+  const concurrent = await run(false);
+  const serial = await run(true);
   assert.deepEqual(concurrent, serial);
   assert.ok(concurrent.some((info) => info.targetId === 't1'));
   for (let index = 0; index < count; index += 7) {
@@ -479,9 +475,8 @@ for (const [order, mode] of [
   test(`listed opener order ${order} live ${mode} matches serial; an independently blank child is not held`, {
     timeout: 15000,
   }, async (t) => {
-    const oraclePath = serialOracleModule(t);
-    async function run(source) {
-      const wire = await protocol(t, { guardSource: source });
+    async function run(serial) {
+      const wire = await protocol(t, { serial });
       openerPair(wire, order === 'child-first');
       if (mode === 'error') {
         wire.failInfo((message) =>
@@ -495,8 +490,8 @@ for (const [order, mode] of [
       assert.equal(answer.error, undefined);
       return answer.result.targetInfos;
     }
-    const concurrent = await run(pathToFileURL(guardSource).href);
-    const serial = await run(oraclePath);
+    const concurrent = await run(false);
+    const serial = await run(true);
     assert.deepEqual(concurrent, serial);
     const child = { targetId: 'C', type: 'page', url: 'about:blank', openerId: 'P' };
     const parent = { targetId: 'P', type: 'page', url: ordinary };
@@ -571,9 +566,8 @@ test('listed phase1 peak bound and phase2 skips fresh getTargetInfo without open
 test('listed stale prefetch after 150 ms delay refetches and hides navigated V', {
   timeout: 15000,
 }, async (t) => {
-  const oraclePath = serialOracleModule(t);
-  async function run(source) {
-    const wire = await protocol(t, { guardSource: source });
+  async function run(serial) {
+    const wire = await protocol(t, { serial });
     const s = wire.target('S');
     const v = wire.target('V');
     wire.order([s, v]);
@@ -588,8 +582,8 @@ test('listed stale prefetch after 150 ms delay refetches and hides navigated V',
     assert.equal(answer.error, undefined);
     return answer.result.targetInfos.map((info) => info.targetId);
   }
-  const concurrent = await run(pathToFileURL(guardSource).href);
-  const serial = await run(oraclePath);
+  const concurrent = await run(false);
+  const serial = await run(true);
   assert.deepEqual(concurrent, serial);
   assert.deepEqual(concurrent, ['S']);
 });
@@ -629,9 +623,8 @@ test('listed fresh prefetch within 100 ms may list V and age stays in bound', {
 test('listed event between prefetch and decide refetches V like serial', {
   timeout: 15000,
 }, async (t) => {
-  const oraclePath = serialOracleModule(t);
-  async function run(source) {
-    const wire = await protocol(t, { guardSource: source });
+  async function run(serial) {
+    const wire = await protocol(t, { serial });
     const s = wire.target('S');
     const v = wire.target('V');
     wire.order([s, v]);
@@ -664,14 +657,13 @@ test('listed event between prefetch and decide refetches V like serial', {
     assert.equal(answer.error, undefined);
     return answer.result.targetInfos.map((info) => info.targetId);
   }
-  const concurrent = await run(pathToFileURL(guardSource).href);
-  const serial = await run(oraclePath);
+  const concurrent = await run(false);
+  const serial = await run(true);
   assert.deepEqual(concurrent, serial);
   assert.deepEqual(concurrent, ['S']);
 });
 
 test('listed temp guard modules leave test/unit untouched', { timeout: 10000 }, async (t) => {
-  serialOracleModule(t);
   spyGuardModule(t);
   assertUnitTreeClean();
 });
@@ -679,9 +671,8 @@ test('listed temp guard modules leave test/unit untouched', { timeout: 10000 }, 
 test('a slow phase2 document proof rechecks a later target after its prefetched descriptor expires', {
   timeout: 15000,
 }, async (t) => {
-  const oraclePath = serialOracleModule(t);
-  async function run(source) {
-    const wire = await protocol(t, { guardSource: source });
+  async function run(serial) {
+    const wire = await protocol(t, { serial });
     const slow = wire.target('slow', 'page', {
       ...errorFrame('slow'),
       loaderId: 'slow-failed',
@@ -712,8 +703,8 @@ test('a slow phase2 document proof rechecks a later target after its prefetched 
     assert.equal(answer.error, undefined);
     return answer.result.targetInfos.map((info) => info.targetId);
   }
-  const concurrent = await run(pathToFileURL(guardSource).href);
-  const serial = await run(oraclePath);
+  const concurrent = await run(false);
+  const serial = await run(true);
   assert.deepEqual(concurrent, serial);
   assert.equal(concurrent.includes('V'), false);
 });
@@ -727,9 +718,8 @@ for (const [order, mode] of [
   test(`listed invariant ${order}: a delayed ${mode} opener result does not change C’s own classification`, {
     timeout: 15000,
   }, async (t) => {
-    const oraclePath = serialOracleModule(t);
-    async function run(source) {
-      const wire = await protocol(t, { guardSource: source });
+    async function run(serial) {
+      const wire = await protocol(t, { serial });
       openerPair(wire, order === 'child-first');
       if (mode === 'error') {
         wire.failInfo((message) =>
@@ -743,8 +733,8 @@ for (const [order, mode] of [
       assert.equal(answer.error, undefined);
       return answer.result.targetInfos.map((info) => info.targetId);
     }
-    const concurrent = await run(pathToFileURL(guardSource).href);
-    const serial = await run(oraclePath);
+    const concurrent = await run(false);
+    const serial = await run(true);
     assert.deepEqual(concurrent, serial);
     assert.deepEqual(
       concurrent,
