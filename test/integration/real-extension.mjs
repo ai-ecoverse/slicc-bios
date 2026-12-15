@@ -148,6 +148,8 @@ export async function realExtension({
   extension = EXTENSION,
   extensions = [],
   realistic = false,
+  tools = true,
+  vault = true,
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'seven-extension-'));
   let undisplay;
@@ -160,6 +162,8 @@ export async function realExtension({
     tls = await front(upstream);
     chrome = await launch({
       realistic,
+      tools,
+      vault,
       extensions: [root, ...extensions],
       args: [
         ...args,
