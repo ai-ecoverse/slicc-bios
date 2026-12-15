@@ -2472,7 +2472,7 @@ class Guard {
       !this.closing &&
       !this.retiredTargets.has(targetId) &&
       this.revisions.get(targetId)?.srcdoc === generation &&
-      this.sameSrcdocInfo(this.targets.get(targetId)?.info, info);
+      this.sameAttachedTargetInfo(this.targets.get(targetId)?.info, info);
     if (!eligible()) return false;
     const nav = this.navs.get(targetId);
     const witness = issued ?? (this.liveGuardian(nav, nav?.session) ? nav.session : undefined);
@@ -2523,7 +2523,7 @@ class Guard {
       const currentDocument = (subject) =>
         eligible() &&
         bound() &&
-        this.sameSrcdocInfo(subject, info) &&
+        this.sameAttachedTargetInfo(subject, info) &&
         this.documentRoots.get(targetId) === root.id &&
         this.ownOrigins.get(root.id) === doc &&
         this.ordinaryFrameTarget(subject);
@@ -2587,7 +2587,7 @@ class Guard {
   }
 
   async inspectListedSrcdoc(release, read, session, deadline) {
-    if (!this.unownedSrcdocSession(session)) {
+    if (!this.unownedInspectionSession(session)) {
       this.fatalClose();
       return;
     }
@@ -2632,7 +2632,7 @@ class Guard {
     else release.changed = true;
   }
 
-  unownedSrcdocSession(session) {
+  unownedInspectionSession(session) {
     return (
       !this.srcdocReleases.has(session) &&
       !this.gone.has(session) &&
@@ -2652,7 +2652,7 @@ class Guard {
       !proof?.currentDocument(info) ||
       this.navs.has(targetId) ||
       this.refusedSetups.has(targetId) ||
-      !this.unownedSrcdocSession(session)
+      !this.unownedInspectionSession(session)
     )
       return false;
     return this.touch(targetId, false, owner, session);
@@ -6857,13 +6857,24 @@ class Guard {
     return answer?.error || this.closed ? null : session;
   }
 
-  async withPrivate(targetId, owner, read, deadline, { transfer, release: inspection } = {}) {
+  async withPrivate(
+    targetId,
+    owner,
+    read,
+    deadline,
+    { transfer, release: inspection, proof } = {}
+  ) {
     if (!this.attachLive(owner)) return null;
-    const pending = { targetId };
+    const pending = { targetId, proof };
     this.pendingAttachments.add(pending);
     pending.attaching = Promise.resolve().then(() =>
       this.attachLive(owner)
-        ? this.acquirePrivate(targetId, deadline, undefined, Boolean(transfer || inspection))
+        ? this.acquirePrivate(
+            targetId,
+            deadline,
+            undefined,
+            Boolean(transfer || inspection || proof)
+          )
         : null
     );
     const release = () =>
@@ -6876,7 +6887,11 @@ class Guard {
     try {
       const session = await pending.attaching;
       if (!session) return null;
-      if (!inspection) this.gone.delete(session);
+      if (proof && !this.unownedInspectionSession(session)) {
+        this.fatalClose();
+        return null;
+      }
+      if (!inspection && !proof) this.gone.delete(session);
       if (!this.attachLive(owner)) return null;
       const answer = await read(session);
       if (transfer && !pending.release) transferred = transfer(answer, session);
@@ -6890,14 +6905,41 @@ class Guard {
     }
   }
 
+  failedPageRoot(frame, info) {
+    return (
+      frame.parentId === undefined &&
+      typeof frame.loaderId === 'string' &&
+      !!frame.loaderId &&
+      frame.url === ERROR_PAGE &&
+      frame.unreachableUrl === info.url &&
+      frame.unreachableURL === undefined &&
+      ['null', '://', ''].includes(frame.securityOrigin)
+    );
+  }
+
   async verifyFailedTarget(info, owner, limit, hint) {
     const { targetId } = info;
     const deadline = Date.now() + limit;
+    const revision = this.revisions.get(targetId);
+    const session = this.navs.get(targetId)?.session;
+    const proof =
+      !session && this.route === 'extension' && info.type === 'page'
+        ? { info, revision }
+        : undefined;
+    let checked = revision;
+    const current = () =>
+      this.attachLive(owner) &&
+      this.revisions.get(targetId) === checked &&
+      !proof?.changed &&
+      (checked === revision || Date.now() < deadline);
     const read = async (session) => {
-      const observed = await this.replacementTree(session, deadline);
-      if (!observed || this.revisions.get(targetId) !== revision || !this.attachLive(owner))
-        return false;
+      if (proof?.session === session && proof.next === this.revisions.get(targetId))
+        checked = proof.next;
+      if (!current()) return false;
+      const observed = await this.replacementTree(session, deadline, current);
+      if (!observed || observed.session !== session || !current()) return false;
       const frame = observed.tree.frame;
+      if (checked !== revision && !this.failedPageRoot(frame, info)) return false;
       if (hint && Date.now() < deadline) this.cutHintSessions(info, hint, session, frame);
       if (!this.confirmReplacement(targetId, observed)) return false;
       return (
@@ -6906,17 +6948,10 @@ class Guard {
         !this.privateTarget(info)
       );
     };
-    const revision = this.revisions.get(targetId);
-    const session = this.navs.get(targetId)?.session;
     const verified = session
       ? await read(session)
-      : await this.withPrivate(targetId, owner, read, deadline);
-    return (
-      Boolean(verified) &&
-      revision === this.revisions.get(targetId) &&
-      (!owner || this.attachLive(owner)) &&
-      !this.surfaceHeld(info)
-    );
+      : await this.withPrivate(targetId, owner, read, deadline, { proof });
+    return Boolean(verified) && current() && !this.surfaceHeld(info);
   }
 
   async probeReplacement(targetId, limit, owner) {
@@ -9712,7 +9747,7 @@ class Guard {
     if (
       message.method === 'Target.targetInfoChanged' &&
       inspection?.opaque &&
-      this.sameSrcdocInfo(inspection.info, info)
+      this.sameAttachedTargetInfo(inspection.info, info)
     )
       this.srcdocInspections.set(message, { receipt: inspection, work: inspection.opaque });
     this.hints.set(info.targetId, message);
@@ -14952,7 +14987,7 @@ class Guard {
     return !before || this.onlySkippableTargetChange(before, info) ? info : undefined;
   }
 
-  sameSrcdocInfo(before, after) {
+  sameAttachedTargetInfo(before, after) {
     return (
       before &&
       after &&
@@ -14966,7 +15001,7 @@ class Guard {
     if (
       method === 'Target.detachedFromTarget' ||
       ((method === 'Target.attachedToTarget' || method === 'Target.targetInfoChanged') &&
-        this.sameSrcdocInfo(this.targets.get(targetId)?.info, params?.targetInfo))
+        this.sameAttachedTargetInfo(this.targets.get(targetId)?.info, params?.targetInfo))
     )
       return previous?.srcdoc;
     if (method === 'Page.frameNavigated' && this.route === 'link') {
@@ -14993,7 +15028,55 @@ class Guard {
     return {};
   }
 
+  notePrivateProofAttach(message, before, next) {
+    if (
+      !this.pendingAttachments.size ||
+      message.method !== 'Target.attachedToTarget' ||
+      message.sessionId !== undefined ||
+      message.id !== undefined
+    )
+      return;
+    const { targetInfo, sessionId, waitingForDebugger } = message.params ?? {};
+    if (
+      targetInfo?.type !== 'page' ||
+      targetInfo.attached !== true ||
+      waitingForDebugger !== false ||
+      typeof sessionId !== 'string' ||
+      !sessionId
+    )
+      return;
+    for (const { targetId, proof } of this.pendingAttachments) {
+      if (
+        proof &&
+        !proof.next &&
+        targetId === targetInfo.targetId &&
+        proof.revision === before &&
+        this.sameAttachedTargetInfo(proof.info, targetInfo)
+      )
+        Object.assign(proof, { session: sessionId, next });
+    }
+  }
+
+  invalidatePrivatePageRead({ id, method, sessionId }) {
+    if (
+      this.route !== 'extension' ||
+      !this.pendingAttachments.size ||
+      id !== undefined ||
+      !sessionId ||
+      !(
+        NAVIGATED.has(method) ||
+        STRUCTURE.has(method) ||
+        method === 'Page.documentOpened' ||
+        method?.startsWith('Inspector.')
+      )
+    )
+      return;
+    for (const { proof } of this.pendingAttachments)
+      if (proof?.session === sessionId) proof.changed = true;
+  }
+
   receiveNavigation(message) {
+    this.invalidatePrivatePageRead(message);
     const committed = this.noteNavigation(message.sessionId, message.method, message.params);
     const targetId =
       message.params?.targetInfo?.targetId ??
@@ -15028,6 +15111,7 @@ class Guard {
             ? message.method
             : 'target',
       });
+      this.notePrivateProofAttach(message, prev, this.revisions.get(targetId));
     }
     if (targetId) this.reviseDebuggerLease(targetId, message.method, message.params);
     if (message.method !== 'Page.frameNavigated' || !message.params?.frame) return;
@@ -16162,14 +16246,11 @@ class Guard {
     if (message.method === 'Page.captureScreenshot')
       for (const proof of this.pendingLocations)
         if (this.currentContextLocation(proof)) this.bindLocationShot(message, proof);
+    if (this.unpublishedPopup(this.sessions.get(message.sessionId))) {
+      this.refuse(message);
+      return false;
+    }
     return true;
-  }
-
-  retiredSessionRefusal(message) {
-    const { method, sessionId } = message;
-    if (this.blocked.has(sessionId))
-      return OBSERVED.has(method) || method === 'Page.captureScreenshot' ? null : 'blocked';
-    return this.gone.has(sessionId) ? 'gone' : null;
   }
 
   async sendQueued(message, flight) {
@@ -16198,15 +16279,20 @@ class Guard {
       const message = parse(text);
       const key = requestKey(message);
       if (!this.recordCommand(message, key)) return;
-      if (this.unpublishedPopup(this.sessions.get(message.sessionId))) return this.refuse(message);
       const held = this.heldCommand(message);
       const flight = this.commandFlight(message);
       if (held && !flight) return this.refuseHeld(message);
       if (!this.beginComposite(message)) return this.refuse(message);
       if (this.unsafeAtReceipt(message)) this.unsafe.add(message);
       if (sealable(message.method)) this.pendingContent.add(message);
-      const retired = this.retiredSessionRefusal(message);
-      if (retired) return this.refusePass(message, retired);
+      if (
+        (this.blocked.has(message.sessionId) || this.gone.has(message.sessionId)) &&
+        !(
+          this.blocked.has(message.sessionId) &&
+          (OBSERVED.has(message.method) || message.method === 'Page.captureScreenshot')
+        )
+      )
+        return this.refusePass(message, this.blocked.has(message.sessionId) ? 'blocked' : 'gone');
       this.queue(
         `send:${message.sessionId ?? ''}`,
         () => this.sendQueued(message, flight),

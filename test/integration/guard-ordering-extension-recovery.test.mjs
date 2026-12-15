@@ -221,6 +221,80 @@ test('an older error tree cannot re-record an error after the guard accepted an 
   assert.equal((await next.send('Runtime.evaluate', {}, attached)).error, undefined);
 });
 
+for (const change of [
+  'changed notice',
+  'live document',
+  'missing loader',
+  'missing origin',
+  'changed target during read',
+  'document opened during read',
+])
+  test(`a sealed extension inspection cannot cross ${change}`, { timeout: 5000 }, async (t) => {
+    const wire = await knownTab(t);
+    const entry = wire.targets.get('known');
+    wire.announceAttach(change === 'changed notice' ? { title: 'another title' } : {});
+    if (change === 'live document')
+      entry.tree.frame = { ...entry.tree.frame, url: failed, securityOrigin: protectedOrigin };
+    if (change === 'missing loader') delete entry.tree.frame.loaderId;
+    if (change === 'missing origin') delete entry.tree.frame.securityOrigin;
+    const fresh = await wire.connect();
+    const gate = change.endsWith('during read') && wire.pauseTree();
+    if (gate) t.after(gate.release);
+    const mark = wire.calls.length;
+    const pending = fresh.send('Target.getTargetInfo', { targetId: 'known' });
+    if (gate) {
+      await gate.requested;
+      if (change === 'changed target during read') wire.commit('known', failed);
+      else {
+        const read = wire.calls.slice(mark).find((c) => c.method === 'Page.getFrameTree');
+        wire.emit({
+          method: 'Page.documentOpened',
+          sessionId: read.sessionId,
+          params: { frame: entry.tree.frame },
+        });
+      }
+      gate.release();
+    }
+    const reply = await pending;
+    assert.equal(reply.error?.message, PROTECTED);
+    assert.equal(reply.result, undefined);
+    const checks = wire.calls.slice(mark);
+    const inspection = checks.find((c) => c.method === 'Page.getFrameTree');
+    const release = checks.find((c) => c.method === 'Target.detachFromTarget');
+    assert.ok(release?.params.sessionId, 'the private inspection session was released');
+    if (change === 'changed notice') assert.equal(inspection, undefined);
+    else assert.equal(inspection?.sessionId, release.params.sessionId);
+    assert.ok(!fresh.delivered.some((m) => m.params?.sessionId === release.params.sessionId));
+  });
+
+test('a private attach notice during extension recovery does not hide a verified sealed tab', {
+  timeout: 5000,
+}, async (t) => {
+  const wire = await knownTab(t);
+  wire.announceAttach();
+  const fresh = await wire.connect();
+  const mark = wire.calls.length;
+  const reply = await fresh.send('Target.getTargetInfo', { targetId: 'known' });
+  const inspect = wire.calls.slice(mark).find((c) => c.method === 'Page.getFrameTree');
+  assert.ok(inspect?.sessionId, 'the current root document was checked');
+  assert.equal(reply.result?.targetInfo.url, protectedOrigin, 'only the failed origin is public');
+  assert.ok(!fresh.delivered.some((m) => m.params?.sessionId === inspect.sessionId));
+  const session = await fresh.attach('known');
+  assert.notEqual(session, inspect.sessionId);
+  assert.equal((await fresh.send('DOM.getDocument', {}, session)).error?.message, PROTECTED);
+  const destination = ordinary + '?after-hop';
+  assert.equal((await fresh.send('Page.navigate', { url: destination }, session)).error, undefined);
+  fresh.close();
+  const reader = await wire.connect();
+  const ordinarySession = await reader.attach('known');
+  const result = await reader.send(
+    'Runtime.evaluate',
+    { expression: 'document.title' },
+    ordinarySession
+  );
+  assert.equal(result.result?.result.value, destination + ' recovered');
+});
+
 test('a previously unknown sealed extension tab is listed and attachable, never readable', async (t) => {
   const wire = recoveryProtocol(t);
   wire.target('unknown');

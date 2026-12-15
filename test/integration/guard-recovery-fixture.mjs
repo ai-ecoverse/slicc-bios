@@ -19,6 +19,7 @@ export function recoveryProtocol(t, hook = browserHook) {
   let serial = 0;
   let pendingTree;
   let treeOf;
+  let notice;
   const emit = (message) => {
     for (const listener of listeners) listener(message);
   };
@@ -72,6 +73,15 @@ export function recoveryProtocol(t, hook = browserHook) {
       if (method === 'Target.attachToTarget') {
         const attached = `session-${++serial}`;
         sessions.set(attached, id);
+        if (notice)
+          emit({
+            method: 'Target.attachedToTarget',
+            params: {
+              sessionId: attached,
+              targetInfo: { ...entry.info, attached: true, ...notice },
+              waitingForDebugger: false,
+            },
+          });
         return { sessionId: attached };
       }
       if (method === 'Target.detachFromTarget') {
@@ -129,6 +139,9 @@ export function recoveryProtocol(t, hook = browserHook) {
     target,
     commit,
     emit,
+    announceAttach(fields = {}) {
+      notice = fields;
+    },
     trees(read) {
       treeOf = read;
     },
