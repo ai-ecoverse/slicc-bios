@@ -273,6 +273,8 @@ await step('seed', async () => {
     'lease-peer.js',
     'lease-scope.js',
     'lease-wire.js',
+    'link-child-proof.js',
+    'link-placement.js',
     'link-udp.js',
     'link-ws.js',
     'link.js',
