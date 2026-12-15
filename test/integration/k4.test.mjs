@@ -513,7 +513,7 @@ test('seven’s code paths are read-only to root and cones, installs still write
   assert.equal(notice.title, 'Some remembered folders weren’t mounted');
   assert.equal(
     notice.body,
-    'Seven keeps its own code in /opt, so it no longer mounts folders there. Not mounted: /opt, /opt/agent/deep. Mount them somewhere else, such as /mnt.'
+    'SLICC keeps its own code in /opt, so it no longer mounts folders there. Not mounted: /opt, /opt/agent/deep. Mount them somewhere else, such as /mnt.'
   );
   await shoot(page, 'mount-notice');
 });

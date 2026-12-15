@@ -16,8 +16,8 @@ export const EGRESS_MS = 25000;
 export const IMS_TOKEN = 'ADOBE_IMS_TOKEN';
 export const FNOX_DIR = '/etc/fnox';
 export const FNOX_CONFIG = 'default_provider = "seven"\n\n[providers.seven]\ntype = "sealed"\n';
-export const NOT_CONNECTED = "seven's vault isn't connected";
-export const RECONNECTED = "seven's vault reconnected before it answered";
+export const NOT_CONNECTED = "SLICC's vault isn't connected";
+export const RECONNECTED = "SLICC's vault reconnected before it answered";
 export const TYPED_IN_FRAME = "values are typed in the vault's frame";
 export const NO_VALUE_REQUESTS = 'ask with op ask instead';
 export const HOLD_MS = 1000;
@@ -346,10 +346,10 @@ export function unqueried(text) {
   return String(text ?? '').replace(QUERY, '$1');
 }
 
-export const ENDPOINTS_PAGE_ONLY = "endpoints are set only by seven's own Settings on this device";
+export const ENDPOINTS_PAGE_ONLY = "endpoints are set only by SLICC's own Settings on this device";
 
 export const SETTINGS_PAGE_ONLY =
-  "settings are changed only by seven's own Settings on this device";
+  "settings are changed only by SLICC's own Settings on this device";
 
 async function named(call, op, fields) {
   try {

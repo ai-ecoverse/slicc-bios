@@ -243,9 +243,9 @@ test('a typed camera still opens the named camera at once, a background one asks
   assert.equal(item.title, 'Allow the camera?');
   assert.match(
     item.body,
-    /^A program asks seven to take a photo with your camera\. The browser asks next whether seven may use it\.$/
+    /^A program asks SLICC to take a photo with your camera\. The browser asks next whether SLICC may use it\.$/
   );
-  await shows(page, "waiting for a click in seven's tab: allow the camera");
+  await shows(page, "waiting for a click in SLICC's tab: allow the camera");
   assert.equal(await page.evaluate(() => window.opened.length), 1);
   await shoot(page, 'camera-click-item');
   await pressDeep(page, `${CLICK} [data-action="once"]`);
@@ -278,9 +278,9 @@ test('a camera recording with the microphone asks one click for both, opens them
   assert.equal(item.title, 'Allow the camera and microphone?');
   assert.match(
     item.body,
-    /record from your camera and microphone for up to 60 seconds\. The browser asks next whether seven may use them\.$/
+    /record from your camera and microphone for up to 60 seconds\. The browser asks next whether SLICC may use them\.$/
   );
-  await shows(page, "waiting for a click in seven's tab: allow the camera and microphone");
+  await shows(page, "waiting for a click in SLICC's tab: allow the camera and microphone");
   await shoot(page, 'camera-click-both');
   await pressDeep(page, `${CLICK} [data-action="once"]`);
   await page.until(() => window.chips().length === 1);
@@ -304,7 +304,7 @@ test('a camera recording with the microphone asks one click for both, opens them
   await page.until(() => window.chips().length === 1);
   assert.match((await page.evaluate(() => window.chips()))[0], /^Taking a photo · a terminal/);
   await page.evaluate((selector) => window.deep(selector).click(), STOP);
-  await shows(page, 'stopped in seven');
+  await shows(page, 'stopped in SLICC');
   await shows(page, 'still 1');
   await page.until(() => window.chips().length === 0);
   await page.until(() => window.running === 0);
@@ -345,11 +345,11 @@ test('the Camera and Microphone switches refuse before the agent and end a live 
   assert.equal(await page.evaluate(() => window.items), 0);
 
   await run(page, plain({ type: 'image/png' }, 'camera off'));
-  await shows(page, "camera capture is off in seven's settings");
+  await shows(page, "camera capture is off in SLICC's settings");
   await shows(page, 'camera off 1');
   await turn(page, 'camera', true);
   await run(page, plain({ type: 'video/webm', microphone: true, duration: 1 }, 'half off'));
-  await shows(page, "microphone capture is off in seven's settings");
+  await shows(page, "microphone capture is off in SLICC's settings");
   await shows(page, 'half off 1');
   assert.deepEqual(await page.evaluate(() => window.faux.seen), []);
   assert.deepEqual(await page.evaluate(() => window.opened), []);

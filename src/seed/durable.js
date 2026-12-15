@@ -11,13 +11,13 @@ const SCHEMAS = new Map([
 export const PROFILED = 1;
 const PROFILES = new Map([[10, 1]]);
 export const OLDER =
-  'This profile was opened by a newer agent, and its sessions can’t be opened by the agent seven runs now. Seven didn’t start it. Turn on Developer mode and install the newer agent from Install / Update, or wait until seven ships it.';
+  'This profile was opened by a newer agent, and its sessions can’t be opened by the agent SLICC runs now. SLICC didn’t start it. Turn on Developer mode and install the newer agent from Install / Update, or wait until SLICC ships it.';
 
 export const UNRECORDED =
-  'Seven couldn’t record this agent’s profile version (storage full?), so it didn’t start it.';
+  'SLICC couldn’t record this agent’s profile version (storage full?), so it didn’t start it.';
 
 export const UNNUMBERED =
-  'Seven doesn’t know which profiles this agent can open: it’s a newer major than any seven knows, and this profile’s marker records a profile number or can’t be read. Seven didn’t start it. Go back to the agent seven ships from Install / Update, or wait until seven ships one that knows this agent.';
+  'SLICC doesn’t know which profiles this agent can open: it’s a newer major than SLICC knows, and this profile’s marker records a profile number or can’t be read. SLICC didn’t start it. Go back to the agent SLICC ships from Install / Update, or wait until SLICC ships one that knows this agent.';
 
 const majorOf = (version) => Number(String(version ?? '').split('.')[0]);
 
@@ -104,7 +104,7 @@ const refusing = (version, plain) =>
   Object.assign(
     new Error(
       plain === UNNUMBERED
-        ? `agent ${version} has no profile number seven knows`
+        ? `agent ${version} has no profile number SLICC knows`
         : `agent ${version} is older than this profile`
     ),
     { plain, older: true }

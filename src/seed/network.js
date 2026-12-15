@@ -66,7 +66,7 @@ const said = (error) =>
 const unforgotten = (failures) =>
   new AggregateError(
     failures,
-    `${said(failures[0])} Seven also couldn’t forget that device as the exit for the next load: ${said(failures[1])}`
+    `${said(failures[0])} SLICC also couldn’t forget that device as the exit for the next load: ${said(failures[1])}`
   );
 
 function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFolders }, emit) {

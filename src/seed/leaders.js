@@ -16,19 +16,19 @@ export const KEPT = 16;
 export const DIAL_MS = 45_000;
 export const HIDDEN_MS = 10 * 60 * 1000;
 export const BACKOFF = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
-export const ELSEWHERE = "EACCES: that join URL isn't on a tray hub this seven links through";
-export const UNREACHABLE = "ENOTCONN: couldn't reach that seven through its tray";
+export const ELSEWHERE = "EACCES: that join URL isn't on a tray hub this SLICC links through";
+export const UNREACHABLE = "ENOTCONN: couldn't reach that SLICC through its tray";
 export const NO_CONTROL =
-  "EACCES: that seven doesn't allow remote control from this one; turn it on in its Linked devices";
+  "EACCES: that SLICC doesn't allow remote control from this one; turn it on in its Linked devices";
 export const DISCONNECTED =
-  'EACCES: this seven disconnected from that one; reconnect it in Network to follow it again';
-export const FORGOTTEN = 'ECONNABORTED: this seven forgot that one';
+  'EACCES: this SLICC disconnected from that one; reconnect it in Network to follow it again';
+export const FORGOTTEN = 'ECONNABORTED: this SLICC forgot that one';
 const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
-export const FORGET_UNSAVED = `Seven forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
-export const DISCONNECT_UNSAVED = `Seven disconnected that leader in this tab, ${UNSAVED} it reconnects after a reload.`;
-const AWAY = "ENOTCONN: that seven isn't on its tray right now";
+export const FORGET_UNSAVED = `SLICC forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
+export const DISCONNECT_UNSAVED = `SLICC disconnected that leader in this tab, ${UNSAVED} it reconnects after a reload.`;
+const AWAY = "ENOTCONN: that SLICC isn't on its tray right now";
 const REFUSED = {
-  UNLINKED: 'that seven unlinked this one; run slicc again to link as a new device',
+  UNLINKED: 'that SLICC unlinked this one; run slicc again to link as a new device',
   INVALID_JOIN_CAPABILITY: "the tray hub doesn't know that join URL",
   TRAY_EXPIRED: 'that tray has expired; ask for a new join URL',
 };
@@ -83,7 +83,7 @@ function keepLeaders(self, kept, key) {
 function refusal(error) {
   if (error.unlinked) return failure(`EACCES: ${REFUSED.UNLINKED}`);
   if (error.gone)
-    return failure(`EACCES: ${REFUSED[error.code] ?? `that seven's tray refused (${error.code})`}`);
+    return failure(`EACCES: ${REFUSED[error.code] ?? `that SLICC's tray refused (${error.code})`}`);
   return error.code === 'EACCES' ? error : failure(UNREACHABLE);
 }
 

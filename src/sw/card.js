@@ -11,11 +11,11 @@ const pitch = [
   },
   {
     headline: 'Sandboxed by default.',
-    body: 'Nothing in seven can reach your computer, your tabs or your accounts. Every file it serves is checked against what it installed.',
+    body: 'Nothing in SLICC can reach your computer, your tabs or your accounts. Every file it serves is checked against what it installed.',
   },
   {
     headline: 'Powerful when you say so.',
-    body: 'Mount a folder, connect an account, sign in to a tool, and seven goes to work on your world. You decide what it can reach.',
+    body: 'Mount a folder, connect an account, sign in to a tool, and SLICC goes to work on your world. You decide what it can reach.',
   },
 ];
 
@@ -29,8 +29,8 @@ const tips = [
     body: 'Mount a folder from Files. The agent can work in it and nowhere else on your computer.',
   },
   {
-    headline: 'Keep seven’s files.',
-    body: 'Install seven as an app. Chrome then keeps your files and chats when disk space runs low.',
+    headline: 'Keep SLICC’s files.',
+    body: 'Install SLICC as an app. Chrome then keeps your files and chats when disk space runs low.',
   },
   {
     headline: 'Bring back an old conversation.',
@@ -58,7 +58,7 @@ const tips = [
   },
   {
     headline: 'Connect an MCP server.',
-    body: '<strong>Add server</strong> under Settings › MCP servers takes a name and a URL, no terminal needed. Seven saves it in <code>/etc/slicc/agent/mcp.json</code>.',
+    body: '<strong>Add server</strong> under Settings › MCP servers takes a name and a URL, no terminal needed. SLICC saves it in <code>/etc/slicc/agent/mcp.json</code>.',
   },
   {
     headline: 'Edit and save in place.',
@@ -277,7 +277,7 @@ async function thanks(boot) {
     .filter((name) => dependencies[`@ai-ecoverse/${name}`])
     .map((name) => ` · ${short(`@ai-ecoverse/${name}`)} ${dependencies[`@ai-ecoverse/${name}`]}`)
     .join('');
-  credits.textContent = `© ai-ecoverse. SLICC seven${versions}. Built in the open on `;
+  credits.textContent = `© ai-ecoverse. SLICC${versions}. Built in the open on `;
   for (const [at, name] of names.entries()) {
     const item = document.createElement('span');
     item.dataset.package = `node_modules/${name}`;
@@ -324,7 +324,7 @@ function copier(boot, set) {
     const button = event.currentTarget;
     await set.look?.().catch(() => {});
     const lines = [
-      'SLICC seven boot diagnostics',
+      'SLICC boot diagnostics',
       ...[...boot.drawer.querySelectorAll('dt')].map(
         (term) => `${term.textContent}: ${term.nextElementSibling.textContent}`
       ),
@@ -376,7 +376,7 @@ export function attach(boot) {
       light = update;
     })
     .catch(() => {
-      find('.credits').textContent = '© ai-ecoverse. SLICC seven, built in the open.';
+      find('.credits').textContent = '© ai-ecoverse. SLICC, built in the open.';
     });
   requestIdleCallback(
     () =>

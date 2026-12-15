@@ -1,6 +1,5 @@
 export const NO_JERK = 'no linked device runs jerk: link a slicc CLI on a computer that has jerk';
-export const NOT_HERE =
-  'signing in from seven arrives with a later seven: run jerk on a linked computer';
+export const NOT_HERE = 'signing in from SLICC isn’t available yet: run jerk on a linked computer';
 export const CREATE_MS = 150000;
 export const OTHER_MS = 60000;
 
@@ -135,7 +134,7 @@ export function createJerk({ links, vault, timers = globalThis }) {
         ? { exit: 0 }
         : {
             exit: 3,
-            message: `no token for ${provider} in seven's vault: run jerk ${provider} create`,
+            message: `no token for ${provider} in SLICC's vault: run jerk ${provider} create`,
           }
     );
   }

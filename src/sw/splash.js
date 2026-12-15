@@ -16,7 +16,7 @@ const steps = [
   { id: 'packages', verb: 'Installing packages', fail: 'Couldn’t install packages', weight: 0.63 },
   { id: 'seed', verb: 'Placing the interface', fail: 'Couldn’t place the interface', weight: 0.12 },
   { id: 'intercept', verb: 'Sealing the sandbox', fail: 'Couldn’t seal the sandbox', weight: 0.1 },
-  { id: 'navigate', verb: 'Starting seven', fail: 'Couldn’t start seven', weight: 0.06 },
+  { id: 'navigate', verb: 'Starting SLICC', fail: 'Couldn’t start SLICC', weight: 0.06 },
 ];
 
 const find = (selector, root = document) => root.querySelector(selector);

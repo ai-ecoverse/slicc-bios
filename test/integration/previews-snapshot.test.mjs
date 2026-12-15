@@ -221,7 +221,7 @@ test('serve.snapshot mints a snapshot on the serve hub, uploads the body’s fil
     document.querySelector('slicc-app').model.switches.set('previews', false)
   );
   assert.equal(await ask(page, 'five', snapshotBody(FILES)), 'ended-1');
-  assert.match(await homeFile(page, 'five.err'), /public previews are off in seven's settings/);
+  assert.match(await homeFile(page, 'five.err'), /public previews are off in SLICC's settings/);
   await page.evaluate(() =>
     document.querySelector('slicc-app').model.switches.set('previews', true)
   );
@@ -286,7 +286,7 @@ test('a kept snapshot minted on the tray hub can’t be stopped on the serve hub
   assert.equal((await homeFile(page, 'legacy.done')).trim(), 'legacy-stop-1');
   assert.match(
     await homeFile(page, 'legacy.err'),
-    /the snapshot t1\.p9 lives on the tray hub, which seven no longer publishes through, so it ends only at its expiry/
+    /the snapshot t1\.p9 lives on the tray hub, which SLICC no longer publishes through, so it ends only at its expiry/
   );
   await run(
     page,

@@ -380,8 +380,8 @@ export const LEASE_KINDS = {
 };
 export const NO_JOB = 'no lease job is running; start one with lease start';
 export const BUSY = 'a lease job is already running; lease stop ends it';
-export const NO_HUB = 'seven has no tray hub here, so it cannot pair a lease broker';
-export const NO_CLI = "playwright-cli isn't installed yet; wait for seven's tools to settle";
+export const NO_HUB = 'SLICC has no tray hub here, so it cannot pair a lease broker';
+export const NO_CLI = "playwright-cli isn't installed yet; wait for SLICC's tools to settle";
 export const PAIRED = 'the lease job is already paired with a broker';
 export const ENDED = {
   E_EXPIRED: 'The lease expired and its job ended.',
@@ -518,10 +518,10 @@ export function leaseRequests({
     return [
       asked.stdout.trimEnd(),
       '',
-      `Seven's lease job fingerprint (the review asks for the requester's): ${fingerprint(certificate)}`,
+      `SLICC's lease job fingerprint (the review asks for the requester's): ${fingerprint(certificate)}`,
       wizard
         ? 'Give the review command to the owner, then run slicc lease pair <broker fingerprint>.'
-        : 'When the review prints the broker SHA-256 fingerprint, give it to seven: lease pair <fingerprint>',
+        : 'When the review prints the broker SHA-256 fingerprint, give it to SLICC: lease pair <fingerprint>',
       '',
     ].join('\n');
   }

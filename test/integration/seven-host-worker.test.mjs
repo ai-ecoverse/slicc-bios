@@ -43,7 +43,7 @@ const SLASH_ROUTES = [
   '/opt/agent//asset.html',
   '//oauth/mcp-callback',
 ];
-const UNAVAILABLE = 'sw: seven’s policy is unavailable. Reload through the BIOS.\n';
+const UNAVAILABLE = 'sw: SLICC’s policy is unavailable. Reload through the BIOS.\n';
 const SCRIPT = 'https://seven.sliccy.ai/sw.js';
 const OTHER_PIN = `sha512-${Buffer.alloc(64, 123).toString('base64')}`;
 const OTHER_LOCK = { packages: { [BROWSERS]: { integrity: OTHER_PIN } } };

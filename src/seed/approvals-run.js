@@ -15,7 +15,7 @@ export const RUN_REASONS = Object.freeze({
   validate: 'sudo -v has no command to run.',
   stdin: 'Its input is gone, so it must be asked again.',
   old: 'This request is from before Run now, so it must be asked again.',
-  partial: 'An older seven kept only part of this request, so it must be asked again.',
+  partial: 'An older version of SLICC kept only part of this request, so it must be asked again.',
   off: 'Run now is off.',
   kernel: `Needs slicc-kernel protocol ${SUDO_RUN_PROTOCOL.join('.')} or later.`,
   missing: 'This request no longer has what Run now needs.',
@@ -24,7 +24,7 @@ export const RUN_REASONS = Object.freeze({
 export const RUN_ERRORS = Object.freeze({
   unseen: "The kernel's process list isn't available, so it can't be stopped.",
   interrupted: 'The tab that started it closed before it ran.',
-  unshown: "A panel failed to show this run, so seven didn't start it.",
+  unshown: "A panel failed to show this run, so SLICC didn't start it.",
 });
 
 export function tooOld(minutes) {

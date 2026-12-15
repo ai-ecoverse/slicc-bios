@@ -9,10 +9,10 @@ import { model, startHub } from './fake-hub.mjs';
 import { linkNode } from './linked-node.mjs';
 
 const NO_GRANT =
-  "EACCES: browser control from this device is off; turn on Browser for it in seven's Linked devices";
-const SWITCHED_OFF = "EACCES: browser control from linked devices is off in seven's settings";
+  "EACCES: browser control from this device is off; turn on Browser for it in SLICC's Linked devices";
+const SWITCHED_OFF = "EACCES: browser control from linked devices is off in SLICC's settings";
 const REVOKED = 'EACCES: the owner took this access back';
-const STOPPED = 'ECONNRESET: stopped in seven';
+const STOPPED = 'ECONNRESET: stopped in SLICC';
 
 const stand = createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -779,13 +779,13 @@ test('a computer linked only with slicc open or slicc pair is told to link with 
   assert.deepEqual(await on(page, 'paired', 'answer', browser), {
     opened: null,
     reset:
-      "EACCES: a computer linked with slicc open or slicc pair can't drive this browser yet; link it with seven's join URL instead",
+      "EACCES: a computer linked with slicc open or slicc pair can't drive this browser yet; link it with SLICC's join URL instead",
   });
   const agent = await on(page, 'paired', 'open', { kind: 'agent', op: 'watch' });
   assert.deepEqual(await on(page, 'paired', 'answer', agent), {
     opened: null,
     reset:
-      "EACCES: a computer linked with slicc open or slicc pair can't control the agent yet; link it with seven's join URL instead",
+      "EACCES: a computer linked with slicc open or slicc pair can't control the agent yet; link it with SLICC's join URL instead",
   });
   assert.deepEqual(await items(page), []);
 });

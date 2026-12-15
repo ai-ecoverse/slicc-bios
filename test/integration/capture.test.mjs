@@ -124,7 +124,7 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /Capture the screen\?.*A program asks seven to capture your screen\. You pick what to share next\./s
+    /Capture the screen\?.*A program asks SLICC to capture your screen\. You pick what to share next\./s
   );
   await page.screenshot(new URL('capture-prompt-light.png', page.dir));
   await page.evaluate(() => {
@@ -196,7 +196,7 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
     page,
     `{ printf '%s\\n' '{"kind":"clipboard.write","type":"image/png"}'; head -c 17000000 /dev/zero; } | cat > /dev/embedder; echo "big $?"`
   );
-  await shows(page, 'seven copies at most 16 MB to the clipboard');
+  await shows(page, 'SLICC copies at most 16 MB to the clipboard');
   await shows(page, 'big 1');
   assert.equal((await page.evaluate(() => window.copied)).length, 1);
 
@@ -244,7 +244,7 @@ test('a capture that lands on another of seven’s tabs is stopped and refused',
     a,
     `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "own $?"`
   );
-  await shows(a, "seven doesn't capture its own pages or the vault");
+  await shows(a, "SLICC doesn't capture its own pages or the vault");
   await shows(a, 'own 1');
   assert.equal(await a.evaluate(() => window.findConfirm()), null);
   assert.deepEqual(a.errors, []);
@@ -272,7 +272,7 @@ test('a capture whose tab navigates to seven while it waits is stopped and refus
   });
   assert.match(
     said.replace(/\s+/g, ' '),
-    /\/dev\/embedder: (seven doesn't capture its own pages or the vault|seven can't tell this tab isn't its own or the vault's)/
+    /\/dev\/embedder: (SLICC doesn't capture its own pages or the vault|SLICC can't tell this tab isn't its own or the vault's)/
   );
   assert.equal(await page.evaluate(() => window.findConfirm()), null);
   await close();
@@ -290,7 +290,7 @@ test('a capture that lands on a vault tab is refused, and seven’s own tab is n
     page,
     `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "vault $?"`
   );
-  await shows(page, "seven doesn't capture its own pages or the vault");
+  await shows(page, "SLICC doesn't capture its own pages or the vault");
   await shows(page, 'vault 1');
   await close();
 
@@ -322,7 +322,7 @@ test('a tab that sets no capture handle is refused, since seven can’t tell it 
     page,
     `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "bare $?"`
   );
-  await shows(page, "seven can't tell this tab isn't its own or the vault's");
+  await shows(page, "SLICC can't tell this tab isn't its own or the vault's");
   await shows(page, 'bare 1');
   await close();
   assert.deepEqual(page.errors, []);
@@ -411,7 +411,7 @@ test('shared sound is named before the picker, and Cancel opens nothing', async 
   await page.until(() => !!window.findConfirm());
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /Capture the screen\?.*A program asks seven to capture your screen and its sound\. You pick what to share next\./s
+    /Capture the screen\?.*A program asks SLICC to capture your screen and its sound\. You pick what to share next\./s
   );
   await shoot(page, 'capture-sound-prompt');
   await press(page, 'cancel');
@@ -430,7 +430,7 @@ test('screen, shared sound and microphone use one duration-bearing prompt, and C
   await page.until(() => !!window.findConfirm());
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /Capture the screen and microphone\?.*A program asks seven to capture your screen and its sound, and record from your microphone for up to 5 seconds\. You pick what to share next\./s
+    /Capture the screen and microphone\?.*A program asks SLICC to capture your screen and its sound, and record from your microphone for up to 5 seconds\. You pick what to share next\./s
   );
   await shoot(page, 'capture-microphone-prompt');
   await press(page, 'cancel');
@@ -534,7 +534,7 @@ test('through a stand-in picker: a handle that is seven’s for a moment while s
     window.fakeMode = 'flip';
   });
   await run(page, `${ask}; echo "flip $?"`);
-  await shows(page, "seven doesn't capture its own pages or the vault");
+  await shows(page, "SLICC doesn't capture its own pages or the vault");
   await shows(page, 'flip 1');
   assert.deepEqual(await page.evaluate(() => window.fakeCaptures), [
     'flip:stopped',
@@ -546,7 +546,7 @@ test('through a stand-in picker: a handle that is seven’s for a moment while s
     window.fakeCaptures.length = 0;
   });
   await run(page, `${ask}; echo "unknown $?"`);
-  await shows(page, "seven can't tell this tab isn't its own or the vault's");
+  await shows(page, "SLICC can't tell this tab isn't its own or the vault's");
   await shows(page, 'unknown 1');
   assert.deepEqual(await page.evaluate(() => window.fakeCaptures), ['unknown:stopped']);
   assert.deepEqual(page.errors, []);

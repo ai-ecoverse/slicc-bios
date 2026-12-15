@@ -9,7 +9,7 @@ after(() => chrome.close());
 
 const ROOT_SHELL = ['slicc:/home# '];
 const DROPPED =
-  'Seven now uses the versions it ships for the agent and its tools. To add your own packages, use /opt/user (Install / Update › Your packages).';
+  'SLICC now uses the versions it ships for the agent and its tools. To add your own packages, use /opt/user (Install / Update › Your packages).';
 const MOVE = 5 * 60 * 1000;
 
 const skill = (name, description) =>
@@ -309,7 +309,7 @@ test('enforce: Your packages live in /opt/user, a root project that cones read a
           state: 'installed',
           version: '0.0.1',
           project: '/opt/user',
-          warnings: ['Seven ships its own @ai-ecoverse/slicc-kernel and ignores this one.'],
+          warnings: ['SLICC ships its own @ai-ecoverse/slicc-kernel and ignores this one.'],
           actions: ['remove'],
           error: null,
         },

@@ -1,18 +1,18 @@
 # slicc-bios
 
-The loader for **seven**, [SLICC](https://github.com/ai-ecoverse/slicc) 7, at <https://seven.sliccy.ai/>. A small BIOS page installs a whole operating system into your browser: a WebAssembly kernel with bash and coreutils, a package manager, SLICC's agent and its UI. Everything lives in the browser's private file system (OPFS) and runs in the tab. No server runs your code.
+The loader for [SLICC](https://github.com/ai-ecoverse/slicc) 7, at <https://seven.sliccy.ai/>. A small BIOS page installs a whole operating system into your browser: a WebAssembly kernel with bash and coreutils, a package manager, SLICC's agent and its UI. Everything lives in the browser's private file system (OPFS) and runs in the tab. No server runs your code.
 
 ## Why it exists
 
-A browser tab is a good home for an agent: sandboxed, everywhere, and online. But a full system is too big to load as one page. So slicc-bios loads a tiny BIOS, downloads pinned npm packages into OPFS, checks every file against its lockfile, and serves the real UI from OPFS through a service worker. After that, seven starts offline and updates itself in place, package by package.
+A browser tab is a good home for an agent: sandboxed, everywhere, and online. But a full system is too big to load as one page. So slicc-bios loads a tiny BIOS, downloads pinned npm packages into OPFS, checks every file against its lockfile, and serves the real UI from OPFS through a service worker. After that, SLICC starts offline and updates itself in place, package by package.
 
 ## Getting started
 
 Open <https://seven.sliccy.ai/> in a desktop Chromium browser (Chrome, Edge, Opera). The first boot shows its steps while it downloads from npm (open OPFS, start the installer, install packages, add the UI, register the service worker, serve the UI). Later boots reuse what is installed and work offline. If a step fails, the page says which one and offers **Try again**. A browser without service workers for the page gets a *SLICC can’t run in this browser* card that says why.
 
-Seven is also served next to SLICC 6 at <https://www.sliccy.ai/7/>. On that origin it offers, once, to move your SLICC 6 files into seven.
+SLICC 7 is also served next to SLICC 6 at <https://www.sliccy.ai/7/>. On that origin it offers, once, to move your SLICC 6 files into SLICC 7.
 
-**Install it as an app** from the browser's install button: that's the surest way to keep the browser from clearing seven's files when disk runs low.
+**Install it as an app** from the browser's install button: that's the surest way to keep the browser from clearing SLICC's files when disk runs low.
 
 ## What you get
 
@@ -28,7 +28,7 @@ Seven is also served next to SLICC 6 at <https://www.sliccy.ai/7/>. On that orig
 | **Install / Update** | What's installed, what changed, and optional packages. |
 | **Settings** | Theme, model, accounts, MCP servers, and the capture and device switches. |
 
-Tabs of one seven share one kernel and agent.
+SLICC tabs on the same origin share one kernel and agent.
 
 ### The shell
 
@@ -53,17 +53,17 @@ The agent installs in the background into `/opt/agent`, so boot never waits for 
 
 ### sudo and approvals
 
-Your terminals are root; agents aren't. When a cone runs `sudo`, the agent's judge decides or asks you in Approvals (**Deny and stop** also ends its turn); without a running agent seven asks you itself. Scoops can't `sudo`. A person's approval lasts 5 minutes in that terminal, as in sudo(8). `slicc-denials` summarizes what the kernel refused.
+Your terminals are root; agents aren't. When a cone runs `sudo`, the agent's judge decides or asks you in Approvals (**Deny and stop** also ends its turn); without a running agent, SLICC asks you itself. Scoops can't `sudo`. A person's approval lasts 5 minutes in that terminal, as in sudo(8). `slicc-denials` summarizes what the kernel refused.
 
 ### Packages
 
-**Install / Update** has a row per part of seven (Agent, Kernel, UI, BIOS packages, Tailscale) with version, release notes and pnpm's log. Seven checks for updates at start, on return to the tab and every 15 minutes, and installs them in place; running programs keep their code, and **Reload** applies the rest.
+**Install / Update** has a row per part of SLICC (Agent, Kernel, UI, BIOS packages, Tailscale) with version, release notes and pnpm's log. SLICC checks for updates at start, on return to the tab and every 15 minutes, and installs them in place; running programs keep their code, and **Reload** applies the rest.
 
-**Optional packages** lists tools seven doesn't preinstall, each at npm's latest release that passes seven's gate: npm provenance from its publisher's release workflow on `main`, not deprecated, and fit for seven's kernel. Otherwise the row says why and offers the newest older release that passes:
+**Optional packages** lists tools SLICC doesn't preinstall, each at npm's latest release that passes SLICC's gate: npm provenance from its publisher's release workflow on `main`, not deprecated, and fit for SLICC's kernel. Otherwise the row says why and offers the newest older release that passes:
 
 git, the GitHub CLI, OpenSSH, Biome, Node.js, Python and its data tools, Ruby, Perl, zip, xxd, ImageMagick, poppler, qpdf, libheif, SQLite, rsync, screen, the BIND tools, websocat, ntfy, GnuPG, mcpcat, `slicc`, `serve`, and the Linux, Windows and macOS runtimes.
 
-`pnpm add -g` in the terminal still installs anything; seven just doesn't vouch for it. **Your own packages** for every agent (skills, prompt templates, roles, commands) go in `/opt/user`, which only root can change:
+`pnpm add -g` in the terminal still installs anything; SLICC just doesn't vouch for it. **Your own packages** for every agent (skills, prompt templates, roles, commands) go in `/opt/user`, which only root can change:
 
 ```sh
 cd /opt/user && pnpm add <package>          # in your terminal
@@ -78,11 +78,11 @@ ntfy sub https://ntfy.sliccy.ai/github 'agent send cone --lick=webhook --source 
 
 ### Linux, Windows and macOS programs
 
-Install a runtime from Optional packages and seven runs that system's binaries from its shell, picked by the file's first bytes. Without one, running such a file says what it is and which rows to install. Runtimes are large and partly GPL or LGPL code, so they're downloaded only when you ask. See [slicc-runtime](https://github.com/ai-ecoverse/slicc-runtime).
+Install a runtime from Optional packages and SLICC runs that system's binaries from its shell, picked by the file's first bytes. Without one, running such a file says what it is and which rows to install. Runtimes are large and partly GPL or LGPL code, so they're downloaded only when you ask. See [slicc-runtime](https://github.com/ai-ecoverse/slicc-runtime).
 
 ### Folders
 
-- **Mount a folder…** in Files picks a local folder and mounts it at `/mnt/<name>`. Seven remembers it where the browser allows; otherwise it asks again after a reload.
+- **Mount a folder…** in Files picks a local folder and mounts it at `/mnt/<name>`. SLICC remembers it where the browser allows; otherwise it asks again after a reload.
 - `mount -t fsa none /mnt/x` from any shell mounts an empty drive; **Insert folder…** in Files fills it. `umount /mnt/x` ejects it.
 - `mount -t hostfs <device>/<name> /mnt/h` mounts a folder a linked computer shares.
 
@@ -90,21 +90,21 @@ Personal cones can write mounted folders; other users can't. Folders have no fil
 
 ### Devices
 
-Seven talks to hardware you plug in or pair: serial ports (`serial`, `esptool`, and `/dev/ttyUSB*` for `screen`, `picocom` or pyserial), USB (`usb`), HID devices (`hid`), Bluetooth LE (`ble`) and MIDI (`midi`). It works in Chromium-based desktop browsers.
+SLICC talks to hardware you plug in or pair: serial ports (`serial`, `esptool`, and `/dev/ttyUSB*` for `screen`, `picocom` or pyserial), USB (`usb`), HID devices (`hid`), Bluetooth LE (`ble`) and MIDI (`midi`). It works in Chromium-based desktop browsers.
 
 ```sh
 serial request && serial open serial1 --baud 115200 && serial console
 ```
 
-Choosing a device always goes through the browser's own chooser. When an agent asks, seven first shows **Choose…** so you make the click. Agents can read devices; writing to one needs `sudo`. Settings has a switch per kind, and an open device shows a chip with **Close**. Every command's flags are in [slicc-devices](https://github.com/ai-ecoverse/slicc-devices).
+Choosing a device always goes through the browser's own chooser. When an agent asks, SLICC first shows **Choose…** so you make the click. Agents can read devices; writing to one needs `sudo`. Settings has a switch per kind, and an open device shows a chip with **Close**. Every command's flags are in [slicc-devices](https://github.com/ai-ecoverse/slicc-devices).
 
 ### Screen, camera and microphone
 
-`screencapture`, `media` (camera) and `hear` (microphone) pass a switch in Settings, the agent's consent or your prompt, the browser's own picker or prompt, and show a live chip with **Stop**. Seven never captures its own pages or the vault, and refuses a browser tab it can't identify (share a window or the screen instead). The composer's **+** menu records audio, video and screenshots into a message. Programs can also open URLs; anything you didn't just type waits for your click.
+`screencapture`, `media` (camera) and `hear` (microphone) pass a switch in Settings, the agent's consent or your prompt, the browser's own picker or prompt, and show a live chip with **Stop**. SLICC never captures its own pages or the vault, and refuses a browser tab it can't identify (share a window or the screen instead). The composer's **+** menu records audio, video and screenshots into a message. Programs can also open URLs; anything you didn't just type waits for your click.
 
 ### Sprinkles that show web pages
 
-A sprinkle can show any web page, also one that refuses framing, when slicc-extension or a linked slicc CLI lifts that page's framing headers for the one frame. Seven itself never reads or sets cookies:
+A sprinkle can show any web page, also one that refuses framing, when slicc-extension or a linked slicc CLI lifts that page's framing headers for the one frame. SLICC itself never reads or sets cookies:
 
 - With **slicc-extension 7.20.0 and later**, the frame gets your cookies for the framed page's own origin, like a normal tab ([slicc-extension README at v7.20.0](https://github.com/ai-ecoverse/slicc-extension/blob/v7.20.0/README.md)).
 - With the **slicc CLI 1.91.2 and later** running the tab, it gets your first-party cookies for same-site requests ([slicc-cli README at v1.91.2](https://github.com/ai-ecoverse/slicc-cli/blob/v1.91.2/README.md)).
@@ -126,31 +126,31 @@ On top of that you can add exits. The Network panel's **Internet traffic** picke
 Run the [slicc CLI](https://github.com/ai-ecoverse/slicc-cli) on your computer:
 
 ```sh
-npx sliccy@next                   # opens seven linked to this computer
+npx sliccy@next                   # opens SLICC linked to this computer
 npx sliccy@next --mount ~/proj    # also shares a folder
 ```
 
-The linked computer becomes seven's exit for HTTP, TCP, UDP and WebSockets, past CORS. It can share folders (`mount -t hostfs`) and browsers, and `host.slicc.internal` inside seven reaches it. For a browser no CLI controls, `slicc open` or `slicc pair` links after you click **Link** in seven.
+The linked computer becomes SLICC's exit for HTTP, TCP, UDP and WebSockets, past CORS. It can share folders (`mount -t hostfs`) and browsers, and `host.slicc.internal` inside SLICC reaches it. For a browser no CLI controls, `slicc open` or `slicc pair` links after you click **Link** in SLICC.
 
 ### Other devices and followers
 
-On `sliccy.ai`, seven also leads a **tray** on SLICC's tray hub. Linked devices shows a join URL:
+On `sliccy.ai`, SLICC also leads a **tray** on its tray hub. Linked devices shows a join URL:
 
 - `npx sliccy@next <join-url> follow` links a computer anywhere. It gets nothing until you turn on its switches: **View**, **Control** (the agent), **Terminal** (a root shell here) and **Browser** (drive this browser). With Control, `slicc <join-url> prompt`, `watch`, `abort` and `decide` work from its terminal.
-- **Open on another device** gives a link and QR code for a **follower** seven, which shows this seven's chat and terminals, as far as you allow.
+- **Open on another device** gives a link and QR code for a **follower** that shows this SLICC instance's chat and terminals, as far as you allow.
 - **Make a new join URL** revokes the old one; **Unlink** forgets a device. The tray's webhook URL delivers `POST`s to the agent.
 
 **Guests:** the Network panel's **Guests** invites a person to one live cone through a seat link. A guest sees that cone's chat and can propose messages, and nothing else: no terminal, files, settings, approvals or other cones. **Revoke** ends the seat at once.
 
-With the optional `slicc` package, a cone can prompt another seven's agent (`slicc <join-url> prompt`) and manage this seven's tray (`slicc tray`), but never decide approvals.
+With the optional `slicc` package, a cone can prompt the agent on another SLICC instance (`slicc <join-url> prompt`) and manage the local tray (`slicc tray`), but never decide approvals.
 
 ### Tailscale
 
 **Use Tailscale** in the Network panel joins a tailnet (an auth key is never stored). Tailnet names and addresses work from every program, an exit node carries all traffic, and nothing on the tailnet can connect in.
 
-### Servers inside seven
+### Servers inside SLICC
 
-A server you start in the kernel (vite, `python -m http.server`) is reachable from seven's pages as **`http://<port>.kernel.localhost/`**. Inside the kernel, `localhost` is the kernel. WebSockets and cookies don't pass this way, so Vite's live reload needs a manual reload.
+A server you start in the kernel (vite, `python -m http.server`) is reachable from SLICC's pages as **`http://<port>.kernel.localhost/`**. Inside the kernel, `localhost` is the kernel. WebSockets and cookies don't pass this way, so Vite's live reload needs a manual reload.
 
 ### Public previews
 
@@ -158,16 +158,16 @@ The catalog's `serve` command publishes a folder or a kernel server at a public 
 
 ```sh
 serve ~/site                 # live while the command runs; also --port 5173
-serve --ttl 7d ~/site        # a snapshot that stays up without seven; --list, --stop
+serve --ttl 7d ~/site        # a snapshot that stays up without SLICC; --list, --stop
 ```
 
-Anyone with the link can open a preview, so seven asks first unless you typed the command yourself. **Public previews** in Settings turns publishing off and revokes everything live. `serve --bridge` also lets the agent drive visitors' tabs; treat those as strangers' pages. See [slicc-serve](https://github.com/ai-ecoverse/slicc-serve).
+Anyone with the link can open a preview, so SLICC asks first unless you typed the command yourself. **Public previews** in Settings turns publishing off and revokes everything live. `serve --bridge` also lets the agent drive visitors' tabs; treat those as strangers' pages. See [slicc-serve](https://github.com/ai-ecoverse/slicc-serve).
 
 ## Browser automation
 
-`playwright-cli`, `curlwright` or anything reading `SLICC_CDP_URL` drives a browser from the kernel over the DevTools protocol, at `127.0.0.1:9222` inside the kernel. Seven picks the host:
+`playwright-cli`, `curlwright` or anything reading `SLICC_CDP_URL` drives a browser from the kernel over the DevTools protocol, at `127.0.0.1:9222` inside the kernel. SLICC picks the host:
 
-- slicc-extension (7.10.0 or later) drives the browser seven runs in;
+- slicc-extension (7.10.0 or later) drives the browser SLICC runs in;
 - a browser that offers its own DevTools port to the page (Crest);
 - a browser shared by a linked computer, named `<device>/<browser>`.
 
@@ -175,27 +175,27 @@ Anyone with the link can open a preview, so seven asks first unless you typed th
 playwright-cli open https://example.com && playwright-cli snapshot
 ```
 
-Every connection goes through seven's guard, which keeps seven's pages, the vault and `sliccy.ai` out of reach (no driving, reading, closing, cookies or storage) and holds sign-in popups for life so no program reads a token. The **Browser** panel shows the tabs programs drive and what they did. See [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp) for the commands and [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers) for what counts as protected.
+Every connection goes through SLICC's guard, which keeps SLICC's pages, the vault and `sliccy.ai` out of reach (no driving, reading, closing, cookies or storage) and holds sign-in popups for life so no program reads a token. The **Browser** panel shows the tabs programs drive and what they did. See [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp) for the commands and [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers) for what counts as protected.
 
 **Read-only leases:** `lease start --allow <https origin> --for <duration>` asks another machine's owner to let an agent read pages where they're signed in; the owner approves with `slicc lease review` and can revoke. Only `goto` and `snapshot` work, and what the agent reads becomes part of the conversation.
 
 ## Secrets
 
-Seven keeps secrets in [the vault](https://github.com/ai-ecoverse/slicc-vault), on its own origin. You type values only in the vault's frame, so neither seven's page nor the agent sees them. Programs get placeholders (`fnox_proxy_…`), which the vault fills in only for destinations its rules allow, and output is scrubbed of stored values before the agent sees it.
+SLICC keeps secrets in [the vault](https://github.com/ai-ecoverse/slicc-vault), on its own origin. You type values only in the vault's frame, so neither SLICC's page nor the agent sees them. Programs get placeholders (`fnox_proxy_…`), which the vault fills in only for destinations its rules allow, and output is scrubbed of stored values before the agent sees it.
 
 `sealed ask <name>` (or fnox) asks you for a value. Model and MCP sign-ins are sealed into the vault too, and **Settings → Secrets** lists everything with what used it.
 
 ## What you can rely on
 
-- **Seven's own pages and the vault are out of reach** of every program that drives a browser, the agent and linked computers included. Any file a program writes is served sandboxed, with no access to seven's storage or keys.
+- **SLICC's own pages and the vault are out of reach** of every program that drives a browser, the agent and linked computers included. Any file a program writes is served sandboxed, with no access to SLICC's storage or keys.
 - **Secrets stay in the vault.** Values never reach the page, the agent, a log or a URL; programs see placeholders.
 - **Agents are separate users.** Installed code is read-only even for root, agents can't change each other's homes, and every `sudo` needs an approval. A scoop has no `sudo` at all.
-- **Seven's code is checked whenever it's served** against the hashes recorded at install. A changed file isn't run; seven restores it from npm and tells you.
+- **SLICC's code is checked whenever it's served** against the hashes recorded at install. A changed file isn't run; SLICC restores it from npm and tells you.
 - **Packages are pinned and verified:** lockfiles with integrity hashes, npm provenance from each repository's `main`, and no install scripts.
 - **Capture and devices need you.** Every camera, microphone, screen or device use passes a switch in Settings and the browser's own prompt, and shows a live chip with **Stop** or **Close**.
 - **Linked devices get nothing by default.** View, Control, Terminal and Browser are off until you turn them on, per device, and **Unlink** revokes a device for good.
-- **Your data stays in your browser**, on seven's origin. What leaves is what you send: chats to your model provider, previews to the serve hub, and whatever programs you run fetch.
-- **Compatibility:** seven needs an `https:` address and service workers. Desktop Chromium gets everything. Other browsers with service workers boot, but slicc-extension, devices and some capture need Chromium. An app's web view on iOS without Apple's browser entitlement can't run seven.
+- **Your data stays in your browser**, on SLICC's origin. What leaves is what you send: chats to your model provider, previews to the serve hub, and whatever programs you run fetch.
+- **Compatibility:** SLICC needs an `https:` address and service workers. Desktop Chromium gets everything. Other browsers with service workers boot, but slicc-extension, devices and some capture need Chromium. An app's web view on iOS without Apple's browser entitlement can't run SLICC.
 
 ## Develop
 
@@ -209,7 +209,7 @@ npm run lint
 
 There is no build step: `src/` is what's deployed (the BIOS, `sw.js` and `sw/`, and the UI in `seed/`, served as `/os/`). Pins live in `src/packages/` (the agent in `agent/`, the catalog in `optional/`); after editing `package.json`, refresh both lockfiles with `npm install --package-lock-only` and `npx pnpm@12 install --lockfile-only`.
 
-**The integration tests are the spec.** They live in `test/integration/` and drive seven through the page, the terminal, the kernel API and the CLI; a behaviour change comes with a test. `npm run test:node -- <text>` filters the browser-free files by path.
+**The integration tests are the spec.** They live in `test/integration/` and drive SLICC through the page, the terminal, the kernel API and the CLI; a behaviour change comes with a test. `npm run test:node -- <text>` filters the browser-free files by path.
 
 Repository rules:
 
@@ -224,7 +224,7 @@ Repository rules:
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) calls [slicc-shared-web](https://github.com/ai-ecoverse/slicc-shared-web)'s pipeline: lint, the whole integration suite on 20 shards (`ci / integration`), and on pull requests Claude and Codex reviews (`ci / review`), both required. Renovate keeps pins current; the merge queue always runs everything.
 
 - A `bb/**` branch's pull request gets a preview at `https://<branch>.sliccy.ai/`, its own origin, kept 30 days after the last push.
-- A release on `main` publishes [`@ai-ecoverse/slicc-bios`](https://www.npmjs.com/package/@ai-ecoverse/slicc-bios) (only the manifests other repositories test against) and deploys seven to <https://seven.sliccy.ai/>, so going live needs a `fix:` or `feat:` commit.
+- A release on `main` publishes [`@ai-ecoverse/slicc-bios`](https://www.npmjs.com/package/@ai-ecoverse/slicc-bios) (only the manifests other repositories test against) and deploys SLICC to <https://seven.sliccy.ai/>, so going live needs a `fix:` or `feat:` commit.
 - `edge/publish.mjs` uploads `src/` for the [sliccy-ai](https://github.com/ai-ecoverse/sliccy-ai) worker; previews need no secret, and only the release job holds the production token.
 
 ## Related repositories

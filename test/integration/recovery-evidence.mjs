@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 const CAP = 1024;
 const PROTECTED =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+  'slicc: refused: SLICC’s own pages and the vault are out of reach of browser automation';
 const ORIGIN = "slicc: refused: target is on seven's origin";
 
 export function recoveryBridge(connection, side) {

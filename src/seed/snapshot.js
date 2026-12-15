@@ -184,7 +184,7 @@ export function snapshotPrompt({ stamp, options }) {
   const ttl = lasting(options.ttlMs);
   return {
     title: `Publish ${what} at a public URL for ${ttl}?`,
-    body: `${asker(stamp)} asks seven to publish ${what} at a public URL. Anyone with the link can open it for ${ttl}, even after seven closes.`,
+    body: `${asker(stamp)} asks SLICC to publish ${what} at a public URL. Anyone with the link can open it for ${ttl}, even after SLICC closes.`,
     action: 'Publish',
     cancel: 'Cancel',
     variant: 'confirmation',

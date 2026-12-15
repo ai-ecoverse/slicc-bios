@@ -224,7 +224,7 @@ function linux(info) {
   if (info.machine === 'x86_64' && info.bits === 64)
     return { needs: ['slicc-linux', 'slicc-debian', 'slicc-box64'] };
   if (info.machine !== 'aarch64' || info.bits !== 64)
-    return { cannot: 'seven runs 64-bit aarch64 and x86-64 Linux programs only' };
+    return { cannot: 'SLICC runs 64-bit aarch64 and x86-64 Linux programs only' };
   if (info.linking !== 'dynamic') return { needs: ['slicc-linux'] };
   const root = ROOT_OF[info.libc];
   if (root) return { needs: ['slicc-linux', root] };
@@ -233,17 +233,17 @@ function linux(info) {
 
 function windows(info) {
   if (info.kind === 'dos' || info.kind === 'mz')
-    return { cannot: 'seven runs Win32 and Win64 programs only' };
+    return { cannot: 'SLICC runs Win32 and Win64 programs only' };
   if (info.kind === 'pe32' && info.machine === 'i386') return { needs: ['slicc-windows'] };
   if (info.kind === 'pe32+' && info.machine === 'x86_64') return { needs: [...WIN64] };
-  return { cannot: 'seven runs i386 and x86-64 Windows programs only' };
+  return { cannot: 'SLICC runs i386 and x86-64 Windows programs only' };
 }
 
 function mac(info) {
   if (info.machine === 'arm64') return { needs: ['slicc-darwin'] };
   if (info.machine === 'arm64e')
     return { cannot: "arm64e is Apple's own ABI, which only Apple's system binaries use" };
-  return { cannot: 'seven runs arm64 macOS programs only' };
+  return { cannot: 'SLICC runs arm64 macOS programs only' };
 }
 
 export function requirements(info) {
@@ -253,10 +253,10 @@ export function requirements(info) {
 }
 
 export function explain(argv0, info, installed = () => false) {
-  if (!info) return `${argv0}: seven doesn't know how to run this file\n`;
+  if (!info) return `${argv0}: SLICC doesn't know how to run this file\n`;
   const what = `${argv0}: a ${info.os} program (${describe(info)})`;
   const asked = requirements(info);
-  if (asked.cannot) return `${what}. Seven can't run it: ${asked.cannot}.\n`;
+  if (asked.cannot) return `${what}. SLICC can't run it: ${asked.cannot}.\n`;
   const wanted = asked.needs.map((need) => PACKAGES[need]);
   const absent = wanted.filter((entry) => !installed(entry.package));
   const listed = absent.length ? absent : wanted;
@@ -264,7 +264,7 @@ export function explain(argv0, info, installed = () => false) {
   const joined =
     labels.length > 1 ? `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}` : labels[0];
   return [
-    `${what}. Seven can run it with ${joined}:`,
+    `${what}. SLICC can run it with ${joined}:`,
     ...listed.map(
       (entry) =>
         `  Install / Update → Optional packages → ${entry.label}, or: pnpm add -g ${entry.package}`

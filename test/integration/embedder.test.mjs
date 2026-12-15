@@ -133,10 +133,10 @@ test('a program opens an http(s) URL in a new tab through /dev/embedder, and a j
   assert.equal(await page.evaluate(() => window.findConfirm()), null);
 
   await run(page, `${ask('javascript:alert(1)')}; echo "script $?"`);
-  await shows(page, 'seven opens only http and https URLs');
+  await shows(page, 'SLICC opens only http and https URLs');
   await shows(page, 'script 1');
   await run(page, `${ask(`${seven}/os/#follow=x`)}; echo "own $?"`);
-  await shows(page, "seven doesn't open its own pages or the vault for a program");
+  await shows(page, "SLICC doesn't open its own pages or the vault for a program");
   await shows(page, 'own 1');
   await run(page, `${ask('https://vault.sliccy.ai/')}; echo "vault $?"`);
   await shows(page, 'vault 1');
@@ -153,7 +153,7 @@ test('a program opens an http(s) URL in a new tab through /dev/embedder, and a j
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /A program asks seven to open https:\/\/example\.test\/late/
+    /A program asks SLICC to open https:\/\/example\.test\/late/
   );
   const short1280 = await box(page);
   inside(short1280, 'the short URL at 1280');

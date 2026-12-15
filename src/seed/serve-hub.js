@@ -8,8 +8,8 @@ export const OPEN_MS = 15_000;
 export const RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
 export const REPLACED = 4000;
 export const DELETED = 4001;
-export const NOT_CONNECTED = 'seven isn’t connected to the serve hub yet; try again in a moment';
-export const TAKEN = 'another tab of seven took over its serve host';
+export const NOT_CONNECTED = 'SLICC isn’t connected to the serve hub yet; try again in a moment';
+export const TAKEN = 'another tab of SLICC took over its serve host';
 
 const HOST = /^[0-9a-f]{20}$/;
 const SECRET = /^[0-9a-f]{64}$/;

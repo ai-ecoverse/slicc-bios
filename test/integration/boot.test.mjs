@@ -206,7 +206,7 @@ test('a boot that fails while it runs shows the error, not a claim about its fil
   chrome.overrides.set('/seed/os.js', "throw new Error('the UI failed on purpose');\n");
   await page.goto('/');
   const text = await page.until(() => document.querySelector('[data-refused] p')?.textContent);
-  assert.equal(text, 'Seven stopped while starting: Error: the UI failed on purpose');
+  assert.equal(text, 'SLICC stopped while starting: Error: the UI failed on purpose');
   await shots(page, 'start-failed');
 });
 
@@ -222,7 +222,7 @@ test('a boot that fails with no answer from the service worker claims nothing ab
   });
   await page.goto('/');
   const text = await page.until(() => document.querySelector('[data-refused] p')?.textContent);
-  assert.equal(text, 'Seven stopped while starting: Error: the UI failed on purpose');
+  assert.equal(text, 'SLICC stopped while starting: Error: the UI failed on purpose');
 });
 
 test('an /os/ page that is still without its service worker after one trip through the BIOS stops there and says why, with no second trip (#765)', async (t) => {
@@ -233,7 +233,7 @@ test('an /os/ page that is still without its service worker after one trip throu
   assert.equal(await page.evaluate(() => location.pathname), '/os/index.html');
   assert.equal(
     await page.evaluate(() => document.querySelector('[data-refused] p').textContent),
-    'Seven’s service worker isn’t running in this page, so seven couldn’t load its code. Reloading goes through the BIOS, which starts it again.'
+    'SLICC’s service worker isn’t running in this page, so SLICC couldn’t load its code. Reloading goes through the BIOS, which starts it again.'
   );
   await shots(page, 'start-no-worker');
   assert.equal(chrome.requests.slice(before).includes('/bios.js'), false, 'no second trip');

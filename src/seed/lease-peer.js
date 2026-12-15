@@ -57,7 +57,7 @@ export function leaseFollowers({
         pc,
         timers,
         send: relay(m.controllerId, m.bootstrapId),
-        hello: () => ({ name: 'Seven lease job', caps: [LEASE_KIND] }),
+        hello: () => ({ name: 'SLICC lease job', caps: [LEASE_KIND] }),
         onClose: () => {
           if (pending === item) pending = undefined;
           if (live === item) {

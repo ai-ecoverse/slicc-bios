@@ -1,5 +1,5 @@
 export const REFUSED =
-  "The clipboard needs seven's tab to be in front, and clipboard access allowed";
+  "The clipboard needs SLICC's tab to be in front, and clipboard access allowed";
 
 function refused(error) {
   if (error?.name !== 'NotAllowedError') throw error;
@@ -27,7 +27,7 @@ export function clipboardHook(board = () => navigator.clipboard) {
 
 export const TYPES = ['image/png', 'text/plain', 'text/html'];
 export const CAP = 16 * 1024 * 1024;
-export const TOO_BIG = 'seven copies at most 16 MB to the clipboard';
+export const TOO_BIG = 'SLICC copies at most 16 MB to the clipboard';
 
 export async function bounded(body, cap = CAP) {
   const parts = [];
@@ -54,7 +54,7 @@ export function clipboardWrite(
     const type = options?.type ?? 'image/png';
     if (!TYPES.includes(type)) {
       await body?.cancel?.();
-      throw new DOMException(`seven doesn't copy ${String(type)}`, 'NotSupportedError');
+      throw new DOMException(`SLICC doesn't copy ${String(type)}`, 'NotSupportedError');
     }
     const blob = new Blob(await bounded(body, cap), { type });
     try {

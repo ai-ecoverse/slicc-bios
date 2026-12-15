@@ -353,7 +353,7 @@ test('the stub names only the runtime packages that are still missing', async (t
   assert.equal(
     run.stderr,
     [
-      './hello-x86_64: a Linux program (ELF 64-bit x86-64, static). Seven can run it with Debian Linux root image and x86-64 Linux (box64):',
+      './hello-x86_64: a Linux program (ELF 64-bit x86-64, static). SLICC can run it with Debian Linux root image and x86-64 Linux (box64):',
       '  Install / Update → Optional packages → Debian Linux root image, or: pnpm add -g @ai-ecoverse/slicc-debian',
       '  Install / Update → Optional packages → x86-64 Linux (box64), or: pnpm add -g @ai-ecoverse/slicc-box64',
       '',
@@ -373,7 +373,7 @@ test("a runtime waits for another's module, and one for another contract doesn't
   );
   assert.deepEqual(now.active, { '@test/fake-runtime': '1.0.0', '@test/user-runtime': '1.0.0' });
   assert.deepEqual(now.errors, {
-    '@test/old-runtime': 'it needs slicc-runtime ^2.0.0, and this seven hosts 1.0.0',
+    '@test/old-runtime': 'it needs slicc-runtime ^2.0.0, and this version of SLICC hosts 1.0.0',
   });
   const seen = await page.evaluate(() => ({
     user: globalThis.userRuntime,
@@ -384,7 +384,7 @@ test("a runtime waits for another's module, and one for another contract doesn't
       before: 'waiting',
       other: 'function',
       greeting: 'hello from a dependency',
-      missing: "@test/none isn't a runtime that seven runs",
+      missing: "@test/none isn't a runtime that SLICC runs",
       self: "@test/user-runtime can't wait for itself",
     },
     old: false,

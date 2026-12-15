@@ -7,9 +7,9 @@ const ANSWERS = ['once', 'always', 'deny', 'stop'];
 const NO_APPROVALS = 'EOPNOTSUPP: this agent has no approvals';
 const UNTARGETED = "this agent can't list or address its cones";
 const TARGETED = ['prompt', 'watch', 'abort'];
-export const OWN_KERNEL = "EACCES: a link from this seven's own kernel can't decide approvals";
+export const OWN_KERNEL = "EACCES: a link from this SLICC's own kernel can't decide approvals";
 export const UNCHECKED =
-  "EACCES: seven couldn't check this device when it linked; reconnect it to decide approvals";
+  "EACCES: SLICC couldn't check this device when it linked; reconnect it to decide approvals";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

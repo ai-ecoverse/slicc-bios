@@ -11,9 +11,9 @@ import { cdpSocket } from './remote-cdp-waits.mjs';
 export { httpJson, within } from './remote-cdp-waits.mjs';
 
 export const NO_GRANT =
-  "browser control from this device is off; turn on Browser for it in seven's Linked devices";
-export const SWITCHED_OFF = "browser control from linked devices is off in seven's settings";
-export const STOPPED = 'stopped in seven';
+  "browser control from this device is off; turn on Browser for it in SLICC's Linked devices";
+export const SWITCHED_OFF = "browser control from linked devices is off in SLICC's settings";
+export const STOPPED = 'stopped in SLICC';
 
 export const escaped = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 

@@ -220,7 +220,7 @@ test('Leaders: Disconnect holds across a reload with no dial, Reconnect keeps th
   assert.deepEqual(
     listed.map((item) => [item.id, item.name, item.hub, item.state]).sort(),
     [
-      [real, `seven on ${new URL(owners.url).host}`, new URL(hub.url).host, 'connected'],
+      [real, `SLICC on ${new URL(owners.url).host}`, new URL(hub.url).host, 'connected'],
       [other, 'a fake leader', new URL(hub.url).host, 'connected'],
     ].sort()
   );

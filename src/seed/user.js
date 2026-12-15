@@ -5,7 +5,7 @@ export const folder = 'opt/user';
 export const MODULES = `/${folder}/node_modules`;
 export const LOCK = 'slicc-user-packages';
 export const DROPPED =
-  'Seven now uses the versions it ships for the agent and its tools. To add your own packages, use /opt/user (Install / Update › Your packages).';
+  'SLICC now uses the versions it ships for the agent and its tools. To add your own packages, use /opt/user (Install / Update › Your packages).';
 const UNINSTALLED = 'Not installed in /opt/user yet. Retry installs it.';
 const HOME = '/var/lib/slicc/user/home';
 const SYSTEM = '/usr/local/share/pnpm';
@@ -25,7 +25,7 @@ const MANIFEST = {
   name: 'slicc-user-packages',
   private: true,
   description:
-    'Your packages: skills, prompt templates, roles and commands for every user of seven. Root owns this project, and cones and scoops read it.',
+    'Your packages: skills, prompt templates, roles and commands for every user of SLICC. Root owns this project, and cones and scoops read it.',
   dependencies: {},
 };
 
@@ -121,7 +121,7 @@ export async function rows(root, errors = new Map()) {
       progress: null,
       error,
       actions: installed ? ['remove'] : ['retry', 'remove'],
-      ...(shipped ? { warnings: [`Seven ships its own ${name} and ignores this one.`] } : {}),
+      ...(shipped ? { warnings: [`SLICC ships its own ${name} and ignores this one.`] } : {}),
     });
   }
   return out;

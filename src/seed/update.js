@@ -87,7 +87,7 @@ const UNREACHABLE = "the network wasn't reachable";
 function answered(response, url, served) {
   const { status, headers } = response;
   if (served === 'sw') {
-    const worker = `seven's service worker answered ${status}`;
+    const worker = `SLICC's service worker answered ${status}`;
     return headers.get('x-sw-failed') === 'network' ? `${UNREACHABLE} (${worker})` : worker;
   }
   const seen = [

@@ -398,7 +398,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
   assert.match(await blockText(page), new RegExp(`Linked quay-studio \\(${short(fp)}\\)\\.`));
   await press(page, 'done-pairing');
   await block(page, 'idle');
-  await node.saw(new RegExp(`paired with seven on ${origin.replaceAll('.', '\\.')} \\(`));
+  await node.saw(new RegExp(`paired with SLICC on ${origin.replaceAll('.', '\\.')} \\(`));
   await deviceIs(page, fp, 'connected');
   const row = (await devices(page)).find((d) => d.id === fp);
   assert.equal(row.mode, 'local');
@@ -482,7 +482,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
     fp
   );
   await confirmDialog(page, 'Unlink');
-  await node.saw(/unlinked by seven on .*; it must pair again to link/);
+  await node.saw(/unlinked by SLICC on .*; it must pair again to link/);
   await page.until(
     (id) =>
       !document
@@ -536,7 +536,7 @@ test('seven refuses a wrong code, a used link, a stopped slicc and a debugging p
 
   for (const blocked of [9222, 9229, 80]) {
     const message = await enter(page, `${origin}/#slicc-pair=${blocked}.${token}.${fp}`);
-    assert.match(message, new RegExp(`^Seven never pairs over port ${blocked}: `));
+    assert.match(message, new RegExp(`^SLICC never pairs over port ${blocked}: `));
     assert.equal((await pairing(page)).state, 'idle');
   }
   assert.equal(
@@ -548,7 +548,7 @@ test('seven refuses a wrong code, a used link, a stopped slicc and a debugging p
   await block(page, 'failed');
   assert.equal(
     (await pairing(page)).error,
-    'Seven never pairs over port 9222: it’s a browser’s debugging port.'
+    'SLICC never pairs over port 9222: it’s a browser’s debugging port.'
   );
   assert.equal(await page.evaluate(() => location.hash), '');
   for (const { port: watchedPort, hits } of watched)
@@ -699,14 +699,14 @@ test('a slicc that forgot this seven: its offline row says so, and pairing again
   );
   const row = (await devices(page)).find((d) => d.id === fp);
   assert.equal(row.state, 'offline');
-  assert.equal(row.note, 'quay-studio no longer knows this seven. Pair it again.');
+  assert.equal(row.note, 'quay-studio no longer knows this SLICC. Pair it again.');
   await openNetwork(page);
   assert.deepEqual(await rowOf(page, fp), {
     state: 'offline',
     mode: 'local',
     kind: 'cli',
     switches: 0,
-    note: 'Warning: quay-studio no longer knows this seven. Pair it again.',
+    note: 'Warning: quay-studio no longer knows this SLICC. Pair it again.',
   });
   await press(page, 'done-pairing');
   node.node.stdin.write('\n');

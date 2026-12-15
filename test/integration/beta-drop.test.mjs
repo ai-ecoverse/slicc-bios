@@ -196,7 +196,7 @@ test('a changed certified lock drops the beta at once, and only an install that 
         [
           {
             title: 'Certified agent 8.8.4 installed',
-            body: `Seven updated its certified agent to 8.8.4, so it removed the beta ${BETA}. Install the beta again from Install / Update. ${UNSWITCHED}`,
+            body: `SLICC updated its certified agent to 8.8.4, so it removed the beta ${BETA}. Install the beta again from Install / Update. ${UNSWITCHED}`,
             tone: 'info',
           },
         ]
@@ -221,7 +221,7 @@ test('a changed certified lock drops the beta at once, and only an install that 
           {
             id: 'caught-up',
             title: `Certified agent ${BETA} installed`,
-            body: `Seven now ships certified slicc-agent ${BETA}, so the beta ${BETA} is no longer needed. ${UNSWITCHED}`,
+            body: `SLICC now ships certified slicc-agent ${BETA}, so the beta ${BETA} is no longer needed. ${UNSWITCHED}`,
           },
         ]
       );
@@ -292,7 +292,7 @@ test('a changed certified lock drops the beta at once, and only an install that 
         };
       };
       assert.deepEqual(seen(), failed);
-      const refused = `Seven already dropped the beta ${BETA} and installs its certified lock instead. ${failure}`;
+      const refused = `SLICC already dropped the beta ${BETA} and installs its certified lock instead. ${failure}`;
       await assert.rejects(world.updates.act('agent', 'back-to-certified'), { message: refused });
       await assert.rejects(world.press(`beta:agent:${BETA}`), { message: refused });
       await world.betas.check();
@@ -375,7 +375,7 @@ test('a changed certified lock drops the beta at once, and only an install that 
       await world.check();
       assert.equal(
         await pressed,
-        `Seven already dropped the beta ${BETA} and installs its certified lock instead.`
+        `SLICC already dropped the beta ${BETA} and installs its certified lock instead.`
       );
       assert.deepEqual(during, {
         beta: { version: BETA, certified: CERTIFIED },
@@ -407,8 +407,8 @@ test('a changed certified lock drops the beta at once, and only an install that 
           [
             {
               id: 'removed',
-              title: `Seven removed the beta ${BETA}`,
-              body: `Seven installed its certified lock, but /opt/agent has ${has} instead of 8.8.4. ${UNSWITCHED}`,
+              title: `SLICC removed the beta ${BETA}`,
+              body: `SLICC installed its certified lock, but /opt/agent has ${has} instead of 8.8.4. ${UNSWITCHED}`,
             },
           ]
         );
@@ -472,7 +472,7 @@ test('a beta that fails to install or to validate falls back to the certified lo
       },
       problem: NOT_FOUND,
       has: CERTIFIED,
-      back: `Seven went back to certified ${CERTIFIED}.`,
+      back: `SLICC went back to certified ${CERTIFIED}.`,
     },
     {
       name: 'a user’s saved pin (kernel users report or off, where /opt/agent’s layer applies): the beta’s validation finds 8.8.2, the certified install keeps that pin, so the message names 8.8.2, not certified 8.8.3',
@@ -481,7 +481,7 @@ test('a beta that fails to install or to validate falls back to the certified lo
       },
       problem: '/opt/agent has 8.8.2 instead',
       has: '8.8.2',
-      back: `Seven installed its certified lock, but /opt/agent has 8.8.2 instead of ${CERTIFIED}.`,
+      back: `SLICC installed its certified lock, but /opt/agent has 8.8.2 instead of ${CERTIFIED}.`,
     },
     {
       name: 'no agent: the certified install leaves /opt/agent without an agent, so the message says so',
@@ -491,7 +491,7 @@ test('a beta that fails to install or to validate falls back to the certified lo
       },
       problem: NOT_FOUND,
       has: null,
-      back: `Seven installed its certified lock, but /opt/agent has no agent instead of ${CERTIFIED}.`,
+      back: `SLICC installed its certified lock, but /opt/agent has no agent instead of ${CERTIFIED}.`,
     },
     {
       name: 'a changed certified pin: seven deploys 8.8.4 while the beta installs, the certified install applies 8.8.4, so the message names 8.8.4, not the record’s 8.8.3',
@@ -501,7 +501,7 @@ test('a beta that fails to install or to validate falls back to the certified lo
       },
       problem: NOT_FOUND,
       has: '8.8.4',
-      back: 'Seven went back to certified 8.8.4.',
+      back: 'SLICC went back to certified 8.8.4.',
     },
   ];
   for (const { name, set, problem, has, back } of rows) {

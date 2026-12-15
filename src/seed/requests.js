@@ -2,8 +2,8 @@ import { protection } from './guard.js';
 import { switchedOff } from './switches.js';
 
 export const NOT_URL = "that isn't a URL";
-export const SCHEME = 'seven opens only http and https URLs';
-export const OWN = "seven doesn't open its own pages or the vault for a program";
+export const SCHEME = 'SLICC opens only http and https URLs';
+export const OWN = "SLICC doesn't open its own pages or the vault for a program";
 export const DISMISSED = 'the request to open the page was dismissed';
 export const LATE = 'nobody answered the request to open the page within 60 s';
 export const WAIT_MS = 60_000;
@@ -14,9 +14,9 @@ export const SLOW_MS = 1000;
 export const BUSY = 'another request is waiting for you';
 export const CAPTURE_DISMISSED = 'the request to capture the screen was dismissed';
 export const CAPTURE_LATE = 'nobody answered the request to capture the screen within 60 s';
-export const CAPTURED = "seven doesn't capture its own pages or the vault";
+export const CAPTURED = "SLICC doesn't capture its own pages or the vault";
 export const UNKNOWN_TAB =
-  "seven can't tell this tab isn't its own or the vault's (it sets no capture handle), so it doesn't capture it; share a window or the screen";
+  "SLICC can't tell this tab isn't its own or the vault's (it sets no capture handle), so it doesn't capture it; share a window or the screen";
 export const HANDLE = 'slicc-seven';
 export const SHARED = ['window', 'monitor'];
 export const HANDLES = [HANDLE, 'slicc-vault'];
@@ -165,7 +165,7 @@ export function openUrl({
       stamp,
       {
         title: 'Open this page?',
-        body: `${asker(stamp)} asks seven to open ${url}`,
+        body: `${asker(stamp)} asks SLICC to open ${url}`,
         action: 'Open',
         cancel: 'Cancel',
         variant: 'confirmation',
@@ -211,7 +211,7 @@ export function pageRequests({
     async handle(request) {
       const answer = Object.hasOwn(listed, request.kind) ? handlers[request.kind] : null;
       if (!answer)
-        throw new DOMException(`seven doesn't answer ${request.kind}`, 'NotSupportedError');
+        throw new DOMException(`SLICC doesn't answer ${request.kind}`, 'NotSupportedError');
       return answer(request, { gesture });
     },
   };
@@ -317,12 +317,12 @@ export function personal(hook, guard, extras) {
   };
 }
 
-export const STOPPED = 'stopped in seven';
+export const STOPPED = 'stopped in SLICC';
 export const CAPTURE_DENIED = 'the request to capture was denied';
 export const UNANSWERED = "the agent couldn't answer the request to capture";
 export const DECIDING = 'waiting for the agent to answer the request to capture';
 export const blocked = (what) => `${what} permission is blocked for this site`;
-export const CAMERA_REFUSED = "seven doesn't answer this camera request";
+export const CAMERA_REFUSED = "SLICC doesn't answer this camera request";
 export const CAMERA_DISMISSED = 'the request to use the camera was dismissed';
 export const CAMERA_LATE = 'nobody answered the request to use the camera within 60 s';
 const PERMISSIONS = ['camera', 'microphone'];
@@ -433,7 +433,7 @@ export function clickFor({ stamp, options }, capture) {
     const { body } = cameraPrompt({ stamp, options });
     return {
       title: `Allow the ${both}?`,
-      body: `${body} The browser asks next whether seven may use ${both === 'camera' ? 'it' : 'them'}.`,
+      body: `${body} The browser asks next whether SLICC may use ${both === 'camera' ? 'it' : 'them'}.`,
       action: `Allow ${both}`,
       waiting: `allow the ${both}`,
       dismissed: CAMERA_DISMISSED,
@@ -442,7 +442,7 @@ export function clickFor({ stamp, options }, capture) {
   }
   return {
     title: 'Allow the microphone?',
-    body: `${asker(stamp)} asks seven to record from your microphone${lasting(options?.seconds)}. The browser asks next whether seven may use it.`,
+    body: `${asker(stamp)} asks SLICC to record from your microphone${lasting(options?.seconds)}. The browser asks next whether SLICC may use it.`,
     action: 'Allow microphone',
     waiting: 'allow the microphone',
     dismissed: 'the request to use the microphone was dismissed',
@@ -706,7 +706,7 @@ export function captureMicrophone(options) {
   if (microphone === undefined || microphone === false) return false;
   if (microphone === true || (typeof microphone === 'string' && DEVICE_ID.test(microphone)))
     return microphone;
-  throw refused("seven doesn't answer this microphone request");
+  throw refused("SLICC doesn't answer this microphone request");
 }
 
 export function cameraDevice(options) {
@@ -723,7 +723,7 @@ export function cameraPrompt({ stamp, options }) {
   if (!CAPTURE_VIDEO.includes(options?.type))
     return {
       title: 'Take a photo?',
-      body: `${asker(stamp)} asks seven to take a photo with your camera.`,
+      body: `${asker(stamp)} asks SLICC to take a photo with your camera.`,
       action: 'Take photo',
       cancel: 'Cancel',
       variant: 'confirmation',
@@ -733,7 +733,7 @@ export function cameraPrompt({ stamp, options }) {
   const both = captureMicrophone(options) ? 'camera and microphone' : 'camera';
   return {
     title: `Record the ${both}?`,
-    body: `${asker(stamp)} asks seven to record from your ${both}${lasting(options?.duration)}.`,
+    body: `${asker(stamp)} asks SLICC to record from your ${both}${lasting(options?.duration)}.`,
     action: 'Record',
     cancel: 'Cancel',
     variant: 'confirmation',
@@ -757,7 +757,7 @@ export function capturePrompt({ stamp, options }) {
     title: captureMicrophone(options)
       ? 'Capture the screen and microphone?'
       : 'Capture the screen?',
-    body: `${asker(stamp)} asks seven to capture your screen${sound}${microphone}. You pick what to share next.`,
+    body: `${asker(stamp)} asks SLICC to capture your screen${sound}${microphone}. You pick what to share next.`,
     action: 'Choose',
     cancel: 'Cancel',
     variant: 'confirmation',
@@ -774,7 +774,7 @@ export function lasting(seconds) {
 function asking(title, says, action, what, timed = false) {
   return ({ stamp, options }) => ({
     title,
-    body: `${asker(stamp)} asks seven to ${says}${timed ? lasting(options?.seconds) : ''}.`,
+    body: `${asker(stamp)} asks SLICC to ${says}${timed ? lasting(options?.seconds) : ''}.`,
     action,
     cancel: 'Cancel',
     variant: 'confirmation',
@@ -904,7 +904,7 @@ export function displayer({
         Object.keys(constraints).some((key) => !['audio', 'video'].includes(key)) ||
         JSON.stringify(constraints.audio) !== JSON.stringify(audio)
       )
-        throw refused("seven doesn't answer this microphone request");
+        throw refused("SLICC doesn't answer this microphone request");
       if (signal?.aborted) throw signal.reason;
       if (reason) throw reason;
       const devices = media();

@@ -333,7 +333,7 @@ const ROWS = {
       []
     );
     assert.equal(
-      h.warned.filter((line) => line.includes("from a connection seven doesn't hold")).length,
+      h.warned.filter((line) => line.includes("from a connection SLICC doesn't hold")).length,
       4
     );
   },
@@ -364,7 +364,7 @@ const ROWS = {
     assert.doesNotThrow(() => h.bridge.control.emitted(emit('A', 'c1')));
     await h.settle();
     assert.deepEqual(h.delivered, [], "a lingering tab whose preview is gone can't emit");
-    assert.ok(h.warned.some((line) => line.includes("from a connection seven doesn't hold")));
+    assert.ok(h.warned.some((line) => line.includes("from a connection SLICC doesn't hold")));
   },
   name: async (mutant) => {
     const h = await hub(mutant);
@@ -433,7 +433,7 @@ const ROWS = {
       { expression: '1', returnByValue: true },
       sessionId
     );
-    assert.match(answer.error?.message ?? '', /over 25 MiB, so seven refused it/);
+    assert.match(answer.error?.message ?? '', /over 25 MiB, so SLICC refused it/);
   },
   handle: async (mutant) => {
     const h = await hub(mutant);

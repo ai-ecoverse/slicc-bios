@@ -306,13 +306,13 @@ export async function judge(key, integrity, ctx) {
     const why = ruled(ctx.exceptions, name, version, ctx.pins ?? []);
     return why ? no(why) : null;
   }
-  if (!OURS.test(name)) return no(`${key} isn't one of seven's own packages`);
+  if (!OURS.test(name)) return no(`${key} isn't one of SLICC's own packages`);
   const doc = await ctx.npm.version(name, version);
   if (!doc) return no(`npm doesn't have ${short(name)} ${version}`);
   if (doc.dist?.integrity !== integrity)
     return no(`${short(name)} ${version} doesn't match npm's build`, true);
   const source = sourceOf(name, ctx.sources);
-  if (!source) return no(`${short(name)} has no publisher seven knows`);
+  if (!source) return no(`${short(name)} has no publisher SLICC knows`);
   const why =
     deprecation(name, version, doc) ??
     (await published(name, version, doc, source, ctx)) ??
@@ -1122,7 +1122,7 @@ export async function offeredNow(npm, entry) {
 }
 
 const unreadReceipt = (entry) =>
-  `Seven can't read the install receipt for ${entry.label} at /${receipt(entry.id)}, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.`;
+  `SLICC can't read the install receipt for ${entry.label} at /${receipt(entry.id)}, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.`;
 
 function readReceipt(root, entry) {
   return projectVersion(root, entry.id).catch((error) => {
@@ -1329,7 +1329,7 @@ export async function adoptRuntimes({ root, global, kernel, entries, have, runti
     const entry = runtimes.get(name);
     const was = have(name);
     let line = `${name}@${version} ${ADOPTED}`;
-    let body = `${entry.label} ${version} is in /opt/slicc/runtimes now, where seven runs runtimes; pnpm add -g doesn't install them.`;
+    let body = `${entry.label} ${version} is in /opt/slicc/runtimes now, where SLICC runs runtimes; pnpm add -g doesn't install them.`;
     try {
       if (version === PLACEHOLDER)
         throw Object.assign(new Error('placeholder'), {
@@ -1340,7 +1340,7 @@ export async function adoptRuntimes({ root, global, kernel, entries, have, runti
     } catch (error) {
       const why = error.plain ?? error.message;
       line = `${name}@${version} wasn't moved to /opt/slicc/runtimes: ${why}`;
-      body = `Seven removed ${entry.label} ${version} from pnpm's global packages and didn't install it: ${why}`;
+      body = `SLICC removed ${entry.label} ${version} from pnpm's global packages and didn't install it: ${why}`;
     }
     await pnpm(kernel, '/home', () => {}, null, ['pnpm', 'remove', '-g', name], false).catch(
       (error) => console.warn(`optional packages: pnpm remove -g ${name}: ${error.message}`)

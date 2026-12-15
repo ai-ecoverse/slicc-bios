@@ -81,7 +81,7 @@ test('slicc-audio is in the base set without ortllama, a delayed microphone requ
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /Use the microphone\?.*A program asks seven to record from your microphone for up to 1 second\./s
+    /Use the microphone\?.*A program asks SLICC to record from your microphone for up to 1 second\./s
   );
   await page.screenshot(new URL('mic-prompt-light.png', page.dir));
   await page.evaluate(() => {
@@ -119,7 +119,7 @@ test('slicc-audio is in the base set without ortllama, a delayed microphone requ
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /Use the microphone\?.*A program asks seven to listen through your microphone\./s
+    /Use the microphone\?.*A program asks SLICC to listen through your microphone\./s
   );
   await press(page, 'cancel');
   await shows(page, 'mystery 1');
@@ -152,7 +152,7 @@ test('slicc-audio is in the base set without ortllama, a delayed microphone requ
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /Play a sound\?.*A program asks seven to play a sound\./s
+    /Play a sound\?.*A program asks SLICC to play a sound\./s
   );
   await press(page, 'cancel');
   await shows(page, 'the request to play a sound was dismissed');
@@ -165,7 +165,7 @@ test('slicc-audio is in the base set without ortllama, a delayed microphone requ
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
-    /Speak aloud\?.*A program asks seven to speak aloud\./s
+    /Speak aloud\?.*A program asks SLICC to speak aloud\./s
   );
   await press(page, 'cancel');
   await shows(page, 'the request to speak aloud was dismissed');

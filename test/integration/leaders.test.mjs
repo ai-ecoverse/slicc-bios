@@ -120,7 +120,7 @@ test('an unlink by one seven leaves this seven’s certificate, so another seven
     const from = (await fingerprints()).length;
     const unanswered = await typed(page, toFake, label);
     assert.notEqual(unanswered.code, 0, unanswered.text);
-    assert.match(unanswered.text, /couldn't reach that seven through its tray/);
+    assert.match(unanswered.text, /couldn't reach that SLICC through its tray/);
     assert.ok((await fingerprints()).length > from, `${label}: the re-link reached the leader`);
   }
   await owner.evaluate(() => {

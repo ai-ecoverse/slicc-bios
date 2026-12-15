@@ -52,10 +52,10 @@ test('seven refuses its own code once a kernel process changes it, puts it back 
   );
   assert.equal(notices.length, 1);
   assert.equal(notices[0].tone, 'warning');
-  assert.equal(notices[0].title, 'Seven’s files were changed');
+  assert.equal(notices[0].title, 'SLICC’s files were changed');
   assert.match(
     notices[0].body,
-    /changed after seven installed (it|them)\. Seven didn’t run the changed code/
+    /changed after SLICC installed (it|them)\. SLICC didn’t run the changed code/
   );
   const shown = () => {
     const deep = (root) => {
@@ -116,7 +116,7 @@ test('seven stops restoring a file that changes again right after it put it back
   });
   assert.deepEqual(refused, [
     500,
-    'sw: /os/callback.js keeps changing, so seven stopped restoring it\n',
+    'sw: /os/callback.js keeps changing, so SLICC stopped restoring it\n',
   ]);
   const stopped = () =>
     document
@@ -125,7 +125,7 @@ test('seven stops restoring a file that changes again right after it put it back
       .find(({ id }) => id === 'stopped:/os/callback.js')?.body;
   assert.equal(
     await page.until(stopped),
-    'Seven keeps finding /os/callback.js changed. It stopped restoring it and won’t run it. Something on this computer may be changing seven’s files.'
+    'SLICC keeps finding /os/callback.js changed. It stopped restoring it and won’t run it. Something on this computer may be changing SLICC’s files.'
   );
   assert.match(await read(page, 'os/callback.js'), /__changed = 2/);
   const lines = (await read(page, 'var/log/slicc/integrity.log'))
@@ -192,8 +192,8 @@ test('a UI whose own code keeps changing says so instead of staying blank', asyn
   });
   assert.deepEqual(shown, {
     path: '/os/',
-    title: 'Seven couldn’t start',
-    text: 'One of seven’s files, /os/os.js, keeps changing, so seven stopped putting it back and won’t run it. Seven tries again in about 10 minutes. Reload after that.',
+    title: 'SLICC couldn’t start',
+    text: 'One of SLICC’s files, /os/os.js, keeps changing, so SLICC stopped putting it back and won’t run it. SLICC tries again in about 10 minutes. Reload after that.',
     button: 'Reload',
   });
   assert.equal(await page.evaluate(() => globalThis.__changed ?? null), null);

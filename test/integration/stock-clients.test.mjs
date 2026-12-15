@@ -12,7 +12,7 @@ import { linkNode } from './linked-node.mjs';
 
 const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
 const SETTINGS = /slicc: refused: settings for a whole session/;
-const OUT_OF_REACH = /slicc: refused: seven’s own pages and the vault are out of reach/;
+const OUT_OF_REACH = /slicc: refused: SLICC’s own pages and the vault are out of reach/;
 const STEP_MS = 30000;
 const PERMISSION_ORIGIN = 'https://ordinary.test';
 const SAME_SITE_IFRAMES_ONLY = new Set(['extension']);

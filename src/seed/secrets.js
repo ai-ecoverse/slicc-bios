@@ -3,7 +3,7 @@ import { agentFor } from './users.js';
 
 export const REST_MS = 10_000;
 export const DISMISSED_ASK = 'another request was just dismissed';
-export const UNSHOWN = "seven can't show this request yet; update seven";
+export const UNSHOWN = "SLICC can't show this request yet; update SLICC";
 export const IN_FRAME = "Save or Allow in the vault's frame.";
 const CONTROL = /\p{Cc}/gu;
 const ENDED = { withdrawn: 'withdrawn', expired: 'expired' };

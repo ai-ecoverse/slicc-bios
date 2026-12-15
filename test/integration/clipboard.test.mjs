@@ -50,7 +50,7 @@ test('/dev/clipboard, pbcopy, pbpaste, xclip, sccopy and scpaste write and read 
   await run(page, 'cat /dev/clipboard; echo "refused $?"');
   await shows(
     page,
-    "cat: /dev/clipboard: The clipboard needs seven's tab to be in front, and clipboard access allowed"
+    "cat: /dev/clipboard: The clipboard needs SLICC's tab to be in front, and clipboard access allowed"
   );
   await shows(page, 'refused 1');
   await run(page, 'printf x | cat > /dev/clipboard; echo "write refused $?"');

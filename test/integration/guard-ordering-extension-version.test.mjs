@@ -5,7 +5,7 @@ const { browserHook, browserHosts } = await import(
   process.env.CDP_SOURCE ?? '../../src/seed/cdp.js'
 );
 const message =
-  'slicc: refused: Update slicc-extension to use browser automation in seven. Reload this tab after updating.';
+  'slicc: refused: Update slicc-extension to use browser automation in SLICC. Reload this tab after updating.';
 
 function extension(t, version) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'sliccExtension');

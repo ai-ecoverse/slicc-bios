@@ -6,17 +6,17 @@ import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from 
 import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
 
 export const PROTECTED =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+  'slicc: refused: SLICC’s own pages and the vault are out of reach of browser automation';
 const TAINTED = Symbol('tainted');
 export const UNSEEN =
-  'slicc: refused: this request wasn’t seen, so it could be seven’s or the vault’s';
+  'slicc: refused: this request wasn’t seen, so it could be SLICC’s or the vault’s';
 export const FETCH = 'slicc: refused: Fetch needs a tab session; it can’t pause the whole browser';
 export const STREAM =
-  'slicc: refused: this stream wasn’t handed out by the guard, so it could be seven’s or the vault’s';
+  'slicc: refused: this stream wasn’t handed out by the guard, so it could be SLICC’s or the vault’s';
 export const FAILED =
   'slicc: refused: the CDP guard couldn’t check this answer, so it held it back';
 export const SCRIPTS =
-  'slicc: refused: scripts and bindings for later documents could run in seven’s pages or the vault, so the guard doesn’t allow them; run a script in the page you see with Runtime.evaluate instead';
+  'slicc: refused: scripts and bindings for later documents could run in SLICC’s pages or the vault, so the guard doesn’t allow them; run a script in the page you see with Runtime.evaluate instead';
 export const INHERITED =
   'slicc: refused: a browser-side navigation to about: gives the page the origin of whatever drives the browser, so the guard doesn’t send it; open a new tab on about:blank instead';
 export const INTERCEPTION =
@@ -24,7 +24,7 @@ export const INTERCEPTION =
 export const UNFLAT =
   'slicc: refused: the guard only hands out flattened sessions, so attach with flatten: true and send commands with a sessionId';
 export const UNGUARDED =
-  'slicc: refused: the guard couldn’t keep seven’s pages and the vault out of this tab, so it refuses commands there';
+  'slicc: refused: the guard couldn’t keep SLICC’s pages and the vault out of this tab, so it refuses commands there';
 export const UNANSWERED = `${UNGUARDED}: the page isn’t answering, and a dialog may be waiting in it`;
 const EXTENSION_UNANSWERED =
   "slicc: refused: this tab's page isn't answering, so the guard couldn't check its frames; a dialog may be waiting in the tab";
@@ -154,14 +154,14 @@ export async function quietTurn(targetId, ms = TURN_MS, except) {
 }
 
 export const HEADERS =
-  'slicc: refused: settings for a whole session (headers, user agent, locale, time zone, cache, network conditions, blocked URLs, emulation) could reach seven’s pages or the vault, so the guard doesn’t allow them; change a request through Fetch instead';
+  'slicc: refused: settings for a whole session (headers, user agent, locale, time zone, cache, network conditions, blocked URLs, emulation) could reach SLICC’s pages or the vault, so the guard doesn’t allow them; change a request through Fetch instead';
 export const WORLD = 'slicc: refused: that execution context belongs to a browser extension';
 export const UNSEEN_CONTEXT =
   'slicc: refused: that execution context or object is not exposed to browser automation';
 export const PROFILED =
   'slicc: refused: a browser extension runs scripts in this page, and profiling it would expose them';
 export const DEBUGGER =
-  'slicc: refused: breakpoints could run in seven’s pages or the vault, so the guard doesn’t offer the Debugger domains';
+  'slicc: refused: breakpoints could run in SLICC’s pages or the vault, so the guard doesn’t offer the Debugger domains';
 export const EXTENSION_FRAME =
   "slicc: refused: another browser extension has a frame in this tab, and Chrome doesn't let one extension debug another's frames; reload the tab, which clears that frame until the extension adds it again, or drive the tab through the linked slicc CLI";
 const FOREIGN_FRAME = /chrome-extension:\/\/ URL of different extension/i;
@@ -697,7 +697,7 @@ const SEARCHES = {
   'Page.searchInResource': ({ frameId, url }) => ['Page.getResourceContent', { frameId, url }],
 };
 export const STREAMING =
-  'slicc: refused: a streamed body can’t be checked for seven’s or the vault’s URLs, so the guard doesn’t stream bodies; read the whole body instead';
+  'slicc: refused: a streamed body can’t be checked for SLICC’s or the vault’s URLs, so the guard doesn’t stream bodies; read the whole body instead';
 const CLOSED = new Set(['url', 'scopeURL', 'scriptURL']);
 const FREE = new Set([
   'expression',

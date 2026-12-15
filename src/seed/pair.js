@@ -5,7 +5,7 @@ export const PAIR_KEY = 'slicc-pair';
 export const PAIRED_KEY = 'slicc-os.paired';
 export const PAIR_PATH = '/slicc/v1/pair';
 export const PAIRED_CONTROL =
-  "EACCES: a computer linked with slicc open or slicc pair can't control the agent yet; link it with seven's join URL instead";
+  "EACCES: a computer linked with slicc open or slicc pair can't control the agent yet; link it with SLICC's join URL instead";
 export const SIGNAL_PATH = '/slicc/v1/signal';
 export const FIRST_PORT = 17117;
 export const LAST_PORT = 17126;
@@ -17,7 +17,7 @@ export const PROMPT_MS = 120_000;
 export const BACKOFF_MIN = 1_000;
 export const BACKOFF_MAX = 30_000;
 export const NOT_A_LINK = 'That isn’t a pairing link from slicc pair.';
-export const BUSY = 'Seven is already linking a computer.';
+export const BUSY = 'SLICC is already linking a computer.';
 export const NOTHING = 'There’s no pairing to confirm.';
 const VALUE = /^(\d{1,5})\.([A-Za-z0-9_-]{22})\.([0-9a-f]{64})$/;
 const PERMISSIONS = ['loopback-network', 'local-network-access', 'local-network'];
@@ -38,9 +38,9 @@ export function parsePairing(text) {
   if (!found) throw new Error(NOT_A_LINK);
   const port = Number(found[1]);
   if (port >= 9222 && port <= 9229)
-    throw new Error(`Seven never pairs over port ${port}: it’s a browser’s debugging port.`);
+    throw new Error(`SLICC never pairs over port ${port}: it’s a browser’s debugging port.`);
   if (port < 1024 || port > 65535)
-    throw new Error(`Seven never pairs over port ${port}: slicc listens on ports 1024 to 65535.`);
+    throw new Error(`SLICC never pairs over port ${port}: slicc listens on ports 1024 to 65535.`);
   return { port, token: found[2], fingerprint: found[3] };
 }
 
@@ -104,13 +104,13 @@ export function localNetwork(
 }
 
 const BLOCKED =
-  'This browser blocks seven from reaching apps on this computer. Allow local network access in this site’s settings, then try again.';
+  'This browser blocks SLICC from reaching apps on this computer. Allow local network access in this site’s settings, then try again.';
 export const MIXED =
-  'Safari doesn’t let an https page reach slicc on this computer, so seven can’t pair here. Use the join command under Link another device, or open seven in Chrome, Edge or Firefox.';
+  'Safari doesn’t let an https page reach slicc on this computer, so SLICC can’t pair here. Use the join command under Link another device, or open SLICC in Chrome, Edge or Firefox.';
 const UNREACHABLE = (port) =>
   `Nothing answered on port ${port}, or slicc refused this page’s origin: is slicc still running on this computer?`;
 const UNPREPARED =
-  'Seven couldn’t prepare the link: this browser gave it no network addresses for it.';
+  'SLICC couldn’t prepare the link: this browser gave it no network addresses for it.';
 const REFUSED =
   'slicc refused this pairing link: it’s wrong, already used or expired. Press Enter in slicc for a new one.';
 
@@ -253,7 +253,7 @@ export function keeper({ timers, live, reconnect }) {
 }
 
 const forgottenNote = (pin) =>
-  `${String(pin.name ?? 'slicc').replace(/^slicc\b/i, 'SLICC')} no longer knows this seven. Pair it again.`;
+  `${String(pin.name ?? 'slicc').replace(/^slicc\b/i, 'SLICC')} no longer knows this SLICC. Pair it again.`;
 
 export function pinRow(id, pin) {
   return {

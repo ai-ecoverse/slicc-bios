@@ -9,9 +9,9 @@ const RECEIPT = 'var/lib/slicc/optional/pydata/package.json';
 const RETIRED = 'var/lib/slicc/optional/olddata/package.json';
 const SENTINEL = 'home/cone/sentinel.txt';
 const UNREAD =
-  "Seven can't read the install receipt for Python data tools at /var/lib/slicc/optional/pydata/package.json, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.";
+  "SLICC can't read the install receipt for Python data tools at /var/lib/slicc/optional/pydata/package.json, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.";
 const UNREAD_RETIRED =
-  "Seven can't read the install receipt for Old data tools at /var/lib/slicc/optional/olddata/package.json, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.";
+  "SLICC can't read the install receipt for Old data tools at /var/lib/slicc/optional/olddata/package.json, so it can't tell which version is installed. Retry checks the receipt again without reinstalling the project.";
 
 const read = async (path) =>
   JSON.parse(await readFile(new URL(`../../src/packages/optional/${path}`, import.meta.url)));

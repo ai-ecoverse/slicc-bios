@@ -136,7 +136,7 @@ async function checked(path, file) {
   const bytes = await file.arrayBuffer();
   const actual = await sha256(bytes);
   if (record?.size !== bytes.byteLength || record.sha256 !== actual) {
-    throw new Changed(path, 'was changed after seven installed it', {
+    throw new Changed(path, 'was changed after SLICC installed it', {
       expected: record?.sha256 ?? null,
       actual,
     });
@@ -148,7 +148,7 @@ async function checked(path, file) {
 async function missing(path) {
   const record = treeOf(path) && (await withWriter(async () => (await integrity()).lookup(path)));
   if (record) {
-    throw new Changed(path, 'was removed after seven installed it', {
+    throw new Changed(path, 'was removed after SLICC installed it', {
       expected: record.sha256,
       actual: null,
     });
@@ -173,7 +173,7 @@ async function heal(scope, path) {
 }
 
 async function census(request, asker) {
-  const denied = () => failed(403, 'sw: the storage census needs a controlled seven window');
+  const denied = () => failed(403, 'sw: the storage census needs a controlled SLICC window');
   if (
     request.method !== 'GET' ||
     request.mode === 'navigate' ||
@@ -216,7 +216,7 @@ async function stop(path) {
 
 async function refuse(error, request, scope) {
   if (!(error instanceof Changed)) throw error;
-  if (await updating()) return failed(503, `sw: seven is updating ${error.path}, try again`);
+  if (await updating()) return failed(503, `sw: SLICC is updating ${error.path}, try again`);
   if (error.recorded) {
     const { fresh, stopped } = await withWriter(async () => {
       const result = await (await integrity()).tamper(error.path, error.hashes);
@@ -229,7 +229,7 @@ async function refuse(error, request, scope) {
     });
     if (stopped) {
       if (fresh) await stop(error.path);
-      return failed(500, `sw: ${error.path} keeps changing, so seven stopped restoring it`);
+      return failed(500, `sw: ${error.path} keeps changing, so SLICC stopped restoring it`);
     }
   }
   if (request.mode === 'navigate') return Response.redirect(BIOS_URL, 302);
@@ -413,7 +413,7 @@ function watched(response, request, controller, client) {
   const ended = new Promise((_, reject) => {
     open.end = () => {
       open.ended = true;
-      reject(new Error(`sw: seven updated, so ${pathname} stopped`));
+      reject(new Error(`sw: SLICC updated, so ${pathname} stopped`));
     };
   });
   ended.catch(() => {});

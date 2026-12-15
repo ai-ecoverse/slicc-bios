@@ -60,7 +60,7 @@ test('a notices subscriber that throws, registered before a healthy one, leaves 
   const seen = [];
   notices.on('notices', broke);
   notices.on('notices', (list) => seen.push(list.map((notice) => notice.id)));
-  assert.equal(notices.show({ id: 'storage', title: 'Seven’s files may be cleared' }), true);
+  assert.equal(notices.show({ id: 'storage', title: 'SLICC’s files may be cleared' }), true);
   notices.dismiss('storage');
   assert.deepEqual(seen, [['storage'], []]);
   assert.deepEqual(notices.list(), []);
@@ -73,9 +73,9 @@ test("a composer subscriber that throws in the owner's tab, registered before a 
   const owner = [];
   composer.on(broke);
   composer.on((line) => owner.push(line));
-  composer.hold('Seven is starting its agent.');
-  assert.equal(composer.held(), 'Seven is starting its agent.');
-  assert.deepEqual(owner, ['Seven is starting its agent.']);
+  composer.hold('SLICC is starting its agent.');
+  assert.equal(composer.held(), 'SLICC is starting its agent.');
+  assert.deepEqual(owner, ['SLICC is starting its agent.']);
   assert.deepEqual(warnings(warned), ['composer: the panel broke']);
 });
 
@@ -92,9 +92,9 @@ test("a composer subscriber that throws in a follower's mirror, registered befor
   const follower = [];
   mirror.on(broke);
   mirror.on((line) => follower.push(line));
-  for (const listener of held) listener('Seven is starting its agent.');
-  assert.equal(mirror.held(), 'Seven is starting its agent.');
-  assert.deepEqual(follower, ['Seven is starting its agent.']);
+  for (const listener of held) listener('SLICC is starting its agent.');
+  assert.equal(mirror.held(), 'SLICC is starting its agent.');
+  assert.deepEqual(follower, ['SLICC is starting its agent.']);
   assert.deepEqual(warnings(warned), ['composer: the panel broke']);
 });
 
@@ -201,7 +201,7 @@ test('after a blocked sign-in window, Support is signed out and a second sign-in
   });
   const blocked = {
     message:
-      "The browser blocked the sign-in window. Try signing in again when seven's main tab is ready.",
+      "The browser blocked the sign-in window. Try signing in again when SLICC's main tab is ready.",
   };
   const attempt = ['signing-in', 'signed-out'];
 

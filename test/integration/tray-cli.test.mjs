@@ -322,7 +322,7 @@ test('slicc tray in seven: a cone’s url, rotate and unlink wait for approval, 
     const scoop = await typed(page, `sudo -u scoop-probe slicc tray ${op}`, `scoop${op}`);
     assert.equal(await trays(page), 0);
     assert.equal(scoop.code, 3, `${scoop.out}\n${scoop.err}`);
-    assert.match(scoop.err, /only root and members of sudo may reach another seven/);
+    assert.match(scoop.err, /only root and members of sudo may reach another SLICC/);
     assert.doesNotMatch(`${scoop.out}${scoop.err}`, /\/join\//);
   }
 

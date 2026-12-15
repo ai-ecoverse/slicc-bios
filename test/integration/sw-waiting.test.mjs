@@ -187,7 +187,7 @@ test('while the tab holds a half-read download from the old worker, it says seve
   assert.deepEqual(
     { title: notice.title, body: notice.body, actions: notice.actions },
     {
-      title: 'Seven updated',
+      title: 'SLICC updated',
       body: 'This tab is still loading /os/held.bin with the old version. Reload to apply the update; that load stops.',
       actions: [{ id: 'reload', label: 'Reload' }],
     }
@@ -299,7 +299,7 @@ test('when the old worker is slow to say which streams it serves, seven updated 
   );
   assert.deepEqual(
     { title: notice.title, body: notice.body, actions: notice.actions },
-    { title: 'Seven updated', body: NAMED, actions: [{ id: 'reload', label: 'Reload' }] }
+    { title: 'SLICC updated', body: NAMED, actions: [{ id: 'reload', label: 'Reload' }] }
   );
   assert.deepEqual(await workers(page), {
     active: 'activated',
@@ -328,7 +328,7 @@ test('when another seven tab holds the download, the owner names that tab instea
   assert.deepEqual(
     { body: notice.body, actions: notice.actions },
     {
-      body: 'Another seven tab is still loading /os/held.bin with the old version. Close or reload that tab to apply the update.',
+      body: 'Another SLICC tab is still loading /os/held.bin with the old version. Close or reload that tab to apply the update.',
       actions: [],
     }
   );

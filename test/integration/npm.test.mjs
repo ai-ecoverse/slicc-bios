@@ -188,7 +188,7 @@ test('the gate refuses drift: a locked integrity that isn’t npm’s, a version
 test('the gate refuses a dependency from outside ai-ecoverse unless the base set locks it', async () => {
   const { npm } = gate([GIT]);
   assert.deepEqual(await npm.gate(lockOf(key(GIT), 'left-pad@1.3.1'), key(GIT)), {
-    why: "left-pad@1.3.1 isn't one of seven's own packages",
+    why: "left-pad@1.3.1 isn't one of SLICC's own packages",
   });
 });
 
@@ -213,7 +213,7 @@ test('the gate refuses a package whose publisher seven doesn’t know, and a sli
   const cdp = { name: '@ai-ecoverse/slicc-cdp', version: '1.30.13', provenance: false };
   const { npm } = gate([stranger, cdp], { tags: { [cdp.name]: { certified: '1.30.13' } } });
   assert.deepEqual(await npm.gate(lockOf(key(stranger)), key(stranger)), {
-    why: 'new-thing has no publisher seven knows',
+    why: 'new-thing has no publisher SLICC knows',
   });
   assert.deepEqual(await npm.gate(lockOf(key(cdp)), key(cdp)), {
     why: 'npm has no record of where it was built',

@@ -137,7 +137,7 @@ test('a pairing link in the address is tidied before seven boots, and seven stil
   assert.equal(where.hash, '');
   assert.equal(
     (await network(page)).links.pairing.error,
-    'Seven never pairs over port 9222: it’s a browser’s debugging port.'
+    'SLICC never pairs over port 9222: it’s a browser’s debugging port.'
   );
   assert.deepEqual(page.errors, []);
 });
@@ -259,7 +259,7 @@ test('when the settings from the link can’t be stored, the address is tidied a
   );
   assert.equal(
     line,
-    'Seven couldn’t store the settings from the link (Tailscale). Allow site storage and open the link again.'
+    'SLICC couldn’t store the settings from the link (Tailscale). Allow site storage and open the link again.'
   );
   const where = await addresses(page);
   assert.equal(where.hash, '#users=enforce');

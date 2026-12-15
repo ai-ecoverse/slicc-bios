@@ -338,7 +338,7 @@ test('while the UI can’t show a secret approval, an ask is refused at once and
   );
   assert.deepEqual(answer.reply, {
     v: 1,
-    error: { code: 'EACCES', message: "seven can't show this request yet; update seven" },
+    error: { code: 'EACCES', message: "SLICC can't show this request yet; update SLICC" },
   });
   assert.deepEqual(await secrets(page), []);
   const opened = await page.evaluate(

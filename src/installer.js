@@ -191,7 +191,7 @@ async function receive(url, signal) {
   if (response === stalled) return stalled;
   if (madeByWorker(url, response)) {
     throw new Error(
-      `${response.status} ${url} came from a service worker, not the network: close every tab of ${self.location.origin} and open seven again`
+      `${response.status} ${url} came from a service worker, not the network: close every tab of ${self.location.origin} and open SLICC again`
     );
   }
   heard = Date.now();
@@ -474,7 +474,7 @@ async function holders() {
   const by = mine
     ? `this installer's other run, ${Math.round((Date.now() - mine.since) / 1000)} s in${at ? `, at ${at}` : ''}`
     : held.some(({ name }) => name === 'slicc-packages')
-      ? 'another seven tab'
+      ? 'another SLICC tab'
       : 'nobody now';
   return `held by ${by}${waiting > 1 ? `, ${waiting - 1} more waiting` : ''}`;
 }

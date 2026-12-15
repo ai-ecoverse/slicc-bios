@@ -188,7 +188,7 @@ test('a running kernel program reads the service worker’s integrity.log append
   });
   assert.deepEqual(refused, [
     500,
-    'sw: /os/callback.js keeps changing, so seven stopped restoring it\n',
+    'sw: /os/callback.js keeps changing, so SLICC stopped restoring it\n',
   ]);
   assert.deepEqual(await page.evaluate(() => window.watched), {
     status: 0,
