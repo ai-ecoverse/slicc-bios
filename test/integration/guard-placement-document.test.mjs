@@ -309,6 +309,95 @@ for (const [route, outcome] of [
     assert.equal(w.delivered.filter((m) => m.id === cmd.id && m.sessionId === page).length, 1);
   });
 
+for (const [phase, change] of [
+  ['proof', 'other tab'],
+  ['reply', 'other tab'],
+  ['proof', 'own child'],
+  ['reply', 'own parent'],
+  ['reply', 'unknown target'],
+  ['reply', 'extra physical owner'],
+  ['reply', 'unattributed then other tab'],
+])
+  test(`an attached screenshot keeps its own document across an ordinary commit: ${phase}, ${change}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const route = phase === 'proof' ? 'extension' : 'devtools';
+    const { w, page } = await attachedPage(t, route, { reacquire: true });
+    const root = w.targets.get('page');
+    const sibling = w.target('sibling', 'page', {
+      ...plainFrame('sibling'),
+      loaderId: 'sibling-doc',
+    });
+    const other = await w.attach('sibling');
+    const mark = w.sent.length;
+    const pause = phase === 'proof' ? 'DOM.getFrameOwner' : picture;
+    w.hold((m) => {
+      if (m.method === pause) return true;
+      if (m.method !== 'DOM.getFrameOwner') return false;
+      queueMicrotask(() => w.release(m, { result: { backendNodeId: 17 } }));
+      return true;
+    });
+    const shot = w.request(picture, { format: 'png' }, page);
+    await flush();
+    const pending = w.held.find((m) => m.method === pause);
+    assert.ok(pending, `the original ${phase} is outstanding`);
+    const count = () =>
+      w.clients(mark).filter((m) => m.id === shot.id && m.sessionId === page).length;
+    assert.equal(count(), phase === 'proof' ? 0 : 1);
+    if (change === 'unattributed then other tab') {
+      w.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'unknown',
+        params: { frame: { ...plainFrame('unplaced'), loaderId: 'unplaced-doc' } },
+      });
+      await flush();
+    }
+    const [sessionId, frame] =
+      change === 'own child'
+        ? [issued, w.targets.get('kid').tree.frame]
+        : change === 'own parent'
+          ? [page, root.tree.frame]
+          : change === 'unknown target'
+            ? ['unknown', { ...plainFrame('unplaced'), loaderId: 'unplaced-doc' }]
+            : [other, { ...sibling.tree.frame, loaderId: 'sibling-next' }];
+    if (sessionId === other) sibling.tree.frame = frame;
+    w.emit({ method: 'Page.frameNavigated', sessionId, params: { frame } });
+    await flush();
+    if (change === 'extra physical owner')
+      root.dom.children.push({ ...root.dom.children[0], backendNodeId: 18 });
+    w.hold((m) => {
+      if (m.method !== picture && m.method !== 'DOM.getFrameOwner') return false;
+      queueMicrotask(() =>
+        w.release(m, { result: m.method === picture ? { data: png } : { backendNodeId: 17 } })
+      );
+      return true;
+    });
+    w.release(pending, { result: phase === 'proof' ? { backendNodeId: 17 } : { data: png } });
+    const answer = await shot.answer;
+    if (change === 'other tab') {
+      assert.ok(
+        answer.result?.data === png,
+        'the caller gets the original backend PNG, not a retry or an error'
+      );
+      assert.equal(count(), 1);
+      const receipts = w.sent.slice(mark),
+        dispatch = receipts.findIndex((m) => m.id === shot.id);
+      for (const side of [receipts.slice(0, dispatch), receipts.slice(dispatch + 1)]) {
+        assert.equal(side.filter((m) => m.method === 'DOM.getFrameOwner').length, 1);
+        for (const sid of [page, issued])
+          assert.equal(
+            side.filter((m) => m.method === 'DOMSnapshot.captureSnapshot' && m.sessionId === sid)
+              .length,
+            1
+          );
+      }
+    } else {
+      assert.equal(answer.error?.message, PROTECTED);
+      assert.equal(answer.result, undefined);
+      assert.equal(count(), phase === 'proof' ? 0 : 1);
+    }
+  });
+
 for (const change of [
   'loader',
   'URL',

@@ -4628,7 +4628,7 @@ class Guard {
 
   pictureCurrent({ picture, target, owner, caller, parent, first, members }) {
     return (
-      this.documentVersion === picture.version &&
+      this.pictureVersionCurrent(picture, first) &&
       this.proofEpoch.get(target) === picture.epoch &&
       first.group?.edges.size === members.size &&
       this.aggregateBranches.get(owner)?.size === 1 &&
@@ -4642,6 +4642,19 @@ class Guard {
       ![...this.sessions].some(
         ([sid, peer]) => peer.targetId === target && sid !== picture.issued.session
       )
+    );
+  }
+
+  pictureVersionCurrent(picture, first) {
+    const version = picture.version;
+    if (version === this.documentVersion) return true;
+    const commit = this.picturePageCommit;
+    return (
+      commit?.from === version &&
+      commit.to === this.documentVersion &&
+      commit.target !== first.owner &&
+      commit.target !== first.frame &&
+      commit.target !== first.target
     );
   }
 
@@ -8130,6 +8143,7 @@ class Guard {
       this.proofCommits.delete(targetId);
     if (method !== 'Page.frameNavigated' || !params.frame) return;
     const frame = params.frame;
+    const beforeFrame = this.documentVersion;
     if (this.aggregateParents.size) this.endAggregateDocument(sessionId, frame);
     this.inventoryCommit(sessionId, frame);
     this.forgetBindings(frame.id, frame.parentId ? undefined : targetId);
@@ -8176,8 +8190,32 @@ class Guard {
     this.noteGuardianCommit(targetId, nav, root, frame);
     this.noteError(frame, sessionId, confirmed);
     if (publishedIframe) this.cutCommittedRoot(sessionId, publishedIframe, frame);
-    if (pageRoot && this.shown.has(sessionId) && this.published.has(sessionId))
+    if (pageRoot && this.shown.has(sessionId) && this.published.has(sessionId)) {
       this.cutCommittedRoot(sessionId, page, frame);
+      this.notePicturePageCommit(frame, sessionId, page, beforeFrame, observed);
+    }
+  }
+
+  notePicturePageCommit(frame, session, entry, from, observed) {
+    const target = entry.targetId;
+    const own = this.ownOrigins.get(target);
+    if (
+      !observed ||
+      !this.aggregateBranches.size ||
+      frame.id !== target ||
+      !this.publishing(session, target, entry) ||
+      this.retiredTargets.has(target) ||
+      this.parents.has(target) ||
+      this.scopes.get(target)?.parent ||
+      own?.frame !== target ||
+      own.loader !== frame.loaderId ||
+      own.positive ||
+      !httpLocation(frame.url) ||
+      !this.sameDocumentOrdinary(frame.url) ||
+      frame.securityOrigin !== URL.parse(frame.url)?.origin
+    )
+      return;
+    this.picturePageCommit = { target, from, to: this.documentVersion };
   }
 
   noteGuardianCommit(targetId, nav, root, frame) {
