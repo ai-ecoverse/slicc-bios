@@ -242,7 +242,7 @@ const MARKER = 'installing';
 export const PENDING = (folder) => `An install in /${folder} is still pending. Run Retry first.`;
 
 export const UNREAD = ({ folder, state }) =>
-  `Seven can't read /${state}/user.json, the list of packages you added to /${folder}, so it left the install in /${folder} pending. Fix or move that file in the terminal, then press Retry.`;
+  `SLICC can't read /${state}/user.json, the list of packages you added to /${folder}, so it left the install in /${folder} pending. Fix or move that file in the terminal, then press Retry.`;
 
 async function handle(root, path) {
   const names = path.split('/');
@@ -296,7 +296,7 @@ async function relaxed(kernel, root, project, report, to, lock, certs) {
   try {
     await pnpm(kernel, cwd, report, to, RELAXED);
   } catch (error) {
-    return `Couldn't install your packages in ${cwd} (${firstLine(error.message)}). Seven went back to its own versions; Retry, or remove the package.`;
+    return `Couldn't install your packages in ${cwd} (${firstLine(error.message)}). SLICC went back to its own versions; Retry, or remove the package.`;
   }
   const found = await untested(
     (await text(root, `${project.folder}/pnpm-lock.yaml`)) ?? '',
@@ -304,7 +304,7 @@ async function relaxed(kernel, root, project, report, to, lock, certs) {
     certs
   );
   if (!found.length) return null;
-  return `Needs ${found.join(', ')}, which seven hasn't tested. Seven went back to its own versions.`;
+  return `Needs ${found.join(', ')}, which SLICC hasn't tested. SLICC went back to its own versions.`;
 }
 
 async function inspect(root, project, force) {

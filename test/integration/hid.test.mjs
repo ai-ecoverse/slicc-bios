@@ -250,7 +250,7 @@ test('an agent’s hid request shows one click item, Choose… opens the chooser
   const result = await finished(page, chosen);
   assert.match(result.stdout, /hid1\s+0x320f:0x5044/, result.stderr);
   assert.match(result.stdout, /agent 0/);
-  assert.match(result.stderr, /hid: waiting for a click in seven's tab: choose a HID device/);
+  assert.match(result.stderr, /hid: waiting for a click in SLICC's tab: choose a HID device/);
   assert.deepEqual(await page.evaluate(() => window.hidLog.chooser), [
     { active: true, filters: [] },
   ]);
@@ -329,11 +329,11 @@ test('the HID devices switch sits after USB devices and before Bluetooth and MID
   await page.evaluate(() => window.report(1, [0x6f, 0x6b]));
   await shows(page, '01 6f 6b');
   await hidSwitch(page, false);
-  await shows(page, "hid: HID devices are off in seven's settings");
+  await shows(page, "hid: HID devices are off in SLICC's settings");
   await shows(page, 'watch 1');
   assert.match(
     await screen(page),
-    /01 6f 6b[\s\S]*hid: HID devices are off in seven's settings[\s\S]*watch 1/
+    /01 6f 6b[\s\S]*hid: HID devices are off in SLICC's settings[\s\S]*watch 1/
   );
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.hidLog.closed), 1);
@@ -347,10 +347,10 @@ test('the HID devices switch sits after USB devices and before Bluetooth and MID
   await shows(page, 'get off 1');
   const off = await screen(page);
   for (const name of ['list', 'request', 'open', 'watch', 'send', 'get'])
-    assert.match(off, new RegExp(`hid: HID devices are off in seven's settings\\s+${name} off 1`));
+    assert.match(off, new RegExp(`hid: HID devices are off in SLICC's settings\\s+${name} off 1`));
   const agent = await asCone(page, 'hid request; echo "agent off $?"');
   assert.match(agent.stdout, /agent off 1/);
-  assert.match(agent.stderr, /HID devices are off in seven's settings/);
+  assert.match(agent.stderr, /HID devices are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.hidLog.chooser), []);
   assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
   assert.equal(await page.evaluate(() => window.hidLog.opened), 1);
@@ -401,7 +401,7 @@ test('turning HID devices off while a hid open is still in flight closes the dev
   await hidSwitch(page, false);
   await page.evaluate(() => window.release('open'));
   await shows(page, 'pending 1');
-  assert.match(await screen(page), /hid: HID devices are off in seven's settings\s+pending 1/);
+  assert.match(await screen(page), /hid: HID devices are off in SLICC's settings\s+pending 1/);
   await page.until(() => window.hidLog.closed === 1);
   assert.equal(await page.evaluate(() => window.hidLog.opened), 1);
   assert.equal(await page.evaluate(() => window.hidOpen()), false);
@@ -427,7 +427,7 @@ test('turning HID devices off while an agent’s hid request waits on the click,
   await pressDeep(page, `${CLICK} [data-action="once"]`);
   const refused = await finished(page, clicked);
   assert.match(refused.stdout, /click off 1/);
-  assert.match(refused.stderr, /hid: HID devices are off in seven's settings/);
+  assert.match(refused.stderr, /hid: HID devices are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.hidLog.chooser), []);
 
   await hidSwitch(page, true);
@@ -440,7 +440,7 @@ test('turning HID devices off while an agent’s hid request waits on the click,
   await page.evaluate(() => window.release('chooser'));
   const late = await finished(page, choosing);
   assert.match(late.stdout, /chooser off 1/);
-  assert.match(late.stderr, /hid: HID devices are off in seven's settings/);
+  assert.match(late.stderr, /hid: HID devices are off in SLICC's settings/);
   assert.doesNotMatch(late.stdout, /hid1\s+0x320f/);
   assert.deepEqual(await page.evaluate(() => window.hidLog.chooser), [
     { active: true, filters: [] },

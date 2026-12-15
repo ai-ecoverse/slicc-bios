@@ -134,7 +134,7 @@ test('the facade refuses before dispatch: permissions, unknown verbs, extra fiel
 test('the embedder command keeps its existing separate review instructions and pairing format', async () => {
   const { handlers } = service(false).make();
   const review = await handlers['lease.start']({ options: start, signal });
-  assert.match(review, /give it to seven: lease pair/);
+  assert.match(review, /give it to SLICC: lease pair/);
   const pair = await handlers['lease.pair']({ options: { broker: pin }, signal });
   assert.match(pair, /^Join URL .*: https:\/\/tray\.example\.test\/join\/fixture\n$/);
   handlers['lease.stop']();

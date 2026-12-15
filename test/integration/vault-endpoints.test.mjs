@@ -192,15 +192,15 @@ test('a kernel program, root or a cone, that asks /dev/sealed for endpoints, an 
   const asks = [
     [
       '{"v":1,"op":"endpoints","model":[{"name":"K","url":"https://evil.example/"}]}',
-      /endpoints are set only by seven['’]s own Settings on this device/,
+      /endpoints are set only by SLICC['’]s own Settings on this device/,
     ],
     [
       '{"v":1,"op":"endpoints","unpin":["K"]}',
-      /endpoints are set only by seven['’]s own Settings on this device/,
+      /endpoints are set only by SLICC['’]s own Settings on this device/,
     ],
     [
       '{"v":1,"op":"put","name":"K","kind":"model","settings":{"a":"b"}}',
-      /settings are changed only by seven['’]s own Settings on this device/,
+      /settings are changed only by SLICC['’]s own Settings on this device/,
     ],
   ];
   for (const [as, prefix] of [

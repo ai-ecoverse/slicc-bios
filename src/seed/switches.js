@@ -2,7 +2,7 @@ import { told } from './tabs.js';
 
 export const SWITCHES_KEY = 'slicc-os.switches';
 
-export const switchedOff = (what) => `${what} capture is off in seven's settings`;
+export const switchedOff = (what) => `${what} capture is off in SLICC's settings`;
 
 export function createSwitches({
   storage = globalThis.localStorage,

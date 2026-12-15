@@ -1015,7 +1015,7 @@ export function createLinks({
   makePeer,
   onLink = () => {},
   timers,
-  name = 'seven',
+  name = 'SLICC',
   kernel = null,
   serveFs = null,
   agent = null,
@@ -1570,7 +1570,7 @@ const OFFERS = ['net', 'http', 'ssh'];
 export function device(link) {
   const { peer } = link;
   const caps = Array.isArray(peer?.caps) ? peer.caps : [];
-  const fallback = link.kind === 'seven' ? 'seven' : 'slicc';
+  const fallback = link.kind === 'seven' ? 'SLICC' : 'slicc';
   return {
     id: link.id ?? link.key,
     name: String(peer?.name ?? (link.mode === 'local' ? 'slicc on this computer' : fallback)),

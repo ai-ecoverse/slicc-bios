@@ -21,8 +21,8 @@ importers:
         specifier: 1.5.0
         version: 1.5.0
       '@ai-ecoverse/slicc-devices':
-        specifier: 1.7.2
-        version: 1.7.2
+        specifier: 1.7.3
+        version: 1.7.3
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.204.4
         version: 1.204.4
@@ -71,8 +71,8 @@ packages:
     engines: {node: '>=24', slicc-kernel: '>=1.153.0'}
     hasBin: true
 
-  '@ai-ecoverse/slicc-devices@1.7.2':
-    resolution: {integrity: sha512-LatJGdZYpKIC2ZSHbFqZizsb/j8kKCDzegxoa8YA1QraMsag0SJUvigC/w/msGK+yBp6LDxqX/I2Rud/D+NmLw==}
+  '@ai-ecoverse/slicc-devices@1.7.3':
+    resolution: {integrity: sha512-JoxyyTRhoFI0Uw4VCaRQ20Np7VnZuWWlBsTI5B4FTfhyqsQ8vbgTNkCeTw9EZ0sSFS6iD/h5dbEY0VHeGRQGGw==}
     engines: {node: '>=24', slicc-kernel: '>=1.183.0'}
 
   '@ai-ecoverse/slicc-kernel@1.204.4':
@@ -284,7 +284,7 @@ snapshots:
 
   '@ai-ecoverse/slicc-capture@1.5.0': {}
 
-  '@ai-ecoverse/slicc-devices@1.7.2':
+  '@ai-ecoverse/slicc-devices@1.7.3':
     dependencies:
       esptool-js: 0.7.1
 

@@ -56,7 +56,7 @@ test('the agent wipes the 3.x key store once, says which accounts to add again, 
       .model.notices.list()
       .find((item) => item.id === 'keys-moved')
   );
-  assert.equal(notice.title, "Your keys moved to seven's vault.");
+  assert.equal(notice.title, "Your keys moved to SLICC's vault.");
   assert.equal(
     notice.body,
     'Add them again in Settings › Accounts: Adobe, Bedrock, and the MCP server github.'

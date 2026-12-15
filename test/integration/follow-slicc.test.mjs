@@ -260,7 +260,7 @@ test('in seven’s terminal a cone’s slicc prompts, watches and aborts another
   );
   assert.match(first.text, /doesn't allow remote control from this one/);
   const linked = await device(owner, []);
-  assert.equal(linked.name, `seven on ${new URL(followers.url).host}`);
+  assert.equal(linked.name, `SLICC on ${new URL(followers.url).host}`);
   assert.equal(linked.control.allowed, false);
   assert.equal(await certificate(page, hub.url), 'kept');
   const before = asked.length;
@@ -371,7 +371,7 @@ test('in seven’s terminal a cone’s slicc prompts, watches and aborts another
     'elsewhere'
   );
   assert.equal(elsewhere.code, 3, elsewhere.text);
-  assert.match(elsewhere.text, /isn't on a tray hub this seven links through/);
+  assert.match(elsewhere.text, /isn't on a tray hub this SLICC links through/);
 
   const made = await sh(
     page,
@@ -381,7 +381,7 @@ test('in seven’s terminal a cone’s slicc prompts, watches and aborts another
   assert.doesNotMatch(made.out, /sudo/);
   const scoop = await typed(page, `sudo -u scoop-probe slicc '${joinUrl}' watch`, 'scoop');
   assert.equal(scoop.code, 3, scoop.text);
-  assert.match(scoop.text, /only root and members of sudo may reach another seven/);
+  assert.match(scoop.text, /only root and members of sudo may reach another SLICC/);
   const denials = await logged(page, /"user":"scoop-probe"/);
   const denial = denials
     .split('\n')

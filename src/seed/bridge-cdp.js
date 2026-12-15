@@ -16,9 +16,9 @@ export const NO_DESCRIPTION = "the node can't be described";
 export const NO_NODE_IDS =
   'the preview bridge has no DOM node ids; describe a node by its objectId';
 export const BY_BACKEND = 'the preview bridge resolves nodes by backendNodeId only';
-export const NO_HUB = "seven isn't connected to the serve hub";
+export const NO_HUB = "SLICC isn't connected to the serve hub";
 export const NO_TARGET = 'No target with given id found';
-export const STALE = 'the serve hub no longer had it after seven reconnected';
+export const STALE = 'the serve hub no longer had it after SLICC reconnected';
 export const HANDLE = '7';
 export const PREVIEW_ROUTE = { kind: 'preview' };
 export const TARGET_PREFIX = 'preview:';
@@ -243,7 +243,7 @@ export const REPLY_BYTES = 25 * 1024 * 1024;
 export const URL_CHARS = 2048;
 export const CLAIM_CHARS = 512;
 export const NO_ORIGIN = 'about:invalid';
-export const TOO_BIG = `the visitor's answer is over ${REPLY_BYTES / 1024 / 1024} MiB, so seven refused it`;
+export const TOO_BIG = `the visitor's answer is over ${REPLY_BYTES / 1024 / 1024} MiB, so SLICC refused it`;
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
 const encoder = new TextEncoder();
 

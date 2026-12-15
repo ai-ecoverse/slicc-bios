@@ -13,7 +13,7 @@ export const CLOSE_OTHERS =
 export const FACTS = [
   'Older versions of SLICC can’t open this storage after the update.',
   'Until the update commits, you can cancel the conversion. Once it has committed, it can’t be undone.',
-  'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
+  'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting SLICC’s version in place doesn’t bring the old format back. SLICC doesn’t make this backup for you.',
 ];
 
 export const RUNS = [
@@ -31,8 +31,8 @@ export const RUNS = [
 const VIEWS = {
   'cutover-required': {
     tone: 'confirmation',
-    title: 'Update seven’s storage?',
-    lead: 'This seven keeps its files in a faster format, so it has to update this storage before it can open it. Seven won’t convert this storage unless you choose Update storage.',
+    title: 'Update SLICC’s storage?',
+    lead: 'This version of SLICC keeps its files in a faster format, so it has to update this storage before it can open it. SLICC won’t convert this storage unless you choose Update storage.',
     steps: ['Before you update, close all other SLICC tabs and workers using this storage.'],
     facts: true,
     actions: [
@@ -44,7 +44,7 @@ const VIEWS = {
     tone: 'confirmation',
     title: 'Close other SLICC tabs',
     lead: CLOSE_OTHERS,
-    steps: ['Seven checks again only when you choose Retry.'],
+    steps: ['SLICC checks again only when you choose Retry.'],
     facts: true,
     actions: [
       ['cancel', 'Cancel'],
@@ -53,20 +53,20 @@ const VIEWS = {
   },
   'cutover-unavailable': {
     tone: 'warning',
-    title: 'Seven can’t update this storage',
-    lead: 'Seven can’t make sure that nothing else is writing to this storage, so it won’t update it. Retrying won’t change that.',
+    title: 'SLICC can’t update this storage',
+    lead: 'SLICC can’t make sure that nothing else is writing to this storage, so it won’t update it. Retrying won’t change that.',
     steps: [
-      'Cancel stops this conversion. Seven hasn’t verified that an older version of SLICC can open this storage.',
-      'If you need this version, keep a separate backup of seven’s files first. Then quit the browser completely and open seven again in a single tab, with nothing else from SLICC running.',
+      'Cancel stops this conversion. SLICC hasn’t verified that an older version of SLICC can open this storage.',
+      'If you need this version, keep a separate backup of SLICC’s files first. Then quit the browser completely and open SLICC again in a single tab, with nothing else from SLICC running.',
     ],
     actions: [['cancel', 'Cancel']],
   },
   'ambiguous-legacy-rename': {
     tone: 'warning',
     title: 'This storage needs an export first',
-    lead: 'An interrupted rename left a source folder and a destination folder. Each may hold the only copy of some files. Seven won’t merge, delete, overwrite or hide either folder.',
+    lead: 'An interrupted rename left a source folder and a destination folder. Each may hold the only copy of some files. SLICC won’t merge, delete, overwrite or hide either folder.',
     steps: [
-      'Before seven can update this storage, both folders and their metadata need an export to separate storage, each verified on its own.',
+      'Before SLICC can update this storage, both folders and their metadata need an export to separate storage, each verified on its own.',
       'Cancel leaves both folders as they are.',
     ],
     actions: [['cancel', 'Cancel']],
@@ -75,16 +75,16 @@ const VIEWS = {
 
 const UNSCOPED = {
   tone: 'warning',
-  title: 'Seven can’t open this storage',
-  lead: 'The kernel didn’t say which storage it means, so seven won’t open or change any.',
-  steps: ['Cancel leaves seven’s storage as it is.'],
+  title: 'SLICC can’t open this storage',
+  lead: 'The kernel didn’t say which storage it means, so SLICC won’t open or change any.',
+  steps: ['Cancel leaves SLICC’s storage as it is.'],
   actions: [['cancel', 'Cancel']],
 };
 
 const BLOCKED = {
   tone: 'warning',
-  title: 'Seven can’t open this storage',
-  lead: 'The kernel reported a state seven doesn’t know, so seven won’t open or change this storage.',
+  title: 'SLICC can’t open this storage',
+  lead: 'The kernel reported a state SLICC doesn’t know, so SLICC won’t open or change this storage.',
   steps: ['Cancel leaves this storage as it is.'],
   actions: [['cancel', 'Cancel']],
 };
@@ -92,8 +92,8 @@ const BLOCKED = {
 const WORKING = {
   reason: 'working',
   tone: 'confirmation',
-  title: 'Updating seven’s storage',
-  lead: 'Seven checks that nothing else uses this storage, then updates it. Keep this tab open.',
+  title: 'Updating SLICC’s storage',
+  lead: 'SLICC checks that nothing else uses this storage, then updates it. Keep this tab open.',
   steps: [],
   facts: [],
   actions: [],
@@ -101,7 +101,7 @@ const WORKING = {
 
 export function storageLabel(scope, host = globalThis.location?.host ?? '') {
   const label = typeof scope?.label === 'string' ? scope.label.trim() : '';
-  return label || `seven’s files in this browser (${host})`;
+  return label || `SLICC’s files in this browser (${host})`;
 }
 
 export function scoped(scope) {
@@ -391,7 +391,7 @@ export function managedWriters({
     restoring = Promise.resolve(after)
       .then(() => hold.take())
       .then((held) => {
-        if (!held) throw new Error('seven could not restore its shared storage-writer lock');
+        if (!held) throw new Error('SLICC could not restore its shared storage-writer lock');
         writes.open();
       });
     restoring.then(
@@ -584,11 +584,11 @@ export function hostCutover({ ask, acquire, signal }) {
 }
 
 export const UNTOUCHED =
-  'You cancelled the update. Seven didn’t convert this storage. Reload to be asked again.';
+  'You cancelled the update. SLICC didn’t convert this storage. Reload to be asked again.';
 export const KEPT_BOTH =
-  'Seven didn’t convert this storage. It left both folders and their metadata as they were. Reload to be asked again.';
+  'SLICC didn’t convert this storage. It left both folders and their metadata as they were. Reload to be asked again.';
 export const STOPPED =
-  'The kernel stopped before the conversion committed. Seven didn’t convert this storage. Reload to be asked again.';
+  'The kernel stopped before the conversion committed. SLICC didn’t convert this storage. Reload to be asked again.';
 
 export function settledBefore(error) {
   return error?.name === 'AbortError' || error?.code === 'ECUTOVERUNAVAILABLE';
@@ -604,7 +604,7 @@ export function untouched(doc, said, go) {
   box.dataset.refused = '';
   box.dataset.cutover = 'cancelled';
   const title = doc.createElement('h1');
-  title.textContent = 'Seven didn’t open its storage';
+  title.textContent = 'SLICC didn’t open its storage';
   const text = doc.createElement('p');
   text.textContent = said;
   const button = doc.createElement('button');
@@ -617,14 +617,14 @@ export function untouched(doc, said, go) {
 }
 
 export const INTERRUPTED =
-  'Seven doesn’t know whether the update finished. Don’t open this storage with an older version of SLICC. Reload so seven can check it again.';
+  'SLICC doesn’t know whether the update finished. Don’t open this storage with an older version of SLICC. Reload so SLICC can check it again.';
 
 export function interrupted(doc, error, go) {
   const box = doc.createElement('main');
   box.dataset.refused = '';
   box.dataset.cutover = 'interrupted';
   const title = doc.createElement('h1');
-  title.textContent = 'Seven stopped while updating its storage';
+  title.textContent = 'SLICC stopped while updating its storage';
   const text = doc.createElement('p');
   text.textContent = INTERRUPTED;
   const why = doc.createElement('p');

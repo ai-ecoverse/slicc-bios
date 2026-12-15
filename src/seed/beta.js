@@ -153,7 +153,7 @@ export function compatible(doc, have) {
     const at = have[name];
     if (at && !satisfies(at, range)) {
       const short = name.replace(/^@ai-ecoverse\//, '');
-      return `needs ${short} ${range}; seven has ${at}`;
+      return `needs ${short} ${range}; SLICC has ${at}`;
     }
   }
   return null;
@@ -278,7 +278,7 @@ async function look(ctx) {
     (schemaOf(latest) === needed || (needed > KNOWN && schemaOf(latest) > KNOWN)) &&
     !profileRefusal(latest, await profileNumber(root));
   if (to > from && !(needed > schemaOf(deployed.pin) && opens)) {
-    const reason = `a new major version; seven ships ${from}.x`;
+    const reason = `a new major version; SLICC ships ${from}.x`;
     return { npm: { state: 'not-offered', latest, reason }, offer: null };
   }
   const refused =
@@ -335,7 +335,7 @@ function betaNotice(record) {
     id: `${NOTICE}:${record.version}`,
     tone: 'warning',
     title: 'The agent runs a beta',
-    body: `slicc-agent ${record.version} isn’t certified. You installed it in developer mode; seven’s certified version is ${record.certified}.`,
+    body: `slicc-agent ${record.version} isn’t certified. You installed it in developer mode; SLICC’s certified version is ${record.certified}.`,
     actions: [{ id: 'back-to-certified', label: 'Back to certified' }],
     session: true,
   };
@@ -363,14 +363,14 @@ async function onDisk(ctx) {
 }
 
 const unconfirmed = (pin, at) =>
-  `Seven installed its certified lock, but /opt/agent has ${at ?? 'no agent'} instead of ${pin}.`;
+  `SLICC installed its certified lock, but /opt/agent has ${at ?? 'no agent'} instead of ${pin}.`;
 
 async function dropNotice(ctx, record) {
   const { pin, at } = await onDisk(ctx);
   if (at === null || at !== pin)
     return {
       key: 'removed',
-      title: `Seven removed the beta ${record.version}`,
+      title: `SLICC removed the beta ${record.version}`,
       body: `${unconfirmed(pin, at)}${UNSWITCHED}`,
     };
   const title = `Certified agent ${pin} installed`;
@@ -378,12 +378,12 @@ async function dropNotice(ctx, record) {
     return {
       key: 'caught-up',
       title,
-      body: `Seven now ships certified slicc-agent ${pin}, so the beta ${record.version} is no longer needed.${UNSWITCHED}`,
+      body: `SLICC now ships certified slicc-agent ${pin}, so the beta ${record.version} is no longer needed.${UNSWITCHED}`,
     };
   return {
     key: 'replaced',
     title,
-    body: `Seven updated its certified agent to ${pin}, so it removed the beta ${record.version}. Install the beta again from Install / Update.${UNSWITCHED}`,
+    body: `SLICC updated its certified agent to ${pin}, so it removed the beta ${record.version}. Install the beta again from Install / Update.${UNSWITCHED}`,
   };
 }
 
@@ -477,7 +477,7 @@ export function createBetas({
     await run({});
     const { pin, at } = await onDisk(ctx);
     const back =
-      at !== null && at === pin ? `Seven went back to certified ${pin}.` : unconfirmed(pin, at);
+      at !== null && at === pin ? `SLICC went back to certified ${pin}.` : unconfirmed(pin, at);
     throw Object.assign(new Error(problem), {
       plain: `Couldn’t install the agent’s beta ${record.version} (${problem}). ${back}`,
     });
@@ -519,7 +519,7 @@ export function createBetas({
     if (!chosen) throw new Error('There is no beta to install.');
     const yes = await ask({
       title: `Install the agent’s beta ${chosen.version}?`,
-      body: `slicc-agent ${chosen.version} isn’t certified; seven’s certified version is ${chosen.certified}. ${described(chosen.diff)} You can go back to certified at any time.`,
+      body: `slicc-agent ${chosen.version} isn’t certified; SLICC’s certified version is ${chosen.certified}. ${described(chosen.diff)} You can go back to certified at any time.`,
       action: 'Install beta',
       variant: 'confirmation',
     });
@@ -527,7 +527,7 @@ export function createBetas({
     if (offer?.version !== chosen.version || offer.lock !== chosen.lock)
       throw new Error('The beta on npm changed meanwhile. Check again.');
     if ((await deployment(from)).hash !== chosen.deployment)
-      throw new Error('Seven’s certified agent changed meanwhile. Check again.');
+      throw new Error('SLICC’s certified agent changed meanwhile. Check again.');
     storage.setItem(BETAS, JSON.stringify(recordOf(chosen, now)));
     offer = null;
     npm = { state: 'current', latest: chosen.version };
@@ -542,7 +542,7 @@ export function createBetas({
       const { state, error } = updates.get(AGENT.id);
       const why = state === 'failed' ? ` ${error}` : '';
       throw new Error(
-        `Seven already dropped the beta ${ctx.dropped.version} and installs its certified lock instead.${why}`
+        `SLICC already dropped the beta ${ctx.dropped.version} and installs its certified lock instead.${why}`
       );
     }
     ctx.forget();
@@ -560,7 +560,7 @@ export function createBetas({
       record &&
       (await ask({
         title: 'Return the agent to certified?',
-        body: `The agent runs the beta ${record.version}. With developer mode off, seven offers no more betas; a beta you keep stays marked.`,
+        body: `The agent runs the beta ${record.version}. With developer mode off, SLICC offers no more betas; a beta you keep stays marked.`,
         action: 'Back to certified',
         cancel: 'Keep beta',
         variant: 'confirmation',

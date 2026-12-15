@@ -169,7 +169,7 @@ test('a foreign link whose own-kernel check failed when it was identified is ref
   broken = false;
   assert.equal(
     await refusal(decideOnce(link)),
-    "EACCES: seven couldn't check this device when it linked; reconnect it to decide approvals"
+    "EACCES: SLICC couldn't check this device when it linked; reconnect it to decide approvals"
   );
   assert.deepEqual(agent.calls, []);
   link.close();

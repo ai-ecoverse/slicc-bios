@@ -7,21 +7,21 @@ import { told } from './tabs.js';
 
 export const SERVED_PREFIX = '/srv/serve/';
 export const PREVIEWS_SWITCH = { key: 'previews', label: 'Public previews' };
-export const PREVIEWS_OFF = "public previews are off in seven's settings";
+export const PREVIEWS_OFF = "public previews are off in SLICC's settings";
 export const SERVING = 'Serving publicly';
-export const STOPPED = 'stopped in seven';
+export const STOPPED = 'stopped in SLICC';
 export const STOPPED_BY_COMMAND = 'stopped with serve --stop';
 export const REVOKED = 'revoked by the serve hub';
 export const SWITCHED_OFF = 'public previews were switched off';
-export const LOST = 'seven lost its serve host';
+export const LOST = 'SLICC lost its serve host';
 export const DISMISSED = 'the request to publish was dismissed';
 export const LATE = 'nobody answered the request to publish within 60 s';
-export const NO_HUB = 'seven publishes previews only through the serve hub, and it has none here';
+export const NO_HUB = 'SLICC publishes previews only through the serve hub, and it has none here';
 export const ELSEWHERE =
-  "seven publishes only from the tab that runs its kernel; run serve in that tab's terminal";
+  "SLICC publishes only from the tab that runs its kernel; run serve in that tab's terminal";
 export const UNKNOWN = 'the serve hub has no such preview';
 export const LEGACY =
-  'lives on the tray hub, which seven no longer publishes through, so it ends only at its expiry';
+  'lives on the tray hub, which SLICC no longer publishes through, so it ends only at its expiry';
 export const MAX_TABS = 100;
 export const DEFAULT_TABS = 20;
 export const WEBHOOKS_DIR = '/root/.slicc/webhooks';
@@ -394,8 +394,8 @@ export function publishPrompt({ stamp, options }) {
       ? `Publish ${root} at a public URL, and let the agent drive the tabs of whoever opens it?`
       : `Publish ${root} at a public URL?`,
     body: bridged
-      ? `${asker(stamp)} asks seven to publish ${root} at a public URL with the bridge. Anyone with the link can open it while it is served, and the agent can read and drive the tabs they open on it.`
-      : `${asker(stamp)} asks seven to publish ${root} at a public URL. Anyone with the link can open it while it is served.`,
+      ? `${asker(stamp)} asks SLICC to publish ${root} at a public URL with the bridge. Anyone with the link can open it while it is served, and the agent can read and drive the tabs they open on it.`
+      : `${asker(stamp)} asks SLICC to publish ${root} at a public URL. Anyone with the link can open it while it is served.`,
     action: 'Publish',
     cancel: 'Cancel',
     variant: 'confirmation',

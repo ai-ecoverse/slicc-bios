@@ -73,17 +73,17 @@ export function atFloor(version) {
 let checked = null;
 
 export const BELOW_FLOOR = (at) =>
-  `The installed agent ${at} is older than ${STARTS_FROM}, so seven starts the agent its update check installs instead.`;
+  `The installed agent ${at} is older than ${STARTS_FROM}, so SLICC starts the agent its update check installs instead.`;
 
 export const UNCHECKED = (at) =>
-  `The installed agent ${at} is older than ${STARTS_FROM} and isn't what seven's update check installed, so seven didn't start it. Retry runs the check again.`;
+  `The installed agent ${at} is older than ${STARTS_FROM} and isn't what SLICC's update check installed, so SLICC didn't start it. Retry runs the check again.`;
 
 export const UNVERSIONED = (at) =>
-  `The installed agent's version ${JSON.stringify(at)} isn't one seven can check against ${STARTS_FROM}, so seven didn't start it.`;
+  `The installed agent's version ${JSON.stringify(at)} isn't one SLICC can check against ${STARTS_FROM}, so SLICC didn't start it.`;
 
 export const ABSENT = 'no agent is installed in /opt/agent';
 
-export const NO_REPLACEMENT = 'Seven found no agent in /opt/agent to restart into.';
+export const NO_REPLACEMENT = 'SLICC found no agent in /opt/agent to restart into.';
 
 export const KEEPS = 'The running agent keeps running.';
 

@@ -15,9 +15,9 @@ import { deviceLive } from '../../src/seed/usb.js';
 import { createVault, vaultButtons } from '../../src/seed/vault.js';
 import { eventually } from './bios.mjs';
 
-const UNSHOWN_RUN = "A panel failed to show this run, so seven didn't start it.";
-const UNSHOWN = "seven couldn't show that this is live, so it didn't start";
-const DRIVING_UNSHOWN = "EACCES: seven couldn't show that this browser is being driven";
+const UNSHOWN_RUN = "A panel failed to show this run, so SLICC didn't start it.";
+const UNSHOWN = "SLICC couldn't show that this is live, so it didn't start";
+const DRIVING_UNSHOWN = "EACCES: SLICC couldn't show that this browser is being driven";
 const ORIGIN = 'https://vault.example.test';
 const PLACEHOLDER = `fnox_proxy_${'c'.repeat(24)}`;
 const broke = () => {

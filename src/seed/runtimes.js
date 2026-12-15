@@ -201,7 +201,7 @@ export function createRuntimes({
 
   function waited(asker, pkg) {
     const found = modules.get(pkg);
-    if (!found) return Promise.reject(new Error(`${pkg} isn't a runtime that seven runs`));
+    if (!found) return Promise.reject(new Error(`${pkg} isn't a runtime that SLICC runs`));
     if (pkg === asker) return Promise.reject(new Error(`${pkg} can't wait for itself`));
     let timer;
     const late = new Promise((_, reject) => {
@@ -239,7 +239,7 @@ export function createRuntimes({
           throw new Error(`${info.name} declares no facade named ${name}`);
         if (declared[name]?.port !== facade.port)
           throw new Error(
-            `${info.name}: seven declares the ${name} facade only after a reload; reload seven`
+            `${info.name}: SLICC declares the ${name} facade only after a reload; reload SLICC`
           );
         const handle = await (await kernel()).serveFacade(name, hook);
         own.served.add(handle);
@@ -253,7 +253,7 @@ export function createRuntimes({
     if (!page) throw new Error(`its slicc.runtime.page isn't a script in the package`);
     const range = info.runtime.engines?.['slicc-runtime'];
     if (range !== undefined && !hosts(range))
-      throw new Error(`it needs slicc-runtime ${range}, and this seven hosts ${HOST}`);
+      throw new Error(`it needs slicc-runtime ${range}, and this version of SLICC hosts ${HOST}`);
     const url = new URL(`${page}?v=${encodeURIComponent(info.version)}`, origin).href;
     const module = await load(url);
     if (typeof module.activate !== 'function') throw new Error(`${page} exports no activate()`);

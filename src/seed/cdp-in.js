@@ -8,19 +8,19 @@ export const VERSION_ID = -2;
 export const SWITCH_KEY = 'remote-browser';
 export const SWITCH_LABEL = 'Browser control from linked devices';
 export const SWITCHED_OFF =
-  "EACCES: browser control from linked devices is off in seven's settings";
+  "EACCES: browser control from linked devices is off in SLICC's settings";
 export const NO_GRANT =
-  "EACCES: browser control from this device is off; turn on Browser for it in seven's Linked devices";
+  "EACCES: browser control from this device is off; turn on Browser for it in SLICC's Linked devices";
 export const NOT_CLI = 'EACCES: only a slicc CLI can drive this browser';
 export const PAIRED_ONLY =
-  "EACCES: a computer linked with slicc open or slicc pair can't drive this browser yet; link it with seven's join URL instead";
+  "EACCES: a computer linked with slicc open or slicc pair can't drive this browser yet; link it with SLICC's join URL instead";
 export const PER_DEVICE = 16;
 export const TOO_MANY = 'EMFILE: too many browser connections from this device';
-export const STOPPED = 'ECONNRESET: stopped in seven';
+export const STOPPED = 'ECONNRESET: stopped in SLICC';
 export const TOO_BIG = 'EMSGSIZE: a CDP message over 64 MiB';
 export const CUT = 'EPROTO: the node ended inside a CDP message';
 export const FULL = 'ENOBUFS: over 64 MiB of CDP messages wait for the node';
-export const UNSHOWN = "EACCES: seven couldn't show that this browser is being driven";
+export const UNSHOWN = "EACCES: SLICC couldn't show that this browser is being driven";
 
 const clean = (text) =>
   String(text)

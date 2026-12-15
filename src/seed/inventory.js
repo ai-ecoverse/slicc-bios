@@ -48,10 +48,10 @@ export function hasher(key, subtle = crypto.subtle) {
   };
 }
 
-const named = () =>
-  globalThis.location?.host ? `seven on ${globalThis.location.host}` : undefined;
+export const instanceName = () =>
+  globalThis.location?.host ? `SLICC on ${globalThis.location.host}` : undefined;
 
-export function inventoryIdentity({ name = named(), storage, random, subtle } = {}) {
+export function inventoryIdentity({ name = instanceName(), storage, random, subtle } = {}) {
   let known = null;
   return async () => {
     if (!known) {

@@ -292,10 +292,10 @@ test('with the agent answering once, a typed screencapture records with no dialo
   assert.equal(item.title, 'Choose what to share?');
   assert.match(
     item.body,
-    /A program asks seven to capture your screen\. You pick what to share next\./
+    /A program asks SLICC to capture your screen\. You pick what to share next\./
   );
   assert.ok(item.expiresAt - item.createdAt === 300000);
-  await shows(page, "waiting for a click in seven's tab: choose what to share");
+  await shows(page, "waiting for a click in SLICC's tab: choose what to share");
   assert.equal(await page.evaluate(() => window.displays.length), 1);
   await shoot(page, 'capture-click-item');
   await pressDeep(page, `${CLICK} [data-action="once"]`);
@@ -471,7 +471,7 @@ test('the indicator shows while a recording runs, Stop ends it so the program ke
   await page.until(() => window.chips().length === 1);
   assert.match((await page.evaluate(() => window.chips()))[0], /^Taking a photo · a terminal/);
   await page.evaluate(() => window.deep('[data-surface="live"] [data-action="live-act"]').click());
-  await shows(page, 'stopped in seven');
+  await shows(page, 'stopped in SLICC');
   await shows(page, 'still 1');
   await page.until(() => window.chips().length === 0);
 
@@ -663,13 +663,13 @@ test('each switch refuses its kind before the agent is asked, ends a live captur
     page,
     `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "screen off $?"`
   );
-  await shows(page, "screen capture is off in seven's settings");
+  await shows(page, "screen capture is off in SLICC's settings");
   await shows(page, 'screen off 1');
   await run(
     page,
     `printf '%s\\n' '{"kind":"audio.record","seconds":1}' | cat > /dev/embedder; echo "mic off $?"`
   );
-  await shows(page, "microphone capture is off in seven's settings");
+  await shows(page, "microphone capture is off in SLICC's settings");
   await shows(page, 'mic off 1');
   assert.equal(await page.evaluate(() => window.faux.seen.length), before);
   assert.equal(await page.evaluate(() => window.displays.length), 1);
@@ -790,7 +790,7 @@ test('when the page can’t save the Screen switch, turning it off mid-recording
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.sawEnded), false);
 
-  const off = "screen capture is off in seven's settings";
+  const off = "screen capture is off in SLICC's settings";
   assert.equal((await screen(page)).includes(off), false);
   const opened = () => ({
     asked: window.faux.seen.length,
@@ -828,7 +828,7 @@ test('the Microphone switch also covers a transcribe that listens: it shows a ch
   await page.until(() => window.chips().length === 0);
 
   await run(page, listen('refused'));
-  await shows(page, "microphone capture is off in seven's settings");
+  await shows(page, "microphone capture is off in SLICC's settings");
   await shows(page, 'refused 1');
   assert.equal(await page.evaluate(() => window.recognitions), 1);
   await run(
@@ -860,7 +860,7 @@ test('turning Screen off while a click item waits withdraws it at once and refus
   await page.evaluate(() =>
     document.querySelector('slicc-app').model.switches.set('screen', false)
   );
-  await shows(page, "screen capture is off in seven's settings");
+  await shows(page, "screen capture is off in SLICC's settings");
   await shows(page, 'waited 1');
   await page.until(() => window.clickItems().length === 0);
   await page.until((selector) => !window.deep(selector), CLICK);
@@ -899,10 +899,10 @@ test('turning Screen off while the agent decides refuses the request at once wit
   await page.evaluate(() =>
     document.querySelector('slicc-app').model.switches.set('screen', false)
   );
-  await shows(page, "screen capture is off in seven's settings");
+  await shows(page, "screen capture is off in SLICC's settings");
   await shows(page, 'retired 1');
   assert.deepEqual(await page.evaluate(() => window.faux.aborted), [
-    "screen capture is off in seven's settings",
+    "screen capture is off in SLICC's settings",
   ]);
   await page.evaluate(() => {
     for (const resolve of window.faux.held) resolve('once');
@@ -984,7 +984,7 @@ test('an agent that answers once after 3 s shows one waiting line and then the c
   await run(page, 'sleep 8; screencapture -x /tmp/slow.png; echo "slow $?"');
   await shows(page, DECIDING);
   await page.until(() => window.clickItems().length === 1);
-  await shows(page, "waiting for a click in seven's tab: choose what to share");
+  await shows(page, "waiting for a click in SLICC's tab: choose what to share");
   await pressDeep(page, `${CLICK} [data-action="once"]`);
   await shows(page, 'slow 0');
   assert.equal(count(await screen(page), DECIDING), 1);

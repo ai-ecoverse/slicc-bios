@@ -34,16 +34,16 @@ test("slicc-agent 3.26.0, which ignores held, isn't started at boot: seven's age
   await page.evaluate(() => document.querySelector('slicc-app').show('chat'));
   await page.until(() => !!window.chatView()?.shadowRoot && !!window.installNotice());
   const notice = await page.evaluate(() => window.installNotice());
-  assert.equal(notice.title, 'Seven is updating its agent');
+  assert.equal(notice.title, 'SLICC is updating its agent');
   assert.equal(notice.body, `The chat starts once agent ${NEW_VERSION} is installed.`);
   assert.deepEqual(notice.actions, [{ id: 'show-updates', label: 'Open Install / Update' }]);
   const shown = await page.until(() => {
     const text = window.deepText(window.chatView().shadowRoot);
-    return text.includes('Seven is updating its agent') && window.composer() && text;
+    return text.includes('SLICC is updating its agent') && window.composer() && text;
   });
   assert.doesNotMatch(shown, /Couldn|failed|error|No messages yet/i);
   assert.deepEqual(await page.evaluate(() => window.composer()), {
-    placeholder: 'Seven is updating its agent.',
+    placeholder: 'SLICC is updating its agent.',
     queued: [],
     empty: false,
   });
@@ -96,7 +96,7 @@ test("slicc-agent 3.26.0, which ignores held, isn't started at boot: seven's age
   await other.evaluate(() => document.querySelector('slicc-app').show('chat'));
   await other.until(
     () =>
-      window.composer()?.placeholder === 'Seven is updating its agent.' && !window.composer().empty
+      window.composer()?.placeholder === 'SLICC is updating its agent.' && !window.composer().empty
   );
   await queue(other, 'From the other tab while it installs');
 

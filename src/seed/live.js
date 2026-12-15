@@ -3,7 +3,7 @@ import { told } from './tabs.js';
 export const LIVE_CHANNEL = 'slicc-live';
 export const ENDED_MS = 3000;
 export const DISMISS = 'Dismiss';
-export const UNSHOWN = "seven couldn't show that this is live, so it didn't start";
+export const UNSHOWN = "SLICC couldn't show that this is live, so it didn't start";
 
 export function tabList({
   channel,

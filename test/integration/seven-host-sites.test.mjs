@@ -181,7 +181,7 @@ function page() {
 
 const refusal = (origin) => ({
   refused: 'not-seven',
-  text: ['h1: Seven doesn’t run here', `p: ${notSevenText(origin)}`],
+  text: ['h1: SLICC doesn’t run here', `p: ${notSevenText(origin)}`],
 });
 
 function place(href, stored = {}) {

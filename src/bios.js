@@ -191,7 +191,7 @@ await step('installer', async (report) => {
   if (!why) return `connection #${hello.connections}${disarmLine(six)}`;
   report(`connection #${hello.connections}: ${why}, starting a new installer`);
   await resetInstaller(localStorage, why, () =>
-    within(installer('reset', { reason: `seven's BIOS replaced it: ${why}` }), 3000, 'reset').catch(
+    within(installer('reset', { reason: `SLICC's BIOS replaced it: ${why}` }), 3000, 'reset').catch(
       () => null
     )
   );

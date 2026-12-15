@@ -36,7 +36,7 @@ export const SIGN_IN_FIRST = 'Sign in with Adobe first.';
 export const REFUSED = 'Adobe didn’t accept the sign-in. Try again.';
 export const UNSET = 'Adobe’s sign-in settings didn’t load. Try again.';
 export const UNREACHABLE =
-  'Seven can’t reach Adobe Support right now, so this list may be out of date.';
+  'SLICC can’t reach Adobe Support right now, so this list may be out of date.';
 export const BUSY = 'Adobe Support is busy, so this list may be out of date.';
 
 export const WWW = 'https://www.sliccy.ai';

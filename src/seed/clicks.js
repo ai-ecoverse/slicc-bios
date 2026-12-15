@@ -5,11 +5,11 @@ import { told } from './tabs.js';
 export const CLICKS_CHANNEL = 'slicc-clicks';
 export { APPROVAL_MS };
 export const CLICK_LATE = 'nobody clicked within 5 min';
-export const CLICK_DISMISSED = 'the click in seven was cancelled';
-export const NOT_HERE = "Click in seven's tab that asked.";
+export const CLICK_DISMISSED = 'the click in SLICC was cancelled';
+export const NOT_HERE = "Click in SLICC's tab that asked.";
 export const MARK = '● ';
 
-export const waitingLine = (what) => `waiting for a click in seven's tab: ${what}`;
+export const waitingLine = (what) => `waiting for a click in SLICC's tab: ${what}`;
 
 export function attention({
   page = globalThis.document,

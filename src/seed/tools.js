@@ -11,7 +11,7 @@ const SHIMMED = /^[A-Za-z0-9][\w.+-]*$/;
 export const CAP = 2 * 60 * 1000;
 export const LIMIT = 180;
 export const RETIRE = 30 * 1000;
-export const NOTE = 'Seven installs it after boot, at the newest version that passes its checks.';
+export const NOTE = 'SLICC installs it after boot, at the newest version that passes its checks.';
 const deployed = new URL('packages/', BIOS);
 export const WORKSPACE =
   "autoInstallPeers: false\nminimumReleaseAgeExclude:\n  - '@ai-ecoverse/*'\n";
@@ -89,7 +89,7 @@ export async function missing(root, entries) {
 }
 
 export function shim(name) {
-  return `#!/bin/sh\necho '${name}: seven is still installing it; Install / Update shows its progress' >&2\nexit 127\n`;
+  return `#!/bin/sh\necho '${name}: SLICC is still installing it; Install / Update shows its progress' >&2\nexit 127\n`;
 }
 
 export function target(offer, { tools, old }) {
@@ -447,7 +447,7 @@ export function createTools({
 
   async function act(id, action) {
     const entry = entries.find((one) => `tools:${one.id}` === id);
-    if (!entry) throw new Error(`${id} is not one of seven's tools`);
+    if (!entry) throw new Error(`${id} is not one of SLICC's tools`);
     if (!['retry', 'update'].includes(action)) throw new Error(`${entry.label} can't ${action}`);
     states.delete(entry.package);
     await settle();

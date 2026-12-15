@@ -107,15 +107,15 @@ const line = (label, name) =>
   `  Install / Update → Optional packages → ${label}, or: pnpm add -g @ai-ecoverse/${name}`;
 const MISSING = {
   'curl-linux': [
-    'a Linux program (ELF 64-bit aarch64, static). Seven can run it with Linux:',
+    'a Linux program (ELF 64-bit aarch64, static). SLICC can run it with Linux:',
     line('Linux', 'slicc-linux'),
   ],
   'curl.exe': [
-    'a Windows program (PE32 i386, console). Seven can run it with Windows:',
+    'a Windows program (PE32 i386, console). SLICC can run it with Windows:',
     line('Windows', 'slicc-windows'),
   ],
   'curl-macos': [
-    'a macOS program (Mach-O 64-bit arm64). Seven can run it with macOS:',
+    'a macOS program (Mach-O 64-bit arm64). SLICC can run it with macOS:',
     line('macOS', 'slicc-darwin'),
   ],
 };
@@ -154,7 +154,7 @@ test('the polyglot pipeline: a Linux, a Windows and a macOS curl in one pipe, in
     assert.equal(needs.status, 126, needs.stderr);
     assert.match(
       needs.stderr,
-      /^\.\/curl64\.exe: a Windows program \(PE32\+ x86-64, console\)\. Seven can run it with Debian Linux root image, x86-64 Linux \(box64\) and 64-bit Windows \(Wine\):\n/
+      /^\.\/curl64\.exe: a Windows program \(PE32\+ x86-64, console\)\. SLICC can run it with Debian Linux root image, x86-64 Linux \(box64\) and 64-bit Windows \(Wine\):\n/
     );
     await install('wine64');
   }

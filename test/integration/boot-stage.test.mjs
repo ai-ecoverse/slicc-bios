@@ -120,7 +120,7 @@ test('on /os/ the probe counts the terminal panels and says whether seven couldn
     '/os/, document interactive, slicc-app not defined and absent, no dock, panels unknown, terminal panels unknown',
     '/os/, document complete, slicc-app defined and present, no dock, panels unknown, terminal panels unknown',
     '/os/, document complete, slicc-app defined and present, a dock, 3 panels, 1 terminal panel',
-    '/os/, document complete, slicc-app not defined and present, a dock, 0 panels, 0 terminal panels, showing Seven couldn’t start',
+    '/os/, document complete, slicc-app not defined and present, a dock, 0 panels, 0 terminal panels, showing SLICC couldn’t start',
   ]);
 });
 

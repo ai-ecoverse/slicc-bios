@@ -412,7 +412,7 @@ async function chat(page) {
 
 const OFF = (what) => ({
   name: 'NotAllowedError',
-  message: `${what} capture is off in seven's settings`,
+  message: `${what} capture is off in SLICC's settings`,
 });
 const UNCLICKED = { name: 'NotAllowedError', message: 'the composer captures only inside a click' };
 
@@ -470,7 +470,7 @@ test('record: only inside a click; stop() finishes a WebM take and releases the 
   });
   await clicked(page, 'audio');
   assert.deepEqual(await outcome(page), {
-    error: { name: 'InvalidStateError', message: 'seven is already recording from the composer' },
+    error: { name: 'InvalidStateError', message: 'SLICC is already recording from the composer' },
   });
   await recording(page, first, 6);
   const take = await page.evaluate(async () => {
@@ -659,7 +659,7 @@ test('still: only inside a click; the picker runs through the screen guards with
   });
   await clicked(page, 'still');
   assert.deepEqual(await outcome(page), {
-    error: { name: 'NotAllowedError', message: "seven doesn't capture its own pages or the vault" },
+    error: { name: 'NotAllowedError', message: "SLICC doesn't capture its own pages or the vault" },
   });
   assert.equal(await page.evaluate(() => window.displays.at(-1).track.readyState), 'ended');
   await page.evaluate(() => {
@@ -764,7 +764,7 @@ test('record video: only inside a click, one take at a time, stop() finishes a W
   for (const kind of ['video', 'audio']) {
     await clicked(page, kind);
     assert.deepEqual(await outcome(page), {
-      error: { name: 'InvalidStateError', message: 'seven is already recording from the composer' },
+      error: { name: 'InvalidStateError', message: 'SLICC is already recording from the composer' },
     });
   }
   assert.equal(await page.evaluate(() => window.micCalls), 1);

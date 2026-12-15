@@ -281,7 +281,7 @@ for (const { name, origin, bios } of HOSTS) {
           assert.equal(row.state, 'failed');
           assert.equal(
             row.error,
-            fails("the network wasn't reachable (seven's service worker answered 502)")
+            fails("the network wasn't reachable (SLICC's service worker answered 502)")
           );
           assert.match(
             row.log,
@@ -326,7 +326,7 @@ for (const { name, origin, bios } of HOSTS) {
           async () => {
             const { row, seen } = await check([], { broken: true });
             assert.equal(row.state, 'failed');
-            assert.equal(row.error, fails("seven's service worker answered 502"));
+            assert.equal(row.error, fails("SLICC's service worker answered 502"));
             assert.match(
               row.log,
               new RegExp(

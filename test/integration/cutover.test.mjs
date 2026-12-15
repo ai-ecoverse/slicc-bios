@@ -14,7 +14,7 @@ const system = width === 1280 ? color : color === 'dark' ? 'light' : 'dark';
 
 const SCENARIO = 'slicc-test.cutover';
 const CLOSE_OTHERS = 'Close all other SLICC tabs and workers using this storage, then retry.';
-const WAITING = 'waiting for another SLICC tab to finish updating seven’s storage';
+const WAITING = 'waiting for another SLICC tab to finish updating SLICC’s storage';
 const WRITERS = 'slicc-storage-writers';
 const SEVEN_WORKERS = ['slicc-kernel', 'slicc-agent', 'slicc-tailscale'];
 
@@ -329,7 +329,7 @@ async function untouchedAfterCancel(page, reason) {
   const said = await page.until(
     () => document.querySelector('main[data-cutover="cancelled"]')?.textContent
   );
-  assert.match(said, /Seven didn’t open its storage/);
+  assert.match(said, /SLICC didn’t open its storage/);
   assert.deepEqual(await page.evaluate(snapshot), before, `${reason}: cancel changed the storage`);
   assert.deepEqual(
     (await log(page)).filter(({ step }) => step !== 'modal' && step !== 'click'),
@@ -372,14 +372,14 @@ test('cutover-required asks before anything changes, says what the update means,
   await blockedBy(page, { first: 'cutover-required' });
   const shown = await asked(page, 'cutover-required');
   assert.deepEqual(shown, {
-    title: 'Update seven’s storage?',
-    scope: `Storage: seven’s files in this browser (${new URL(chrome.url).host})`,
-    lead: 'This seven keeps its files in a faster format, so it has to update this storage before it can open it. Seven won’t convert this storage unless you choose Update storage.',
+    title: 'Update SLICC’s storage?',
+    scope: `Storage: SLICC’s files in this browser (${new URL(chrome.url).host})`,
+    lead: 'This version of SLICC keeps its files in a faster format, so it has to update this storage before it can open it. SLICC won’t convert this storage unless you choose Update storage.',
     steps: ['Before you update, close all other SLICC tabs and workers using this storage.'],
     facts: [
       'Older versions of SLICC can’t open this storage after the update.',
       'Until the update commits, you can cancel the conversion. Once it has committed, it can’t be undone.',
-      'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting seven’s version in place doesn’t bring the old format back. Seven doesn’t make this backup for you.',
+      'Going back to an older version of SLICC later needs a separate backup of this storage, made before the update and verified. Resetting SLICC’s version in place doesn’t bring the old format back. SLICC doesn’t make this backup for you.',
     ],
     choices: [
       ['cancel', 'Cancel'],
@@ -525,7 +525,7 @@ test('cutover-unavailable: a lease seven can’t establish is never offered as a
   });
   await press(page, 'confirm');
   const shown = await asked(page, 'cutover-unavailable', 60000);
-  assert.equal(shown.title, 'Seven can’t update this storage');
+  assert.equal(shown.title, 'SLICC can’t update this storage');
   assert.match(shown.lead, /can’t make sure that nothing else is writing to this storage/);
   assert.match(shown.lead, /Retrying won’t change that/);
   assert.deepEqual(shown.choices, [['cancel', 'Cancel']]);
@@ -578,7 +578,7 @@ test('a kernel that fails with no known outcome while holding the lease keeps it
   const said = await a.until(
     () => document.querySelector('main[data-cutover="interrupted"]')?.textContent
   );
-  assert.match(said, /Seven stopped while updating its storage/);
+  assert.match(said, /SLICC stopped while updating its storage/);
   assert.match(said, /doesn’t know whether the update finished/);
   assert.match(said, /Error: the mock kernel lost its worker during the commit/);
   assert.doesNotMatch(said, /left this storage as it was/);

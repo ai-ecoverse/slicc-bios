@@ -315,9 +315,9 @@ export function requested(message) {
   const path = typeof message.path === 'string' ? message.path : '';
   const length = headers ? lengthOf(headers) : null;
   if (!headers || !TOKEN.test(method) || !PATH.test(path) || Number.isNaN(length))
-    return { refused: plain(400, 'seven refused a malformed request') };
+    return { refused: plain(400, 'SLICC refused a malformed request') };
   if (method === 'CONNECT' || method === 'TRACE')
-    return { refused: plain(405, `seven doesn't relay ${method}`) };
+    return { refused: plain(405, `SLICC doesn't relay ${method}`) };
   const body = message.body === true;
   return {
     method,
@@ -405,7 +405,7 @@ export function httpRelay({ dial, send, origin, timers = globalThis, limits = LI
       if (busy)
         return void respond(
           stream,
-          plain(503, 'seven is answering too many requests for this preview', [
+          plain(503, 'SLICC is answering too many requests for this preview', [
             ['retry-after', '1'],
           ])
         );

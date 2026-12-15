@@ -267,7 +267,7 @@ test("on a shared origin, sign-in goes through six's relay, the tray hub through
     source: 'opener',
     origin: null,
     refused:
-      "Seven couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.",
+      "SLICC couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.",
   });
 
   const hub = await step('hub', () =>

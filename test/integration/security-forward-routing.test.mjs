@@ -95,7 +95,7 @@ test('a request during policy seeding refuses cleanly before the vault or carrie
     code: 'EACCES',
     cause: 'policy-syncing',
     message:
-      'the credentialed request was refused (policy-syncing): seven is still handing its credential policy to the vault; try again in a moment',
+      'the credentialed request was refused (policy-syncing): SLICC is still handing its credential policy to the vault; try again in a moment',
   });
   assert.equal(f.ports.length, 0);
   assert.equal(f.sends.length, 0);

@@ -1,6 +1,6 @@
 export const MIN_EXTENSION_VERSION = '7.10.0';
 export const EXTENSION_UPDATE =
-  'slicc: refused: Update slicc-extension to use browser automation in seven. Reload this tab after updating.';
+  'slicc: refused: Update slicc-extension to use browser automation in SLICC. Reload this tab after updating.';
 
 const RELEASE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const MINIMUM = MIN_EXTENSION_VERSION.split('.').map(BigInt);

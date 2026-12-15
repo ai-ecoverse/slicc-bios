@@ -462,7 +462,7 @@ test('through slicc-extension, sign-in tabs and their lineage are held from crea
 });
 
 const UNHELD =
-  "Seven couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
+  "SLICC couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
 
 async function ended(page, ms = 30000) {
   const end = Date.now() + ms;

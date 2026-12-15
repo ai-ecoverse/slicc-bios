@@ -16,7 +16,7 @@ const RUNTIMES = ['extension', 'devtools'];
 export const MISSING = {
   any: 'no browser to drive: install slicc-extension, or link a computer with npx sliccy@next',
   extension: 'no browser to drive: install slicc-extension',
-  devtools: 'no browser to drive: this browser offers seven no DevTools port',
+  devtools: 'no browser to drive: this browser offers SLICC no DevTools port',
 };
 export const PORT_CLOSED = "this browser's DevTools port didn't answer: it may have closed";
 export const OPEN_WAIT = 10000;

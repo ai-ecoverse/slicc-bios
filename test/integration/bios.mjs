@@ -195,7 +195,7 @@ export function describeStage(seen) {
     seen.dock === true ? 'a dock' : 'no dock',
     counted(seen.panels, 'panel'),
     counted(seen.terminals, 'terminal panel'),
-    ...(seen.refused === true ? ['showing Seven couldn’t start'] : []),
+    ...(seen.refused === true ? ['showing SLICC couldn’t start'] : []),
   ].join(', ');
 }
 

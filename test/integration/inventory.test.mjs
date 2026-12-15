@@ -100,7 +100,7 @@ function checkSnapshot(snapshot) {
   assert.equal(snapshot.v, 1);
   assert.match(snapshot.instance.id, /^[A-Za-z0-9_-]{22}$/);
   assert.deepEqual(Object.keys(snapshot.instance).sort(), ['id', 'name']);
-  assert.match(snapshot.instance.name, /^seven on /);
+  assert.match(snapshot.instance.name, /^SLICC on /);
   assert.deepEqual(Object.keys(snapshot.counts), STATUSES);
   assert.equal(
     Object.values(snapshot.counts).reduce((sum, n) => sum + n, 0),

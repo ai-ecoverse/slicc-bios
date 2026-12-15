@@ -209,7 +209,7 @@ test('a row an older seven kept before the handoff fails cleanly: not runnable, 
   older.close();
   follower.own();
   const again = {
-    reason: 'An older seven kept only part of this request, so it must be asked again.',
+    reason: 'An older version of SLICC kept only part of this request, so it must be asked again.',
   };
   assert.deepEqual(row(follower, id).runnable, again);
   await assert.rejects(follower.port.run(id), { message: again.reason });

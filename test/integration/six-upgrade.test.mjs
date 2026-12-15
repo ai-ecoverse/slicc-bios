@@ -304,9 +304,9 @@ test('moving SLICC 6 into seven from a cross-origin isolated BIOS: asked once, p
     false
   );
   assert.deepEqual(asking, {
-    title: 'Move SLICC 6 into seven in this browser?',
-    body: 'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 stops working in this browser, and the SLICC Chrome extension uses seven.',
-    buttons: ['Move to seven', 'Not now'],
+    title: 'Move SLICC 6 into SLICC 7 in this browser?',
+    body: 'Your cones, files and skills from SLICC 6 move into SLICC 7. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 stops working in this browser, and the SLICC Chrome extension uses SLICC 7.',
+    buttons: ['Move to SLICC 7', 'Not now'],
     focused: 'Not now',
     framed: 0,
     outside: 'Not now',
@@ -477,7 +477,7 @@ test("from SLICC 6's gate the question focuses Move to seven, the address drops 
     `${origin}/7/?a=1&from=six-gate&?from=six-gate&from=other&b=x%20y&c&from=six%2Dgate#keep=1`
   );
   await showing(page, 'asking');
-  assert.deepEqual(await asking(), { focused: 'Move to seven', address: kept });
+  assert.deepEqual(await asking(), { focused: 'Move to SLICC 7', address: kept });
 
   await page.reload();
   await showing(page, 'asking');
@@ -485,7 +485,7 @@ test("from SLICC 6's gate the question focuses Move to seven, the address drops 
 
   await page.goto(`${origin}/7/?from=six-gate&#`);
   await showing(page, 'asking');
-  assert.deepEqual(await asking(), { focused: 'Move to seven', address: '/7/?#' });
+  assert.deepEqual(await asking(), { focused: 'Move to SLICC 7', address: '/7/?#' });
   await page.press('Escape');
   await ready(page);
   assert.deepEqual(six.states(), ['asking', 'asking', 'asking', 'closed']);
@@ -570,7 +570,7 @@ test("an Enter held from SLICC 6's gate into the question moves nothing: no expo
   const onMove = () =>
     presses.filter(
       (press) =>
-        press.repeat && press.on === 'Move to seven' && press.armed && press.state === 'asking'
+        press.repeat && press.on === 'Move to SLICC 7' && press.armed && press.state === 'asking'
     );
   try {
     await page.goto(`${origin}/7/?from=six-gate`);
@@ -591,11 +591,11 @@ test("an Enter held from SLICC 6's gate into the question moves nothing: no expo
       focused: document.activeElement?.textContent,
       frames: document.querySelectorAll('iframe').length,
     }));
-  assert.deepEqual(await still(), { state: 'asking', focused: 'Move to seven', frames: 0 });
+  assert.deepEqual(await still(), { state: 'asking', focused: 'Move to SLICC 7', frames: 0 });
   assert.deepEqual(six.states(), ['asking']);
   assert.deepEqual(six.framed(), []);
   await key('keyUp');
-  assert.deepEqual(await still(), { state: 'asking', focused: 'Move to seven', frames: 0 });
+  assert.deepEqual(await still(), { state: 'asking', focused: 'Move to SLICC 7', frames: 0 });
   assert.deepEqual(await storage(page), { marker: null, pending: null });
 
   await page.press('Enter');
@@ -800,7 +800,7 @@ test('a script click on an armed Move to seven moves nothing, and a real Enter t
   await runSix(page);
   await page.goto(`${origin}/7/?from=six-gate`);
   await showing(page, 'asking');
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to seven');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to SLICC 7');
   await page.evaluate(() => {
     const move = document.querySelector('.six-move');
     move.click();
@@ -862,9 +862,9 @@ test('the question, from SLICC 6 and from its gate, the progress and the failure
   await shots(page, 'asking');
   await page.goto(`${origin}/7/?from=six-gate`);
   await showing(page, 'asking');
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to seven');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to SLICC 7');
   await shots(page, 'asking-gate');
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to seven');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Move to SLICC 7');
   await page.enter();
   await page.until(
     () => document.querySelector('.six-progress')?.textContent === 'Writing the export: 0 of 1'

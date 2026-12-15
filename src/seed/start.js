@@ -13,16 +13,16 @@ export async function tripTarget(container = globalThis.navigator?.serviceWorker
 }
 
 export const REFUSED =
-  'Seven didn’t load its own code: one of its files changed after seven installed it, or is missing. Reloading goes through the BIOS, which puts seven’s files back.';
+  'SLICC didn’t load its own code: one of its files changed after SLICC installed it, or is missing. Reloading goes through the BIOS, which puts SLICC’s files back.';
 
 export const STATUS = new URL('../__slicc/integrity', import.meta.url);
 
 export function stoppedText(path) {
-  return `One of seven’s files, ${path}, keeps changing, so seven stopped putting it back and won’t run it. Seven tries again in about 10 minutes. Reload after that.`;
+  return `One of SLICC’s files, ${path}, keeps changing, so SLICC stopped putting it back and won’t run it. SLICC tries again in about 10 minutes. Reload after that.`;
 }
 
 export const UNCONTROLLED =
-  'Seven’s service worker isn’t running in this page, so seven couldn’t load its code. Reloading goes through the BIOS, which starts it again.';
+  'SLICC’s service worker isn’t running in this page, so SLICC couldn’t load its code. Reloading goes through the BIOS, which starts it again.';
 
 const LONGEST = 400;
 
@@ -35,7 +35,7 @@ export function filesState(fetcher = fetch) {
 
 export function whatFailed(error) {
   const named = error?.name && error?.message ? `${error.name}: ${error.message}` : String(error);
-  return `Seven stopped while starting: ${named}`.slice(0, LONGEST);
+  return `SLICC stopped while starting: ${named}`.slice(0, LONGEST);
 }
 
 export function explain(error, files, worker = true) {
@@ -49,7 +49,7 @@ export function refused(doc = document, go = (url) => location.replace(url), why
   const box = doc.createElement('main');
   box.dataset.refused = '';
   const title = doc.createElement('h1');
-  title.textContent = 'Seven couldn’t start';
+  title.textContent = 'SLICC couldn’t start';
   const text = doc.createElement('p');
   text.textContent = why;
   const button = doc.createElement('button');

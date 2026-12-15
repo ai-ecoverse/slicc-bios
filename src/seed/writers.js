@@ -1,6 +1,6 @@
 export const WRITERS = 'slicc-storage-writers';
 
-export const WAITING = 'waiting for another SLICC tab to finish updating seven’s storage';
+export const WAITING = 'waiting for another SLICC tab to finish updating SLICC’s storage';
 export const UNSETTLED = 'slicc-bios.unsettled';
 
 function aborted(signal) {
@@ -87,7 +87,7 @@ function request(locks, options, granted) {
       .request(WRITERS, { mode: 'shared', ...options }, (lock) => {
         if (!lock) {
           if (options.ifAvailable) resolve(null);
-          else reject(new Error('seven was not granted its storage-writer lock'));
+          else reject(new Error('SLICC was not granted its storage-writer lock'));
           return undefined;
         }
         return new Promise((release) => {

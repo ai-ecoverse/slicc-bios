@@ -993,7 +993,7 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
   );
   assert.equal(
     unstopped,
-    'Seven refuses this guest from now on, but the tray hub didn’t revoke the link: biscotto request failed'
+    'SLICC refuses this guest from now on, but the tray hub didn’t revoke the link: biscotto request failed'
   );
   assert.equal(hub.seats.get(new URL(benSeat).pathname.split('/').at(-1)).revoked, false);
   await probe.within(5000, () => window.ben.status().link !== 'connected');

@@ -316,10 +316,10 @@ test('each kernel state maps onto one prompt: its storage, its words, and only t
   }
   assert.equal(
     storageLabel({ key: 'k' }, 'seven.sliccy.ai'),
-    'seven’s files in this browser (seven.sliccy.ai)'
+    'SLICC’s files in this browser (seven.sliccy.ai)'
   );
-  assert.equal(storageLabel({ key: 'k', label: '  ' }, 'h'), 'seven’s files in this browser (h)');
-  assert.equal(storageLabel(undefined), 'seven’s files in this browser ()');
+  assert.equal(storageLabel({ key: 'k', label: '  ' }, 'h'), 'SLICC’s files in this browser (h)');
+  assert.equal(storageLabel(undefined), 'SLICC’s files in this browser ()');
   assert.equal(chosen(close, 'retry'), 'retry');
   assert.equal(chosen(close, 'confirm'), 'cancel');
   assert.equal(chosen(unavailable, 'retry'), 'cancel');
@@ -345,7 +345,7 @@ test('the prompt is a modal in spectrum’s theme, focuses Cancel, and answers o
     dialog.textContent,
     /Close all other SLICC tabs and workers using this storage, then retry\./
   );
-  assert.match(dialog.textContent, /Storage: seven’s files in this browser \(h\)/);
+  assert.match(dialog.textContent, /Storage: SLICC’s files in this browser \(h\)/);
   for (const fact of FACTS) assert.ok(dialog.textContent.includes(fact));
   assert.equal(page.button('cancel').focused, true);
   assert.equal(page.button('retry').getAttribute('variant'), 'accent');
@@ -1012,7 +1012,7 @@ test('after a cancel the page says the storage was left alone, and Reload goes b
   assert.equal(box.dataset.cutover, 'cancelled');
   assert.equal(box.dataset.refused, '');
   assert.deepEqual(page.doc.body.children, [box]);
-  assert.match(box.textContent, /Seven didn’t open its storage/);
+  assert.match(box.textContent, /SLICC didn’t open its storage/);
   assert.ok(box.textContent.includes(UNTOUCHED));
   box.all((node) => node.localName === 'button')[0].click();
   assert.deepEqual(went, ['bios']);
@@ -1181,10 +1181,10 @@ test('with the mock, a confirmed cutover gets a held lease, boots, and leaves no
   const booting = create(async (rest) => ({ kernel: rest }), { root: 'root' });
   await flush();
   assert.equal(typeof scope.listeners.pagehide, 'function');
-  assert.match(page.dialogs()[0].textContent, /Update seven’s storage\?/);
+  assert.match(page.dialogs()[0].textContent, /Update SLICC’s storage\?/);
   assert.match(
     page.dialogs()[0].textContent,
-    /seven’s files in this browser \(127\.0\.0\.1:38131\)/
+    /SLICC’s files in this browser \(127\.0\.0\.1:38131\)/
   );
   page.button('confirm').click();
   assert.deepEqual(await booting, { kernel: { root: 'root' } });

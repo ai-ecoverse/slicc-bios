@@ -170,7 +170,7 @@ test('under report, a user’s pnpm pin in /opt/agent that brings an uncertified
   );
   assert.equal(
     own.error,
-    `Needs @ai-ecoverse/mcpcat@0.99.0, ${DEPRECATED.name}@${DEPRECATED.version}, which seven hasn't tested. Seven went back to its own versions.`
+    `Needs @ai-ecoverse/mcpcat@0.99.0, ${DEPRECATED.name}@${DEPRECATED.version}, which SLICC hasn't tested. SLICC went back to its own versions.`
   );
   assert.equal(await installedAgent(page), PINNED);
   assert.deepEqual(page.errors, []);

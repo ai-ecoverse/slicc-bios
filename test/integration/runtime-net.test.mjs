@@ -162,7 +162,7 @@ test("a runtime guest's http is upgraded and its advisory headers are dropped", 
   assert.equal(ps.filter((one) => /slicc-runtime-net/.test(JSON.stringify(one))).length, 1);
   const user = await sh(page, 'slicc-runtime-net </dev/null');
   assert.equal(user.status, 2);
-  assert.equal(user.stderr, 'slicc-runtime-net: seven starts this relay itself\n');
+  assert.equal(user.stderr, 'slicc-runtime-net: SLICC starts this relay itself\n');
   await exchange(page, 'guest', '/again');
   const again = await page.evaluate(() => globalThis.sliccTestClient.ps());
   assert.equal(again.filter((one) => /slicc-runtime-net/.test(JSON.stringify(one))).length, 1);

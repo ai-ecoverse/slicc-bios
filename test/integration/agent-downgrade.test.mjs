@@ -6,10 +6,10 @@ import { agentUp, boot, eventually, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
 const OLDER =
-  'This profile was opened by a newer agent, and its sessions can’t be opened by the agent seven runs now. Seven didn’t start it. Turn on Developer mode and install the newer agent from Install / Update, or wait until seven ships it.';
+  'This profile was opened by a newer agent, and its sessions can’t be opened by the agent SLICC runs now. SLICC didn’t start it. Turn on Developer mode and install the newer agent from Install / Update, or wait until SLICC ships it.';
 
 const UNRECORDED =
-  'Seven couldn’t record this agent’s profile version (storage full?), so it didn’t start it.';
+  'SLICC couldn’t record this agent’s profile version (storage full?), so it didn’t start it.';
 
 const pinned = JSON.parse(
   await readFile(new URL('../../src/packages/agent/package.json', import.meta.url), 'utf8')

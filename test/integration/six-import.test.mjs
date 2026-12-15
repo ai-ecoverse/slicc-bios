@@ -173,10 +173,10 @@ test('when the agent refuses the export, seven keeps the hand-off key, says so, 
     return found ? { tone: found.tone, title: found.title, body: found.body } : null;
   });
   assert.equal(shown.tone, 'warning');
-  assert.equal(shown.title, 'Your SLICC 6 cones aren’t in seven yet');
+  assert.equal(shown.title, 'Your SLICC 6 cones aren’t in SLICC 7 yet');
   assert.match(
     shown.body,
-    /^Seven couldn’t import what SLICC 6 left in this browser: .+\. Seven tries again the next time it starts\. Stop trying leaves SLICC 6’s files where they are\.$/
+    /^SLICC 7 couldn’t import what SLICC 6 left in this browser: .+\. SLICC 7 tries again the next time it starts\. Stop trying leaves SLICC 6’s files where they are\.$/
   );
   assert.equal(await page.evaluate(() => localStorage.getItem('slicc-os.six-import')), dir);
   const kept = await sh(
@@ -214,7 +214,7 @@ test('when the export has no manifest.json, seven keeps the key and says so, eve
     return found ? { body: found.body, actions: found.actions, session: found.session } : null;
   });
   assert.deepEqual(shown, {
-    body: 'Seven couldn’t import what SLICC 6 left in this browser: SLICC 6’s export has no readable manifest.json. Seven tries again the next time it starts. Stop trying leaves SLICC 6’s files where they are.',
+    body: 'SLICC 7 couldn’t import what SLICC 6 left in this browser: SLICC 6’s export has no readable manifest.json. SLICC 7 tries again the next time it starts. Stop trying leaves SLICC 6’s files where they are.',
     actions: [{ id: 'six-import-stop', label: 'Stop trying' }],
     session: true,
   });

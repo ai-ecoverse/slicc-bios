@@ -7,7 +7,7 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
 export class UnusableLock extends Error {
   constructor() {
-    super('seven’s release lock is unavailable');
+    super('SLICC’s release lock is unavailable');
   }
 }
 const unavailable = () => new UnusableLock();

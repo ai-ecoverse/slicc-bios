@@ -41,9 +41,9 @@ test(`slicc-agent 5.0.3, which honours held but is older than ${STARTS_FROM}, is
     const composer = window.composer();
     return notice && composer && { notice, placeholder: composer.placeholder };
   });
-  assert.equal(shown.notice.title, 'Seven is updating its agent');
+  assert.equal(shown.notice.title, 'SLICC is updating its agent');
   assert.equal(shown.notice.body, `The chat starts once agent ${NEW_VERSION} is installed.`);
-  assert.equal(shown.placeholder, 'Seven is updating its agent.');
+  assert.equal(shown.placeholder, 'SLICC is updating its agent.');
   assert.equal(
     await page.evaluate(() => document.querySelector('slicc-app').model.agent.list().length),
     0,
