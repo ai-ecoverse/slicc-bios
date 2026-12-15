@@ -1960,6 +1960,10 @@ class Guard {
     if (entry.acceptedAggregate) delete entry.acceptedAggregate;
     if (!entry.published) entry.admittedAt = ++this.clock;
     entry.published = true;
+    if (!notification && entry.popupNotice) {
+      this.shown.add(message.result.sessionId);
+      entry.popupNotice.wake?.(true);
+    }
     entry.onPublished?.(true);
   }
 
@@ -6233,6 +6237,7 @@ class Guard {
   }
 
   retireRoute(sessionId) {
+    this.sessions.get(sessionId)?.popupNotice?.wake?.(false);
     this.blocked.add(sessionId);
     this.revokeWorkerOwner(sessionId);
     void this.finishWatch(sessionId);
@@ -10154,11 +10159,131 @@ class Guard {
     return read.url;
   }
 
+  unpublishedPopup(entry) {
+    return (
+      entry &&
+      !entry.published &&
+      (entry.popupNotice || this.sealedPopup(this.targets.get(entry.targetId)?.info, entry))
+    );
+  }
+
+  sealedPopup(info, entry) {
+    if (info?.type !== 'page' || !(info.openerId || this.targets.get(info.targetId)?.openerId))
+      return;
+    const root = entry?.frameId;
+    const record = this.errorRecord(info.targetId);
+    if (root && (this.hostSealed(info.targetId, root) || this.is.url(record?.unreachableUrl)))
+      return { root, loader: this.ownOrigins.get(root)?.loader ?? record?.loaderId };
+  }
+
+  async popupReplacement(session, targetId, commit, deadline, current) {
+    const [seen, reply] = await Promise.all([
+      this.replacementTree(session, deadline, current),
+      this.call('Target.getTargetInfo', { targetId }, undefined, deadline),
+    ]);
+    const info = reply.result?.targetInfo;
+    const frame = seen?.tree.frame;
+    if (
+      current() &&
+      seen?.session === session &&
+      frame?.id === commit.id &&
+      !frame.parentId &&
+      frame.loaderId === commit.loader &&
+      frame.url === commit.url &&
+      frame.unreachableUrl === undefined &&
+      frame.unreachableURL === undefined &&
+      !this.protectedFrame(frame) &&
+      this.ownOrigins.get(commit.id)?.loader === commit.loader &&
+      !reply.error &&
+      reply.sessionId === undefined &&
+      info?.targetId === targetId &&
+      info.type === 'page' &&
+      info.url === commit.url
+    )
+      return { ...info, attached: true };
+  }
+
+  async waitPopupNotice(message, info, entry, sealed) {
+    const { sessionId } = message.params;
+    const { targetId } = info;
+    const { root, loader } = sealed;
+    const nav = this.navs.get(targetId);
+    const guardian = nav?.session;
+    const outer = this.sessions.get(message.sessionId);
+    const deadline = Date.now() + BLANK_MS;
+    const pending = {};
+    entry.popupNotice = pending;
+    this.shown.delete(sessionId);
+    const current = () =>
+      Date.now() < deadline &&
+      this.publishing(sessionId, targetId, entry) &&
+      entry.frameId === root &&
+      this.documentRoots.get(targetId) === root &&
+      this.sessions.get(message.sessionId) === outer &&
+      this.liveGuardian(nav, guardian) &&
+      this.navs.get(targetId) === nav &&
+      !this.retiredTargets.has(targetId) &&
+      !this.pendingTarget(targetId) &&
+      !this.ownOrigin(targetId) &&
+      !this.concealed(message.sessionId) &&
+      !this.heldInfo(info) &&
+      !this.surfaceHeld(info);
+    try {
+      while (current()) {
+        const stillSealed = this.sealedPopup(info, entry);
+        if (stillSealed && stillSealed.loader !== loader) break;
+        if (stillSealed && entry.published) {
+          this.shownTarget(message, info);
+          return;
+        }
+        const commit = this.proofCommits.get(targetId);
+        if (
+          commit?.guardian === nav &&
+          commit.id === root &&
+          loader &&
+          commit.loader !== loader &&
+          commit.epoch === this.proofEpoch.get(targetId) &&
+          this.sameDocumentOrdinary(commit.url) &&
+          !this.rootSealed(sessionId)
+        ) {
+          const fresh = await this.popupReplacement(sessionId, targetId, commit, deadline, current);
+          if (
+            !fresh ||
+            !current() ||
+            this.proofCommits.get(targetId) !== commit ||
+            commit.epoch !== this.proofEpoch.get(targetId) ||
+            this.rootSealed(sessionId) ||
+            this.quarantined.has(sessionId) ||
+            this.privateInfo(fresh)
+          )
+            break;
+          const notice = {
+            ...message,
+            params: { sessionId, targetInfo: fresh, waitingForDebugger: false },
+          };
+          this.shown.add(sessionId);
+          const inventory = this.inventoryNotices.get(message);
+          if (inventory) this.inventoryNotices.set(notice, inventory);
+          this.shownTarget(notice, fresh);
+          return;
+        }
+        if (!(await this.proofSignal(targetId, deadline - Date.now(), pending))) break;
+      }
+    } catch {
+      return;
+    } finally {
+      delete entry.popupNotice;
+      if (this.publishing(sessionId, targetId, entry) && !this.published.has(sessionId))
+        this.cut(sessionId, message.sessionId, false);
+    }
+  }
+
   async showAttachment(message, info, notice) {
     const { sessionId } = message.params;
     const entry = this.sessions.get(sessionId);
     if (entry?.announced) return;
     if (entry) entry.announced = true;
+    const sealedAtWatch = !entry?.published && this.sealedPopup(info, entry);
     this.touch(info.targetId);
     const proof = this.is.url(info.url) ? await this.stranded(info.targetId) : null;
     const outer = message.sessionId;
@@ -10186,6 +10311,12 @@ class Guard {
       this.undoAdmission(sessionId, info.targetId, entry);
       return;
     }
+    const sealed = !entry.published && (sealedAtWatch || this.sealedPopup(info, entry));
+    await this.announceAttachment(message, info, proof, notice, entry, sealed);
+  }
+
+  async announceAttachment(message, info, proof, notice, entry, sealed) {
+    const { sessionId } = message.params;
     if (info.type === 'page' && !this.privateInfo(info, proof))
       info = { ...this.latestPublicInfo(info, message), attached: true };
     else if (notice?.tabPage && !proof && !this.privateInfo(info)) {
@@ -10201,6 +10332,10 @@ class Guard {
         sealed: this.rootSealed(sessionId),
         revision: this.revisions.get(info.targetId),
       });
+    if (sealed) {
+      void this.waitPopupNotice(message, info, entry, sealed);
+      return;
+    }
     this.shownTarget(message, info, message, proof);
     if (!this.published.has(sessionId)) await this.finishWatch(sessionId);
   }
@@ -10330,11 +10465,12 @@ class Guard {
     for (const resolve of waiting) resolve(true);
   }
 
-  proofSignal(targetId, ms) {
+  proofSignal(targetId, ms, pending) {
     return new Promise((resolve) => {
       const waiting = this.proofSignals.get(targetId) ?? new Set();
       const done = (signalled) => {
         clearTimeout(timer);
+        if (pending) delete pending.wake;
         waiting.delete(done);
         if (!waiting.size && this.proofSignals.get(targetId) === waiting)
           this.proofSignals.delete(targetId);
@@ -10342,6 +10478,7 @@ class Guard {
       };
       const timer = setTimeout(() => done(false), Math.max(0, ms));
       timer.unref?.();
+      if (pending) pending.wake = done;
       waiting.add(done);
       this.proofSignals.set(targetId, waiting);
     });
@@ -14993,6 +15130,7 @@ class Guard {
   }
 
   detachReceived(sessionId) {
+    this.sessions.get(sessionId)?.popupNotice?.wake?.(false);
     const state = this.readiness.get(this.scopeTarget(sessionId));
     if (state && (state.sessionId === sessionId || state.nav?.session === sessionId)) {
       this.endReadiness(state, false);
@@ -15941,6 +16079,7 @@ class Guard {
     const { connection, guarded } = this;
     if (this.disconnected) return;
     this.disconnected = this.closing = this.closed = true;
+    for (const entry of this.sessions.values()) entry.popupNotice?.wake?.(false);
     for (const ticket of this.closingPages.values()) this.forgetClosingPage(ticket);
     this.blankReads.clear();
     for (const entry of this.debuggerLeases.values()) clearTimeout(entry.timer);
@@ -16026,6 +16165,13 @@ class Guard {
     return true;
   }
 
+  retiredSessionRefusal(message) {
+    const { method, sessionId } = message;
+    if (this.blocked.has(sessionId))
+      return OBSERVED.has(method) || method === 'Page.captureScreenshot' ? null : 'blocked';
+    return this.gone.has(sessionId) ? 'gone' : null;
+  }
+
   async sendQueued(message, flight) {
     if (this.finished.has(message) || !this.owns(message)) return;
     if (flight?.active && (await this.flightPopup(flight, true)))
@@ -16052,20 +16198,15 @@ class Guard {
       const message = parse(text);
       const key = requestKey(message);
       if (!this.recordCommand(message, key)) return;
+      if (this.unpublishedPopup(this.sessions.get(message.sessionId))) return this.refuse(message);
       const held = this.heldCommand(message);
       const flight = this.commandFlight(message);
       if (held && !flight) return this.refuseHeld(message);
       if (!this.beginComposite(message)) return this.refuse(message);
       if (this.unsafeAtReceipt(message)) this.unsafe.add(message);
       if (sealable(message.method)) this.pendingContent.add(message);
-      if (
-        (this.blocked.has(message.sessionId) || this.gone.has(message.sessionId)) &&
-        !(
-          this.blocked.has(message.sessionId) &&
-          (OBSERVED.has(message.method) || message.method === 'Page.captureScreenshot')
-        )
-      )
-        return this.refusePass(message, this.blocked.has(message.sessionId) ? 'blocked' : 'gone');
+      const retired = this.retiredSessionRefusal(message);
+      if (retired) return this.refusePass(message, retired);
       this.queue(
         `send:${message.sessionId ?? ''}`,
         () => this.sendQueued(message, flight),

@@ -179,6 +179,8 @@ Every connection goes through seven's guard, which keeps seven's pages, the vaul
 
 A frame or worker is judged by its own origin. An ordinary cross-site frame, a sandboxed `srcdoc` with an opaque origin, or a worker with a `data:` URL stays ordinary even when seven or the vault creates it. Don't put private data in those children: a program that can reach the child can read what it was given. A frame that inherits a protected origin, a blob from that origin, and a worker with an empty or missing URL attached from a protected document stay protected. Access to a child never grants a session on its protected parent.
 
+If a popup fails to load a protected page, seven does not hand out an unsolicited session on its error document. An explicitly granted session can still navigate away. An unrelated attachment is announced only after seven verifies a new ordinary document in the popup.
+
 A screenshot can include a child that a read of the parent document does not. Seven can refuse a screenshot until it can verify all the frames that would appear in it.
 
 **Read-only leases:** `lease start --allow <https origin> --for <duration>` asks another machine's owner to let an agent read pages where they're signed in; the owner approves with `slicc lease review` and can revoke. Only `goto` and `snapshot` work, and what the agent reads becomes part of the conversation.
