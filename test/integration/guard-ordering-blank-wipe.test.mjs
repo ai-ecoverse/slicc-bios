@@ -195,6 +195,12 @@ test('ordering an owned blank root with a contained protected error child refuse
     }
     return false;
   });
+  const beforeChild = await wire.send('Runtime.evaluate', { expression: '1' }, session);
+  assert.equal(
+    beforeChild.error,
+    undefined,
+    'the verified blank without a sealed child remains readable'
+  );
   const mark = wire.sent.length;
   const pending = wire.request('Runtime.evaluate', { expression: '1' }, session);
   const childFrame = {
@@ -207,7 +213,9 @@ test('ordering an owned blank root with a contained protected error child refuse
     sessionId: `guard-${id}`,
     params: { frame: childFrame },
   });
-  assert.equal((await pending.answer).error?.message, PROTECTED);
+  const reply = await pending.answer;
+  assert.equal(reply.error?.message, PROTECTED);
+  assert.equal(reply.result, undefined);
   assert.equal(
     wire.clients(mark).some((message) => message.method === 'Runtime.evaluate'),
     false

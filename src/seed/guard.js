@@ -11147,6 +11147,7 @@ class Guard {
       const selectors = selected(method, params);
       if (!selectors.length && this.worlds.get(sessionId)?.main)
         selectors.push(['uniques', this.worlds.get(sessionId).main]);
+      if (!selectors.length) return this.frames.get(root) === BLANKED;
       return !selectors.every(([kind, id]) => this.rootSelector(sessionId, root, kind, id));
     }
     if (method === 'Runtime.getProperties' && typeof params.objectId === 'string') {
