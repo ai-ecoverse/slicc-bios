@@ -6934,7 +6934,8 @@ class Guard {
     const { targetId } = info;
     const deadline = Date.now() + limit;
     const revision = this.revisions.get(targetId);
-    const session = this.navs.get(targetId)?.session;
+    const guardian = this.navs.get(targetId);
+    const session = guardian?.session;
     const proof =
       !session && this.route === 'extension' && info.type === 'page'
         ? { info, revision }
@@ -6949,7 +6950,17 @@ class Guard {
       if (proof?.session === session && proof.next === this.revisions.get(targetId))
         checked = proof.next;
       if (!current()) return false;
-      const observed = await this.replacementTree(session, deadline, current);
+      const observe = () =>
+        current() ||
+        (this.closing &&
+          !this.closed &&
+          guardian?.admitted &&
+          this.navs.get(targetId) === guardian &&
+          this.revisions.get(targetId) === revision &&
+          !this.relatedHeld(targetId) &&
+          Date.now() < deadline &&
+          this.liveGuardian(guardian, session));
+      const observed = await this.replacementTree(session, deadline, observe);
       if (!observed || observed.session !== session || !current()) return false;
       const frame = observed.tree.frame;
       if (checked !== revision && !this.failedPageRoot(frame, info)) return false;
