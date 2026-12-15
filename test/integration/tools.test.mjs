@@ -54,7 +54,7 @@ const rows = (page) =>
       .querySelector('slicc-app')
       .model.updates.packages()
       .filter((item) => item.id.startsWith('tools:'))
-      .map(({ id, package: name, state, version, offered, error, newer, actions }) => ({
+      .map(({ id, package: name, state, version, offered, error, newer, actions, notes }) => ({
         id,
         name,
         state,
@@ -63,6 +63,7 @@ const rows = (page) =>
         error,
         newer,
         actions,
+        notes,
       }))
   );
 
@@ -196,6 +197,9 @@ test('a fresh profile gets every tool after boot, from npm, into /opt/slicc/tool
     const seen = row.state === 'installed' ? '' : await lookups(page, row);
     assert.equal(row.state, 'installed', `${JSON.stringify(row)}${seen}`);
     assert.ok(row.version, row.name);
+    assert.deepEqual(row.notes, [
+      'SLICC installs it after boot, at the newest version that passes its checks.',
+    ]);
   }
   t.diagnostic(
     `tools: ${found.map((row) => `${row.name.split('/').at(-1)} ${row.version} (offered ${row.offered})`).join(', ')}`
@@ -483,7 +487,7 @@ test('while the first tools round runs, a tool’s command says seven is still i
   });
   assert.match(
     pending,
-    /^jq: seven is still installing it; Install \/ Update shows its progress$/m,
+    /^jq: SLICC is still installing it; Install \/ Update shows its progress$/m,
     pending
   );
   assert.match(pending, /^rc=127$/m, pending);
@@ -531,11 +535,11 @@ test('a first-batch tool that fails drops its placeholder when its batch ends: w
     'jq --version; echo "rc=$?"; command -v jq || echo "no-jq"; less --version; echo "rc=$?"'
   );
   assert.match(during.out, /jq: command not found/, `${during.out}\n${seen}`);
-  assert.doesNotMatch(during.out, /jq: seven is still installing/, during.out);
+  assert.doesNotMatch(during.out, /jq: SLICC is still installing/, during.out);
   assert.match(during.out, /^no-jq$/m, during.out);
   assert.match(
     during.out,
-    /^less: seven is still installing it; Install \/ Update shows its progress$/m,
+    /^less: SLICC is still installing it; Install \/ Update shows its progress$/m,
     `the second batch keeps its placeholders: ${during.out}`
   );
   assert.equal((await jqRow(page)).state, 'failed');

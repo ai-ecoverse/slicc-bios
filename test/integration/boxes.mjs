@@ -165,12 +165,12 @@ const MACOS = line('macOS', 'slicc-darwin');
 export const PROGRAMS = {
   'hello-aarch64': {
     bytes: elf(183),
-    says: ['a Linux program (ELF 64-bit aarch64, static). Seven can run it with Linux:', LINUX],
+    says: ['a Linux program (ELF 64-bit aarch64, static). SLICC can run it with Linux:', LINUX],
   },
   'hello-x86_64': {
     bytes: elf(62),
     says: [
-      'a Linux program (ELF 64-bit x86-64, static). Seven can run it with Linux, Debian Linux root image and x86-64 Linux (box64):',
+      'a Linux program (ELF 64-bit x86-64, static). SLICC can run it with Linux, Debian Linux root image and x86-64 Linux (box64):',
       LINUX,
       DEBIAN,
       BOX64,
@@ -179,7 +179,7 @@ export const PROGRAMS = {
   'hello64.exe': {
     bytes: pe(0x8664, 0x20b),
     says: [
-      'a Windows program (PE32+ x86-64, console). Seven can run it with Windows, Linux, Debian Linux root image, x86-64 Linux (box64) and 64-bit Windows (Wine):',
+      'a Windows program (PE32+ x86-64, console). SLICC can run it with Windows, Linux, Debian Linux root image, x86-64 Linux (box64) and 64-bit Windows (Wine):',
       WINDOWS,
       LINUX,
       DEBIAN,
@@ -189,11 +189,11 @@ export const PROGRAMS = {
   },
   'hello32.exe': {
     bytes: pe(0x14c, 0x10b),
-    says: ['a Windows program (PE32 i386, console). Seven can run it with Windows:', WINDOWS],
+    says: ['a Windows program (PE32 i386, console). SLICC can run it with Windows:', WINDOWS],
   },
   'hello-arm64': {
     bytes: macho(0x100000c, 0),
-    says: ['a macOS program (Mach-O 64-bit arm64). Seven can run it with macOS:', MACOS],
+    says: ['a macOS program (Mach-O 64-bit arm64). SLICC can run it with macOS:', MACOS],
   },
   'hello-fat': {
     bytes: fat([
@@ -201,14 +201,14 @@ export const PROGRAMS = {
       [0x100000c, 0],
     ]),
     says: [
-      'a macOS program (Mach-O universal: x86-64, arm64). Seven can run it with macOS:',
+      'a macOS program (Mach-O universal: x86-64, arm64). SLICC can run it with macOS:',
       MACOS,
     ],
   },
   'hello-arm64e': {
     bytes: macho(0x100000c, 0x80000002),
     says: [
-      "a macOS program (Mach-O 64-bit arm64e). Seven can't run it: arm64e is Apple's own ABI, which only Apple's system binaries use.",
+      "a macOS program (Mach-O 64-bit arm64e). SLICC can't run it: arm64e is Apple's own ABI, which only Apple's system binaries use.",
     ],
   },
 };

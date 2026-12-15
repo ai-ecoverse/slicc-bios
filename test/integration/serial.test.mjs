@@ -311,7 +311,7 @@ test('serial is installed with the base set and its kinds reach slicc-devices th
   await shows(page, 'follow 0');
   await page.until(() => window.chips().length === 0);
   await run(page, 'printf x | serial write serial1; echo "after $?"');
-  await shows(page, 'serial: serial1 was closed in seven');
+  await shows(page, 'serial: serial1 was closed in SLICC');
   await shows(page, 'after 1');
 
   await run(page, 'serial open serial1; echo "again $?"');
@@ -494,7 +494,7 @@ test('an agent’s serial request shows one click item, Choose… opens the choo
   const result = await finished(page, chosen);
   assert.match(result.stdout, /serial1\s+0x2e8a:0x0005/, result.stderr);
   assert.match(result.stdout, /agent 0/);
-  assert.match(result.stderr, /serial: waiting for a click in seven's tab: choose a serial port/);
+  assert.match(result.stderr, /serial: waiting for a click in SLICC's tab: choose a serial port/);
   assert.deepEqual(await page.evaluate(() => window.serialLog.chooser), [
     { active: true, filters: [] },
   ]);
@@ -547,12 +547,12 @@ test('the Serial ports switch sits beside capture’s, closes every open port wh
   assert.equal(await page.evaluate(() => window.serialLog.closed), 1);
 
   await run(page, 'serial list; echo "list off $?"; serial request; echo "request off $?"');
-  await shows(page, "serial: serial ports are off in seven's settings");
+  await shows(page, "serial: serial ports are off in SLICC's settings");
   await shows(page, 'list off 1');
   await shows(page, 'request off 1');
   const agent = await asCone(page, 'serial request; echo "agent off $?"');
   assert.match(agent.stdout, /agent off 1/);
-  assert.match(agent.stderr, /serial ports are off in seven's settings/);
+  assert.match(agent.stderr, /serial ports are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.serialLog.chooser), []);
   assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
 
@@ -639,7 +639,7 @@ test('turning Serial ports off while a serial open is still in flight closes the
   await page.until(() => window.serialLog.held.includes('open'));
   await serialSwitch(page, false);
   await page.evaluate(() => window.release('open'));
-  await shows(page, "serial: serial ports are off in seven's settings");
+  await shows(page, "serial: serial ports are off in SLICC's settings");
   await shows(page, 'pending 1');
   assert.equal(await page.evaluate(() => window.serialLog.opened.length), 1);
   assert.equal(await anyOpen(page), false);
@@ -671,7 +671,7 @@ test('turning Serial ports off while an agent’s serial request waits on the cl
   await pressDeep(page, `${CLICK} [data-action="once"]`);
   const refused = await finished(page, clicked);
   assert.match(refused.stdout, /click off 1/);
-  assert.match(refused.stderr, /serial: serial ports are off in seven's settings/);
+  assert.match(refused.stderr, /serial: serial ports are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.serialLog.chooser), []);
 
   await serialSwitch(page, true);
@@ -687,7 +687,7 @@ test('turning Serial ports off while an agent’s serial request waits on the cl
   await page.evaluate(() => window.release('chooser'));
   const late = await finished(page, choosing);
   assert.match(late.stdout, /chooser off 1/);
-  assert.match(late.stderr, /serial: serial ports are off in seven's settings/);
+  assert.match(late.stderr, /serial: serial ports are off in SLICC's settings/);
   assert.doesNotMatch(late.stdout, /serial1\s+0x2e8a/);
   assert.deepEqual(await page.evaluate(() => window.serialLog.chooser), [
     { active: true, filters: [] },

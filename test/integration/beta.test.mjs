@@ -250,7 +250,7 @@ test('a release without provenance or with an uncertified gated dependency isnâ€
       await npmSays(page, 'not-offered');
       const row = await agentRow(page);
       assert.equal(row.npm.latest, major.version);
-      assert.equal(row.npm.reason, `a new major version; seven ships ${MAJOR}.x`);
+      assert.equal(row.npm.reason, `a new major version; SLICC ships ${MAJOR}.x`);
       assert.ok(!row.actions.includes('install-beta'));
       const marker = (data) =>
         page.evaluate(async (data) => {
@@ -280,7 +280,7 @@ test('a release without provenance or with an uncertified gated dependency isnâ€
         await npmSays(page, 'not-offered');
         const same = await agentRow(page);
         assert.equal(same.npm.latest, '8.0.0');
-        assert.equal(same.npm.reason, `a new major version; seven ships ${MAJOR}.x`);
+        assert.equal(same.npm.reason, `a new major version; SLICC ships ${MAJOR}.x`);
         assert.ok(!same.actions.includes('install-beta'));
         releases.splice(releases.indexOf(sameSchema), 1);
       }

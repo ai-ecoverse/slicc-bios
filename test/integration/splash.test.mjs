@@ -139,9 +139,14 @@ test('a failing boot opens the diagnostics, copies them without the join link, a
     () => document.querySelector('[data-step="packages"]').dataset.state === 'failed'
   );
 
-  const shown = await page.evaluate(() => {
+  const shown = await page.evaluate(async () => {
+    const manifest = await (
+      await fetch(document.querySelector('link[rel="manifest"]').href)
+    ).json();
     const drawer = document.querySelector('.diagnostics');
     return {
+      names: [manifest.name, manifest.short_name],
+      about: document.querySelector('.story').getAttribute('aria-label'),
       open: drawer.classList.contains('open') && !drawer.inert,
       state: document.querySelector('.splash').dataset.state,
       verb: document.querySelector('.verb').textContent,
@@ -150,6 +155,8 @@ test('a failing boot opens the diagnostics, copies them without the join link, a
     };
   });
   assert.deepEqual(shown, {
+    names: ['SLICC', 'SLICC'],
+    about: 'About SLICC',
     open: true,
     state: 'failed',
     verb: 'Couldn’t install packages',
@@ -159,7 +166,7 @@ test('a failing boot opens the diagnostics, copies them without the join link, a
 
   await page.evaluate(() => document.querySelector('.copy').click());
   const [copied] = await page.until(() => window.copied.length && window.copied);
-  assert.match(copied, /^SLICC seven boot diagnostics\n/);
+  assert.match(copied, /^SLICC boot diagnostics\n/);
   assert.match(copied, /^failed {3}packages: 404 https:\/\/registry\.npmjs\.org\/\S+\.tgz$/m);
   assert.match(copied, /^done {5}installer: connection #\d+$/m);
   assert.doesNotMatch(copied, /s3cr3t|seat|example\.test/);

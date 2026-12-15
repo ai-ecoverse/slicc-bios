@@ -28,7 +28,7 @@ test('slicc-runtime-missing names the runtime each format needs', async (t) => {
   }
   const shell = await sh(page, 'printf "echo hi\\n" > s.sh && slicc-runtime-missing ./s.sh');
   assert.equal(shell.status, 126);
-  assert.equal(shell.stderr, "./s.sh: seven doesn't know how to run this file\n");
+  assert.equal(shell.stderr, "./s.sh: SLICC doesn't know how to run this file\n");
 });
 
 test('running a binary without its runtime says what to install', {

@@ -42,6 +42,7 @@ import { createFollowers } from './followers.js';
 import { createForwarder, createScrubForwarder } from './forward.js';
 import { clearHandOff } from './handoff.js';
 import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
+import { instanceName } from './inventory.js';
 import { createJerk } from './jerk.js';
 import { change, userRows } from './layer.js';
 import { certificateKey, createLeaders, proxyOf } from './leaders.js';
@@ -324,7 +325,7 @@ const links = createLinks({
             ...(remote.controlling(link) ? { controlling: remote.controlling(link) } : {}),
             ...linkFolders(link),
           },
-  name: `seven on ${location.host}`,
+  name: instanceName(),
   makePeer: (config) => new RTCPeerConnection(config),
   kernel: () => kernel,
   serveFs: serveHostfsPort,
@@ -344,7 +345,7 @@ const leaders = createLeaders({
     origin: proxyOf(hub, home()),
     fetch: (...args) => fetch(...args),
   }),
-  name: `seven on ${location.host}`,
+  name: instanceName(),
 });
 const toAgent = (name, delivery) => deliverWebhook(owner, name, delivery);
 const tray = hub
@@ -573,7 +574,7 @@ function startTools() {
       return found;
     })
     .catch((error) => {
-      console.warn(`seven's tools are unavailable: ${error.message}`);
+      console.warn(`SLICC's tools are unavailable: ${error.message}`);
       document.documentElement.dataset.tools = 'settled';
       return null;
     });
@@ -607,7 +608,7 @@ function base(os) {
     network,
     browser: browser.port,
     vault: asking.vault,
-    tray: trayPort(network, { name: `seven on ${location.host}` }),
+    tray: trayPort(network, { name: instanceName() }),
     ...support,
   };
 }
@@ -729,7 +730,7 @@ async function started(chat, lock) {
       {
         id: 'agent:older',
         tone: 'warning',
-        title: 'Seven didn’t start the agent',
+        title: 'SLICC didn’t start the agent',
         body: refused.plain,
         actions: [],
       },
@@ -839,8 +840,8 @@ function refuse(list, project) {
       {
         id: `refused:${project.id}:${name}@${spec}`,
         tone: 'warning',
-        title: `Seven undid a change in /${project.folder}`,
-        body: `Seven undid your ${what} ${name} in /${project.folder}: it has to match seven's ${short} ${keeps}.`,
+        title: `SLICC undid a change in /${project.folder}`,
+        body: `SLICC undid your ${what} ${name} in /${project.folder}: it has to match SLICC's ${short} ${keeps}.`,
         actions: [],
       },
       () => {}
@@ -998,7 +999,7 @@ function offerPackages() {
       updates.handlePackages(async (id, action) => {
         if (!id.startsWith('tools:')) return packages.act(id, action);
         const found = await tools;
-        if (!found) throw new Error("Seven's tools are not available yet.");
+        if (!found) throw new Error("SLICC's tools are not available yet.");
         return found.act(id, action);
       });
       await packages.refresh();

@@ -253,7 +253,7 @@ async function newerMajor(t, fields) {
 }
 
 test('Developer mode offers a newer major only where the start would take it: on a schema 4 marker without the field it goes on to check the release (which this fake npm answers with no integrity), and it isn’t offered on one that records a profile number, since seven doesn’t know the new major’s, or with no marker, which needs no newer schema', async (t) => {
-  const reason = `a new major version; seven ships 10.x`;
+  const reason = `a new major version; SLICC ships 10.x`;
   const notOffered = await newerMajor(t, { durableSchema: 4, profile: 1, agent: '11.0.0' });
   assert.deepEqual(
     [notOffered.state, notOffered.latest, notOffered.reason],

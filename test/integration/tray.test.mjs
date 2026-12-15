@@ -15,7 +15,7 @@ async function dialed(hub, path) {
   }
 }
 
-test('seven leads a tray: a follower joins and links, rotation moves it to a new URL, unlink refuses it after', async (t) => {
+test('SLICC leads a tray: the toolbar and peer see the same name, rotation moves the follower to a new URL, unlink refuses it after', async (t) => {
   const hub = await startHub();
   t.after(() => hub.close());
   const page = await chrome.page(t);
@@ -96,10 +96,8 @@ test('seven leads a tray: a follower joins and links, rotation moves it to a new
     [device.name, device.host, device.mode, device.state, device.exit],
     ['slicc on far', 'far.slicc.internal', 'remote', 'connected', true]
   );
-  assert.equal(
-    (await page.evaluate(() => globalThis.followerLog[0])).name.startsWith('seven on '),
-    true
-  );
+  const name = `SLICC on ${new URL(chrome.url).host}`;
+  assert.equal(await page.evaluate(() => globalThis.followerLog[0].name), name);
 
   await run(
     page,
@@ -128,6 +126,15 @@ test('seven leads a tray: a follower joins and links, rotation moves it to a new
       }
       return null;
     };
+  });
+  const chip = await page.until(() =>
+    window
+      .deep(document, 'slicc-tray')
+      ?.shadowRoot?.querySelector('#chip .detail')
+      ?.textContent.trim()
+  );
+  assert.equal(chip, name);
+  await page.evaluate(() => {
     const app = document.querySelector('slicc-app');
     const status = {
       name: 'harbor',

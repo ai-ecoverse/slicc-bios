@@ -14,7 +14,7 @@
     "id": "gh",
     "label": "GitHub CLI",
     "notes": [
-      "In seven, use GH_TOKEN from the vault: gh auth login stores a plain-text token.",
+      "In SLICC, use GH_TOKEN from the vault: gh auth login stores a plain-text token.",
       "gh auth login -c (clipboard) needs slicc-clipboard.",
       "A git credential helper using gh auth git-credential gets no token."
     ]
@@ -31,7 +31,7 @@
       "workflow": [".github/workflows/release.yml", ".github/workflows/ci.yml"]
     },
     "notes": [
-      "For root and cones. The other seven must allow remote control from this one in its Linked devices."
+      "For root and cones. The other SLICC instance must allow remote control from this one in its Linked devices."
     ]
   },
   "@ai-ecoverse/wasix-python": {
@@ -59,7 +59,7 @@
     },
     "notes": [
       "No fork, worker or asymmetric crypto yet.",
-      "fetch() reaches servers inside seven (localhost, <port>.kernel.localhost)."
+      "fetch() reaches servers inside SLICC (localhost, <port>.kernel.localhost)."
     ]
   },
   "@ai-ecoverse/sliccy-browser": {
@@ -70,7 +70,7 @@
       "repo": "ai-ecoverse/slicc-cdp",
       "workflow": [".github/workflows/publish-sliccy-browser.yml", ".github/workflows/ci.yml"]
     },
-    "notes": ["Seven's own tab and the vault stay out of reach."]
+    "notes": ["SLICC's own tab and the vault stay out of reach."]
   },
   "@ai-ecoverse/wasix-ruby": {
     "id": "ruby",
@@ -122,7 +122,7 @@
     "id": "websocat",
     "label": "websocat",
     "notes": [
-      "An upstream alpha. It speaks raw TCP, so hosts outside seven need an exit: a linked slicc CLI or a Tailscale exit node.",
+      "An upstream alpha. It speaks raw TCP, so hosts outside SLICC need an exit: a linked slicc CLI or a Tailscale exit node.",
       "A listener that can't bind still exits 0."
     ]
   },
@@ -169,7 +169,7 @@
       "workflow": [".github/workflows/ci.yml"]
     },
     "notes": [
-      "serve DIR publishes a folder at a public URL through seven's tray hub while it runs; seven asks first unless you typed it in a terminal.",
+      "serve DIR publishes a folder at a public URL through SLICC's tray hub while it runs; SLICC asks first unless you typed it in a terminal.",
       "Visitors get GET requests only, without the query string."
     ]
   },
@@ -179,7 +179,7 @@
     "kind": "runtime",
     "notes": [
       "Runs 64-bit aarch64 Linux programs in unkernel's Linux box; x86-64 ones also need the Debian root image and box64.",
-      "Brings unkernel (wasm-unkernel, about 11 MB unpacked). unkernel's Linux kernel is GPL-2.0, so seven doesn't ship it by default.",
+      "Brings unkernel (wasm-unkernel, about 11 MB unpacked). unkernel's Linux kernel is GPL-2.0, so SLICC doesn't ship it by default.",
       "Dynamic programs need a root image: Alpine for musl, Debian for glibc."
     ]
   },

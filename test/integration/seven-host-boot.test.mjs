@@ -75,7 +75,7 @@ const SWC_CSS = '/node_modules/@ai-ecoverse/slicc-spectrum/dist/swc.css';
 const AGENT_CALLBACK = `${AGENT}node_modules/@ai-ecoverse/slicc-agent/dist/oauth/mcp-callback.html`;
 const AGENT_ASSET = `${AGENT}asset.txt`;
 const AGENT_ROUTES = [MCP_CALLBACK, AGENT_CALLBACK, AGENT_ASSET];
-const UNAVAILABLE = 'sw: seven’s policy is unavailable. Reload through the BIOS.';
+const UNAVAILABLE = 'sw: SLICC’s policy is unavailable. Reload through the BIOS.';
 const ICONS = files('icons/');
 const FONTS = ['/fonts/AdobeClean-Regular.otf', '/fonts/AdobeClean-Bold.otf'];
 const NETWORK_ASSETS = new Set([
@@ -385,7 +385,7 @@ async function shownOn(page) {
 const REFUSED = {
   refused: 'not-seven',
   visible: true,
-  text: ['h1: Seven doesn’t run here', `p: ${notSevenText(PILOT)}`],
+  text: ['h1: SLICC doesn’t run here', `p: ${notSevenText(PILOT)}`],
   app: false,
   chat: false,
   frames: 0,
@@ -1416,7 +1416,7 @@ test('seven, www.sliccy.ai/7/ and a bb-* preview boot as before through the same
           shown: {
             refused: 'loader',
             visible: true,
-            text: ['h1: Seven couldn’t open this page', `p: ${LOADER}`, 'button: Reload'],
+            text: ['h1: SLICC couldn’t open this page', `p: ${LOADER}`, 'button: Reload'],
             app: false,
             chat: false,
             frames: 0,

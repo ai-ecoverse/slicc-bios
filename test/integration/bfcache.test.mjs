@@ -170,7 +170,7 @@ test("Back to seven's /os/, its guest page and the BIOS page from another page l
     'halted BIOS still owns its shared writer hold'
   );
   await comeBack(t, page, halted, 'BIOS page');
-  const held = /^Error: Seven couldn’t store the settings from the link \(proxy\)/;
+  const held = /^Error: SLICC couldn’t store the settings from the link \(proxy\)/;
   assert.deepEqual(
     page.errors.filter((error) => !held.test(error)),
     []

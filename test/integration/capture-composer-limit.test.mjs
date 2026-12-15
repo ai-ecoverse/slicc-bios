@@ -352,7 +352,7 @@ test('after the warning, a switch turned off, a device that ends and a recorder 
   r.guard.off('microphone');
   await assert.rejects(off.recorded.finished, {
     name: 'NotAllowedError',
-    message: "microphone capture is off in seven's settings",
+    message: "microphone capture is off in SLICC's settings",
   });
   assert.equal(off.take.state.stops, 1);
   assert.deepEqual(r.live.port.items(), []);

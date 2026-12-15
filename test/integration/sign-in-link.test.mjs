@@ -16,7 +16,7 @@ const RELAY = 'https://www.sliccy.ai/auth/callback';
 const MARK = 'LINK-SIGN-IN-BODY';
 const HELD_MARK = 'LINK-HELD-BODY';
 const UNHELD =
-  "Seven couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
+  "SLICC couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
 const hits = new Map();
 const site = createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);

@@ -855,7 +855,7 @@ test("a user.json with an entry that isn't one never stops the rows or the recov
   await assert.rejects(check(), (error) => {
     assert.equal(
       error.plain,
-      "Seven can't read /var/lib/slicc/agent/user.json, the list of packages you added to /opt/agent, so it left the install in /opt/agent pending. Fix or move that file in the terminal, then press Retry."
+      "SLICC can't read /var/lib/slicc/agent/user.json, the list of packages you added to /opt/agent, so it left the install in /opt/agent pending. Fix or move that file in the terminal, then press Retry."
     );
     return true;
   });
@@ -1062,7 +1062,7 @@ test(`only a valid SemVer below ${STARTS_FROM} can be the rollback an update che
   assert.equal(starts.length, 0);
   assert.equal(
     UNVERSIONED(''),
-    `The installed agent's version "" isn't one seven can check against ${STARTS_FROM}, so seven didn't start it.`
+    `The installed agent's version "" isn't one SLICC can check against ${STARTS_FROM}, so SLICC didn't start it.`
   );
 });
 

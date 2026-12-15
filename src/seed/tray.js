@@ -13,13 +13,13 @@ const SEVEN_ACCESS = ['view', 'control', 'terminal'];
 export const PING_MS = 30_000;
 export const JOIN_MS = 5_000;
 export const SEAT_LINKS = 4;
-export const NOT_LEADING = 'Seven isn’t connected to the tray hub yet.';
+export const NOT_LEADING = 'SLICC isn’t connected to the tray hub yet.';
 const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
-export const ACCESS_UNSAVED = `Seven changed that device’s access in this tab, ${UNSAVED} a reload brings the old access back.`;
-export const UNLINK_UNSAVED = `Seven unlinked that device in this tab, ${UNSAVED} it can link again after a reload.`;
-export const ROTATE_UNSAVED = `Seven moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
+export const ACCESS_UNSAVED = `SLICC changed that device’s access in this tab, ${UNSAVED} a reload brings the old access back.`;
+export const UNLINK_UNSAVED = `SLICC unlinked that device in this tab, ${UNSAVED} it can link again after a reload.`;
+export const ROTATE_UNSAVED = `SLICC moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
 export const ROTATE_SUPERSEDED =
-  'Seven stopped linking devices, or made another new join URL, before this one was in use.';
+  'SLICC stopped linking devices, or made another new join URL, before this one was in use.';
 export const DENIED_KEY = 'slicc-os.revoked-seats';
 export const DENY_MS = 7 * 24 * 60 * 60 * 1000;
 export const SEAT_STOP = 'guest-seat-stop';
@@ -237,7 +237,11 @@ function followers({ links, send, devices, unlinked, pinned }) {
   function join(message) {
     const { controllerId, bootstrapId } = message;
     if (message.runtime !== FOLLOWER && message.runtime !== RUNTIME)
-      return refuse(message, 'UNSUPPORTED_RUNTIME', 'seven links only slicc CLIs and sevens');
+      return refuse(
+        message,
+        'UNSUPPORTED_RUNTIME',
+        'SLICC links only to slicc CLIs and other SLICC instances'
+      );
     if ((message.trust ?? 'full') !== 'full')
       return refuse(message, 'UNTRUSTED', 'a link needs a fully trusted follower');
     const link = links.start({
@@ -331,7 +335,7 @@ function guests({ send, makePeer, serve, timers, denials, expiries }) {
   function join(message) {
     const { controllerId, bootstrapId, biscotto } = message;
     if (message.runtime !== RUNTIME)
-      return refuse(message, 'UNSUPPORTED_RUNTIME', 'a guest joins from a seven page');
+      return refuse(message, 'UNSUPPORTED_RUNTIME', 'a guest joins from a SLICC page');
     const id = typeof biscotto?.id === 'string' ? biscotto.id : '';
     const label = typeof biscotto?.label === 'string' ? biscotto.label : '';
     if (!id || !label) return refuse(message, 'UNTRUSTED', 'a guest link needs its seat');
@@ -504,14 +508,14 @@ const UNREAD =
   'couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.';
 const unread = (kept) =>
   new Error(
-    `Seven refuses this guest ${kept ? 'from now on' : 'until this tab closes'}, but ${UNREAD}`
+    `SLICC refuses this guest ${kept ? 'from now on' : 'until this tab closes'}, but ${UNREAD}`
   );
 
 const unrevoked = (reason, kept) =>
   new Error(
     kept
-      ? `Seven refuses this guest from now on, but the tray hub didn’t revoke the link: ${reason}`
-      : `Seven refuses this guest until this tab closes, because this browser’s storage is full or blocked, and the tray hub didn’t revoke the link: ${reason}`
+      ? `SLICC refuses this guest from now on, but the tray hub didn’t revoke the link: ${reason}`
+      : `SLICC refuses this guest until this tab closes, because this browser’s storage is full or blocked, and the tray hub didn’t revoke the link: ${reason}`
   );
 
 function seatHub({ hub, session, stored, page, now, seats, denials, expiries }) {
@@ -623,7 +627,7 @@ export function seatNotices(guests, notices) {
           body:
             typeof error?.message === 'string'
               ? error.message
-              : 'Seven couldn’t confirm that the tray hub revoked the link.',
+              : 'SLICC couldn’t confirm that the tray hub revoked the link.',
           actions: [{ id: 'retry', label: 'Try again' }],
         },
         () => revoke(id).catch(() => undefined)

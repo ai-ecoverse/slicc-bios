@@ -307,7 +307,7 @@ test('a replay an older seven kept, without the kind and digests the kernel sent
   };
   assert.equal(
     RUN_REASONS.partial,
-    'An older seven kept only part of this request, so it must be asked again.'
+    'An older version of SLICC kept only part of this request, so it must be asked again.'
   );
   assert.deepEqual(runnable(record, 4, { kernel: true, replay: kept }), {
     reason: RUN_REASONS.partial,

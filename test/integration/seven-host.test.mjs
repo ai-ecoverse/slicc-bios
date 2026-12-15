@@ -288,11 +288,11 @@ test('serveHubBase(): lease-pilot.sliccy.ai and excluded labels use the stored s
 
 const refusal = (origin) => ({
   refused: 'not-seven',
-  text: ['h1: Seven doesn’t run here', `p: ${notSevenText(origin)}`],
+  text: ['h1: SLICC doesn’t run here', `p: ${notSevenText(origin)}`],
 });
 const loader = {
   refused: 'loader',
-  text: ['h1: Seven couldn’t open this page', `p: ${LOADER}`, 'button: Reload'],
+  text: ['h1: SLICC couldn’t open this page', `p: ${LOADER}`, 'button: Reload'],
 };
 
 test('start.js loaded on lease-pilot.sliccy.ai shows the refusal, imports only seven-host.js, and fetches nothing itself', () => {
@@ -416,7 +416,7 @@ test('start(): when the host check can’t load on a page seven’s service work
   assert.deepEqual(calls, ['host', 'handoff', 'forgetHandOffs', 'check', 'fail']);
   assert.deepEqual(logged, ['Failed to resolve module specifier']);
   assert.deepEqual(page.text, [
-    'p: Seven stopped while starting: TypeError: Failed to resolve module specifier',
+    'p: SLICC stopped while starting: TypeError: Failed to resolve module specifier',
   ]);
 });
 
@@ -523,7 +523,7 @@ test('a catalog import the real loader rejects fails closed: start.js shows its 
     host: () => withPolicy('rejected'),
   });
   assert.deepEqual(calls, ['host', 'handoff', 'forgetHandOffs', 'check', 'fail']);
-  assert.match(page.text[0], /^p: Seven stopped while starting: Error: the catalog didn’t load/);
+  assert.match(page.text[0], /^p: SLICC stopped while starting: Error: the catalog didn’t load/);
   const doc = fakeDocument();
   let opened = false;
   let forgotten = 0;

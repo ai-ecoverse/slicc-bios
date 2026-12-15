@@ -26,7 +26,7 @@ export const VAULT_CAUSES = {
   'record-kind': 'the placeholder is a secret where a model or MCP sign-in goes, or the reverse',
   'record-expired':
     'the sign-in expired and the vault is refreshing it; try again in a minute, or sign in again in Settings',
-  'vault-locked': "seven's vault is locked; unlock it in the vault window",
+  'vault-locked': "SLICC's vault is locked; unlock it in the vault window",
   'no-rule':
     'no [[proxy.rules]] entry in /etc/fnox/config.toml lets this secret be used; add one for this domain, method, path and header',
   'config-entry':
@@ -45,7 +45,7 @@ export const VAULT_CAUSES = {
   'basic-invalid': 'a Basic credential that holds a placeholder must be valid base64 of UTF-8',
   'basic-user': "a substituted Basic user can't contain :",
   'header-unsafe': 'a filled-in header would contain CR, LF or NUL',
-  'users-off': "kernel users aren't enforced, so seven can't tell which process asks",
+  'users-off': "kernel users aren't enforced, so SLICC can't tell which process asks",
   'endpoint-protected':
     'this URL is a model or MCP endpoint, where the vault never fills in a secret',
   'endpoint-model': 'this URL is a model endpoint, where MCP sign-ins never go',
@@ -53,28 +53,28 @@ export const VAULT_CAUSES = {
   'value-in-url':
     "the method, the URL or a header name holds a stored value, which the vault can't scrub",
   changed:
-    "the route, the credential policy or seven's vault changed while the request was prepared; send it again",
+    "the route, the credential policy or SLICC's vault changed while the request was prepared; send it again",
 };
 
 export const FORWARD_CAUSES = {
   ...VAULT_CAUSES,
   'protocol-version':
-    "the kernel asked in a forwarding protocol this seven doesn't speak; update seven",
+    "the kernel asked in a forwarding protocol this SLICC doesn't speak; update SLICC",
   'body-framing': 'the kernel framed the request body inconsistently',
-  'vault-reply': "seven's vault answered in a form this seven doesn't take; reload seven",
-  'vault-error': "seven's vault rejected the forwarding call",
-  'vault-refused': "seven's vault refused it without naming why; a newer vault names the reason",
+  'vault-reply': "SLICC's vault answered in a form this SLICC doesn't take; reload SLICC",
+  'vault-error': "SLICC's vault rejected the forwarding call",
+  'vault-refused': "SLICC's vault refused it without naming why; a newer vault names the reason",
   'vault-unavailable':
-    "seven's vault isn't connected or doesn't forward credentials; open the vault window and try again",
+    "SLICC's vault isn't connected or doesn't forward credentials; open the vault window and try again",
   'policy-syncing':
-    'seven is still handing its credential policy to the vault; try again in a moment',
+    'SLICC is still handing its credential policy to the vault; try again in a moment',
   'policy-missing':
-    "/etc/fnox/config.toml or /etc/slicc/secrets-policy.toml is missing and seven's vault hasn't confirmed a pause for it, so seven forwards no credential; restore it as a root-owned file",
+    "/etc/fnox/config.toml or /etc/slicc/secrets-policy.toml is missing and SLICC's vault hasn't confirmed a pause for it, so SLICC forwards no credential; restore it as a root-owned file",
   'policy-unaccepted':
-    "seven's vault hasn't accepted the credential policy in /etc/fnox/config.toml and /etc/slicc/secrets-policy.toml; see the vault window",
-  'policy-unavailable': "seven couldn't hand its credential policy to the vault; reload seven",
+    "SLICC's vault hasn't accepted the credential policy in /etc/fnox/config.toml and /etc/slicc/secrets-policy.toml; see the vault window",
+  'policy-unavailable': "SLICC couldn't hand its credential policy to the vault; reload SLICC",
   'destination-protected':
-    "credentials are never filled in for seven's own, loopback, reserved or protected addresses",
+    "credentials are never filled in for SLICC's own, loopback, reserved or protected addresses",
   'exit-link':
     'this host goes through a linked device, which carries no credentialed request yet; send this host through this computer under Network',
   'exit-tailnet':
@@ -85,9 +85,9 @@ export const FORWARD_CAUSES = {
   'route-inactive': "this host's network route isn't connected; try again",
   'body-too-large': 'the request body is larger than this route carries',
   'request-invalid':
-    "the request's method, route or body isn't in a form seven's vault takes for a registered MCP call",
+    "the request's method, route or body isn't in a form SLICC's vault takes for a registered MCP call",
   'scrub-unavailable':
-    "seven's vault can't scrub requests now: its stored values are over its size limit or don't compile",
+    "SLICC's vault can't scrub requests now: its stored values are over its size limit or don't compile",
 };
 
 export function vaultCause(cause) {
@@ -109,9 +109,9 @@ export const SCRUB_CAUSES = {
   'insecure-destination': 'a registered MCP server is reached only over https on port 443',
   'exit-follows-redirects': "a registered MCP call needs a route that doesn't follow redirects",
   'header-unsafe': 'a scrubbed header would contain CR, LF or NUL',
-  'body-too-large': "the request body is larger than seven's vault scrubs or this route carries",
+  'body-too-large': "the request body is larger than SLICC's vault scrubs or this route carries",
   'destination-protected':
-    "a registered MCP call isn't sent to seven's own, loopback, reserved or protected addresses",
+    "a registered MCP call isn't sent to SLICC's own, loopback, reserved or protected addresses",
   'exit-link':
     'this host goes through a linked device, which carries no scrubbed request yet; send this host through this computer under Network',
   'exit-tailnet':

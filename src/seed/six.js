@@ -50,8 +50,8 @@ export function failedNotice(error) {
   return {
     id: NOTICE,
     tone: 'warning',
-    title: 'Your SLICC 6 cones aren’t in seven yet',
-    body: `Seven couldn’t import what SLICC 6 left in this browser: ${String(error).replace(/\.$/, '')}. Seven tries again the next time it starts. Stop trying leaves SLICC 6’s files where they are.`,
+    title: 'Your SLICC 6 cones aren’t in SLICC 7 yet',
+    body: `SLICC 7 couldn’t import what SLICC 6 left in this browser: ${String(error).replace(/\.$/, '')}. SLICC 7 tries again the next time it starts. Stop trying leaves SLICC 6’s files where they are.`,
     actions: [{ id: STOP, label: 'Stop trying' }],
     session: true,
   };

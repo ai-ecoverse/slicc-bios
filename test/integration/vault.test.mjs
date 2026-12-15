@@ -1232,7 +1232,7 @@ test('jerk status counts a usable MCP record only for mcp:<its exact server>; ev
   };
   const none = (provider) => ({
     exit: 3,
-    message: `no token for ${provider} in seven's vault: run jerk ${provider} create`,
+    message: `no token for ${provider} in SLICC's vault: run jerk ${provider} create`,
   });
   assert.deepEqual(await ask('mcp:harbor'), { exit: 0 });
   for (const provider of ['mcp:tide', 'mcp:harbor-north', 'mcp:harbo', 'harbor'])

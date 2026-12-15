@@ -6,7 +6,7 @@ import { startHub } from './fake-hub.mjs';
 
 const OWN = 'own kernel approvals node';
 const OTHER = 'another device approvals node';
-const OWN_KERNEL = "a link from this seven's own kernel can't decide approvals";
+const OWN_KERNEL = "a link from this SLICC's own kernel can't decide approvals";
 const COMMAND = /\/id -un$/;
 
 const chrome = await launch({ tools: false, intercept: [], agent: true, timeout: 120000 });

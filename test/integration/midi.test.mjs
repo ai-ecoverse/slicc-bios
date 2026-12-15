@@ -12,8 +12,8 @@ const chrome = await launch({ tools: false });
 after(() => chrome.close());
 
 const AGENT = '{"kind":"agent","agentId":"cone:cone"}';
-const WAITING = "midi: waiting for the browser's MIDI permission prompt in seven's tab";
-const OFF = "MIDI devices are off in seven's settings";
+const WAITING = "midi: waiting for the browser's MIDI permission prompt in SLICC's tab";
+const OFF = "MIDI devices are off in SLICC's settings";
 
 const faux = () => {
   globalThis.sliccKernelDebug = true;
@@ -294,7 +294,7 @@ test('an open MIDI port shows a chip whose Close closes it and ends a midi recei
   await page.evaluate(() => window.deep('[data-surface="live"] [data-action="live-act"]').click());
   const ended = await finished(page, receiving);
   assert.match(ended.stdout, /receive 1/);
-  assert.match(ended.stderr, /midi: midi1 was closed in seven/);
+  assert.match(ended.stderr, /midi: midi1 was closed in SLICC/);
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.inputOpen()), false);
   assert.equal(await page.evaluate(() => window.listening()), false);
@@ -339,7 +339,7 @@ test('the chip goes when a midi receive ends, whether interrupted or by --count,
   await page.evaluate(() => window.deep('[data-surface="live"] [data-action="live-act"]').click());
   const closed = await finished(page, closing);
   assert.match(closed.stdout, /closed 1/);
-  assert.match(closed.stderr, /midi: midi1 was closed in seven/);
+  assert.match(closed.stderr, /midi: midi1 was closed in SLICC/);
   await page.until(() => window.chips().length === 0);
 
   const switching = await started(page, 'midi receive midi1; echo "switched $?"');

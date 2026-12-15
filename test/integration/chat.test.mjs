@@ -536,10 +536,10 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
   const [notice] = await page.evaluate(() =>
     document.querySelector('slicc-app').model.notices.list()
   );
-  assert.equal(notice.title, 'Seven’s files may be cleared');
+  assert.equal(notice.title, 'SLICC’s files may be cleared');
   assert.match(
     notice.body,
-    /^Chrome may clear seven’s files and chats when disk space runs low\. (Install seven as an app|Bookmark seven) to keep them\.$/
+    /^Chrome may clear SLICC’s files and chats when disk space runs low\. (Install SLICC as an app|Bookmark SLICC) to keep them\.$/
   );
   assert.deepEqual(notice.actions.at(-1), { id: 'retry', label: 'Ask again' });
   assert.deepEqual(
@@ -565,7 +565,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
   );
   assert.equal(
     (await page.evaluate(() => document.querySelector('slicc-app').model.notices.list()))[0].body,
-    'Chrome may clear seven’s files and chats when disk space runs low. Install seven as an app to keep them.'
+    'Chrome may clear SLICC’s files and chats when disk space runs low. Install SLICC as an app to keep them.'
   );
   await page.until(() => !!window.deep(window.storageNotice(), '[data-action="install"]'));
   await page.screenshot(new URL('storage-notice-light.png', page.dir));
@@ -605,7 +605,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
           (error) => error.message
         )
     ),
-    'Chrome still doesn’t keep seven’s files. Install seven as an app or bookmark it, then try again.'
+    'Chrome still doesn’t keep SLICC’s files. Install SLICC as an app or bookmark it, then try again.'
   );
   assert.ok(await page.evaluate(() => !!window.storageNotice()));
   await page.evaluate(() => {
@@ -837,7 +837,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
           (error) => error.message
         )
     ),
-    'signing in to Adobe on this site needs slicc-extension: install slicc-extension, or open seven on its sliccy.ai address'
+    'signing in to Adobe on this site needs slicc-extension: install slicc-extension, or open SLICC on its sliccy.ai address'
   );
   assert.equal(await page.evaluate(() => window.signInWindows.length), 0);
   assert.equal(authorized.length, 0);
@@ -1719,7 +1719,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
       (find) => new Function(`return (${find})()`)().shadowRoot.textContent,
       confirmOf.toString()
     ),
-    /The agent \S+ asks seven to open https:\/\/example\.test\/agent/
+    /The agent \S+ asks SLICC to open https:\/\/example\.test\/agent/
   );
   await page.evaluate(
     (find) =>
@@ -1757,7 +1757,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
   assert.equal(micClick.action, 'Allow microphone');
   assert.match(
     micClick.body,
-    /The agent \S+ asks seven to record from your microphone for up to 1 second\./
+    /The agent \S+ asks SLICC to record from your microphone for up to 1 second\./
   );
   assert.equal(
     await page.evaluate((find) => !new Function(`return (${find})()`)(), confirmOf.toString()),
@@ -1780,11 +1780,11 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     });
   });
   for (const [name, flag, expected] of [
-    ['sound', '-A', /The agent \S+ asks seven to capture your screen and its sound\./],
+    ['sound', '-A', /The agent \S+ asks SLICC to capture your screen and its sound\./],
     [
       'mic',
       '-g',
-      /The agent \S+ asks seven to capture your screen, and record from your microphone for up to 1 second\./,
+      /The agent \S+ asks SLICC to capture your screen, and record from your microphone for up to 1 second\./,
     ],
   ]) {
     await t.test(
@@ -2089,7 +2089,7 @@ test('a browser without userAgentData hears what it may do with seven’s files,
   );
   assert.equal(
     notice.body,
-    'This browser may clear seven’s files and chats when it needs the space.'
+    'This browser may clear SLICC’s files and chats when it needs the space.'
   );
   assert.deepEqual(notice.actions, [{ id: 'retry', label: 'Ask again' }]);
   assert.equal(
@@ -2102,7 +2102,7 @@ test('a browser without userAgentData hears what it may do with seven’s files,
           (error) => error.message
         )
     ),
-    'This browser still doesn’t promise to keep seven’s files.'
+    'This browser still doesn’t promise to keep SLICC’s files.'
   );
   await shots(
     page,
@@ -2118,7 +2118,7 @@ test('a browser without userAgentData hears what it may do with seven’s files,
   };
   assert.equal(
     await page.until(refused),
-    'This browser still doesn’t promise to keep seven’s files.'
+    'This browser still doesn’t promise to keep SLICC’s files.'
   );
   await shots(page, 'storage-elsewhere-retry', 'chat', refused);
 });

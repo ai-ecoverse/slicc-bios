@@ -16,11 +16,11 @@ const TAKES = {
     name: 'video',
   },
 };
-export const ALREADY = 'seven is already recording from the composer';
+export const ALREADY = 'SLICC is already recording from the composer';
 export const CANCELLED = 'the recording was cancelled';
 export const EMPTY = 'nothing was recorded';
 export const UNCLICKED = 'the composer captures only inside a click';
-export const unrecorded = (kind) => `seven doesn't record ${kind} from the composer`;
+export const unrecorded = (kind) => `SLICC doesn't record ${kind} from the composer`;
 export const ATTACHMENT_LIMIT = 100 * 1024 * 1024;
 export const NEAR = 'Near the attachment limit';
 export const NEAR_AT = 0.9;

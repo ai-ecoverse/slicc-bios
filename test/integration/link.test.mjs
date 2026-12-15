@@ -308,12 +308,12 @@ test('a linked node over real WebRTC: its name, raw TCP and HTTP to its loopback
     {
       v: 1,
       role: 'page',
-      name: 'seven',
+      name: 'SLICC',
       mode: 'local',
       caps: ['kernel-in', 'browsers', 'mounts', 'agent', 'cdp-in'],
     }
   );
-  assert.match(hello.name, /^seven on (localhost|127\.0\.0\.1):\d+$/);
+  assert.match(hello.name, /^SLICC on (localhost|127\.0\.0\.1):\d+$/);
   assert.deepEqual(await knownHosts(page, 'fake'), {
     code: '0',
     out: `fake-node.slicc.internal,198.18.57.11 ${KEY}`,

@@ -41,7 +41,7 @@ const TITLE_CHARS = 200;
 
 export const plain = (title) => claim(title, TITLE_CHARS);
 
-export const UNKNOWN_PREVIEW = (token) => `seven holds no preview ${token}`;
+export const UNKNOWN_PREVIEW = (token) => `SLICC holds no preview ${token}`;
 
 const text = (value, key) => (typeof value?.[key] === 'string' ? value[key] : '');
 const parse = (raw) => {
@@ -547,7 +547,7 @@ export class Bridge {
     const live = tab?.token === token;
     const preview = live ? this.previews.get(tab.token) : undefined;
     if (!preview) {
-      this.warn(`serve: dropped an emit from a connection seven doesn't hold`);
+      this.warn(`serve: dropped an emit from a connection SLICC doesn't hold`);
       return;
     }
     const name = nameOf(message.name);

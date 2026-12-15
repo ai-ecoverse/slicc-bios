@@ -61,7 +61,7 @@ export default async function main(ctx) {
   const input = await ctx.read(0, 1024).catch(() => new Uint8Array(0));
   const token = decoder.decode(input).split('\n')[0];
   if (!/^[0-9a-f]{32,}$/.test(token)) {
-    await ctx.write(2, 'slicc-runtime-net: seven starts this relay itself\n');
+    await ctx.write(2, 'slicc-runtime-net: SLICC starts this relay itself\n');
     return 2;
   }
   const listener = await ctx.net.listen({ host: '127.0.0.1', port: 0 });

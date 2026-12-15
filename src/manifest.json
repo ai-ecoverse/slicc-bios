@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "SLICC seven",
-  "short_name": "seven",
+  "name": "SLICC",
+  "short_name": "SLICC",
   "start_url": "./",
   "scope": "/",
   "display": "standalone",

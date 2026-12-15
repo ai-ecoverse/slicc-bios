@@ -267,18 +267,18 @@ export function sixDialog(doc = document) {
   return {
     async ask({ gate = false } = {}) {
       state('asking');
-      title.textContent = 'Move SLICC 6 into seven in this browser?';
+      title.textContent = 'Move SLICC 6 into SLICC 7 in this browser?';
       body.textContent =
-        'Your cones, files and skills from SLICC 6 move into seven. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 stops working in this browser, and the SLICC Chrome extension uses seven.';
+        'Your cones, files and skills from SLICC 6 move into SLICC 7. Files move as they are, including any keys or passwords written inside them. After that, SLICC 6 stops working in this browser, and the SLICC Chrome extension uses SLICC 7.';
       line.hidden = true;
       bar.hidden = true;
-      move.textContent = 'Move to seven';
+      move.textContent = 'Move to SLICC 7';
       return choose(gate ? move : later);
     },
     moving() {
       state('moving');
       disarm();
-      title.textContent = 'Moving SLICC 6 into seven';
+      title.textContent = 'Moving SLICC 6 into SLICC 7';
       body.textContent = 'Keep this tab open. SLICC 6 tabs in this browser stop now.';
       move.hidden = true;
       later.hidden = true;

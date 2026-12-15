@@ -33,7 +33,7 @@ export function rememberClient(id) {
   } catch {}
 }
 export const NEEDS_EXTENSION =
-  'signing in to Adobe on this site needs slicc-extension: install slicc-extension, or open seven on its sliccy.ai address';
+  'signing in to Adobe on this site needs slicc-extension: install slicc-extension, or open SLICC on its sliccy.ai address';
 
 export function nonce(random = (bytes) => crypto.getRandomValues(bytes)) {
   const bytes = random(new Uint8Array(24));
@@ -220,7 +220,7 @@ async function prepare(open, options, address, signal, hold, base) {
   const popup = open(markerUrl(marker));
   if (!popup)
     throw new Error(
-      "The browser blocked the sign-in window. Try signing in again when seven's main tab is ready."
+      "The browser blocked the sign-in window. Try signing in again when SLICC's main tab is ready."
     );
   try {
     const held = abortable(Promise.resolve(hold(marker, signal)), signal);

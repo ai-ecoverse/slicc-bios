@@ -110,5 +110,5 @@ export function dropped(scope = globalThis) {
 }
 
 export function droppedLine(names) {
-  return `Seven couldn’t store the settings from the link (${names.join(', ')}). Allow site storage and open the link again.`;
+  return `SLICC couldn’t store the settings from the link (${names.join(', ')}). Allow site storage and open the link again.`;
 }

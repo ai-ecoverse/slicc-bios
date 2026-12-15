@@ -1,5 +1,5 @@
 export const LOADER =
-  'Seven couldn’t load its code for this page, so it didn’t open it. Reload goes through the BIOS, which puts seven’s files back.';
+  'SLICC couldn’t load its code for this page, so it didn’t open it. Reload goes through the BIOS, which puts SLICC’s files back.';
 
 export async function biosUrl(container = globalThis.navigator?.serviceWorker) {
   const registration = await Promise.resolve(container?.getRegistration?.()).catch(() => null);
@@ -21,7 +21,7 @@ export function loaderRefusal(
   const box = doc.createElement('main');
   box.dataset.refused = 'loader';
   const title = doc.createElement('h1');
-  title.textContent = 'Seven couldn’t open this page';
+  title.textContent = 'SLICC couldn’t open this page';
   const text = doc.createElement('p');
   text.textContent = LOADER;
   const button = doc.createElement('button');

@@ -187,7 +187,7 @@ test('serve.publish mints a live preview on the serve hub, relays full HTTP to t
   await page.evaluate((id) => document.querySelector('slicc-app').model.live.act(id), second.id);
   await until(() => hub.stops.includes(two.previewToken), 'Stop on the chip revokes');
   assert.equal((await homeFile(page, 'two.done')).trim(), 'ended 0');
-  assert.deepEqual(JSON.parse(await homeFile(page, 'two.rest')), { stopped: 'stopped in seven' });
+  assert.deepEqual(JSON.parse(await homeFile(page, 'two.rest')), { stopped: 'stopped in SLICC' });
 
   await run(page, hold('three', { kind: 'serve.publish', port: 8400, entry: 'file' }));
   const three = JSON.parse(await homeFile(page, 'three.json'));
@@ -249,7 +249,7 @@ test('serve.publish mints a live preview on the serve hub, relays full HTTP to t
   JSON.parse(await homeFile(page, 'lost.json'));
   hub.deleteHost(made.hostId);
   assert.deepEqual(JSON.parse(await homeFile(page, 'lost.rest')), {
-    stopped: 'seven lost its serve host',
+    stopped: 'SLICC lost its serve host',
   });
   await until(() => hub.created === 2, 'a new host once the old one is deleted');
   const fresh = [...hub.hosts.keys()].at(-1);
@@ -268,7 +268,7 @@ test('serve.publish mints a live preview on the serve hub, relays full HTTP to t
   await run(page, hold('five', { kind: 'serve.publish', port: 8400, entry: 'file' }));
   assert.equal((await homeFile(page, 'five.done')).trim(), 'ended 1');
   assert.equal(await home(page, 'five.json'), '');
-  assert.match(await home(page, 'five.err'), /public previews are off in seven's settings/);
+  assert.match(await home(page, 'five.err'), /public previews are off in SLICC's settings/);
   assert.equal(hub.mints.length, minting);
   await page.evaluate(() =>
     document.querySelector('slicc-app').model.switches.set('previews', true)
@@ -294,6 +294,6 @@ test('a seven without a serve hub refuses serve.publish with ENOTSUP', async (t)
   assert.equal((await homeFile(page, 'none.done')).trim(), 'ended 1');
   assert.match(
     await home(page, 'none.err'),
-    /seven publishes previews only through the serve hub, and it has none here/
+    /SLICC publishes previews only through the serve hub, and it has none here/
   );
 });

@@ -1,5 +1,5 @@
 export const DEBUGGER_ROUTE_UPDATE =
-  'slicc: refused: Update the selected browser route to use Debugger in seven: slicc-extension 7.12.0 or slicc 1.60.0 or later. Reload seven after updating.';
+  'slicc: refused: Update the selected browser route to use Debugger in SLICC: slicc-extension 7.12.0 or slicc 1.60.0 or later. Reload SLICC after updating.';
 
 const RELEASE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const floors = { extension: [7n, 12n, 0n], link: [1n, 60n, 0n] };

@@ -251,7 +251,7 @@ test('usb is installed with the base set, a cone in plugdev lists and requests a
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.usbOpen()), false);
   await run(page, 'usb transfer-in usb1 2 8; echo "after $?"');
-  await shows(page, 'usb: usb1 was closed in seven');
+  await shows(page, 'usb: usb1 was closed in SLICC');
   await shows(page, 'after 1');
 
   await run(page, 'usb open usb1; echo "again $?"');
@@ -286,7 +286,7 @@ test('an agent’s usb request shows one click item, Choose… opens the chooser
   const result = await finished(page, chosen);
   assert.match(result.stdout, /usb1\s+0x2341:0x0043/, result.stderr);
   assert.match(result.stdout, /agent 0/);
-  assert.match(result.stderr, /usb: waiting for a click in seven's tab: choose a USB device/);
+  assert.match(result.stderr, /usb: waiting for a click in SLICC's tab: choose a USB device/);
   assert.deepEqual(await page.evaluate(() => window.usbLog.chooser), [
     { active: true, filters: [] },
   ]);
@@ -420,10 +420,10 @@ test('the USB devices switch sits after Serial ports and before HID, Bluetooth a
   await shows(page, 'out off 1');
   const off = await screen(page);
   for (const name of ['list', 'request', 'open', 'control', 'out'])
-    assert.match(off, new RegExp(`usb: USB devices are off in seven's settings\\s+${name} off 1`));
+    assert.match(off, new RegExp(`usb: USB devices are off in SLICC's settings\\s+${name} off 1`));
   const agent = await asCone(page, 'usb request; echo "agent off $?"');
   assert.match(agent.stdout, /agent off 1/);
-  assert.match(agent.stderr, /USB devices are off in seven's settings/);
+  assert.match(agent.stderr, /USB devices are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.usbLog.chooser), []);
   assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
   assert.equal(await page.evaluate(() => window.usbLog.opened), 1);
@@ -510,7 +510,7 @@ test('turning USB devices off while a usb open is still in flight closes the dev
   await usbSwitch(page, false);
   await page.evaluate(() => window.release('open'));
   await shows(page, 'pending 1');
-  assert.match(await screen(page), /usb: USB devices are off in seven's settings\s+pending 1/);
+  assert.match(await screen(page), /usb: USB devices are off in SLICC's settings\s+pending 1/);
   await page.until(() => window.usbLog.closed === 1);
   assert.equal(await page.evaluate(() => window.usbLog.opened), 1);
   assert.equal(await page.evaluate(() => window.usbOpen()), false);
@@ -541,7 +541,7 @@ test('turning USB devices off while an agent’s usb request waits on the click,
   await pressDeep(page, `${CLICK} [data-action="once"]`);
   const refused = await finished(page, clicked);
   assert.match(refused.stdout, /click off 1/);
-  assert.match(refused.stderr, /usb: USB devices are off in seven's settings/);
+  assert.match(refused.stderr, /usb: USB devices are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.usbLog.chooser), []);
 
   await usbSwitch(page, true);
@@ -554,7 +554,7 @@ test('turning USB devices off while an agent’s usb request waits on the click,
   await page.evaluate(() => window.release('chooser'));
   const late = await finished(page, choosing);
   assert.match(late.stdout, /chooser off 1/);
-  assert.match(late.stderr, /usb: USB devices are off in seven's settings/);
+  assert.match(late.stderr, /usb: USB devices are off in SLICC's settings/);
   assert.doesNotMatch(late.stdout, /usb1\s+0x2341/);
   assert.deepEqual(await page.evaluate(() => window.usbLog.chooser), [
     { active: true, filters: [] },

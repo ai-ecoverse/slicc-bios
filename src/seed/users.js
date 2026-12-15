@@ -19,7 +19,7 @@ export function usersMode({
   if (production(host)) {
     if (asked !== null || storage.getItem(KEY) !== null) {
       storage.removeItem(KEY);
-      warn(`seven runs kernel users '${PRODUCTION_USERS}' and ignores any other mode`);
+      warn(`SLICC runs kernel users '${PRODUCTION_USERS}' and ignores any other mode`);
     }
     return PRODUCTION_USERS;
   }
@@ -221,7 +221,7 @@ export function dropProtectedMounts({ storage, key, paths, notices }) {
       id: `mounts-protected:${where}`,
       tone: 'warning',
       title: one ? 'A remembered folder wasn’t mounted' : 'Some remembered folders weren’t mounted',
-      body: `Seven keeps its own code in ${places(dropped, paths)}, so it no longer mounts folders there. Not mounted: ${where}. Mount ${one ? 'it' : 'them'} somewhere else, such as /mnt.`,
+      body: `SLICC keeps its own code in ${places(dropped, paths)}, so it no longer mounts folders there. Not mounted: ${where}. Mount ${one ? 'it' : 'them'} somewhere else, such as /mnt.`,
       actions: [],
     },
     () => {}

@@ -221,7 +221,7 @@ for (const { proxy, why, full = false } of [
     } else {
       assert.deepEqual(await holder.until(() => window.ended), {
         id: 8,
-        error: `the installer stopped: seven's BIOS replaced it: ${why}`,
+        error: `the installer stopped: SLICC's BIOS replaced it: ${why}`,
       });
     }
   });

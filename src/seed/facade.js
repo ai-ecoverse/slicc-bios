@@ -6,12 +6,12 @@ export const END = 3;
 export const MAX_CONTROL = 64 * 1024;
 export const MAX_RECORD = 16 * 1024 * 1024;
 export const NOT_ENFORCED =
-  "EACCES: this seven links to other sevens only when its kernel users are 'enforce'";
-export const NOT_SUDO = 'EACCES: only root and members of sudo may reach another seven';
+  "EACCES: this SLICC instance links to others only when its kernel users are 'enforce'";
+export const NOT_SUDO = 'EACCES: only root and members of sudo may reach another SLICC';
 const NOT_AGENT =
   'EOPNOTSUPP: the link facade opens only agent prompt, watch, abort and approvals streams and tray requests';
-export const NO_DECIDE = "EACCES: a program in seven's kernel can't decide approvals";
-export const NO_TRAY = 'EOPNOTSUPP: this seven has no tray';
+export const NO_DECIDE = "EACCES: a program in SLICC's kernel can't decide approvals";
+export const NO_TRAY = 'EOPNOTSUPP: this SLICC has no tray';
 const TRAY_OPS = ['status', 'url', 'rotate', 'unlink', 'retry'];
 const DEVICE = [
   'id',
@@ -115,7 +115,7 @@ export function trayRequests({ tray, network, hub, ask }) {
   const devices = () => (network.status().links?.devices ?? []).map(shown);
   const ready = () => {
     if (tray.status().state !== 'ready' || !tray.status().joinUrl)
-      throw failure('ENOTCONN', "this seven's tray isn't connected");
+      throw failure('ENOTCONN', "this SLICC's tray isn't connected");
   };
   const device = (id) => {
     const found = devices().find((item) => item.id === id);

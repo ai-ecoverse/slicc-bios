@@ -10,9 +10,9 @@ export const KEEP = 32;
 export const WAIT = 5000;
 export const FLIGHT = 11 * 60 * 1000;
 export const UNSWEPT =
-  "Seven couldn't check the browser for sign-in tabs before handing it over. Try again.";
+  "SLICC couldn't check the browser for sign-in tabs before handing it over. Try again.";
 export const UNHELD =
-  "Seven couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
+  "SLICC couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
 const EVERY = 200;
 
 const held = new Set();

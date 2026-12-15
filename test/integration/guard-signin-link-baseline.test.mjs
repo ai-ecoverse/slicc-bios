@@ -350,7 +350,7 @@ for (const route of BASELINED)
     });
 
 const UNHELD =
-  "Seven couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
+  "SLICC couldn't keep the sign-in window out of reach of browser automation, so it didn't open the sign-in. Try again.";
 
 const CROWDED = {
   'another page’s blank listed before the sign-in popup': {

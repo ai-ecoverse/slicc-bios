@@ -71,16 +71,16 @@ export function agentInstalling(from, to) {
   return {
     id: `agent:installing:${to}`,
     tone: 'info',
-    title: from ? 'Seven is updating its agent' : 'Seven is installing its agent',
+    title: from ? 'SLICC is updating its agent' : 'SLICC is installing its agent',
     body: `The chat starts once agent ${to} is installed.`,
     actions: [{ id: 'show-updates', label: 'Open Install / Update' }],
   };
 }
 
 export const startingLine = (from) =>
-  from ? 'Seven is updating its agent.' : 'Seven is installing its agent.';
+  from ? 'SLICC is updating its agent.' : 'SLICC is installing its agent.';
 
-export const LAUNCHING = 'Seven is starting its agent.';
+export const LAUNCHING = 'SLICC is starting its agent.';
 
 export const RELOAD_FIRST = 'Reload this tab to reach the new agent.';
 
@@ -163,14 +163,14 @@ export function reportRepairs(notices, storage = localStorage) {
   if (!paths.length) return false;
   const what =
     paths.length === 1
-      ? `Seven’s file ${paths[0]} changed after seven installed it.`
-      : `${paths.length} of seven’s files, such as ${paths[0]}, changed after seven installed them.`;
+      ? `SLICC’s file ${paths[0]} changed after SLICC installed it.`
+      : `${paths.length} of SLICC’s files, such as ${paths[0]}, changed after SLICC installed them.`;
   return notices.show(
     {
       id: `repaired:${Date.now()}`,
       tone: 'warning',
-      title: 'Seven’s files were changed',
-      body: `${what} Seven didn’t run the changed code and put back the files it installed.`,
+      title: 'SLICC’s files were changed',
+      body: `${what} SLICC didn’t run the changed code and put back the files it installed.`,
       actions: [],
     },
     () => {}
@@ -185,8 +185,8 @@ export function reportStopped(notices, storage = localStorage, worker = navigato
       {
         id: `stopped:${path}`,
         tone: 'warning',
-        title: 'Seven stopped restoring a file',
-        body: `Seven keeps finding ${path} changed. It stopped restoring it and won’t run it. Something on this computer may be changing seven’s files.`,
+        title: 'SLICC stopped restoring a file',
+        body: `SLICC keeps finding ${path} changed. It stopped restoring it and won’t run it. Something on this computer may be changing SLICC’s files.`,
         actions: [],
       },
       () => {}
@@ -214,11 +214,11 @@ export function waitingNotice({ here, others, origin }) {
   const body = here.length
     ? `This tab is still loading ${shown(here[0], origin)} with the old version. Reload to apply the update; that load stops.`
     : others.length
-      ? `Another seven tab is still loading ${shown(others[0], origin)} with the old version. Close or reload that tab to apply the update.`
+      ? `Another SLICC tab is still loading ${shown(others[0], origin)} with the old version. Close or reload that tab to apply the update.`
       : 'Reload to apply the update.';
   return {
     tone: 'info',
-    title: 'Seven updated',
+    title: 'SLICC updated',
     body,
     actions: here.length || !others.length ? [{ id: 'reload', label: 'Reload' }] : [],
   };

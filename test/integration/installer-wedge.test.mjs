@@ -54,7 +54,7 @@ test('a BIOS whose packages wait for another tab says who holds them, says how l
   );
   const bios = await watch(page);
   await page.goto('/');
-  const waiting = /^waiting 0 s for another install of the packages \(held by another seven tab\)$/;
+  const waiting = /^waiting 0 s for another install of the packages \(held by another SLICC tab\)$/;
   await page.within(
     30000,
     (source) =>
@@ -67,7 +67,7 @@ test('a BIOS whose packages wait for another tab says who holds them, says how l
   });
   assert.match(
     quiet,
-    /^waiting 0 s for another install of the packages \(held by another seven tab\), nothing new for 1\d s$/
+    /^waiting 0 s for another install of the packages \(held by another SLICC tab\), nothing new for 1\d s$/
   );
   const locks = await page.within(15000, () => {
     const text = document.querySelector('.diagnostics [data-key="locks"]')?.textContent ?? '';
@@ -178,7 +178,7 @@ test('a BIOS that finds the installer stuck in a packages run for two minutes st
   assert.match(texts[0], new RegExp(`^connection #\\d+: ${why.source}, starting a new installer$`));
   assert.match(texts[1], new RegExp(`^connection #1, replaced the installer \\(${why.source}\\)$`));
 
-  const stopped = new RegExp(`^the installer stopped: seven's BIOS replaced it: ${why.source}$`);
+  const stopped = new RegExp(`^the installer stopped: SLICC's BIOS replaced it: ${why.source}$`);
   const { id, error } = await holder.until(() => window.installer.result);
   assert.equal(id, 2);
   assert.match(error, stopped);

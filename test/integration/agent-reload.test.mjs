@@ -6,7 +6,7 @@ import { launch } from './chrome.mjs';
 const chrome = await launch({ tools: false, agent: true, timeout: 60000 });
 after(() => chrome.close());
 
-const LINE = 'Seven is starting its agent.';
+const LINE = 'SLICC is starting its agent.';
 
 const column = () => {
   const { dock } = document.querySelector('slicc-app');

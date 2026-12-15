@@ -70,11 +70,11 @@ async function followPage() {
 }
 
 const UNSAVED = 'but couldn’t save it because this browser’s storage is full or blocked, so';
-const FORGET_UNSAVED = `Seven forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
-const DISCONNECT_UNSAVED = `Seven disconnected that leader in this tab, ${UNSAVED} it reconnects after a reload.`;
-const ACCESS_UNSAVED = `Seven changed that device’s access in this tab, ${UNSAVED} a reload brings the old access back.`;
-const UNLINK_UNSAVED = `Seven unlinked that device in this tab, ${UNSAVED} it can link again after a reload.`;
-const ROTATE_UNSAVED = `Seven moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
+const FORGET_UNSAVED = `SLICC forgot that leader in this tab, ${UNSAVED} it comes back after a reload.`;
+const DISCONNECT_UNSAVED = `SLICC disconnected that leader in this tab, ${UNSAVED} it reconnects after a reload.`;
+const ACCESS_UNSAVED = `SLICC changed that device’s access in this tab, ${UNSAVED} a reload brings the old access back.`;
+const UNLINK_UNSAVED = `SLICC unlinked that device in this tab, ${UNSAVED} it can link again after a reload.`;
+const ROTATE_UNSAVED = `SLICC moved to a new join URL, ${UNSAVED} the old one can come back after a reload.`;
 const REFUSALS = ['QuotaExceededError', 'SecurityError'];
 const ORIGIN = 'http://127.0.0.1:9';
 const JOIN = `${ORIGIN}/join/leader`;
@@ -361,7 +361,7 @@ for (const name of REFUSALS) {
     });
     await assert.rejects(bounded(following.open(JOIN, {}), 'the unlink'), {
       code: 'EACCES',
-      message: 'that seven unlinked this one; run slicc again to link as a new device',
+      message: 'that SLICC unlinked this one; run slicc again to link as a new device',
     });
     await timers.advance(BACKOFF.at(-1) * 2);
     assert.deepEqual(posts, [JOIN]);
@@ -758,7 +758,7 @@ for (const name of REFUSALS) {
     socket.deliver(guestJoin('guest-1', 'seat-1'));
     await assert.rejects(leader.tray.guests.revoke('seat-1'), {
       message:
-        'Seven refuses this guest until this tab closes, because this browser’s storage is full or blocked, and the tray hub didn’t revoke the link: the tray hub answered 500',
+        'SLICC refuses this guest until this tab closes, because this browser’s storage is full or blocked, and the tray hub didn’t revoke the link: the tray hub answered 500',
     });
     assert.equal(leader.made[0].closed, true);
   });
@@ -771,7 +771,7 @@ test("a denial localStorage keeps is honoured by a reloaded tab until the seat's
   await leader.lead();
   await assert.rejects(leader.tray.guests.revoke('seat-1'), {
     message:
-      'Seven refuses this guest from now on, but the tray hub didn’t revoke the link: the tray hub answered 500',
+      'SLICC refuses this guest from now on, but the tray hub didn’t revoke the link: the tray hub answered 500',
   });
   const reloaded = tray(kept, { timers });
   const socket = await reloaded.lead();
@@ -835,7 +835,7 @@ test('a hub stop that fails with something other than an error is reported with 
   await leader.lead();
   await assert.rejects(leader.tray.guests.revoke('seat-1'), {
     message:
-      'Seven refuses this guest from now on, but the tray hub didn’t revoke the link: the tray hub hung up',
+      'SLICC refuses this guest from now on, but the tray hub didn’t revoke the link: the tray hub hung up',
   });
 });
 
@@ -1387,7 +1387,7 @@ test("a rotation overtaken while it was still telling the followers sends them t
   slow.release();
   await assert.rejects(older, {
     message:
-      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+      'SLICC stopped linking devices, or made another new join URL, before this one was in use.',
   });
   assert.equal(await newer, 1);
   assert.deepEqual(followers.told, [joinOf('fresh-2'), joinOf('fresh-1'), joinOf('fresh-3')]);
@@ -1408,7 +1408,7 @@ test('two rotations whose claims answer out of order leave the followers, the tr
   held.release();
   await assert.rejects(older, {
     message:
-      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+      'SLICC stopped linking devices, or made another new join URL, before this one was in use.',
   });
   assert.deepEqual(followers.told, [joinOf('fresh-3')]);
   assert.equal(leader.tray.status().joinUrl, joinOf('fresh-3'));
@@ -1439,7 +1439,7 @@ test('a rotation a stop overtook while it told the followers tells them the join
   slow.release();
   await assert.rejects(rotating, {
     message:
-      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+      'SLICC stopped linking devices, or made another new join URL, before this one was in use.',
   });
   assert.equal(followers.told.at(-1), joinOf('fresh-1'));
   assert.deepEqual(leader.sockets, []);
@@ -1507,7 +1507,7 @@ test("an overtaken rotation's new socket never hands the tray a message it got w
   slow.release();
   await assert.rejects(rotating, {
     message:
-      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+      'SLICC stopped linking devices, or made another new join URL, before this one was in use.',
   });
   staged.deliver({ type: 'leader.connected' });
   assert.equal(leader.tray.status().state, 'idle');
@@ -1528,7 +1528,7 @@ test("an older rotation's correction can't be the followers' last word while a n
   b.release();
   await assert.rejects(older, {
     message:
-      'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+      'SLICC stopped linking devices, or made another new join URL, before this one was in use.',
   });
   await bounded(c.arrived, "the newer rotation's telling");
   c.release();
@@ -2238,7 +2238,7 @@ for (const [what, supersede] of [
     held.release();
     await assert.rejects(rotating, {
       message:
-        'Seven stopped linking devices, or made another new join URL, before this one was in use.',
+        'SLICC stopped linking devices, or made another new join URL, before this one was in use.',
     });
     assert.equal(leader.sockets.length, sockets);
     assert.equal(kept.getItem(SESSION_KEY), stored);
@@ -2295,7 +2295,7 @@ for (const [name, get, stale, sent] of [
     else
       await assert.rejects(revoked, {
         message:
-          'Seven refuses this guest from now on, but couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.',
+          'SLICC refuses this guest from now on, but couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.',
       });
     assert.deepEqual(stops(shared.requests), [['fresh-2', seat.id]]);
   });
@@ -2315,7 +2315,7 @@ test("when the stored tray session can't be read, a revoke the led tray confirms
   kept.set = [DENIED_KEY];
   await assert.rejects(other.tray.guests.revoke(seat.id), {
     message:
-      'Seven refuses this guest until this tab closes, but couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.',
+      'SLICC refuses this guest until this tab closes, but couldn’t read which tray it leads from this browser’s storage, so it can’t tell whether the tray hub revoked the link.',
   });
 });
 
@@ -2390,7 +2390,7 @@ for (const [what, error] of [...rethrown(), ['something without a message', { re
     const said = typeof error.message === 'string' ? error.message : 'it failed without a message';
     assert.equal(
       thrown.message,
-      `${UNLINK_UNSAVED} Seven also couldn’t forget that device as the exit for the next load: ${said}`
+      `${UNLINK_UNSAVED} SLICC also couldn’t forget that device as the exit for the next load: ${said}`
     );
     assert.equal(owner.router.chosen(), null);
     assert.ok(owner.emitted() > 0);
@@ -2423,7 +2423,7 @@ test("a revoke through the agent's guests adapter that rejects with null shows a
   await assert.rejects(guests.revoke('seat-1'), (thrown) => thrown === null);
   assert.deepEqual(
     shown.map(({ id, body }) => [id, body]),
-    [['guest-seat-stop:seat-1', 'Seven couldn’t confirm that the tray hub revoked the link.']]
+    [['guest-seat-stop:seat-1', 'SLICC couldn’t confirm that the tray hub revoked the link.']]
   );
 });
 

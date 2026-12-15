@@ -179,7 +179,7 @@ test('the pinned candidate advertises the protocol, seven hands it the hooks, an
     await page.evaluate(
       () => document.querySelector('main[data-cutover="cancelled"]')?.textContent
     ),
-    /You cancelled the update. Seven didn’t convert this storage/
+    /You cancelled the update. SLICC didn’t convert this storage/
   );
   assert.deepEqual(await fixture(page), before);
   assert.deepEqual(await holds(page), { held: ['shared'], pending: [] });

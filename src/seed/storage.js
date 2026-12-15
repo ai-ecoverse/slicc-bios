@@ -1,14 +1,14 @@
 import { told } from './tabs.js';
 
 export const ID = 'storage';
-export const TITLE = 'Seven’s files may be cleared';
-const WARNING = 'Chrome may clear seven’s files and chats when disk space runs low.';
-export const INSTALL = `${WARNING} Install seven as an app to keep them.`;
-export const BOOKMARK = `${WARNING} Bookmark seven to keep them.`;
+export const TITLE = 'SLICC’s files may be cleared';
+const WARNING = 'Chrome may clear SLICC’s files and chats when disk space runs low.';
+export const INSTALL = `${WARNING} Install SLICC as an app to keep them.`;
+export const BOOKMARK = `${WARNING} Bookmark SLICC to keep them.`;
 export const STILL =
-  'Chrome still doesn’t keep seven’s files. Install seven as an app or bookmark it, then try again.';
-export const ELSEWHERE = 'This browser may clear seven’s files and chats when it needs the space.';
-export const STILL_ELSEWHERE = 'This browser still doesn’t promise to keep seven’s files.';
+  'Chrome still doesn’t keep SLICC’s files. Install SLICC as an app or bookmark it, then try again.';
+export const ELSEWHERE = 'This browser may clear SLICC’s files and chats when it needs the space.';
+export const STILL_ELSEWHERE = 'This browser still doesn’t promise to keep SLICC’s files.';
 
 export function installPrompts(events = globalThis) {
   const listeners = new Set();
