@@ -588,6 +588,70 @@ for (const state of [
     }
   });
 
+for (const [what, change] of [
+  ['list', 'none'],
+  ['info', 'none'],
+  ['info', 'document opened'],
+  ['list', 'early detach notice'],
+  ['list', 'no detach notice'],
+  ['info', 'no subscription'],
+  ['list', 'prompt without subscription'],
+])
+  test(`link: opaque child ${what} waits for its private release: ${change}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const p = setup(t, { kind: 'link', version: '1.92.2' });
+    p.distinctSessions();
+    page(p, 'root', SEVEN);
+    frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: 'null' });
+    const clock = Date.now.bind(Date);
+    let delay = 0;
+    t.mock.method(Date, 'now', () => clock() + delay);
+    const releasing = (m) =>
+      m.method === 'Target.detachFromTarget' && p.sessions.get(m.params.sessionId) === 'child';
+    const noSubscription = change.endsWith('subscription');
+    p.hold((m) => releasing(m) || (noSubscription && m.method === 'Page.enable'));
+    const query =
+      what === 'list'
+        ? p.request('Target.getTargets')
+        : p.request('Target.getTargetInfo', { targetId: 'child' });
+    await eventually(() =>
+      assert.equal(p.held.filter(releasing).length, 1, 'one private child release is pending')
+    );
+    const detach = p.held.find(releasing);
+    const { sessionId } = detach.params;
+    const notice = () =>
+      p.emit({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: 'child' } });
+    if (change === 'early detach notice') notice();
+    if (change !== 'prompt without subscription') delay = 8000;
+    if (change === 'document opened')
+      p.emit({
+        method: 'Page.documentOpened',
+        sessionId,
+        params: { frame: p.targets.get('child').tree.frame },
+      });
+    if (change !== 'early detach notice' && change !== 'no detach notice') notice();
+    assert.ok(
+      !p.delivered.some(({ id }) => id === query.id),
+      'metadata is not published on a detach notice alone'
+    );
+    p.hold(() => false);
+    p.release(detach);
+    const { result } = await query.answer;
+    const child =
+      what === 'list'
+        ? result?.targetInfos.find((i) => i.targetId === 'child')
+        : result?.targetInfo;
+    const visible = change === 'none' || change === 'prompt without subscription';
+    assert.equal(child?.url, visible ? 'about:srcdoc' : undefined);
+    assert.equal(p.sessions.has(sessionId), false);
+    assert.ok(
+      !p.sent.some((m) => m.method === 'Fetch.enable'),
+      'metadata alone does not arm a guardian'
+    );
+    if (noSubscription) p.release(p.held.find((m) => m.method === 'Page.enable'));
+  });
+
 for (const [inherited, listedParent] of [
   [false, true],
   [true, true],
