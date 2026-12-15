@@ -2507,19 +2507,30 @@ class Guard {
         return;
       const doc = this.ownOrigins.get(targetId);
       if (!doc?.opaqueSrcdoc || doc.loader !== root.loaderId || doc.frame !== root.id) return;
-      return (subject) =>
+      const prior = receipt.opaqueDocument;
+      if (prior && (prior.loader !== doc.loader || prior.parent !== root.parentId)) return;
+      const currentDocument = (subject) =>
         eligible() &&
         bound() &&
         this.sameSrcdocInfo(subject, info) &&
         this.documentRoots.get(targetId) === root.id &&
         this.ownOrigins.get(root.id) === doc &&
         this.ordinaryFrameTarget(subject);
+      return {
+        currentDocument,
+        loader: doc.loader,
+        parent: root.parentId,
+        generation,
+        url,
+        token: Symbol(),
+      };
     };
     const proof = witness
       ? await read(witness)
       : await this.withPrivate(targetId, undefined, read, deadline);
-    if (!proof?.(info) || Date.now() >= deadline) return false;
-    receipt.current = proof;
+    if (!proof?.currentDocument(info) || Date.now() >= deadline) return false;
+    receipt.opaqueDocument = proof;
+    receipt.current = proof.currentDocument;
     return true;
   }
 
@@ -13246,18 +13257,39 @@ class Guard {
       return guarded || !(await this.confirmPendingClose(message, revision));
     const target = this.targets.get(params.targetId);
     if (target?.type === 'tab' && !this.ordinaryTab(params.targetId)) return true;
-    if (method === 'Target.attachToTarget' && !guarded) {
-      await this.renew(params.targetId, owner);
-      if (!this.attachLive(owner) || this.retiredTargets.has(params.targetId)) return true;
-      this.touch(params.targetId, false, owner);
-      await this.navs.get(params.targetId)?.ready;
-    }
+    if (method === 'Target.attachToTarget' && !guarded)
+      return this.prepareTargetAttach(params.targetId, owner, limit);
     if (!guarded) return false;
     if (this.sealedChild(this.targets.get(params.targetId)?.info)) return true;
     const proof = STRANDED.has(method) ? await this.stranded(params.targetId, message) : null;
     if (!proof) return true;
     this.recoveries.set(message, proof);
     return false;
+  }
+
+  async prepareTargetAttach(targetId, owner, limit) {
+    const receipt = this.srcdocOwners.get(targetId);
+    const info = this.targets.get(targetId)?.info;
+    const prior = this.route === 'link' ? receipt?.opaqueDocument : undefined;
+    const checked = prior?.currentDocument(info);
+    await this.renew(targetId, owner);
+    if (!this.attachLive(owner) || this.retiredTargets.has(targetId)) return true;
+    this.touch(targetId, false, owner);
+    const nav = this.navs.get(targetId);
+    await nav?.ready;
+    if (!checked || !this.hiddenSrcdoc(info)) return false;
+    const change = this.revisions.get(targetId)?.srcdoc;
+    if (
+      change?.recheck !== prior.token ||
+      change.guardian !== nav?.session ||
+      !this.liveGuardian(nav, nav?.session) ||
+      this.srcdocOwners.get(targetId) !== receipt ||
+      !this.attachLive(owner)
+    )
+      return true;
+    return (
+      !(await this.readOpaqueSrcdoc(info, receipt, Date.now() + limit)) || !this.attachLive(owner)
+    );
   }
 
   async reaching(method, params, sessionId, message) {
@@ -14375,7 +14407,7 @@ class Guard {
     );
   }
 
-  srcdocRevision(targetId, { method, params }, previous) {
+  srcdocRevision(targetId, { method, params, sessionId }, previous) {
     if (!this.srcdocOwners.has(targetId)) return;
     if (
       method === 'Target.detachedFromTarget' ||
@@ -14383,6 +14415,27 @@ class Guard {
         this.sameSrcdocInfo(this.targets.get(targetId)?.info, params?.targetInfo))
     )
       return previous?.srcdoc;
+    if (method === 'Page.frameNavigated' && this.route === 'link') {
+      const prior = this.srcdocOwners.get(targetId)?.opaqueDocument;
+      const guardian = this.navSessions.get(sessionId);
+      const frame = params?.frame;
+      if (
+        prior &&
+        prior.generation === previous?.srcdoc &&
+        guardian &&
+        !guardian.done &&
+        guardian === this.navs.get(targetId) &&
+        guardian.session === sessionId &&
+        frame?.id === targetId &&
+        frame.parentId === prior.parent &&
+        frame.loaderId === prior.loader &&
+        documentLocation(frame) === prior.url &&
+        opaqueSrcdoc(frame) &&
+        frame.unreachableUrl === undefined &&
+        frame.unreachableURL === undefined
+      )
+        return { recheck: prior.token, guardian: sessionId };
+    }
     return {};
   }
 

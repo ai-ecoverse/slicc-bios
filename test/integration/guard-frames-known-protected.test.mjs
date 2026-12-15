@@ -523,6 +523,71 @@ test('link: a verified opaque child attaches without an answer about its protect
   );
 });
 
+for (const state of [
+  'same document',
+  'protected replacement',
+  'different opaque loader',
+  'navigation pending',
+])
+  test(`link: attaching an opaque child rechecks the guardian's current document: ${state}`, {
+    timeout: 6000,
+  }, async (t) => {
+    const p = setup(t, { kind: 'link', version: '1.92.2' });
+    p.distinctSessions();
+    page(p, 'root', SEVEN);
+    const child = frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: 'null' });
+    assert.equal((await listed(p, 'child'))?.url, 'about:srcdoc');
+    assert.equal(
+      (await p.send('Target.getTargetInfo', { targetId: 'child' })).result?.targetInfo.targetId,
+      'child'
+    );
+    const hold = (m) => m.method === 'Page.enable' && p.sessions.get(m.sessionId) === 'child';
+    p.hold(hold);
+    const attached = p.send('Target.attachToTarget', { targetId: 'child', flatten: true });
+    await eventually(() =>
+      assert.equal(p.held.filter(hold).length, 1, 'guardian Page.enable is pending')
+    );
+    const pending = p.held.find(hold);
+    if (state === 'protected replacement')
+      child.tree.frame = {
+        ...child.tree.frame,
+        loaderId: 'next-loader',
+        securityOrigin: protectedOrigin,
+      };
+    p.emit({
+      method: 'Page.frameNavigated',
+      sessionId: pending.sessionId,
+      params: { frame: { ...child.tree.frame } },
+    });
+    if (state === 'different opaque loader')
+      child.tree.frame = { ...child.tree.frame, loaderId: 'next-loader' };
+    if (state === 'navigation pending')
+      p.emit({
+        method: 'Page.frameStartedLoading',
+        sessionId: pending.sessionId,
+        params: { frameId: 'child' },
+      });
+    p.hold(() => false);
+    p.release(pending);
+    const reply = await attached;
+    if (state !== 'same document') {
+      assert.match(reply.error?.message ?? '', REFUSED);
+      assert.equal(reply.result, undefined);
+    } else {
+      assert.equal(reply.error, undefined);
+      assert.ok(reply.result?.sessionId, 'a caller session is published');
+      assert.notEqual(
+        reply.result.sessionId,
+        pending.sessionId,
+        'the caller is not given the guardian session'
+      );
+      assert.equal(
+        (await evaluate(p, reply.result.sessionId)).result?.result?.value,
+        'synthetic-content'
+      );
+    }
+  });
+
 test('link: an earlier opaque child cannot authorize attachment after the child inherits the protected origin', async (t) => {
   const p = setup(t, { kind: 'link', version: '1.92.2' });
   page(p, 'root', SEVEN);
