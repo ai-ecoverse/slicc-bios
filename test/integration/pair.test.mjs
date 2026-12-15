@@ -398,7 +398,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
   assert.match(await blockText(page), new RegExp(`Linked quay-studio \\(${short(fp)}\\)\\.`));
   await press(page, 'done-pairing');
   await block(page, 'idle');
-  await node.saw(new RegExp(`paired with SLICC on ${origin.replaceAll('.', '\\.')} \\(`));
+  await node.saw(new RegExp(`paired with seven on ${origin.replaceAll('.', '\\.')} \\(`));
   await deviceIs(page, fp, 'connected');
   const row = (await devices(page)).find((d) => d.id === fp);
   assert.equal(row.mode, 'local');
@@ -482,7 +482,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
     fp
   );
   await confirmDialog(page, 'Unlink');
-  await node.saw(/unlinked by SLICC on .*; it must pair again to link/);
+  await node.saw(/unlinked by seven on .*; it must pair again to link/);
   await page.until(
     (id) =>
       !document

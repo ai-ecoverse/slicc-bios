@@ -469,7 +469,7 @@ for (const route of routes) {
     );
     assert.match(
       evaluated.error?.message ?? '',
-      /^slicc: refused: SLICC.s own pages and the vault are out of reach of browser automation$/
+      /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/
     );
     assert.notEqual(evaluated.result?.result?.value, sevenSecret);
   });
@@ -498,7 +498,7 @@ for (const route of routes) {
     );
     assert.match(
       evaluated.error?.message ?? '',
-      /^slicc: refused: SLICC.s own pages and the vault are out of reach of browser automation$/
+      /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/
     );
     assert.notEqual(evaluated.result?.result?.value, sevenSecret);
   });
@@ -547,7 +547,7 @@ for (const route of routes) {
       for (const attached of answers) {
         assert.match(
           attached.error?.message ?? '',
-          /^slicc: refused: SLICC.s own pages and the vault are out of reach of browser automation$/,
+          /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/,
           JSON.stringify(attached)
         );
         assert.equal(attached.result, undefined);
@@ -587,7 +587,7 @@ for (const route of routes) {
       } else {
         assert.match(
           again.error?.message ?? '',
-          /^slicc: refused: SLICC.s own pages and the vault are out of reach of browser automation$/
+          /^slicc: refused: seven.s own pages and the vault are out of reach of browser automation$/
         );
         assert.equal(again.result, undefined);
       }

@@ -300,7 +300,7 @@ test('an agent’s ble request shows one click item, Choose… opens the chooser
   const result = await finished(page, chosen);
   assert.match(result.stdout, /ble1 {2}Polar H10/, result.stderr);
   assert.match(result.stdout, /agent 0/);
-  assert.match(result.stderr, /ble: waiting for a click in seven's tab: choose a Bluetooth device/);
+  assert.match(result.stderr, /ble: waiting for a click in SLICC's tab: choose a Bluetooth device/);
   assert.deepEqual(await page.evaluate(() => window.bleLog.chooser), [
     { active: true, options: { acceptAllDevices: true } },
   ]);
@@ -381,11 +381,11 @@ test('the Bluetooth devices switch sits after HID devices and before MIDI device
   await page.evaluate(() => window.beat([0x06, 0x48]));
   await shows(page, '06 48');
   await bleSwitch(page, false);
-  await shows(page, "ble: Bluetooth devices are off in seven's settings");
+  await shows(page, "ble: Bluetooth devices are off in SLICC's settings");
   await shows(page, 'notify 1');
   assert.match(
     await screen(page),
-    /06 48[\s\S]*ble: Bluetooth devices are off in seven's settings[\s\S]*notify 1/
+    /06 48[\s\S]*ble: Bluetooth devices are off in SLICC's settings[\s\S]*notify 1/
   );
   await page.until(() => window.chips().length === 0);
   assert.equal(await page.evaluate(() => window.bleConnected()), false);
@@ -410,11 +410,11 @@ test('the Bluetooth devices switch sits after HID devices and before MIDI device
   ])
     assert.match(
       off,
-      new RegExp(`ble: Bluetooth devices are off in seven's settings\\s+${name} off 1`)
+      new RegExp(`ble: Bluetooth devices are off in SLICC's settings\\s+${name} off 1`)
     );
   const agent = await asCone(page, 'ble request --all; echo "agent off $?"');
   assert.match(agent.stdout, /agent off 1/);
-  assert.match(agent.stderr, /Bluetooth devices are off in seven's settings/);
+  assert.match(agent.stderr, /Bluetooth devices are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.bleLog.chooser), []);
   assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
   assert.equal(await page.evaluate(() => window.bleLog.connects), 1);
@@ -469,7 +469,7 @@ test('turning Bluetooth devices off while a ble connect is still in flight disco
   await shows(page, 'pending 1');
   assert.match(
     await screen(page),
-    /ble: Bluetooth devices are off in seven's settings\s+pending 1/
+    /ble: Bluetooth devices are off in SLICC's settings\s+pending 1/
   );
   await page.until(() => window.bleLog.disconnects === 1);
   assert.equal(await page.evaluate(() => window.bleLog.connects), 1);
@@ -495,7 +495,7 @@ test('turning Bluetooth devices off while an agent’s ble request waits on the 
   await pressDeep(page, `${CLICK} [data-action="once"]`);
   const refused = await finished(page, clicked);
   assert.match(refused.stdout, /click off 1/);
-  assert.match(refused.stderr, /ble: Bluetooth devices are off in seven's settings/);
+  assert.match(refused.stderr, /ble: Bluetooth devices are off in SLICC's settings/);
   assert.deepEqual(await page.evaluate(() => window.bleLog.chooser), []);
 
   await bleSwitch(page, true);
@@ -508,7 +508,7 @@ test('turning Bluetooth devices off while an agent’s ble request waits on the 
   await page.evaluate(() => window.release('chooser'));
   const late = await finished(page, choosing);
   assert.match(late.stdout, /chooser off 1/);
-  assert.match(late.stderr, /ble: Bluetooth devices are off in seven's settings/);
+  assert.match(late.stderr, /ble: Bluetooth devices are off in SLICC's settings/);
   assert.doesNotMatch(late.stdout, /Polar H10/);
   assert.deepEqual(await page.evaluate(() => window.bleLog.chooser), [
     { active: true, options: { acceptAllDevices: true } },

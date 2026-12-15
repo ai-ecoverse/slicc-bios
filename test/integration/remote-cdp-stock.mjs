@@ -31,11 +31,11 @@ import {
 import { bounded, clientPages, linkedTarget, socketOpen } from './remote-cdp-waits.mjs';
 
 export const OUT_OF_REACH =
-  'slicc: refused: SLICC’s own pages and the vault are out of reach of browser automation';
+  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
 export const SCRIPTS =
-  'slicc: refused: scripts and bindings for later documents could run in SLICC’s pages or the vault, so the guard doesn’t allow them; run a script in the page you see with Runtime.evaluate instead';
+  'slicc: refused: scripts and bindings for later documents could run in seven’s pages or the vault, so the guard doesn’t allow them; run a script in the page you see with Runtime.evaluate instead';
 export const SETTINGS =
-  'slicc: refused: settings for a whole session (headers, user agent, locale, time zone, cache, network conditions, blocked URLs, emulation) could reach SLICC’s pages or the vault, so the guard doesn’t allow them; change a request through Fetch instead';
+  'slicc: refused: settings for a whole session (headers, user agent, locale, time zone, cache, network conditions, blocked URLs, emulation) could reach seven’s pages or the vault, so the guard doesn’t allow them; change a request through Fetch instead';
 const RELAY = 'https://www.sliccy.ai/auth/callback';
 const SEVEN_CLIENT = 'experience-catalyst-prod';
 const SIGN_IN_MARK = 'STOCK-SIGN-IN-BODY';
