@@ -356,6 +356,7 @@ let pinned = null;
 let pnpmed = 0;
 let replays = 0;
 let late = null;
+let armed = [];
 
 const kernel = {
   run: async () => {
@@ -372,6 +373,7 @@ async function record(op, args) {
     self.onconnect({ ports: [port2] });
     return { port: port1 };
   });
+  faults.push(...armed.splice(0));
   if (!late) return result;
   const error = late;
   late = null;
@@ -383,10 +385,10 @@ function check() {
   return update(kernel, { from: DEPLOYMENT, record });
 }
 
-async function installed(pkg, next) {
+async function installed(pkg, next, first = v1) {
   const ledger = await profile();
   lock = 'old lock\n';
-  assert.equal((await run(v1)).error, undefined);
+  assert.equal((await run(first)).error, undefined);
   const untouched = await others(ledger);
   [pinned, pnpmed, replays] = [pkg, 0, 0];
   lock = next;
@@ -452,3 +454,73 @@ test('another page, which has no versions from before the failed check, reports 
   assert.deepEqual(await check(), [{ name: 'receipt-fixture', from, to }]);
   assert.deepEqual([pnpmed, replays], [1, 1]);
 });
+
+const upgraded = [{ name: 'receipt-fixture', from: v1.entry.version, to: v2.entry.version }];
+
+for (const [what, first, pkg, next, found] of [
+  [
+    'adds a package reports it as new',
+    null,
+    v1,
+    'new lock\n',
+    [{ name: 'receipt-fixture', from: null, to: v1.entry.version }],
+  ],
+  ['upgrades a package reports both versions', v1, v2, 'new lock\n', upgraded],
+  ['changes no version reports no change', v1, v1, 'relocked\n', []],
+]) {
+  test(`an update check whose deployed lockfile ${what}, and the next check reports nothing`, {
+    timeout: 30000,
+  }, async () => {
+    const { ledger, untouched } = await installed(pkg, next, first);
+    assert.deepEqual(await check(), found);
+    assert.deepEqual([text(LOCKED), pnpmed, replays], [lock, 1, 1]);
+    assert.equal(await check(), null);
+    await holds(ledger, TARGET, pkg);
+    assert.deepEqual(await others(ledger), untouched);
+  });
+}
+
+const unreadable = { op: 'open', path: `${TARGET}/package.json`, name: 'NotAllowedError' };
+const refusal = { name: 'NotAllowedError', message: `open of ${unreadable.path} refused` };
+
+for (const [what, pkg, next, installs, compares] of [
+  ['changes no version', v1, 'relocked\n', [], null],
+  ['upgrades the package', v2, 'new lock\n', upgraded, upgraded],
+]) {
+  test(`an update check that can't read a package's installed version before it installs a lockfile that ${what} fails with that error and installs nothing, and Retry installs and reports only a version that changed`, {
+    timeout: 30000,
+  }, async () => {
+    const { ledger, untouched } = await installed(pkg, next);
+    faults = [{ ...unreadable }];
+    await assert.rejects(check(), refusal);
+    assert.deepEqual([faults, text(LOCKED), pnpmed, replays], [[], 'old lock\n', 0, 0]);
+    await holds(ledger, TARGET, v1);
+
+    assert.deepEqual(await check(), installs);
+    assert.deepEqual([text(LOCKED), pnpmed, replays], [lock, 1, 1]);
+    assert.equal(await check(), null);
+    await holds(ledger, TARGET, pkg);
+    assert.deepEqual(await others(ledger), untouched);
+  });
+
+  test(`an update check that can't read a package's version after it installed a lockfile that ${what} fails with that error, as does a Retry that can't read it either, and the next Retry compares with the version read before the install without installing again`, {
+    timeout: 30000,
+  }, async () => {
+    const { ledger, untouched } = await installed(pkg, next);
+    armed = [{ ...unreadable }];
+    await assert.rejects(check(), refusal);
+    assert.deepEqual([faults, armed, text(LOCKED), pnpmed, replays], [[], [], lock, 1, 1]);
+    await holds(ledger, TARGET, pkg);
+
+    faults = [{ ...unreadable }];
+    await assert.rejects(check(), refusal);
+    assert.deepEqual([faults, fetched], [[], [`${DEPLOYMENT}pnpm-lock.yaml`]]);
+
+    assert.deepEqual(await check(), compares);
+    assert.deepEqual(fetched, [`${DEPLOYMENT}pnpm-lock.yaml`]);
+    assert.deepEqual([text(LOCKED), pnpmed, replays], [lock, 1, 1]);
+    assert.equal(await check(), null);
+    await holds(ledger, TARGET, pkg);
+    assert.deepEqual(await others(ledger), untouched);
+  });
+}
