@@ -7,6 +7,8 @@ const picture = 'Page.captureScreenshot';
 const privateChild = 'placement-child',
   issued = 'stock-child';
 const ordinary = 'https://frame.invalid/inner';
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAkUlEQVR4nAXBMRIAEAwEwENEYbQpdCpNSjNqevlA/v8PuwDQEDriRFqgg2xgRwFqaBW9plnjqvlUslq8MiCxSeqCKWEJHykm5JKBkdqIfYQ5sEY5g21kHwQoNc1deWpZiqPBNLomYOe2qe8yN68dzobt5DsCl9st/dK8ed14brILvwF4pT3uL89H66Xzor3gDx/7AhXhXIYNOwAAAABJRU5ErkJggg==';
 
 async function attachedPage(t, route, options = {}) {
   const w = protocol(t, (raw, own) =>
@@ -19,6 +21,7 @@ async function attachedPage(t, route, options = {}) {
   root.dom = {
     nodeId: 1,
     nodeName: '#document',
+    ...(options.reacquire && { documentURL: root.tree.frame.url }),
     children: [
       { nodeName: 'IFRAME', backendNodeId: 17, frameId: 'kid', attributes: ['src', ordinary] },
     ],
@@ -50,6 +53,18 @@ async function attachedPage(t, route, options = {}) {
   }
   attach(outer, privateChild);
   await flush();
+  if (options.reacquire) {
+    attach(page, 'earlier');
+    w.emit({
+      method: 'Target.detachedFromTarget',
+      sessionId: page,
+      params: { sessionId: 'earlier', targetId: options.wrongDetach ? 'other-child' : 'kid' },
+    });
+    await flush();
+    child.info.url = ordinary;
+    w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: child.info } });
+    await flush();
+  }
   w.hold((m) => m.id >= 2 ** 30 && m.method === 'Page.getFrameTree' && m.sessionId === issued);
   attach(page, issued);
   child.info.url = ordinary;
@@ -66,8 +81,10 @@ async function attachedPage(t, route, options = {}) {
   await flush();
   const nav = guard.navs.get('kid');
   assert.ok(nav?.session && ![issued, privateChild].includes(nav.session));
-  w.emit({ method: 'Page.frameNavigated', sessionId: nav.session, params: { frame } });
-  await flush();
+  if (!options.reacquire) {
+    w.emit({ method: 'Page.frameNavigated', sessionId: nav.session, params: { frame } });
+    await flush();
+  }
   assert.ok(
     w.delivered.some(
       (m) =>
@@ -97,8 +114,12 @@ async function attachedPage(t, route, options = {}) {
   );
   w.hold(() => false);
   const peers = [...guard.aggregateByChild.get('kid')];
-  assert.equal(peers.length, 2);
-  assert.ok(peers.every((e) => e.required && !e.retired));
+  assert.equal(peers.length, options.reacquire ? 3 : 2);
+  if (options.reacquire) {
+    assert.ok(peers.find((e) => e.session === 'earlier' && e.required && e.retired));
+    assert.ok(!guard.proofCommits.get('kid') && peers.every((e) => !e.placed));
+    assert.equal(peers.find((e) => e.session === issued)?.required, route === 'extension');
+  } else assert.ok(peers.every((e) => e.required && !e.retired));
   assert.ok(peers.find((e) => e.outer === page && e.session === issued)?.parent?.published);
   assert.ok(peers.find((e) => e.outer === outer && e.session === privateChild));
   child.info.title = 'filled after reading';
@@ -137,6 +158,155 @@ for (const route of ['devtools', 'extension'])
       peers.every((e, i) => e.placed === proof[i] && guard.currentAggregate(e)),
       'title is not a new document'
     );
+  });
+
+for (const [route, outcome] of [
+  ['extension', 'ordinary'],
+  ['devtools', 'ordinary'],
+  ['devtools', 'protected tree'],
+  ['devtools', 'owner gone'],
+  ['extension', 'another physical owner'],
+  ['extension', 'changed document'],
+  ['devtools', 'missing reply'],
+  ['devtools', 'unmatched detach'],
+  ['devtools', 'held child at reply'],
+  ['devtools', 'owner absent before'],
+  ['extension', 'malformed snapshot'],
+  ['extension', 'different physical owner at reply'],
+  ['devtools', 'different child in parent tree'],
+  ['devtools', 'nested embed'],
+  ['devtools', 'oversized owner snapshot'],
+  ['extension', 'ordinary with guardian commit'],
+])
+  test(`a parent screenshot verifies its single still-attached child after a session detach: ${route} ${outcome}`, {
+    timeout: 8000,
+  }, async (t) => {
+    const { w, page, child, nav, guard } = await attachedPage(t, route, {
+      reacquire: true,
+      wrongDetach: outcome === 'unmatched detach',
+    });
+    const root = w.targets.get('page');
+    if (outcome === 'ordinary with guardian commit') {
+      w.emit({
+        method: 'Page.frameNavigated',
+        sessionId: nav.session,
+        params: { frame: child.tree.frame },
+      });
+      await flush();
+      assert.equal(guard.proofCommits.get('kid')?.guardian, nav);
+    }
+    const mark = w.sent.length;
+    const positive = outcome.startsWith('ordinary');
+    const needed = guard.proofNeeded.has('kid');
+    let shot;
+    w.hold((m) => {
+      if (m.method === 'DOM.getFrameOwner') {
+        const backendNodeId = shot && outcome === 'different physical owner at reply' ? 18 : 17;
+        queueMicrotask(() => w.release(m, { result: { backendNodeId } }));
+        return true;
+      }
+      if (m.method === picture && m.id < 2 ** 30) {
+        shot = m;
+        return true;
+      }
+      if (m.method === 'DOMSnapshot.captureSnapshot' && outcome === 'malformed snapshot') {
+        queueMicrotask(() => w.release(m, { result: { documents: [{}] } }));
+        return true;
+      }
+      if (m.method !== 'Page.getFrameTree' || m.sessionId !== privateChild) return false;
+      if (outcome === 'missing reply') return true;
+      if (outcome !== 'protected tree') return false;
+      queueMicrotask(() =>
+        w.release(m, {
+          result: {
+            frameTree: { frame: { ...child.tree.frame, securityOrigin: protectedOrigin } },
+          },
+        })
+      );
+      return true;
+    });
+    if (outcome === 'another physical owner')
+      root.dom.children.push({ ...root.dom.children[0], backendNodeId: 18 });
+    if (outcome === 'owner absent before') root.dom.children = [];
+    if (outcome === 'oversized owner snapshot')
+      root.dom.children.push(...Array.from({ length: 10000 }, () => ({ nodeName: 'DIV' })));
+    if (outcome === 'different child in parent tree')
+      root.tree.childFrames = [{ frame: { ...child.tree.frame, id: 'other-child' } }];
+    if (outcome === 'nested embed')
+      child.dom = {
+        documentURL: ordinary,
+        nodeName: '#document',
+        children: [{ nodeName: 'embed' }],
+      };
+    const cmd = w.request(picture, { format: 'png' }, page);
+    await flush();
+    if (
+      positive ||
+      [
+        'owner gone',
+        'changed document',
+        'held child at reply',
+        'different physical owner at reply',
+      ].includes(outcome)
+    ) {
+      assert.ok(
+        shot && shot.id === cmd.id,
+        'current owner and three live child trees precede dispatch'
+      );
+      if (outcome === 'owner gone') root.dom.children = [];
+      if (outcome === 'held child at reply') {
+        const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        Object.defineProperty(globalThis, 'localStorage', {
+          configurable: true,
+          value: { getItem: (key) => (key === 'slicc-os.held-targets' ? '["kid"]' : null) },
+        });
+        t.after(() => {
+          if (prior) Object.defineProperty(globalThis, 'localStorage', prior);
+          else delete globalThis.localStorage;
+        });
+      }
+      if (outcome === 'changed document') {
+        child.tree.frame = { ...child.tree.frame, loaderId: 'changed' };
+        w.emit({
+          method: 'Page.frameNavigated',
+          sessionId: nav.session,
+          params: { frame: child.tree.frame },
+        });
+      }
+      w.release(shot, { result: { data: png } });
+    } else assert.ok(!shot);
+    const answer = await cmd.answer;
+    if (positive) {
+      assert.ok(answer.result?.data === png, 'client received exactly the synthetic backend PNG');
+      const before = w.sent.slice(mark, w.sent.indexOf(shot)),
+        after = w.sent.slice(w.sent.indexOf(shot) + 1);
+      for (const receipts of [before, after]) {
+        for (const sid of [issued, privateChild, nav.session])
+          assert.equal(
+            receipts.filter((m) => m.method === 'Page.getFrameTree' && m.sessionId === sid).length,
+            1
+          );
+        assert.ok(receipts.some((m) => m.method === 'DOM.getFrameOwner'));
+      }
+      assert.equal(
+        guard.proofNeeded.has('kid'),
+        needed,
+        'capture did not resolve the general child proof'
+      );
+      assert.equal((await w.send('Page.startScreencast', {}, page)).error?.message, PROTECTED);
+    } else {
+      assert.equal(answer.error?.message, PROTECTED);
+      assert.ok(!answer.result, 'no image delivered');
+    }
+    assert.ok(
+      [...guard.aggregateByChild.get('kid')].every((e) => !e.placed),
+      'no durable placement for a later cast or capture'
+    );
+    w.hold(() => false);
+    for (const m of [...w.held]) w.release(m);
+    await flush();
+    assert.equal(w.clients(mark).filter((m) => m.id === cmd.id).length, shot ? 1 : 0);
+    assert.equal(w.delivered.filter((m) => m.id === cmd.id && m.sessionId === page).length, 1);
   });
 
 for (const change of [
