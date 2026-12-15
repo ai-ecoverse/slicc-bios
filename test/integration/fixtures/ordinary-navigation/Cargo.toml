@@ -1,0 +1,13 @@
+[package]
+name = "ordinary-navigation"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+slicc-cdp-client = "=2.15.9"
+serde_json = "=1.0.157"
+
+[profile.release]
+strip = true
+opt-level = "s"
