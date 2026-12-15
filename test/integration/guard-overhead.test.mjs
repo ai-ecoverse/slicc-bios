@@ -6,6 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { boot, ready } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { attach, CLI } from './cli.mjs';
+import { bounded, median, ratios } from './guard-overhead.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -13,7 +14,6 @@ after(() => chrome.close());
 const WARMUP = 2;
 const ROUNDS = 9;
 const TABS = 10;
-const LIMIT = 10;
 const WAIT = 45000;
 const rows = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
 const FIXTURE = `<!doctype html><title>bench</title>
@@ -226,7 +226,6 @@ test('the benchmark recording proxy returns an explicit failure when the isolate
   assert.deepEqual(await response.json(), { error: 'the benchmark browser is unavailable' });
 });
 
-const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const tenth = (x) => Number(x.toFixed(1));
 
 async function shell(page) {
@@ -380,16 +379,10 @@ test('guard overhead: snapshot and screenshot through seven, the link and the CL
     report[name] = {
       guardedMs: median(guarded),
       unguardedMs: median(unguarded),
-      ratio: tenth(median(guarded.map((g, i) => g / unguarded[i]))),
+      ratio: tenth(median(ratios(samples[name]))),
     };
   }
   console.table(report);
   console.log(`guard overhead samples: ${JSON.stringify(samples)}`);
-  for (const name of ['snapshot', 'screenshot']) {
-    const { guarded, unguarded } = samples[name];
-    assert.ok(
-      report[name].ratio <= LIMIT,
-      `${name} took ${report[name].ratio}x unguarded, the median of ${ROUNDS} interleaved rounds after ${WARMUP} warm-up rounds (median ${report[name].guardedMs} ms guarded, ${report[name].unguardedMs} ms unguarded); per round, guarded ms ${JSON.stringify(guarded)}, unguarded ms ${JSON.stringify(unguarded)}, ratios ${JSON.stringify(guarded.map((g, i) => tenth(g / unguarded[i])))}`
-    );
-  }
+  for (const name of ['snapshot', 'screenshot']) bounded(name, samples[name], WARMUP);
 });
