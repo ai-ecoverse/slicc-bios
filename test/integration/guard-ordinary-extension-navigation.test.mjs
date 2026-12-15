@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { ready } from './bios.mjs';
+import { observeOrdinaryPage } from './ordinary-extension-boundaries.mjs';
 import { realExtension, SEVEN } from './real-extension.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
@@ -14,6 +15,7 @@ const extension = {
 };
 const binary = new URL('fixtures/ordinary-navigation/ordinary-navigation.wasm', import.meta.url);
 const wasmSha = 'e16fce635802cc2080d37be3fad7ebf149672139cb6ce57630ed82e73b65edfd';
+const boundarySha = '67ce0d6a73642b1a85069eb847d493b82e23679ff715aa145f9703a085faec03';
 
 async function install(encoded) {
   const client = await globalThis.sliccKernelClient();
@@ -50,12 +52,14 @@ async function exercise(mode, destination) {
   }
 }
 
-for (const mode of ['notify', 'await'])
+for (const mode of ['notify', 'await', 'notify-boundary'])
   test(`ordinary navigation with ${mode} through the real extension and the kernel tab helper`, {
     timeout: 300000,
   }, async (t) => {
-    const wasm = await readFile(binary);
-    assert.equal(createHash('sha256').update(wasm).digest('hex'), wasmSha);
+    const observe = mode === 'notify-boundary';
+    const wasm = await readFile(observe ? new URL('ordinary-boundary.wasm', binary) : binary);
+    const digest = observe ? boundarySha : wasmSha;
+    assert.equal(createHash('sha256').update(wasm).digest('hex'), digest);
     let requests = 0;
     const site = createServer((req, res) => {
       if (req.method !== 'GET' || req.url !== '/ordinary.html') return res.writeHead(404).end();
@@ -90,12 +94,18 @@ for (const mode of ['notify', 'await'])
     await page.until(() => typeof globalThis.sliccKernelClient === 'function');
     assert.equal(await page.evaluate(() => globalThis.sliccExtension.version), extension.version);
     await page.evaluate(install, wasm.toString('base64'));
+    let atResult = 'unknown';
+    if (observe)
+      await page.expose('reportGuestResult', () => {
+        atResult = requests > 0 ? 'seen' : 'not-seen';
+      });
     const { product } = await chrome.cdp.send('Browser.getVersion');
     t.diagnostic(
-      `mode=${mode} runtime=${product} extension=${extension.version}:${extension.sha256} wasm=${wasmSha} cdp-client=2.15.9 target=wasm32-wasip1 navigation=10s`
+      `mode=${mode} runtime=${product} extension=${extension.version}:${extension.sha256} wasm=${digest} cdp-client=2.15.9 target=wasm32-wasip1 navigation=10s`
     );
+    const url = `http://navigation.test:${site.address().port}/ordinary.html`;
     const result = await within(
-      page.evaluate(exercise, mode, `http://navigation.test:${site.address().port}/ordinary.html`),
+      observe ? page.evaluate(observeOrdinaryPage, url) : page.evaluate(exercise, mode, url),
       50000,
       () =>
         `ordinary ${mode} guest did not finish setup, navigation and cleanup; fixture GET count=${requests}`
@@ -103,6 +113,10 @@ for (const mode of ['notify', 'await'])
     t.diagnostic(
       `mode=${mode} started=${result.started} ${result.receipt} status=${result.status} firstGET=${requests !== 0} ${result.failure ?? ''}`
     );
+    if (observe)
+      t.diagnostic(
+        `notify-boundary ${JSON.stringify({ extensionAtResult: result.atResult ?? 'unknown', extensionAfterExit: result.afterExit, serverAtResultDelivery: atResult, serverAfterExit: requests !== 0, wire: result.wire })}`
+      );
     assert.equal(
       result.receipt,
       'navigation-result sent=true returned=true reply=true load=true',

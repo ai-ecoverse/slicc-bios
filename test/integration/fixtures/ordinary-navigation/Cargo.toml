@@ -8,6 +8,10 @@ publish = false
 slicc-cdp-client = "=2.15.9"
 serde_json = "=1.0.157"
 
+[[bin]]
+name = "ordinary-boundary"
+path = "boundary.rs"
+
 [profile.release]
 strip = true
 opt-level = "s"
