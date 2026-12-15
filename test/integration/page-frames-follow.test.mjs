@@ -127,6 +127,7 @@ test('a seven that follows another over a link gives its sprinkles slicc.frame: 
 
   await model(owner, (network, id) => network.setAccess(id, 'control', true), device.id);
   await page.until(() => document.querySelector('slicc-app').model.follow.state().access.control);
+  await run.ready();
   const url = pages.isolated('follower');
   const before = pages.sent('follower').length;
   const receipt = { received: false };
