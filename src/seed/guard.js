@@ -2457,7 +2457,7 @@ class Guard {
     );
   }
 
-  async readOpaqueSrcdoc(info, receipt, deadline, issued) {
+  async readOpaqueSrcdoc(info, receipt, deadline, issued, attaching) {
     const { targetId, url } = info;
     if (!SRCDOC.test(url) || Date.now() >= deadline) return false;
     const generation = this.revisions.get(targetId)?.srcdoc;
@@ -2471,12 +2471,18 @@ class Guard {
     if (!eligible()) return false;
     const nav = this.navs.get(targetId);
     const witness = issued ?? (this.liveGuardian(nav, nav?.session) ? nav.session : undefined);
+    let adopted;
     const bound = () =>
-      !witness ||
-      (this.scopeTarget(witness) === targetId &&
-        !this.gone.has(witness) &&
-        !this.detachedSessions.has(witness) &&
-        (issued ? !this.blocked.has(issued) : this.liveGuardian(nav, witness)));
+      (!adopted ||
+        (this.navs.get(targetId) === adopted &&
+          !adopted.retired &&
+          !adopted.detached &&
+          !adopted.failed)) &&
+      (!witness ||
+        (this.scopeTarget(witness) === targetId &&
+          !this.gone.has(witness) &&
+          !this.detachedSessions.has(witness) &&
+          (issued ? !this.blocked.has(issued) : this.liveGuardian(nav, witness))));
     const read = async (session) => {
       const current = () =>
         eligible() &&
@@ -2525,16 +2531,56 @@ class Guard {
         token: Symbol(),
       };
     };
+    const adopt =
+      !nav &&
+      this.route === 'link' &&
+      attaching?.message?.method === 'Target.attachToTarget' &&
+      attaching.message.params?.targetId === targetId &&
+      attaching.message.sessionId === undefined;
     const proof = witness
       ? await read(witness)
-      : await this.withPrivate(targetId, undefined, read, deadline);
+      : await this.withPrivate(
+          targetId,
+          adopt ? attaching : undefined,
+          read,
+          deadline,
+          adopt
+            ? (result, session) => {
+                adopted = this.adoptSrcdocSession(info, attaching, result, session, deadline);
+                return Boolean(adopted);
+              }
+            : undefined
+        );
     if (!proof?.currentDocument(info) || Date.now() >= deadline) return false;
     receipt.opaqueDocument = proof;
     receipt.current = proof.currentDocument;
     return true;
   }
 
-  async verifySrcdocOwners(info, limit = ANSWER_MS, placement, session, inspection) {
+  adoptSrcdocSession(info, owner, proof, session, deadline) {
+    const { targetId } = info;
+    if (
+      Date.now() >= deadline ||
+      !this.attachLive(owner) ||
+      !proof?.currentDocument(info) ||
+      this.navs.has(targetId) ||
+      this.refusedSetups.has(targetId) ||
+      this.gone.has(session) ||
+      this.detachedSessions.has(session) ||
+      this.blocked.has(session) ||
+      this.privateSessions.has(session) ||
+      this.scopeTarget(session) !== undefined ||
+      this.published.has(session)
+    )
+      return false;
+    return this.touch(targetId, false, owner, session);
+  }
+
+  async verifySrcdocOwners(
+    info,
+    limit = ANSWER_MS,
+    { placement, session, inspection, attaching } = {}
+  ) {
     const { targetId } = info;
     if (
       info.type !== 'iframe' ||
@@ -2554,7 +2600,13 @@ class Guard {
     const childFirst = SRCDOC.test(info.url) && owner && this.privateTarget(owner);
     try {
       if (!childFirst && (await this.readSrcdocOwners(info, receipt, deadline))) return true;
-      receipt.opaque = this.readOpaqueSrcdoc(info, receipt, deadline, session);
+      receipt.opaque = this.readOpaqueSrcdoc(
+        info,
+        receipt,
+        deadline,
+        session,
+        childFirst ? attaching : undefined
+      );
       if (await receipt.opaque) return true;
       delete receipt.opaque;
       return Boolean(childFirst) && (await this.readSrcdocOwners(info, receipt, deadline));
@@ -2621,11 +2673,11 @@ class Guard {
     return this.needsEmbeddingOwner(info) && !this.srcdocOwners.get(info.targetId)?.current?.(info);
   }
 
-  async ownerRefusal(targetId, info, limit, session, inspection) {
+  async ownerRefusal(targetId, info, limit, options) {
     if (info && (await this.confirmHeldAncestry(info))) return SIGNIN_HELD;
     if (
       this.needsEmbeddingOwner(info ?? this.targets.get(targetId)?.info) &&
-      (!info || !(await this.verifySrcdocOwners(info, limit, undefined, session, inspection)))
+      (!info || !(await this.verifySrcdocOwners(info, limit, options)))
     )
       return PROTECTED;
     return null;
@@ -6465,7 +6517,7 @@ class Guard {
     return false;
   }
 
-  async acquirePrivate(targetId, deadline, nav) {
+  async acquirePrivate(targetId, deadline, nav, requireRoot = false) {
     const answer = await this.call(
       'Target.attachToTarget',
       { targetId, flatten: true },
@@ -6480,6 +6532,7 @@ class Guard {
     if (
       !answer ||
       TIMEOUTS.has(answer) ||
+      (requireRoot && answer.sessionId !== undefined) ||
       (!answer.error && !(typeof session === 'string' && session))
     )
       this.fatalClose();
@@ -6496,26 +6549,31 @@ class Guard {
     return answer?.error || this.closed ? null : session;
   }
 
-  async withPrivate(targetId, owner, read, deadline) {
+  async withPrivate(targetId, owner, read, deadline, transfer) {
     if (!this.attachLive(owner)) return null;
     const pending = { targetId };
     this.pendingAttachments.add(pending);
     pending.attaching = Promise.resolve().then(() =>
-      this.attachLive(owner) ? this.acquirePrivate(targetId, deadline) : null
+      this.attachLive(owner)
+        ? this.acquirePrivate(targetId, deadline, undefined, Boolean(transfer))
+        : null
     );
     const release = () =>
       (pending.release ??= pending.attaching.then(
         async (session) => !session || this.closed || this.detachPrivate(session)
       ));
     if (owner) owner.probe = release;
+    let transferred = false;
     try {
       const session = await pending.attaching;
       if (!session) return null;
       this.gone.delete(session);
       if (!this.attachLive(owner)) return null;
-      return await read(session);
+      const answer = await read(session);
+      if (transfer && !pending.release) transferred = transfer(answer, session);
+      return answer;
     } finally {
-      await release();
+      if (!transferred) await release();
       this.pendingAttachments.delete(pending);
       if (owner) delete owner.probe;
     }
@@ -6634,7 +6692,12 @@ class Guard {
 
   async current(targetId, limit = ANSWER_MS, early, attaching, hint) {
     const info = await this.currentInfo(targetId, limit, early);
-    if (await this.ownerRefusal(targetId, info, limit, undefined, this.srcdocInspections.get(hint)))
+    if (
+      await this.ownerRefusal(targetId, info, limit, {
+        inspection: this.srcdocInspections.get(hint),
+        attaching,
+      })
+    )
       return true;
     if (info && !attaching && this.refusedSetups.has(targetId)) {
       await this.checkRefusedSetup(targetId);
@@ -7893,7 +7956,7 @@ class Guard {
     }
   }
 
-  touch(targetId, held = false, owner) {
+  touch(targetId, held = false, owner, acquired) {
     if (this.closed || (owner && !this.attachLive(owner))) return;
     if (!targetId || this.refusedSetups.has(targetId)) return;
     const known = this.navs.get(targetId);
@@ -7947,9 +8010,12 @@ class Guard {
     this.reloadCandidates.delete(targetId);
     this.navs.set(targetId, nav);
     this.pendingAttachments.add(nav);
-    nav.attaching = Promise.resolve().then(() =>
-      nav.retired ? null : this.acquirePrivate(targetId, undefined, nav)
-    );
+    if (acquired) nav.waiting.delete('Target.attachToTarget');
+    nav.attaching = acquired
+      ? Promise.resolve(acquired)
+      : Promise.resolve().then(() =>
+          nav.retired ? null : this.acquirePrivate(targetId, undefined, nav)
+        );
     nav.arming = nav.attaching.then(async (session) => {
       if (session) {
         this.gone.delete(session);
@@ -8855,7 +8921,7 @@ class Guard {
     )
       return this.uncertainProof(targetId);
     this.learn(info);
-    const refusal = await this.ownerRefusal(targetId, info, undefined, sessionId);
+    const refusal = await this.ownerRefusal(targetId, info, undefined, { session: sessionId });
     if (refusal) {
       this.cut(sessionId, parent, refusal === SIGNIN_HELD);
       return false;
@@ -9762,7 +9828,12 @@ class Guard {
     if (this.hiddenSrcdoc(info)) {
       const deadline = Date.now() + ANSWER_MS;
       const placement = await this.attachmentPlacement(sessionId, entry, notice, deadline);
-      if (!(await this.verifySrcdocOwners(info, deadline - Date.now(), placement, sessionId))) {
+      if (
+        !(await this.verifySrcdocOwners(info, deadline - Date.now(), {
+          placement,
+          session: sessionId,
+        }))
+      ) {
         if (this.publishing(sessionId, info.targetId, entry)) this.cut(sessionId, outer, false);
         return;
       }

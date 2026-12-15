@@ -588,6 +588,130 @@ for (const state of [
     }
   });
 
+for (const inherited of [false, true])
+  test(`link: an explicit srcdoc attach uses one private child session through setup: inherited=${inherited}`, {
+    timeout: 6000,
+  }, async (t) => {
+    const p = setup(t, { kind: 'link', version: '1.92.2' });
+    p.distinctSessions();
+    page(p, 'root', SEVEN);
+    const child = frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: 'null' });
+    assert.equal((await listed(p, 'child'))?.url, 'about:srcdoc');
+    assert.equal(
+      (await p.send('Target.getTargetInfo', { targetId: 'child' })).result?.targetInfo.targetId,
+      'child'
+    );
+    if (inherited)
+      child.tree.frame = {
+        ...child.tree.frame,
+        loaderId: 'replacement',
+        securityOrigin: protectedOrigin,
+      };
+    let delay = 0;
+    const clock = Date.now.bind(Date);
+    t.mock.method(Date, 'now', () => clock() + delay);
+    const start = p.sent.length;
+    const release = (m) =>
+      m.method === 'Target.detachFromTarget' && p.sessions.get(m.params?.sessionId) === 'child';
+    p.hold(release);
+    let answer;
+    const attached = p
+      .send('Target.attachToTarget', { targetId: 'child', flatten: true })
+      .then((r) => {
+        answer = r;
+        return r;
+      });
+    await eventually(() =>
+      assert.ok(
+        answer || p.held.some(release),
+        'waiting for the attach answer or a private child release'
+      )
+    );
+    const held = p.held.find(release);
+    p.hold(() => false);
+    if (held) {
+      delay = 8000;
+      p.release(held);
+    }
+    const reply = await attached;
+    const calls = p.sent.slice(start);
+    const trees = calls.filter((m) => m.method === 'Page.getFrameTree');
+    assert.equal(
+      calls.filter((m) => m.method === 'Target.attachToTarget' && m.params?.targetId === 'child')
+        .length,
+      inherited ? 1 : 2,
+      'only the private inspection and an admitted caller can attach'
+    );
+    assert.ok(trees.length, 'the child was read before deciding');
+    if (inherited) {
+      assert.equal(
+        held?.params.sessionId,
+        trees[0].sessionId,
+        'the unconfirmed private session was released'
+      );
+      assert.match(reply.error?.message ?? '', REFUSED);
+      assert.equal(reply.result, undefined);
+      assert.ok(
+        !calls.some((m) => m.method === 'Fetch.enable'),
+        'no guardian was armed for the protected child'
+      );
+    } else {
+      assert.equal(reply.error, undefined);
+      assert.equal(held, undefined, 'no throwaway private child detach delays the attach');
+      assert.equal(
+        calls.find((m) => m.method === 'Fetch.enable')?.sessionId,
+        trees[0].sessionId,
+        'the verified private session became the guardian'
+      );
+      assert.ok(reply.result?.sessionId);
+      assert.notEqual(reply.result.sessionId, trees[0].sessionId);
+      assert.equal(
+        (await evaluate(p, reply.result.sessionId)).result?.result?.value,
+        'synthetic-content'
+      );
+    }
+  });
+
+test('link: failed guardian setup releases the opaque child inspection without issuing the caller attach', {
+  timeout: 5000,
+}, async (t) => {
+  const p = setup(t, { kind: 'link', version: '1.92.2' });
+  p.distinctSessions();
+  page(p, 'root', SEVEN);
+  frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: 'null' });
+  assert.equal((await listed(p, 'child'))?.url, 'about:srcdoc');
+  const start = p.sent.length;
+  const arm = (m) => m.method === 'Fetch.enable' && p.sessions.get(m.sessionId) === 'child';
+  p.hold(arm);
+  const attached = p.send('Target.attachToTarget', { targetId: 'child', flatten: true });
+  await eventually(() =>
+    assert.equal(p.held.filter(arm).length, 1, 'one guardian Fetch.enable is pending')
+  );
+  const pending = p.held.find(arm);
+  const before = p.sent.slice(start);
+  const first = before.find((m) => m.method === 'Page.getFrameTree');
+  p.hold(() => false);
+  p.release(pending, { error: { code: -32000, message: 'fixture setup failed' } });
+  const reply = await attached;
+  assert.equal(first?.sessionId, pending.sessionId, 'the checked session ran guardian setup');
+  assert.ok(reply.error);
+  assert.equal(reply.result, undefined);
+  assert.equal(
+    p.clients(start).some((m) => m.method === 'Target.attachToTarget'),
+    false
+  );
+  assert.equal(
+    p.sent
+      .slice(start)
+      .filter(
+        (m) => m.method === 'Target.detachFromTarget' && m.params?.sessionId === pending.sessionId
+      ).length,
+    1,
+    'the private session was released once'
+  );
+  assert.equal(p.sessions.has(pending.sessionId), false);
+});
+
 test('link: an earlier opaque child cannot authorize attachment after the child inherits the protected origin', async (t) => {
   const p = setup(t, { kind: 'link', version: '1.92.2' });
   page(p, 'root', SEVEN);
