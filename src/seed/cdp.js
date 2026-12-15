@@ -601,14 +601,14 @@ export function browserHosts(
   return hosts;
 }
 
-export function linkedBrowsers(links) {
+export function linkedBrowsers(links, placement = false) {
   return [...(links?.()?.links.values() ?? [])].flatMap((link) =>
     link.exit.browsers().map((browser) => ({
       runtime: `${link.label}/${browser.id}`,
       seven: browser.seven,
       local: link.mode === 'local',
       route: { kind: 'link', version: link.peer?.version },
-      open: () => link.exit.cdp(browser.id),
+      open: () => (placement ? link.exit.cdp(browser.id, true) : link.exit.cdp(browser.id)),
     }))
   );
 }
@@ -626,9 +626,10 @@ function browserRoute(open, hosts, extension, fallback) {
 
 export function pickBrowserOpen(
   links,
-  { runtime, here = false, extension = globalThis.sliccExtension } = {}
+  { runtime, here = false, extension = globalThis.sliccExtension } = {},
+  placement = false
 ) {
-  const linked = linkedBrowsers(links);
+  const linked = linkedBrowsers(links, placement);
   const hosts = browserHosts(extension);
   if (runtime && !RUNTIMES.includes(runtime)) {
     const found = linked.find((browser) => browser.runtime === runtime);
@@ -706,7 +707,7 @@ export function browserHook(
     const who = callerOf(caller, stamp);
     const bridge = runtime ? null : previews();
     if (!bridge) {
-      const picked = pickBrowserOpen(links, { runtime, here });
+      const picked = pickBrowserOpen(links, { runtime, here }, true);
       return observe(await guarded(picked.open, picked.host, picked.route, picked.frames, who), {
         caller: who,
       });
