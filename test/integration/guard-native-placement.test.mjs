@@ -17,6 +17,7 @@ function wire(info = { placement: 1, nonce }) {
     seq = 0n;
   const channel = {
     info,
+    channel: { ordered: true, maxRetransmits: null, maxPacketLifeTime: null },
     async read() {
       if (!ended && !queue.length) await new Promise((r) => (wake = r));
       return queue.shift() ?? null;
@@ -385,6 +386,23 @@ for (const [label, overrides] of [
     assert.match(await close, /EPROTO/);
     assert.deepEqual(seen, []);
   });
+
+test('negotiated placement refuses unordered, partially reliable and unknown channels at OPEN', () => {
+  for (const attributes of [
+    undefined,
+    {},
+    { ordered: false, maxRetransmits: null, maxPacketLifeTime: null },
+    { ordered: true, maxRetransmits: 0, maxPacketLifeTime: null },
+    { ordered: true, maxRetransmits: null, maxPacketLifeTime: 500 },
+  ]) {
+    const { channel: stream } = wire();
+    stream.channel = attributes;
+    assert.throws(
+      () => cdpConnection(stream, true),
+      /EPROTO: CDP placement requires an ordered, reliable channel/
+    );
+  }
+});
 
 for (const info of [
   { placement: 2, nonce },

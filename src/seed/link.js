@@ -1526,6 +1526,13 @@ export function cdpConnection(stream, requested = false) {
     try {
       if (!requested || stream.info.placement !== 1)
         throw new Error('EPROTO: unexpected CDP placement version');
+      const transport = stream.channel;
+      if (
+        transport?.ordered !== true ||
+        transport.maxRetransmits !== null ||
+        transport.maxPacketLifeTime !== null
+      )
+        throw new Error('EPROTO: CDP placement requires an ordered, reliable channel');
       placement = placementReceiver(connection, stream.info.nonce);
     } catch (error) {
       stream.close();
