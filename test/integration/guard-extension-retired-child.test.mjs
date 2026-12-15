@@ -21,12 +21,21 @@ const list = () => ({
 async function setup(t, options = {}) {
   const events = new Set();
   const stamps = new WeakMap();
+  let issued = new WeakSet();
+  const pending = new Set();
+  const ended = [];
+  const issue = (value) => {
+    issued.add(value);
+    return value;
+  };
+  let retired;
   const sent = [];
   const fences = [];
   const shown = [];
   const replies = new Map();
   const location = Promise.withResolvers();
   const final = Promise.withResolvers();
+  const lateAttach = Promise.withResolvers();
   const tree = { frame: { ...root }, childFrames: [{ frame: child }] };
   if (options.noLoader) delete tree.frame.loaderId;
   const info = { targetId: id, type: 'page', url: ordinary };
@@ -40,18 +49,36 @@ async function setup(t, options = {}) {
       if (options.optOut) throw new Error('fixture capability unavailable');
       enabled = true;
     },
-    arrival: (message) => stamps.get(message),
+    arrival: (message) => (issued.has(message) ? stamps.get(message) : undefined),
+    live: (record) => issued.has(record),
+    onRetired(listener) {
+      retired = listener;
+      return () => {
+        retired = undefined;
+      };
+    },
     onMoved(listener) {
       moved = listener;
       return () => {
         moved = undefined;
       };
     },
-    async fence(tab, input) {
-      fences.push({ tab, input });
-      if (input.since === undefined)
-        return options.opening?.promise ?? { ...expected, ingress: 40 };
-      return final.promise;
+    async fence(tab, proof, since) {
+      if (!issued.has(proof)) throw new Error('fixture proof not issued to this connection');
+      fences.push({ tab, proof, since });
+      const cancelled = Promise.withResolvers();
+      pending.add(cancelled);
+      try {
+        const result = await Promise.race([
+          since === undefined
+            ? (options.opening?.promise ?? { ...expected, ingress: 40 })
+            : final.promise,
+          cancelled.promise,
+        ]);
+        return issue(result);
+      } finally {
+        pending.delete(cancelled);
+      }
     },
     on(listener) {
       events.add(listener);
@@ -67,7 +94,10 @@ async function setup(t, options = {}) {
           },
         };
       if (method === 'Target.getTargets') return { targetInfos: [{ ...info }] };
-      if (method === 'Target.attachToTarget') return { sessionId: `session-${++attaches}` };
+      if (method === 'Target.attachToTarget') {
+        if (options.lateAttach && attaches >= 2) return lateAttach.promise;
+        return { sessionId: `session-${++attaches}` };
+      }
       if (method === 'Page.getFrameTree') return { frameTree: structuredClone(tree) };
       if (method === 'DOMSnapshot.captureSnapshot')
         return ownerSnapshot(
@@ -95,7 +125,7 @@ async function setup(t, options = {}) {
       cdp: host,
       frames: async () => {
         if (options.unsettled) throw new Error('fixture inventory unsettled');
-        return options.inventory ?? list();
+        return issue(options.inventory ?? list());
       },
     },
   });
@@ -107,6 +137,7 @@ async function setup(t, options = {}) {
     runtime: 'extension',
   });
   t.after(() => connection.close());
+  connection.onclose = (reason) => ended.push(reason);
   connection.onmessage = (text) => {
     const m = JSON.parse(text);
     shown.push(m);
@@ -121,7 +152,7 @@ async function setup(t, options = {}) {
   }
   function emit(method, params, sessionId, stamp) {
     const m = { method, params, sessionId };
-    if (stamp) stamps.set(m, stamp);
+    if (stamp) stamps.set(issue(m), stamp);
     for (const notify of events) notify(m);
     return m;
   }
@@ -170,10 +201,17 @@ async function setup(t, options = {}) {
   return {
     session,
     sent,
+    ended,
+    retire() {
+      issued = new WeakSet();
+      retired?.();
+      for (const wait of pending) wait.reject(new Error('fixture transport retired'));
+    },
     shown,
     fences,
     final,
     enabled,
+    lateAttach,
     send,
     emit,
     move: () => moved?.({ tabId: Number(id), framesRevision: 31, ingress: 60, lost: false }),
@@ -225,8 +263,8 @@ test('only a fresh client pause after complete placement of the surviving ordina
   );
   assert.deepEqual(row.disposition('future'), []);
   assert.deepEqual(row.fences, [
-    { tab: 41, input: expected },
-    { tab: 41, input: { ...expected, since: 40 } },
+    { tab: 41, proof: list(), since: undefined },
+    { tab: 41, proof: { ...expected, ingress: 40 }, since: 40 },
   ]);
   assert.ok(row.enabled);
   row.emit(
@@ -250,8 +288,8 @@ test('clearing contexts still requires an independent root proof and both fences
   const m = row.pause('style', fresh);
   await flush();
   assert.deepEqual(row.fences, [
-    { tab: 41, input: expected },
-    { tab: 41, input: { ...expected, since: 40 } },
+    { tab: 41, proof: list(), since: undefined },
+    { tab: 41, proof: { ...expected, ingress: 40 }, since: 40 },
   ]);
   row.final.resolve({ ...expected, ingress: 60 });
   await flush();
@@ -278,6 +316,37 @@ test('a pause received before the opening fence is never replayed', {
   assert.deepEqual(
     row.shown.filter((m) => m.method === 'Fetch.requestPaused').map((m) => m.params.requestId),
     ['after-proof']
+  );
+});
+
+test('a retired connection cannot publish or answer an outstanding pause on its replacement', {
+  timeout: 5000,
+}, async (t) => {
+  const retired = await setup(t, { lateAttach: true });
+  retired.pause('style', fresh);
+  await flush();
+  assert.equal(retired.fences.length, 2);
+  void retired.send('Target.attachToTarget', { targetId: id, flatten: true });
+  await flush();
+  assert.equal(retired.sent.filter((m) => m.method === 'Target.attachToTarget').length, 3);
+  const before = retired.sent.length;
+  retired.retire();
+  assert.equal(retired.ended.length, 1);
+  const current = await setup(t);
+  assert.equal(current.session, retired.session);
+  assert.deepEqual(current.fences[0], retired.fences[0]);
+  assert.notEqual(current.fences[0].proof, retired.fences[0].proof);
+  retired.lateAttach.resolve({ sessionId: current.session });
+  current.pause('style', fresh);
+  await flush();
+  assert.equal(current.fences.length, 2);
+  current.final.resolve({ ...expected, ingress: 58 });
+  await flush();
+  assert.deepEqual(retired.sent.slice(before), []);
+  assert.ok(!retired.shown.some((m) => m.method === 'Fetch.requestPaused'));
+  assert.deepEqual(
+    current.shown.filter((m) => m.method === 'Fetch.requestPaused').map((m) => m.params.requestId),
+    ['style']
   );
 });
 

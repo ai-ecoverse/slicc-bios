@@ -4049,7 +4049,7 @@ class Guard {
       return entry.documentPattern;
   }
 
-  noteSubscription(message, stamp) {
+  noteSubscription(message, stamp, original) {
     if (message.id !== undefined || !/^(?:Network|Fetch)\./.test(message.method)) return;
     const entry = this.sessions.get(message.sessionId);
     const witness = this.failedProof.get(entry?.targetId)?.childProof;
@@ -4064,6 +4064,7 @@ class Guard {
       witness?.opened &&
       this.childCurrent(witness) &&
       stamp?.fresh === true &&
+      this.placement.live(original) &&
       this.laterStamp(stamp, witness.opened)
         ? witness
         : undefined;
@@ -4074,6 +4075,7 @@ class Guard {
         failed,
         registration,
         candidate,
+        original: candidate && original,
         ingress: candidate && stamp.ingress,
       });
     if (
@@ -4253,7 +4255,7 @@ class Guard {
     const record = { message, entry, nav, targetId, loader, done: false };
     const frame = context.auxData.frameId;
     if (
-      this.placementFence &&
+      this.placement &&
       entry &&
       this.contextOwners.get(message)?.entry === entry &&
       typeof context.uniqueId === 'string' &&
@@ -4515,7 +4517,12 @@ class Guard {
       tab,
     } = proof;
     const list = await this.answered(this.privateFrames(targetId));
-    if (!this.rootInventory(list, proof) || !this.childCurrent(proof)) return;
+    if (
+      !this.rootInventory(list, proof) ||
+      !this.placement?.live(list) ||
+      !this.childCurrent(proof)
+    )
+      return;
     const deadline = Date.now() + ANSWER_MS;
     const current = () => this.childCurrent(proof) && Date.now() < deadline;
     const target = await this.openerInfo(targetId);
@@ -4544,12 +4551,22 @@ class Guard {
       current,
       false
     );
-    if (!current() || owners.error || !this.rootWithoutOwners(owners.result, root, url)) return;
-    const expected = { framesRevision: list.revision, rootLoaderId: loader };
-    const opened = await this.answered(this.placementFence(tab, expected));
+    if (
+      !current() ||
+      owners.error ||
+      !this.rootWithoutOwners(owners.result, root, url) ||
+      !this.placement?.live(list)
+    )
+      return;
+    const opened = await this.answered(this.placement.fence(tab, list));
     if (
       this.childCurrent(proof) &&
-      this.laterStamp(opened, { ...expected, ingress: list.revision })
+      this.placement.live(opened) &&
+      this.laterStamp(opened, {
+        framesRevision: list.revision,
+        rootLoaderId: loader,
+        ingress: list.revision,
+      })
     )
       proof.opened = opened;
   }
@@ -5845,16 +5862,15 @@ class Guard {
     const entry = this.sessions.get(sessionId);
     const arrival = this.subscriptionArrivals.get(message);
     const proof = arrival?.candidate;
-    if (proof && this.childCurrent(proof)) {
+    const alive = () => this.placement?.live(proof.opened) && this.placement.live(arrival.original);
+    if (proof && this.childCurrent(proof) && alive()) {
       const { opened, tab } = proof;
       const end = await this.answered(
-        this.placementFence(tab, {
-          framesRevision: opened.framesRevision,
-          rootLoaderId: opened.rootLoaderId,
-          since: opened.ingress,
-        }).catch(() => undefined)
+        this.placement.fence(tab, opened, opened.ingress).catch(() => undefined)
       );
       if (
+        this.placement?.live(end) &&
+        alive() &&
         this.laterStamp(end, { ...opened, ingress: arrival.ingress }) &&
         this.childCurrent(proof) &&
         this.pauseRegistration(message) === arrival.registration &&
@@ -5867,6 +5883,7 @@ class Guard {
         return this.redacted(message);
       }
     }
+    if (proof && !alive()) return;
     if (
       arrival?.registration &&
       (arrival.failed || this.subscriptionWithheld(sessionId, message)) &&
@@ -9664,7 +9681,7 @@ class Guard {
       delete record.childProof;
   }
 
-  received(text, stamp) {
+  received(text, stamp, original) {
     const message = parse(text);
     this.notePlacement(message, stamp);
     this.noteTurn(message);
@@ -9676,7 +9693,7 @@ class Guard {
     this.rememberFetchAnswer(message);
     this.loadingEvent(message);
     this.completeStopping(message);
-    this.noteSubscription(message, stamp);
+    this.noteSubscription(message, stamp, original);
     this.receiveContext(message);
     this.receiveAttachment(message);
     this.receiveFrame(message);
@@ -10071,14 +10088,14 @@ class Guard {
   start(watchPlacement) {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
-    connection.onmessage = (text, stamp) => this.received(text, stamp);
+    connection.onmessage = (text, stamp, original) => this.received(text, stamp, original);
     if (this.extensionFrames && typeof this.privateFrames === 'function' && watchPlacement)
       void watchPlacement(({ tabId }) => {
         const record = this.failedProof.get(String(tabId));
         if (record?.childProof) delete record.childProof;
       })
-        .then((fence) => {
-          this.placementFence = fence;
+        .then((placement) => {
+          if (!this.closed && !this.closing) this.placement = placement;
         })
         .catch(() => {});
     connection.onclose = (why) => {

@@ -416,13 +416,19 @@ function settleDetach(event, attaching, retire) {
 
 const placementWatchers = new WeakMap();
 
-export function extensionConnection(cdp, every) {
+export function extensionConnection(host, every) {
+  let retired = false;
+  const endedPort = 'slicc-extension: relay disconnected';
+  const cdp = {
+    on: (listener) => host.on(listener),
+    send: (...args) => (retired ? Promise.reject(new Error(endedPort)) : host.send(...args)),
+  };
   const sessions = new Map();
   const attaching = new Set();
   let closed = false;
   let ingress;
-  const deliver = (message, arrival) => {
-    if (!closed) connection.onmessage?.(JSON.stringify(message), arrival);
+  const deliver = (message, arrival, original) => {
+    if (!closed) connection.onmessage?.(JSON.stringify(message), arrival, original);
   };
   const attached = (sessionId, by) => {
     const count = (sessions.get(sessionId) ?? 0) + by;
@@ -464,8 +470,18 @@ export function extensionConnection(cdp, every) {
       attached(event.params.sessionId, 1);
       lines.attached(event.params.sessionId, event.sessionId, event.params.targetInfo?.targetId);
     }
-    deliver(event, event === raw && ingress ? cdp.arrival(raw) : undefined);
+    const arrival = event === raw && ingress ? host.arrival(raw) : undefined;
+    deliver(event, arrival, arrival && raw);
   });
+  let offRetired;
+  const stop = () => {
+    closed = true;
+    ingress?.();
+    offRetired?.();
+    synthetic.stop();
+    attaching.clear();
+    off();
+  };
   const connection = {
     onmessage: null,
     onclose: null,
@@ -512,11 +528,7 @@ export function extensionConnection(cdp, every) {
     },
     close() {
       if (closed) return;
-      closed = true;
-      ingress?.();
-      synthetic.stop();
-      attaching.clear();
-      off();
+      stop();
       for (const [sessionId, count] of sessions) {
         for (let n = 0; n < count; n++) {
           cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
@@ -526,14 +538,25 @@ export function extensionConnection(cdp, every) {
     },
   };
   if (
-    cdp.arrivals === 1 &&
-    ['enableArrivals', 'arrival', 'onMoved', 'fence'].every((key) => typeof cdp[key] === 'function')
+    host.arrivals === 1 &&
+    ['enableArrivals', 'arrival', 'live', 'onMoved', 'onRetired', 'fence'].every(
+      (key) => typeof host[key] === 'function'
+    )
   ) {
     placementWatchers.set(connection, async (moved) => {
-      await cdp.enableArrivals();
+      offRetired = host.onRetired(() => {
+        retired = true;
+        stop();
+        sessions.clear();
+        connection.onclose?.(endedPort);
+      });
+      await host.enableArrivals();
       if (closed) return;
-      ingress = cdp.onMoved(moved);
-      return (tab, expected) => cdp.fence(tab, expected);
+      ingress = host.onMoved(moved);
+      return {
+        live: (record) => !closed && host.live(record),
+        fence: (tab, proof, since) => host.fence(tab, proof, since),
+      };
     });
   }
   connection.send = ordered(connection.send.bind(connection));
