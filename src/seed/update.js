@@ -4,14 +4,27 @@ import { own } from './writers.js';
 const deployed = new URL('packages/', BIOS);
 const LOG = 8192;
 
-export async function text(dir, path) {
+async function read(dir, path) {
   const names = path.split('/');
   const name = names.pop();
+  for (const part of names) dir = await dir.getDirectoryHandle(part);
+  return (await (await dir.getFileHandle(name)).getFile()).text();
+}
+
+export async function text(dir, path) {
   try {
-    for (const part of names) dir = await dir.getDirectoryHandle(part);
-    return await (await (await dir.getFileHandle(name)).getFile()).text();
+    return await read(dir, path);
   } catch {
     return null;
+  }
+}
+
+async function present(dir, path) {
+  try {
+    return await read(dir, path);
+  } catch (error) {
+    if (error?.name === 'NotFoundError') return null;
+    throw error;
   }
 }
 
@@ -519,12 +532,12 @@ export async function baseManifest(root) {
   );
 }
 
-export async function versions(dir, names, prefix = '') {
+export async function versions(dir, names, prefix = '', reading = text) {
   const found = {};
   for (const name of names) {
     found[name] =
-      JSON.parse((await text(dir, `${prefix}node_modules/${name}/package.json`)) ?? '{}').version ??
-      null;
+      JSON.parse((await reading(dir, `${prefix}node_modules/${name}/package.json`)) ?? '{}')
+        .version ?? null;
   }
   return found;
 }
@@ -540,7 +553,7 @@ function changes(names, before, after) {
 async function reported(root) {
   if (!unreported) return null;
   const { names, before } = unreported;
-  const found = changes(names, before, await versions(root, names));
+  const found = changes(names, before, await versions(root, names, '', present));
   unreported = null;
   return found.length ? found : null;
 }
@@ -552,7 +565,7 @@ async function install(kernel, from, report, record, ready) {
   await ready();
   const manifest = await fetchText('package.json', from, AGAIN);
   const names = Object.keys(JSON.parse(manifest).dependencies ?? {});
-  const before = { ...(await versions(root, names)), ...unreported?.before };
+  const before = { ...(await versions(root, names, '', present)), ...unreported?.before };
   unreported = { names, before };
   const { folder, cwd, flags } = project();
   await write(root, `${folder}package.json`, manifest);
@@ -576,7 +589,7 @@ async function install(kernel, from, report, record, ready) {
   const base = guard.on ? { base: BASE } : {};
   await record('packages', { from: new URL('package-lock.json', from).href, held: true, ...base });
   await write(root, 'var/lib/slicc/pnpm-lock.yaml', lock);
-  const found = changes(names, before, await versions(root, names));
+  const found = changes(names, before, await versions(root, names, '', present));
   unreported = null;
   return found;
 }
