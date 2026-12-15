@@ -206,10 +206,15 @@ export async function mountSprinkle(tab) {
     element.model = { ...app.model, sprinkles: pageFrames().port(port) };
     document.body.append(element);
     globalThis.review = element;
-    globalThis.probe = (code, ms = 30000, receipt = false) =>
+    let answered = null;
+    globalThis.probe = (code, ms = 30000, receipt = false, same = false) =>
       new Promise((resolve, reject) => {
         const frame = element.shadowRoot?.querySelector('.stage > iframe');
         if (!frame?.contentWindow) return reject(new Error('the sprinkle has no frame yet'));
+        if (same && (answered?.frame !== frame || answered.window !== frame.contentWindow))
+          return reject(
+            new Error(`the sprinkle's frame changed after it last answered, so ${code} wasn't sent`)
+          );
         const key = crypto.randomUUID();
         const heard = (event) => {
           if (event.source !== frame.contentWindow) return;
@@ -220,6 +225,7 @@ export async function mountSprinkle(tab) {
         const listen = (event) => {
           if (event.source !== frame.contentWindow || event.data?.type !== 'frame-probe') return;
           if (event.data.key !== key) return;
+          answered = { frame, window: event.source };
           clearTimeout(timer);
           removeEventListener('message', listen);
           removeEventListener('message', heard);
@@ -241,7 +247,10 @@ export async function mountSprinkle(tab) {
   await sprinkleSays(tab, 'return 1', (value) => value === 1);
   let exposed = false;
   let tracked = null;
-  return async (code, receipt) => {
+  let pinned = false;
+  const run = async (code, receipt) => {
+    const same = pinned;
+    pinned = false;
     if (receipt && !exposed) {
       await tab.expose('frameProbeReceipt', () => {
         if (tracked) tracked.received = true;
@@ -251,15 +260,21 @@ export async function mountSprinkle(tab) {
     tracked = receipt ?? null;
     try {
       const answer = await tab.evaluate(
-        (code, receipt) => globalThis.probe(code, undefined, receipt),
+        (code, receipt, same) => globalThis.probe(code, undefined, receipt, same),
         code,
-        Boolean(receipt)
+        Boolean(receipt),
+        same
       );
       return answer.error === undefined ? answer.value : { error: answer.error };
     } finally {
       tracked = null;
     }
   };
+  run.ready = async () => {
+    await sprinkleSays(tab, 'return 1', (value) => value === 1);
+    pinned = true;
+  };
+  return run;
 }
 
 export function sprinkleSays(tab, code, check) {
