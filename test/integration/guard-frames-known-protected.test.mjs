@@ -59,10 +59,10 @@ function listing(raw, infos) {
   return raw;
 }
 
-function setup(t, route) {
+function setup(t, route, visible = () => true) {
   const p = protocol(t, (raw, own) =>
     guardProtected(
-      listing(raw, () => [...p.targets.values()]),
+      listing(raw, () => [...p.targets.values()].filter(({ info }) => visible(info))),
       own,
       undefined,
       route
@@ -588,11 +588,20 @@ for (const state of [
     }
   });
 
-for (const inherited of [false, true])
-  test(`link: an explicit srcdoc attach uses one private child session through setup: inherited=${inherited}`, {
+for (const [inherited, listedParent] of [
+  [false, true],
+  [true, true],
+  [false, false],
+  [true, false],
+])
+  test(`link: an explicit srcdoc attach uses one private child session through setup: inherited=${inherited}${listedParent ? '' : ', parent not listed'}`, {
     timeout: 6000,
   }, async (t) => {
-    const p = setup(t, { kind: 'link', version: '1.92.2' });
+    const p = setup(
+      t,
+      { kind: 'link', version: '1.92.2' },
+      (info) => listedParent || info.targetId !== 'root'
+    );
     p.distinctSessions();
     page(p, 'root', SEVEN);
     const child = frame(p, 'child', 'about:srcdoc', 'root', { securityOrigin: 'null' });
@@ -601,6 +610,8 @@ for (const inherited of [false, true])
       (await p.send('Target.getTargetInfo', { targetId: 'child' })).result?.targetInfo.targetId,
       'child'
     );
+    if (!listedParent)
+      assert.ok((await p.send('Target.getTargetInfo', { targetId: 'root' })).error);
     if (inherited)
       child.tree.frame = {
         ...child.tree.frame,

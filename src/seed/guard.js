@@ -2597,7 +2597,15 @@ class Guard {
     this.srcdocOwners.set(targetId, receipt);
     const deadline = Date.now() + limit;
     const owner = this.targets.get(info.parentId)?.info;
-    const childFirst = SRCDOC.test(info.url) && owner && this.privateTarget(owner);
+    const unlistedParent =
+      this.route === 'link' &&
+      attaching?.message?.method === 'Target.attachToTarget' &&
+      attaching.message.sessionId === undefined &&
+      typeof info.parentId === 'string' &&
+      info.parentId.length > 0 &&
+      !owner;
+    const childFirst =
+      SRCDOC.test(info.url) && (unlistedParent || (owner && this.privateTarget(owner)));
     try {
       if (!childFirst && (await this.readSrcdocOwners(info, receipt, deadline))) return true;
       receipt.opaque = this.readOpaqueSrcdoc(
