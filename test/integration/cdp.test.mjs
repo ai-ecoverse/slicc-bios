@@ -1474,10 +1474,13 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
     (await send('Network.getResponseBody', { requestId: plainRequest }, session)).result.body,
     'data for plain'
   );
-  assert.match(
-    (await send('Network.getResponseBody', { requestId: 'never-seen' }, session)).error.message,
-    /wasn’t seen/
-  );
+  const unseen = await send('Network.getResponseBody', { requestId: 'never-seen' }, session);
+  assert.equal(unseen.result, undefined);
+  assert.deepEqual(unseen.error, {
+    code: -32000,
+    message:
+      'slicc: refused: this session has no record of that request. Use a request ID reported to this session.',
+  });
 
   hits.length = 0;
   await send(
