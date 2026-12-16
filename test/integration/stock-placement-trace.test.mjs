@@ -231,6 +231,8 @@ test('the before-shot recorder samples the shared-document predicates and the ba
   );
 });
 
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
 const located = (flags) =>
   Object.values(flags).every(
     ([site, value, ...rest]) =>
@@ -249,7 +251,7 @@ for (const change of ['parent revision', 'member retired', 'current'])
       return assert.equal(ticket.taint, undefined);
     }
     assert.equal(tainted, g.aggregateTaint);
-    const { command, documents } = ticket.taint.checks;
+    const { command, documents } = plain(ticket.taint.checks);
     assert.deepEqual(command.checkPendingComposite, [
       at('this.sharedDocumentCurrent(pin)) return true'),
       false,
@@ -275,7 +277,8 @@ for (const mode of ['parent revision', 'published tree'])
       if (mode === 'parent revision') g.revision = {};
       if (mode === 'published tree') g.tree = { sessionId: 'elsewhere' };
       assert.equal(await g.forward(message, pin), false);
-      const { admissionFailure, admissionChecks } = ticket.refusal;
+      const { admissionFailure } = ticket.refusal;
+      const admissionChecks = plain(ticket.refusal.admissionChecks);
       const [{ pin: checked }] = admissionChecks.documents;
       assert.ok(located(checked));
       if (mode === 'parent revision') {
