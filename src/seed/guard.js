@@ -6051,6 +6051,18 @@ class Guard {
             this.protectedFrame(frame)
         );
       };
+      const sealedDocument = (frame) => {
+        const sealed = nav.scrubDocument;
+        return Boolean(
+          sealed &&
+            sealed.id === frame.id &&
+            !frame.parentId &&
+            sealed.loaderId === frame.loaderId &&
+            sealed.url === frame.url &&
+            sealed.unreachableUrl === frame.unreachableUrl &&
+            this.protectedFrame(frame)
+        );
+      };
       const refused = () => {
         const failed = nav.scrubDocument?.unreachableUrl;
         return (
@@ -6063,8 +6075,7 @@ class Guard {
           (!ticket.denial || refused()) &&
             answer?.sessionId === nav.session &&
             frame?.url.startsWith('chrome-error:') &&
-            sameDocument(frame) &&
-            frame.unreachableUrl === nav.scrubDocument.unreachableUrl &&
+            sealedDocument(frame) &&
             !frames.some((each) => this.frameLive(each)) &&
             this.strandable(nav.targetId, nav, false) &&
             !this.pageLocked(nav.targetId, new Set(), false, this.errorView(nav.targetId, frames))
