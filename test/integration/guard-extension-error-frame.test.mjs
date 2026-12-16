@@ -88,15 +88,11 @@ async function framedError(t, extension, path = '/') {
   return { client, unguarded, raw, session, errorFrame };
 }
 
-test(`fake ${OLDER_FAKE}: an error iframe without errorProtected leaves the page drivable`, {
+test(`fake ${OLDER_FAKE}: an error iframe locks the page until it is gone`, {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const { client, unguarded, raw, session, errorFrame } = await framedError(t, OLDER_FAKE);
-  const present =
-    (await until(async () => {
-      const now = await measure(client, session);
-      return now.dom === 'answered' ? now : null;
-    }, 10000)) ?? (await measure(client, session));
+  const present = await measure(client, session);
   await unguarded.send(
     'Runtime.evaluate',
     { expression: "document.querySelectorAll('iframe').forEach((frame) => frame.remove())" },
@@ -113,9 +109,9 @@ test(`fake ${OLDER_FAKE}: an error iframe without errorProtected leaves the page
   process.stdout.write(
     `GUARD-ERROR-FRAME extension ${OLDER_FAKE} ${JSON.stringify({ present, gone: gone ?? (await measure(client, session)) })}\n`
   );
-  assert.equal(present.dom, 'answered', 'DOM reads work while the error frame exists');
-  assert.equal(present.shot, 'answered', 'screenshots work while the error frame exists');
-  assert.equal(present.input, 'answered', 'input works while the error frame exists');
+  assert.equal(present.dom, 'refused', 'DOM reads are refused while the error frame exists');
+  assert.equal(present.shot, 'refused', 'screenshots are refused while the error frame exists');
+  assert.equal(present.input, 'refused', 'input is refused while the error frame exists');
   assert.equal(present.runtime, 'answered', 'Runtime reads still work');
   assert.ok(gone, 'the page answers DOM reads once the error frame is gone');
   assert.equal(gone.shot, 'answered', 'screenshots work once the error frame is gone');
@@ -140,7 +136,7 @@ test(`fake ${CURRENT_EXTENSION.version}: an ordinary error iframe leaves the pag
   assert.equal(seen.runtime, 'answered', 'Runtime reads work');
 });
 
-test(`fake ${CURRENT_EXTENSION.version}: a sign-in-callback error iframe leaves its ordinary page drivable`, {
+test(`fake ${CURRENT_EXTENSION.version}: a sign-in-callback error iframe keeps the page locked`, {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const { client, session } = await framedError(
@@ -148,7 +144,6 @@ test(`fake ${CURRENT_EXTENSION.version}: a sign-in-callback error iframe leaves 
     CURRENT_EXTENSION.version,
     '/auth/callback?code=error-frame-secret'
   );
-  await until(async () => (await measure(client, session)).dom === 'answered', 10000);
   const rows = [];
   for (let n = 0; n < 5; n++) {
     rows.push(await measure(client, session));
@@ -158,9 +153,9 @@ test(`fake ${CURRENT_EXTENSION.version}: a sign-in-callback error iframe leaves 
     `GUARD-ERROR-FRAME extension ${CURRENT_EXTENSION.version} protected ${JSON.stringify(rows)}\n`
   );
   for (const row of rows) {
-    assert.equal(row.dom, 'answered', 'DOM reads work next to a protected error iframe');
-    assert.equal(row.shot, 'answered', 'screenshots work next to a protected error iframe');
-    assert.equal(row.input, 'answered', 'input works next to a protected error iframe');
+    assert.equal(row.dom, 'refused', 'DOM reads stay refused next to a protected error iframe');
+    assert.equal(row.shot, 'refused', 'screenshots stay refused next to a protected error iframe');
+    assert.equal(row.input, 'refused', 'input stays refused next to a protected error iframe');
     assert.doesNotMatch(JSON.stringify(row), /error-frame-secret/);
   }
 });
