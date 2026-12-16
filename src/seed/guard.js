@@ -6078,7 +6078,7 @@ class Guard {
     }
   }
 
-  strandable(targetId, nav = this.navs.get(targetId), established = true) {
+  strandable(targetId, nav = this.navs.get(targetId), established = true, blocked) {
     return Boolean(
       this.targets.get(targetId)?.type === 'page' &&
         !this.relatedHeld(targetId) &&
@@ -6090,7 +6090,18 @@ class Guard {
         !nav.failed &&
         !nav.held &&
         !nav.taken &&
-        ![...this.boundSessions(nav.session)].some((id) => this.pendingCommit.has(id))
+        ![...this.boundSessions(nav.session)].some(
+          (id) => this.pendingCommit.has(id) && !this.blockedStart(id, blocked)
+        )
+    );
+  }
+
+  blockedStart(id, blocked) {
+    const open = this.opening.get(id);
+    return (
+      typeof blocked?.url === 'string' &&
+      open?.commit === blocked.root &&
+      bare(open.url) === bare(blocked.url)
     );
   }
 
@@ -10081,7 +10092,7 @@ class Guard {
     if (
       !this.liveGuardian(nav, session) ||
       !nav.admitted ||
-      !this.strandable(targetId, nav) ||
+      !this.strandable(targetId, nav, true, { root, url: request?.url }) ||
       target?.type !== 'page' ||
       target.parentId ||
       target.openerId ||
