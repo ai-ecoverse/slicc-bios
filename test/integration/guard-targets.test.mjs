@@ -1,0 +1,472 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  ARM,
+  FAILED,
+  NO_AUTO_ATTACH,
+  NO_WORKERS,
+  PROTECTED,
+  UNFLAT,
+  UNGUARDED,
+} from '../../src/seed/guard.js';
+import { isHeld } from '../../src/seed/held.js';
+import {
+  fakeBrowser,
+  flush,
+  ORDINARY,
+  OTHER,
+  OWN,
+  passed,
+  refused,
+  SEVEN,
+  VAULT,
+} from './guard-fake.mjs';
+
+const ids = (infos) => infos.map((info) => info.targetId).sort();
+
+test('the target list shows ordinary pages and hides seven, the vault, SLICC and the browser', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  browser.page('seven', SEVEN);
+  browser.page('vault', VAULT);
+  browser.page('own', `${OWN}/os`);
+  browser.page('settings', 'chrome://settings/passwords');
+  browser.page('ui', 'https://ordinary.example/', { type: 'browser_ui' });
+  browser.page('signin', 'https://www.sliccy.ai/auth/callback?code=secret');
+  const { result } = await passed(browser, 'Target.getTargets');
+  assert.deepEqual(ids(result.targetInfos), ['ordinary']);
+});
+
+test('discovery events never mention a protected target', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  browser.page('seven', SEVEN);
+  await passed(browser, 'Target.setDiscoverTargets', { discover: true });
+  await flush();
+  const created = browser.events('Target.targetCreated').map((m) => m.params.targetInfo);
+  assert.deepEqual(ids(created), ['ordinary']);
+  browser.emit({
+    method: 'Target.targetInfoChanged',
+    params: { targetInfo: browser.targets.get('seven').info },
+  });
+  browser.emit({ method: 'Target.targetDestroyed', params: { targetId: 'seven' } });
+  browser.emit({ method: 'Target.targetDestroyed', params: { targetId: 'ordinary' } });
+  await flush();
+  assert.equal(JSON.stringify(browser.got).includes('"seven"'), false);
+  assert.equal(browser.events('Target.targetDestroyed').length, 1);
+});
+
+test('a protected target cannot be attached, read, focused or closed', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('seven', SEVEN);
+  for (const method of [
+    'Target.attachToTarget',
+    'Target.getTargetInfo',
+    'Target.activateTarget',
+    'Target.closeTarget',
+    'Browser.getWindowForTarget',
+  ])
+    await refused(browser, method, { targetId: 'seven', flatten: true }, undefined, PROTECTED);
+  assert.equal(browser.sessions.size, 0, 'no session, private or not, reaches seven');
+});
+
+test('an attach arms a private guardian before the client gets its session', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  const guardian = browser.guardian('ordinary');
+  assert.ok(guardian, 'the guard holds its own session on the tab');
+  const fetch = browser.internal('Fetch.enable')[0];
+  assert.equal(fetch.sessionId, guardian);
+  assert.deepEqual(fetch.params.patterns, ARM);
+  const order = browser.sent.map((m) => `${m.method}${m.id < 2 ** 30 ? ':client' : ''}`);
+  assert.ok(order.indexOf('Fetch.enable') < order.indexOf('Target.attachToTarget:client'));
+  const attached = browser.events('Target.attachedToTarget').map((m) => m.params.sessionId);
+  assert.deepEqual(attached, [session], 'the guardian’s own attach is never announced');
+  await passed(browser, 'Runtime.evaluate', { expression: 'document.title' }, session);
+  await refused(browser, 'Runtime.evaluate', {}, guardian, UNGUARDED);
+  await refused(browser, 'Target.detachFromTarget', { sessionId: guardian }, undefined, UNGUARDED);
+});
+
+test('an attach needs a flat session', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  await refused(browser, 'Target.attachToTarget', { targetId: 'ordinary' }, undefined, UNFLAT);
+  await refused(browser, 'Target.setAutoAttach', { autoAttach: true }, undefined, UNFLAT);
+  await passed(browser, 'Target.setAutoAttach', { autoAttach: false });
+});
+
+test('a tab that showed seven earlier, or holds a seven frame, cannot be attached', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('history', ORDINARY, { history: [SEVEN, ORDINARY] });
+  browser.page('framed', 'https://get.sliccy.ai/', {
+    frames: [
+      { id: 'framed', url: 'https://get.sliccy.ai/', securityOrigin: 'https://get.sliccy.ai' },
+      { id: 'child', parentId: 'framed', url: SEVEN, securityOrigin: 'https://seven.sliccy.ai' },
+    ],
+  });
+  browser.page('inherited', ORDINARY, {
+    frames: [
+      { id: 'inherited', url: ORDINARY, securityOrigin: 'https://ordinary.example' },
+      {
+        id: 'blank',
+        parentId: 'inherited',
+        url: 'about:blank',
+        securityOrigin: 'https://vault.sliccy.ai',
+      },
+    ],
+  });
+  for (const targetId of ['history', 'framed', 'inherited'])
+    await refused(
+      browser,
+      'Target.attachToTarget',
+      { targetId, flatten: true },
+      undefined,
+      PROTECTED
+    );
+  const { result } = await browser.request('Target.getTargets');
+  assert.deepEqual(ids(result.targetInfos), []);
+});
+
+test('a guardian that cannot arm keeps the client out', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  browser.replies.set('Fetch.enable', () => ({ error: { code: -32000, message: 'no fetch' } }));
+  await refused(
+    browser,
+    'Target.attachToTarget',
+    { targetId: 'ordinary', flatten: true },
+    undefined
+  );
+});
+
+test('auto-attach resumes and drops protected targets and admits ordinary ones', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  browser.page('seven', SEVEN);
+  await passed(browser, 'Target.setAutoAttach', {
+    autoAttach: true,
+    waitForDebuggerOnStart: true,
+    flatten: true,
+  });
+  await flush();
+  await flush();
+  const shown = browser.events('Target.attachedToTarget').map((m) => m.params.targetInfo.targetId);
+  assert.deepEqual(shown, ['ordinary']);
+  assert.equal(
+    [...browser.sessions.values()].some((s) => s.targetId === 'seven'),
+    false,
+    'the guard detaches seven’s auto-attached session'
+  );
+  const popup = browser.page('popup', 'about:blank');
+  browser.emit({
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: 'waiting',
+      targetInfo: { ...popup.info, url: SEVEN },
+      waitingForDebugger: true,
+    },
+  });
+  await flush();
+  await flush();
+  const resumed = browser.internal('Runtime.runIfWaitingForDebugger').map((m) => m.sessionId);
+  assert.deepEqual(resumed, ['waiting'], 'a paused protected target is resumed before release');
+});
+
+test('a popup that seven opens is held for life', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('seven', SEVEN);
+  browser.page('ordinary', ORDINARY);
+  const popup = browser.page('popup', 'https://ims.example/authorize', { openerId: 'seven' });
+  const noopener = browser.page('noopener', '', { openerId: 'seven', canAccessOpener: false });
+  browser.emit({ method: 'Target.targetCreated', params: { targetInfo: popup.info } });
+  browser.emit({ method: 'Target.targetCreated', params: { targetInfo: noopener.info } });
+  await flush();
+  assert.equal(isHeld('popup'), true);
+  assert.equal(isHeld('noopener'), false, 'an empty no-opener popup is not a sign-in');
+  popup.info.url = OTHER;
+  await refused(
+    browser,
+    'Target.attachToTarget',
+    { targetId: 'popup', flatten: true },
+    undefined,
+    PROTECTED
+  );
+  const created = browser.events('Target.targetCreated').map((m) => m.params.targetInfo.targetId);
+  assert.deepEqual(created, ['noopener']);
+});
+
+test('workers stay out at the browser level and pass under an ordinary page', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  browser.page('sw', 'https://ordinary.example/sw.js', { type: 'service_worker' });
+  await refused(
+    browser,
+    'Target.attachToTarget',
+    { targetId: 'sw', flatten: true },
+    undefined,
+    NO_WORKERS
+  );
+  const session = await browser.attach('ordinary');
+  const worker = browser.page('worker', 'https://ordinary.example/w.js', { type: 'worker' });
+  const seven = browser.page('sevenworker', 'https://seven.sliccy.ai/w.js', { type: 'worker' });
+  for (const { info } of [worker, seven])
+    browser.emit({
+      method: 'Target.attachedToTarget',
+      sessionId: session,
+      params: { sessionId: `w-${info.targetId}`, targetInfo: info, waitingForDebugger: false },
+    });
+  await flush();
+  const shown = browser.events('Target.attachedToTarget').map((m) => m.params.targetInfo.targetId);
+  assert.deepEqual(shown, ['ordinary', 'worker']);
+  await passed(browser, 'Runtime.evaluate', { expression: '1' }, 'w-worker');
+  await refused(browser, 'Runtime.evaluate', { expression: '1' }, 'w-sevenworker', UNGUARDED);
+});
+
+test('a tab that turns protected is cut from the client, in flight too', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  await passed(browser, 'Target.setDiscoverTargets', { discover: true });
+  const session = await browser.attach('ordinary');
+  browser.replies.set('Runtime.evaluate', 'hold');
+  const before = browser.sent.length;
+  const pending = browser.request(
+    'Runtime.evaluate',
+    { expression: 'document.body.innerHTML' },
+    session
+  );
+  await flush();
+  const asked = browser.forwarded('Runtime.evaluate', before)[0];
+  browser.navigate('ordinary', SEVEN, { frame: { loaderId: 'seven' } });
+  browser.emit({
+    id: asked.id,
+    sessionId: session,
+    result: { result: { value: 'seven secrets' } },
+  });
+  const reply = await pending;
+  assert.equal(reply.error?.message, PROTECTED);
+  await flush();
+  assert.deepEqual(
+    browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
+    [session]
+  );
+  assert.equal(browser.events('Target.targetDestroyed').at(-1)?.params.targetId, 'ordinary');
+  await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+  await refused(
+    browser,
+    'Target.attachToTarget',
+    { targetId: 'ordinary', flatten: true },
+    undefined,
+    PROTECTED
+  );
+  assert.equal(JSON.stringify(browser.got).includes('seven secrets'), false);
+});
+
+test('a page that turns protected under the client is cut even without the guardian', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  browser.navigate('ordinary', VAULT, { by: 'client' });
+  await flush();
+  assert.equal(browser.events('Page.frameNavigated').length, 0);
+  await refused(browser, 'DOM.getDocument', {}, session);
+});
+
+test('a lost guardian cuts the client too', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  browser.emit({
+    method: 'Target.detachedFromTarget',
+    params: { sessionId: browser.guardian('ordinary'), targetId: 'ordinary' },
+  });
+  await flush();
+  await flush();
+  assert.deepEqual(
+    browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
+    [session]
+  );
+  await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+});
+
+test('the guardian blocks protected documents with an empty answer and lets the rest through', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  await browser.attach('ordinary');
+  const guardian = browser.guardian('ordinary');
+  for (const [requestId, url] of [
+    ['seven', SEVEN],
+    ['vault', 'https://VAULT.sliccy.ai./x'],
+    ['own', `${OWN}/`],
+    [
+      'signin',
+      'https://ims.example/authorize?redirect_uri=https%3A%2F%2Fwww.sliccy.ai%2Fauth%2Fcallback',
+    ],
+    ['ordinary', OTHER],
+  ])
+    browser.emit({
+      method: 'Fetch.requestPaused',
+      sessionId: guardian,
+      params: { requestId, request: { url }, resourceType: 'Document', frameId: 'ordinary' },
+    });
+  await flush();
+  const fulfilled = browser
+    .internal('Fetch.fulfillRequest')
+    .map((m) => [m.params.requestId, m.params.responseCode]);
+  assert.deepEqual(fulfilled, [
+    ['seven', 204],
+    ['vault', 204],
+    ['own', 204],
+    ['signin', 204],
+  ]);
+  assert.deepEqual(
+    browser.internal('Fetch.continueRequest').map((m) => m.params.requestId),
+    ['ordinary']
+  );
+  assert.equal(browser.events('Fetch.requestPaused').length, 0);
+});
+
+test('a tab session only takes tab commands', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('tab', ORDINARY, { type: 'tab' });
+  browser.page('seventab', SEVEN, { type: 'tab' });
+  const session = await browser.attach('tab');
+  await refused(browser, 'Runtime.evaluate', {}, session, /tab session only takes/);
+  await passed(browser, 'Target.setAutoAttach', { autoAttach: true, flatten: true }, session);
+  await refused(
+    browser,
+    'Target.attachToTarget',
+    { targetId: 'seventab', flatten: true },
+    undefined,
+    PROTECTED
+  );
+});
+
+test('a frame, a crash or a target change that turns a driven tab protected cuts it', async (t) => {
+  const browser = fakeBrowser(t);
+  for (const id of ['framed', 'crashed', 'changed']) browser.page(id, ORDINARY);
+  await passed(browser, 'Target.setDiscoverTargets', { discover: true });
+  const sessions = {};
+  for (const id of ['framed', 'crashed', 'changed']) sessions[id] = await browser.attach(id);
+  const framed = browser.guardian('framed');
+  browser.emit({
+    method: 'Page.frameAttached',
+    sessionId: framed,
+    params: { frameId: 'child', parentFrameId: 'framed' },
+  });
+  browser.emit({
+    method: 'Page.frameNavigated',
+    sessionId: framed,
+    params: {
+      frame: {
+        id: 'child',
+        parentId: 'framed',
+        url: SEVEN,
+        securityOrigin: 'https://seven.sliccy.ai',
+      },
+    },
+  });
+  browser.emit({
+    method: 'Inspector.targetCrashed',
+    sessionId: browser.guardian('crashed'),
+    params: {},
+  });
+  const info = { ...browser.targets.get('changed').info, url: VAULT };
+  browser.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
+  await flush();
+  await flush();
+  for (const id of ['framed', 'crashed', 'changed'])
+    await refused(browser, 'Runtime.evaluate', {}, sessions[id], UNGUARDED);
+  const detached = browser
+    .events('Target.detachedFromTarget')
+    .map((m) => m.params.targetId)
+    .sort();
+  assert.deepEqual(detached, ['changed', 'crashed', 'framed']);
+});
+
+test('target events about targets the client never saw stay out, the rest pass', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  browser.page('seven', SEVEN);
+  await browser.request('Target.getTargets');
+  browser.emit({
+    method: 'Target.targetCrashed',
+    params: { targetId: 'seven', status: 'crashed' },
+  });
+  browser.emit({
+    method: 'Target.targetCrashed',
+    params: { targetId: 'ordinary', status: 'crashed' },
+  });
+  browser.emit({ method: 'Target.receivedMessageFromTarget', sessionId: 'unknown', params: {} });
+  await flush();
+  assert.deepEqual(
+    browser.events('Target.targetCrashed').map((m) => m.params.targetId),
+    ['ordinary']
+  );
+  const info = await passed(browser, 'Target.getTargetInfo', { targetId: 'ordinary' });
+  assert.equal(info.result.targetInfo.targetId, 'ordinary');
+  const session = await browser.attach('ordinary');
+  await passed(browser, 'Target.detachFromTarget', { sessionId: session });
+  await flush();
+  assert.deepEqual(
+    browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
+    [session]
+  );
+  await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+});
+
+test('an attach answered without an attach event still gets a session', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  const quiet = new Map([['ordinary', 'quiet-session']]);
+  browser.replies.set('Target.attachToTarget', ({ targetId }, sessionId, id) => {
+    if (id >= 2 ** 30) return { sessionId: browser.open(targetId, undefined, 'guard') };
+    browser.sessions.set(quiet.get(targetId), { targetId, by: 'client' });
+    return { sessionId: quiet.get(targetId) };
+  });
+  const session = await browser.attach('ordinary');
+  assert.equal(session, 'quiet-session');
+  await passed(browser, 'Runtime.evaluate', {}, session);
+});
+
+test('an extension route that can’t auto-attach under a page answers as if it did', async (t) => {
+  const browser = fakeBrowser(t, { route: { kind: 'extension', version: '8.0.0' } });
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  browser.replies.set('Target.setAutoAttach', () => ({
+    error: { code: -32000, message: NO_AUTO_ATTACH },
+  }));
+  const reply = await browser.request(
+    'Target.setAutoAttach',
+    { autoAttach: true, flatten: true },
+    session
+  );
+  assert.deepEqual(reply.result, {});
+  const root = await browser.request('Target.setAutoAttach', { autoAttach: true, flatten: true });
+  assert.equal(root.error?.message, NO_AUTO_ATTACH);
+  const version = await browser.request('Browser.getVersion');
+  assert.deepEqual(version.result.slicc, { route: 'extension' });
+});
+
+test('a broken message or check drops only itself, and a closed browser closes the client', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  const warned = [];
+  t.mock.method(console, 'warn', (text) => warned.push(text));
+  browser.emit({ method: 'Target.targetCreated', params: null });
+  browser.replies.set('Page.getNavigationHistory', () => ({ entries: 'broken' }));
+  const reply = await browser.request('Page.navigateToHistoryEntry', { entryId: 1 }, session);
+  assert.equal(reply.error?.message, FAILED);
+  await passed(browser, 'Runtime.evaluate', {}, session);
+  assert.equal(warned.length, 2);
+  let closed;
+  browser.client.onclose = (why) => {
+    closed = why;
+  };
+  browser.drop('the browser went away');
+  assert.equal(closed, 'the browser went away');
+  const before = browser.sent.length;
+  browser.client.send(JSON.stringify({ id: 99, method: 'Browser.getVersion' }));
+  assert.equal(browser.sent.length, before, 'nothing goes out after the browser closes');
+});

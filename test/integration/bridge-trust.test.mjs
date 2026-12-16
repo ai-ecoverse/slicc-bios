@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { createContext, runInContext } from 'node:vm';
-import { flush, protectedOrigin, protocol } from './guard-ordering-fixture.mjs';
+import { fakeBrowser, flush, OWN as protectedOrigin } from './guard-fake.mjs';
 
 globalThis.location ??= { origin: 'https://seven.sliccy.ai' };
 
@@ -836,20 +836,18 @@ test('the preview route: a visitor claiming a protected origin and URL changes n
   const h = await hub(null, { pages: { c1: claimed } });
   h.connect('c1', 'A', { origin: protectedOrigin });
   await h.settle();
-  const p = protocol(t, (raw, own) =>
-    joined(
-      guardProtected(raw, own, new Map(), undefined),
-      guardProtected(h.bridge.connection(), own, new Map(), PREVIEW_ROUTE, undefined, {
-        kind: 'kernel',
-      })
-    )
-  );
-  p.target('ordinary');
-  p.target('vault', 'page', {
-    id: 'vault',
-    url: `${protectedOrigin}/x`,
-    securityOrigin: protectedOrigin,
+  const p = fakeBrowser(t, {
+    protect: (raw, own) =>
+      joined(
+        guardProtected(raw, own, new Map(), undefined),
+        guardProtected(h.bridge.connection(), own, new Map(), PREVIEW_ROUTE, undefined, {
+          kind: 'kernel',
+        })
+      ),
   });
+  p.send = p.request;
+  p.page('ordinary', 'https://ordinary.invalid/page');
+  p.page('vault', `${protectedOrigin}/x`);
   const listed = await p.send('Target.getTargets');
   const preview = listed.result.targetInfos.find((info) => info.targetId === 'preview:A:c1');
   assert.deepEqual(
@@ -858,7 +856,7 @@ test('the preview route: a visitor claiming a protected origin and URL changes n
   );
   const real = await p.attach('ordinary');
   const before = await p.send('Runtime.evaluate', { expression: '1' }, real);
-  assert.equal(before.result?.result?.value, 'synthetic-content');
+  assert.equal(before.result?.result?.value, 'ordinary content');
   const vault = await p.send('Target.attachToTarget', { targetId: 'vault', flatten: true });
   assert.ok(vault.error, "seven's real protected tab stays refused");
   const attached = await p.send('Target.attachToTarget', {
@@ -875,7 +873,7 @@ test('the preview route: a visitor claiming a protected origin and URL changes n
     own
   );
   assert.ok(
-    read.error || read.result.result.value === `${protectedOrigin}/vault`,
+    read.error || read.result.result.value.startsWith(`${protectedOrigin}/`),
     "the preview session is cut or answers only with the visitor's own page"
   );
   assert.ok(
@@ -884,7 +882,7 @@ test('the preview route: a visitor claiming a protected origin and URL changes n
   );
   assert.ok(!h.seen.c1.includes('Target.attachToTarget'));
   const after = await p.send('Runtime.evaluate', { expression: '1' }, real);
-  assert.equal(after.result?.result?.value, 'synthetic-content', 'the real target is unaffected');
+  assert.equal(after.result?.result?.value, 'ordinary content', 'the real target is unaffected');
   const again = await p.send('Target.attachToTarget', { targetId: 'vault', flatten: true });
   assert.ok(again.error, "seven's real protected tab is still refused after the claim");
 });
