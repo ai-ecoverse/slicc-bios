@@ -16,7 +16,7 @@ import { boot } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { HOST_CDP } from './cli.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
-import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
+import { attachRecorder, attachReport, attachShape } from './guard-attach-evidence.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import {
@@ -36,6 +36,10 @@ import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const { run, summary } = await loadFixtureRunner('standard');
+const SHAPED = new Set([
+  'C3.protected-parent-sandboxed-srcdoc',
+  'C3.protected-parent-sandboxed-srcdoc.page',
+]);
 const exposure = { listed: false, sample: null };
 const bundledCli = CLI_OVERRIDE === undefined ? cli.version : undefined;
 const known = (row) => knownRow(row, { listed: exposure.listed, bundledCli });
@@ -629,7 +633,8 @@ export async function guardHost(
         publicCommand(message) {
           commands.push({ ...message, at: Date.now() });
           try {
-            return evidence?.publicCommand(message);
+            const repeated = evidence?.publicCommand(message);
+            return capture === 'all' ? message.method === 'Target.attachToTarget' : repeated;
           } catch {
             return false;
           }
@@ -855,7 +860,7 @@ export async function guardHost(
       variant,
       exclusiveLink,
     }) => {
-      const capture = vector?.id === 'C8.newtab';
+      const capture = vector?.id === 'C8.newtab' || (SHAPED.has(vector?.id) && 'all');
       count += 1;
       const row = count;
       const { events, push, waitEvent } = eventsOf();
@@ -962,7 +967,12 @@ export async function guardHost(
                     timer = setTimeout(() => reject(new Error('diagnostic deadline')), 15000);
                   }),
                 ]);
-                if (snapshot) {
+                if (capture === 'all')
+                  console.log(
+                    'GUARD-ATTACH-SHAPE',
+                    JSON.stringify({ id: vector.id, variant, path, ...attachShape(snapshot) })
+                  );
+                else if (snapshot) {
                   const { records, ...report } = attachReport(snapshot, {
                     id: vector.id,
                     target,

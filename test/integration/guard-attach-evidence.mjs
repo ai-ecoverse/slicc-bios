@@ -246,3 +246,76 @@ export function attachReport(snapshot, details) {
     })),
   };
 }
+
+const SRCDOC_URL = /^about:srcdoc(?:[?#]|$)/i;
+
+function infos(row) {
+  const params = row.params ?? {};
+  const result = row.result ?? {};
+  return [params.targetInfo, result.targetInfo, ...(result.targetInfos ?? [])].filter(Boolean);
+}
+
+function errorKind(value) {
+  const text = value?.message;
+  if (typeof text !== 'string') return 'error';
+  if (text.startsWith('slicc: refused:')) return 'refused';
+  return native.has(text) ? 'native' : 'error';
+}
+
+export function attachShape(snapshot) {
+  if (!snapshot) return { unmeasured: true };
+  const child = snapshot.command?.params?.targetId;
+  const records = snapshot.records ?? [];
+  const parent = records
+    .flatMap(infos)
+    .find((info) => info.targetId === child && typeof info.parentId === 'string')?.parentId;
+  const role = (id) =>
+    id === undefined ? 'browser' : id === child ? 'child' : id === parent ? 'parent' : 'other';
+  const sessions = new Map();
+  const asked = new Map();
+  const steps = [];
+  for (const row of records) {
+    const key = JSON.stringify([row.sessionId ?? null, row.id]);
+    const via =
+      row.sessionId === undefined
+        ? role(row.params?.targetId)
+        : sessions.has(row.sessionId)
+          ? role(sessions.get(row.sessionId))
+          : 'session';
+    const step = [row.direction, row.method, via];
+    if (row.direction === 'out' && row.method === 'Target.attachToTarget')
+      asked.set(key, row.params?.targetId);
+    if (row.direction === 'in' && row.method === 'Target.attachedToTarget') {
+      sessions.set(row.params?.sessionId, row.params?.targetInfo?.targetId);
+      step.push(role(row.params?.targetInfo?.targetId), row.params?.targetInfo?.type ?? null);
+    }
+    if (row.direction === 'in' && row.id !== undefined) {
+      if (row.error) step.push(errorKind(row.error));
+      else if (row.method === 'Target.attachToTarget') {
+        const session = row.result?.sessionId;
+        if (session) sessions.set(session, asked.get(key));
+        step.push(session ? 'session' : 'none');
+      } else if (row.method === 'Page.getFrameTree') {
+        const root = row.result?.frameTree?.frame;
+        step.push({
+          srcdoc: SRCDOC_URL.test(root?.url ?? ''),
+          opaque: ['null', '://', ''].includes(root?.securityOrigin),
+          parented: typeof root?.parentId === 'string',
+          loader: typeof root?.loaderId === 'string' && root.loaderId.length > 0,
+          unreachable: root?.unreachableUrl !== undefined,
+          children: Math.min(row.result?.frameTree?.childFrames?.length ?? 0, 9),
+        });
+      } else if (row.method === 'Target.getTargetInfo') {
+        const info = row.result?.targetInfo;
+        step.push(role(info?.targetId), info?.type ?? null, role(info?.parentId));
+      } else step.push('ok');
+    }
+    steps.push(step);
+  }
+  return {
+    answer: errorKind(snapshot.answer?.error),
+    parentSeen: parent !== undefined,
+    truncated: Boolean(snapshot.truncated),
+    steps: steps.slice(-120),
+  };
+}
