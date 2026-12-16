@@ -1,0 +1,1 @@
+{"candidate":"ebbf0875a486cb90c56e39fc678db59a023f8c44","branch":"bb/b2020-frame-red-family-c4-mixed-frame-placement-thr_wc93jimifg","family":"frame-real","files":["test/integration/guard-vectors.test.mjs","test/integration/guard-paint-link.test.mjs","test/integration/guard-extension-error-frame.test.mjs","test/integration/guard-error-protected-real.test.mjs"]}
