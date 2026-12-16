@@ -128,7 +128,7 @@ export async function binary(name) {
       return stdout;
     }
     await run('tar', ['-xJf', file, '-C', scratch, asked.member]);
-    return readFile(join(scratch, asked.member));
+    return await readFile(join(scratch, asked.member));
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

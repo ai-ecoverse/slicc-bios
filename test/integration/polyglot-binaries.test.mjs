@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs, { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { BINARIES, mirrored, retried, retryable, WAITS } from './polyglot-binaries.mjs';
+import { promisify } from 'node:util';
+import { BINARIES, binary, mirrored, retried, retryable, WAITS } from './polyglot-binaries.mjs';
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
+const run = promisify(execFile);
+const CACHE = new URL('../../node_modules/.cache/polyglot/', import.meta.url);
 
 async function mirrors(routes) {
   const hits = [];
@@ -223,4 +232,38 @@ test('every curl comes from the fixtures-polyglot release first and its upstream
       [`${fixtures}${upstream[name].slice(upstream[name].lastIndexOf('/') + 1)}`, upstream[name]],
       name
     );
+});
+
+test('a curl unpacked from a tar.xz is read whole before its scratch directory is removed, however late the read finishes', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'synthetic-curl-'));
+  const name = basename(root);
+  const archive = `${name}.tar.xz`;
+  const bytes = Buffer.from('synthetic curl bytes, never run\n');
+  await mkdir(join(root, 'in'));
+  await writeFile(join(root, 'in', 'curl'), bytes);
+  await run('tar', ['-cJf', join(root, archive), '-C', join(root, 'in'), 'curl']);
+  const packed = await readFile(join(root, archive));
+  await mkdir(CACHE, { recursive: true });
+  await writeFile(new URL(archive, CACHE), packed);
+  BINARIES[name] = { who: 'synthetic', archive, urls: [], sha256: hash(packed), member: 'curl' };
+  const real = fs.promises.readFile;
+  const reads = [];
+  fs.promises.readFile = (path, ...rest) => {
+    const at = String(path);
+    if (basename(at) !== 'curl' || !basename(dirname(at)).startsWith('polyglot-'))
+      return real(path, ...rest);
+    reads.push(at);
+    return { then: (done, failed) => real(path, ...rest).then(done, failed) };
+  };
+  syncBuiltinESMExports();
+  t.after(async () => {
+    fs.promises.readFile = real;
+    syncBuiltinESMExports();
+    delete BINARIES[name];
+    await rm(new URL(archive, CACHE), { force: true });
+    await rm(root, { recursive: true, force: true });
+  });
+  assert.deepEqual(await binary(name), bytes);
+  assert.equal(reads.length, 1, `reads of the unpacked curl: ${reads.join(', ')}`);
+  assert.equal(existsSync(dirname(reads[0])), false, `${dirname(reads[0])} is left behind`);
 });
