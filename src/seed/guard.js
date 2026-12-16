@@ -1482,6 +1482,7 @@ class Guard {
     this.shots = new Set();
     this.gone = new Set();
     this.detachedSessions = new Set();
+    this.retiredPrivate = new Set();
     this.pages = new Set();
     this.frames = new Map();
     this.errorFrames = new Set();
@@ -6855,6 +6856,8 @@ class Guard {
           release.started <= release.detachedAt && Date.now() - release.started < NAV_MS;
       return true;
     }
+    if (answer?.error && !TIMEOUTS.has(answer) && !release && this.retiredPrivate.has(sessionId))
+      return true;
     if (
       answer?.error &&
       !TIMEOUTS.has(answer) &&
@@ -8753,6 +8756,7 @@ class Guard {
     nav.arming = nav.attaching.then(async (session) => {
       if (session) {
         this.gone.delete(session);
+        this.retiredPrivate.delete(session);
         this.privateSessions.add(session);
       }
       this.pendingAttachments.delete(nav);
@@ -16278,8 +16282,11 @@ class Guard {
       this.internal.delete(message.id);
       return resolve(message);
     }
-    if (message.method === 'Target.detachedFromTarget' && message.params?.sessionId)
+    if (message.method === 'Target.detachedFromTarget' && message.params?.sessionId) {
+      if (message.sessionId === undefined && this.privateSessions.has(message.params.sessionId))
+        kept(this.retiredPrivate, message.params.sessionId);
       this.detachReceived(message.params.sessionId);
+    }
     const key = requestKey(message);
     if (message.id !== undefined && !this.asked.has(key)) return;
     const was = message.id === undefined ? undefined : this.asked.get(key);
@@ -16892,6 +16899,7 @@ class Guard {
       this.srcdocOwners,
       this.srcdocReleases,
       this.privateSessions,
+      this.retiredPrivate,
       this.commands,
       this.asked,
       this.callerIds,
