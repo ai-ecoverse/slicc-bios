@@ -23,7 +23,7 @@ jobs:
       - name: Request
         run: |
           set -eu
-          WB=$RUNNER_TEMP/wb
+          export WB=$RUNNER_TEMP/wb
           echo "WB=$WB" >> "$GITHUB_ENV"
           git fetch --quiet --no-tags origin +refs/heads/ci/bios-hook/workbench:refs/hook/control
           mkdir -p "$WB"
