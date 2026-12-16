@@ -172,7 +172,11 @@ export async function r2(token, fetcher = fetch) {
     const signed = await client.sign(url, { method, body });
     const reply = await fetcher(signed);
     if (method === 'GET' && reply.status === 404) return null;
-    if (!reply.ok) throw new Error(`${method} ${key}: ${reply.status}`);
+    const failed = `${method} ${key}: ${reply.status}`;
+    if (method === 'GET' && (reply.status === 429 || reply.status >= 500)) {
+      throw new Transient(failed, waitOf(reply.headers.get('retry-after')));
+    }
+    if (!reply.ok) throw new Error(failed);
     return reply;
   };
 }
@@ -182,12 +186,13 @@ export async function publishSeven({
   fetcher = fetch,
   parallel = 8,
   root: dir = root,
+  sleep = delay,
 } = {}) {
   const width = lanes(parallel);
   const upload = checked(dir);
   const current = upload.map(({ file }) => file);
   const object = await r2(token, fetcher);
-  const manifest = await object('GET', 'seven.json');
+  const manifest = await retried(() => object('GET', 'seven.json'), sleep);
   const { branch: owner = 'main', files: before = [] } = manifest ? await manifest.json() : {};
   if (owner !== 'main') throw new Error(`seven.sliccy.ai serves ${owner}, not main`);
   listed(before, 'seven.json');
@@ -208,8 +213,19 @@ export async function publishSeven({
 export const ROUTE = 'https://seven.sliccy.ai/api/publish';
 export const AUDIENCE = 'https://sliccy.ai';
 export const RETRY_DELAYS = Object.freeze([1_000, 3_000]);
+const PATIENCE = 30_000;
 
-class Transient extends Error {}
+class Transient extends Error {
+  constructor(message, wait = 0) {
+    super(message);
+    this.wait = wait;
+  }
+}
+
+function waitOf(retryAfter) {
+  if (!/^\d+$/.test(retryAfter ?? '')) return 0;
+  return Math.min(Number(retryAfter) * 1_000, PATIENCE);
+}
 
 async function retried(attempt, sleep) {
   for (let tried = 1; ; tried += 1) {
@@ -218,7 +234,7 @@ async function retried(attempt, sleep) {
     } catch (error) {
       if (!(error instanceof Transient)) throw error;
       if (tried > RETRY_DELAYS.length) throw new Error(`${error.message} after ${tried} attempts`);
-      await sleep(RETRY_DELAYS[tried - 1]);
+      await sleep(Math.max(RETRY_DELAYS[tried - 1], error.wait));
     }
   }
 }

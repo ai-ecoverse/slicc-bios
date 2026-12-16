@@ -35,6 +35,7 @@ function cloudflare({
   manifest = { branch: 'main', files: ['old/gone.js', tree[0]] },
   verify = 'active',
   failPut,
+  busy = [],
 } = {}) {
   const bucket = new Map([['seven/old/gone.js', 'old']]);
   if (manifest) bucket.set('seven.json', JSON.stringify(manifest));
@@ -72,6 +73,9 @@ function cloudflare({
       `${request.method} ${request.url} is signed with the token's id and sha256`
     );
     const key = decodeURIComponent(request.url.slice(S3.length + 1));
+    if (request.method === 'GET' && key === 'seven.json' && busy.length > 0) {
+      return new Response('<html>busy</html>', busy.shift());
+    }
     if (request.method === 'GET')
       return bucket.has(key) ? new Response(bucket.get(key)) : new Response('', { status: 404 });
     if (request.method === 'DELETE') {
@@ -82,8 +86,14 @@ function cloudflare({
     bucket.set(key, body.toString('latin1'));
     return new Response('', { status: 200 });
   };
-  return { bucket, requests, fetcher };
+  const sleep = async (ms) => {
+    requests.push({ method: 'SLEEP', url: ms });
+  };
+  return { bucket, requests, fetcher, sleep };
 }
+
+const read = `GET ${S3}/seven.json`;
+const log = (r2) => r2.requests.map(({ method, url }) => `${method} ${url}`);
 
 test('a release publishes src/ to seven over R2’s S3 API, signed with the token’s id and sha256, deletes what the last release had and this one doesn’t, and never sends the token or the secret to R2', async () => {
   const r2 = cloudflare();
@@ -109,10 +119,14 @@ test('a release publishes src/ to seven over R2’s S3 API, signed with the toke
   assert.equal(r2.requests.at(-1).url, `${S3}/seven.json`);
 });
 
-test('a first release with no manifest yet publishes everything', async () => {
+test('a first release with no manifest yet, which R2 answers 404, publishes everything without reading it again', async () => {
   const r2 = cloudflare({ manifest: null });
-  await publishSeven({ token: TOKEN, fetcher: r2.fetcher });
+  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, sleep: r2.sleep });
   assert.deepEqual(JSON.parse(r2.bucket.get('seven.json')).files, tree);
+  assert.deepEqual(
+    log(r2).filter((line) => !/^(PUT|DELETE) /.test(line)),
+    [`GET ${API}`, read]
+  );
 });
 
 test('seven isn’t published when its manifest names another branch, the token is missing, inactive or refused, or an upload fails, and the manifest then still lists the last release’s files', async () => {
@@ -166,6 +180,120 @@ test('a release of this commit’s src/ sends the token check, the manifest read
       },
     ]
   );
+});
+
+const transient = [500, 502, 503, 504, 429];
+
+test('a manifest read R2 answers 5xx or 429 is tried again after 1 s and then 3 s, and the release then sends exactly what it would have sent', async () => {
+  const sent = ({ method, url, body }) => ({ method, url, body });
+  const clean = cloudflare();
+  await publishSeven({ token: TOKEN, fetcher: clean.fetcher, parallel: 1 });
+  const [verify, reading, ...rest] = clean.requests.map(sent);
+  for (const status of transient) {
+    for (const times of [1, 2]) {
+      const r2 = cloudflare({ busy: Array(times).fill({ status }) });
+      assert.equal(
+        await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1, sleep: r2.sleep }),
+        'https://seven.sliccy.ai/'
+      );
+      const waits = [1_000, 3_000]
+        .slice(0, times)
+        .flatMap((ms) => [reading, { method: 'SLEEP', url: ms, body: undefined }]);
+      assert.deepEqual(
+        r2.requests.map(sent),
+        [verify, ...waits, reading, ...rest],
+        `${status} ${times}`
+      );
+      assert.deepEqual(r2.bucket, clean.bucket, `${status} ${times}`);
+    }
+  }
+});
+
+test('a manifest read R2 still answers 5xx or 429 on its third attempt fails the release with its status and the attempts, and nothing is written or deleted, with or without a manifest', async () => {
+  for (const status of transient) {
+    for (const manifest of [undefined, null]) {
+      const r2 = cloudflare({ manifest, busy: Array(10).fill({ status }) });
+      const before = new Map(r2.bucket);
+      await assert.rejects(publishSeven({ token: TOKEN, fetcher: r2.fetcher, sleep: r2.sleep }), {
+        message: `GET seven.json: ${status} after 3 attempts`,
+      });
+      assert.deepEqual(
+        log(r2),
+        [`GET ${API}`, read, 'SLEEP 1000', read, 'SLEEP 3000', read],
+        `${status} ${manifest}`
+      );
+      assert.deepEqual(r2.bucket, before, `${status} ${manifest}`);
+    }
+  }
+});
+
+test('a manifest read R2 answers with a Retry-After in seconds waits that long before trying again, at most 30 s and at least 1 s and then 3 s', async () => {
+  for (const [retryAfter, waits] of [
+    ['5', [5_000, 5_000]],
+    ['2', [2_000, 3_000]],
+    ['0', [1_000, 3_000]],
+    ['30', [30_000, 30_000]],
+    ['3600', [30_000, 30_000]],
+    ['99999999999999999999999', [30_000, 30_000]],
+    ['Wed, 21 Oct 2015 07:28:00 GMT', [1_000, 3_000]],
+    ['1.5', [1_000, 3_000]],
+    ['-5', [1_000, 3_000]],
+    ['soon', [1_000, 3_000]],
+  ]) {
+    for (const status of [503, 429]) {
+      const headers = { 'retry-after': retryAfter };
+      const r2 = cloudflare({ busy: Array(10).fill({ status, headers }) });
+      await assert.rejects(publishSeven({ token: TOKEN, fetcher: r2.fetcher, sleep: r2.sleep }), {
+        message: `GET seven.json: ${status} after 3 attempts`,
+      });
+      assert.deepEqual(
+        log(r2),
+        [`GET ${API}`, read, `SLEEP ${waits[0]}`, read, `SLEEP ${waits[1]}`, read],
+        `${status} ${retryAfter}`
+      );
+    }
+  }
+  const r2 = cloudflare({ busy: [{ status: 503, headers: { 'retry-after': '7' } }] });
+  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, sleep: r2.sleep });
+  assert.deepEqual(log(r2).slice(0, 4), [`GET ${API}`, read, 'SLEEP 7000', read]);
+  assert.deepEqual(JSON.parse(r2.bucket.get('seven.json')), { branch: 'main', files: tree });
+});
+
+test('a manifest read R2 answers with a 4xx other than 404 or 429 isn’t tried again or taken for a missing manifest, and fails the release before anything is written', async () => {
+  for (const status of [400, 401, 403, 405, 408, 409, 412, 416]) {
+    for (const manifest of [undefined, null]) {
+      const r2 = cloudflare({ manifest, busy: [{ status }] });
+      const before = new Map(r2.bucket);
+      await assert.rejects(publishSeven({ token: TOKEN, fetcher: r2.fetcher, sleep: r2.sleep }), {
+        message: `GET seven.json: ${status}`,
+      });
+      assert.deepEqual(log(r2), [`GET ${API}`, read], `${status} ${manifest}`);
+      assert.deepEqual(r2.bucket, before, `${status} ${manifest}`);
+    }
+  }
+});
+
+test('a manifest R2 serves after a 503 is still checked: one that names another branch, lists a file that isn’t a key under seven/ or lists no files refuses before anything is written', async () => {
+  for (const [manifest, error] of [
+    [{ branch: 'bb/x', files: [] }, /^Error: seven\.sliccy\.ai serves bb\/x, not main$/],
+    [
+      { branch: 'main', files: ['old/gone.js', '../escape.js'] },
+      /^Error: publish refused: seven\.json lists '\.\.\/escape\.js', which isn't a key in the bucket$/,
+    ],
+    [
+      { branch: 'main', files: 'x' },
+      /^Error: publish refused: seven\.json doesn't list its files$/,
+    ],
+  ]) {
+    const r2 = cloudflare({ manifest, busy: [{ status: 503 }] });
+    const before = new Map(r2.bucket);
+    await assert.rejects(
+      publishSeven({ token: TOKEN, fetcher: r2.fetcher, sleep: r2.sleep }),
+      error
+    );
+    assert.deepEqual(log(r2), [`GET ${API}`, read, 'SLEEP 1000', read], String(error));
+    assert.deepEqual(r2.bucket, before, String(error));
+  }
 });
 
 function counted(r2) {
