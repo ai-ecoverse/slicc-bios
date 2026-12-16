@@ -3,11 +3,12 @@ import { createServer } from 'node:http';
 import { after, test } from 'node:test';
 import { boot, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { shorter } from './limits.mjs';
 
-const QUIET = 50;
-const MISSED = 95;
-const BOUND = 120;
-const MARGIN = 30;
+const QUIET = 8;
+const MISSED = 15;
+const BOUND = 20;
+const MARGIN = 10;
 const HOST = 'quiet.example.test';
 
 const open = new Set();
@@ -42,10 +43,9 @@ after(async () => {
   await chrome.close();
 });
 
-test(`under the page fetch, a response body quiet for ${QUIET} s, or for ${MISSED} s after a keepalive (one missed 45 s keepalive plus latency), still arrives, and one silent past ${BOUND} s still fails within the bound`, {
-  timeout: 10 * 60 * 1000,
-}, async (t) => {
+test(`under the page fetch with a ${BOUND} s body idle limit, curl gets a response body quiet for ${QUIET} s, or for ${MISSED} s after a keepalive, and one silent past ${BOUND} s fails within the bound`, async (t) => {
   const page = await chrome.page(t);
+  await shorter(chrome, { BODY_IDLE_MS: BOUND * 1000 });
   await boot(page);
   assert.equal(await page.evaluate(() => document.documentElement.dataset.transport), 'page');
   await run(
