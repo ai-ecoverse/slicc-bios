@@ -10,6 +10,7 @@ const BOUND = 120;
 const MARGIN = 30;
 const MAX_TIME = BOUND + MARGIN + 20;
 const HOST = 'quiet.example.test';
+const CUT = 'curl: (18) transfer closed with outstanding read data remaining';
 
 const open = new Set();
 const held = new Map();
@@ -76,8 +77,7 @@ test(`on the real clock, in a tab the service worker controls, curl through seve
       return [name, { rc: Number(found[1]), s: Number(found[2]) }];
     })
   );
-  const silentErr = text.match(/^silent err: (.*)$/m)?.[1]?.trim() ?? '';
-  t.diagnostic(JSON.stringify({ done, held: Object.fromEntries(held), silentErr }));
+  t.diagnostic(JSON.stringify({ done, held: Object.fromEntries(held) }));
   for (const [name, delay] of Object.entries(DELAYS)) {
     assert.equal(done[name].rc, 0, `${name}: ${text}`);
     assert.ok(done[name].s >= delay - 1, `${name}: ${text}`);
@@ -85,9 +85,12 @@ test(`on the real clock, in a tab the service worker controls, curl through seve
     assert.equal(held.get(name)?.finished, true, `${name} ended its own body`);
   }
   const silent = done.silent;
-  assert.notEqual(silent.rc, 0, text);
+  assert.equal(silent.rc, 18, text);
   assert.ok(silent.s >= BOUND - 5 && silent.s <= BOUND + MARGIN, text);
-  assert.ok(silentErr.length > 0, `curl said why the silent body failed: ${text}`);
+  assert.ok(
+    text.includes(`silent err: ${CUT}`),
+    `curl said the silent body was cut short: ${text}`
+  );
   const closed = held.get('silent');
   assert.equal(closed?.finished, false, 'the server never ended the silent body');
   assert.ok(
