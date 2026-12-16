@@ -952,6 +952,22 @@ export async function guardHost(
           ledger = await seven
             .evaluate((row) => window.guards.forwarded(row), row)
             .catch(() => ledger);
+          if (method === 'Target.getTargetInfo' && process.env.FRAME_C9_DIAG)
+            console.log(
+              `FRAME-C9-GTI ${JSON.stringify({
+                answered: !answer.error,
+                why: answer.error
+                  ? String(answer.error.message ?? '')
+                      .replace(/[0-9A-Fa-f]{16,}/g, '<id>')
+                      .slice(0, 90)
+                  : null,
+                forwarded: (ledger ?? []).some(
+                  (entry) =>
+                    entry.method === 'Target.getTargetInfo' &&
+                    entry.params?.targetId === params.targetId
+                ),
+              })}`
+            );
           if (answer.error) {
             if (capture && method === 'Target.attachToTarget') {
               let timer;
