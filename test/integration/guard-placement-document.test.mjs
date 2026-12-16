@@ -432,6 +432,104 @@ for (const [phase, change] of [
     }
   });
 
+for (const [phase, change] of [
+  ['proof', 'worker ends'],
+  ['reply', 'worker ends'],
+  ['reply', 'iframe ends'],
+  ['reply', 'page ends'],
+  ['reply', 'unknown target ends'],
+  ['reply', 'unattributed then worker ends'],
+  ['reply', 'worker ends then other tab'],
+])
+  test(`an attached screenshot keeps its own document when an unrelated target ends: ${phase}, ${change}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const route = phase === 'proof' ? 'extension' : 'devtools';
+    const { w, page } = await attachedPage(t, route, { reacquire: true });
+    const sibling = w.target('sibling', 'page', {
+      ...plainFrame('sibling'),
+      loaderId: 'sibling-doc',
+    });
+    const other = await w.attach('sibling');
+    const type = { 'iframe ends': 'iframe', 'page ends': 'page' }[change] ?? 'worker';
+    const ended = change === 'unknown target ends' ? 'unannounced' : 'ended';
+    if (ended === 'ended')
+      w.emit({
+        method: 'Target.targetCreated',
+        params: {
+          targetInfo: {
+            targetId: ended,
+            type,
+            url: 'https://frame.invalid/ended',
+            attached: false,
+            ...(type === 'iframe' && { parentId: 'sibling' }),
+          },
+        },
+      });
+    await flush();
+    const mark = w.sent.length;
+    const pause = phase === 'proof' ? 'DOM.getFrameOwner' : picture;
+    w.hold((m) => {
+      if (m.method === pause) return true;
+      if (m.method !== 'DOM.getFrameOwner') return false;
+      queueMicrotask(() => w.release(m, { result: { backendNodeId: 17 } }));
+      return true;
+    });
+    const shot = w.request(picture, { format: 'png' }, page);
+    await flush();
+    const pending = w.held.find((m) => m.method === pause);
+    assert.ok(pending, `the original ${phase} is outstanding`);
+    const count = () =>
+      w.clients(mark).filter((m) => m.id === shot.id && m.sessionId === page).length;
+    assert.equal(count(), phase === 'proof' ? 0 : 1);
+    if (change === 'unattributed then worker ends') {
+      w.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'unknown',
+        params: { frame: { ...plainFrame('unplaced'), loaderId: 'unplaced-doc' } },
+      });
+      await flush();
+    }
+    w.emit({ method: 'Target.targetDestroyed', params: { targetId: ended } });
+    await flush();
+    if (change === 'worker ends then other tab') {
+      const frame = { ...sibling.tree.frame, loaderId: 'sibling-next' };
+      sibling.tree.frame = frame;
+      w.emit({ method: 'Page.frameNavigated', sessionId: other, params: { frame } });
+      await flush();
+    }
+    w.hold((m) => {
+      if (m.method !== picture && m.method !== 'DOM.getFrameOwner') return false;
+      queueMicrotask(() =>
+        w.release(m, { result: m.method === picture ? { data: png } : { backendNodeId: 17 } })
+      );
+      return true;
+    });
+    w.release(pending, { result: phase === 'proof' ? { backendNodeId: 17 } : { data: png } });
+    const answer = await shot.answer;
+    if (change !== 'worker ends') {
+      assert.equal(answer.error?.message, PROTECTED);
+      assert.equal(answer.result, undefined);
+      return assert.equal(count(), phase === 'proof' ? 0 : 1);
+    }
+    assert.ok(
+      answer.result?.data === png,
+      'the caller gets the original backend PNG, not a retry or an error'
+    );
+    assert.equal(count(), 1);
+    const receipts = w.sent.slice(mark),
+      dispatch = receipts.findIndex((m) => m.id === shot.id);
+    for (const side of [receipts.slice(0, dispatch), receipts.slice(dispatch + 1)]) {
+      assert.equal(side.filter((m) => m.method === 'DOM.getFrameOwner').length, 1);
+      for (const sid of [page, issued])
+        assert.equal(
+          side.filter((m) => m.method === 'DOMSnapshot.captureSnapshot' && m.sessionId === sid)
+            .length,
+          1
+        );
+    }
+  });
+
 for (const change of [
   'loader',
   'URL',
