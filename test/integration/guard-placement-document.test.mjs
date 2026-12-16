@@ -440,6 +440,9 @@ for (const [phase, change] of [
   ['reply', 'unknown target ends'],
   ['reply', 'unattributed then worker ends'],
   ['reply', 'worker ends then other tab'],
+  ['proof', 'two workers end'],
+  ['reply', 'two workers end'],
+  ['reply', 'worker ends, unattributed, worker ends'],
 ])
   test(`an attached screenshot keeps its own document when an unrelated target ends: ${phase}, ${change}`, {
     timeout: 5000,
@@ -452,21 +455,33 @@ for (const [phase, change] of [
     });
     const other = await w.attach('sibling');
     const type = { 'iframe ends': 'iframe', 'page ends': 'page' }[change] ?? 'worker';
-    const ended = change === 'unknown target ends' ? 'unannounced' : 'ended';
-    if (ended === 'ended')
+    const ends =
+      change === 'unknown target ends'
+        ? ['unannounced']
+        : change.startsWith('two') || change.includes(', ')
+          ? ['ended', 'ended-next']
+          : ['ended'];
+    for (const id of ends) {
+      if (id === 'unannounced') continue;
+      const { info } = w.target(
+        id,
+        type,
+        plainFrame(id, type === 'iframe' ? 'sibling' : undefined)
+      );
       w.emit({
         method: 'Target.targetCreated',
-        params: {
-          targetInfo: {
-            targetId: ended,
-            type,
-            url: 'https://frame.invalid/ended',
-            attached: false,
-            ...(type === 'iframe' && { parentId: 'sibling' }),
-          },
-        },
+        params: { targetInfo: { ...info, attached: false } },
       });
+    }
     await flush();
+    const unattributed = async () => {
+      w.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'unknown',
+        params: { frame: { ...plainFrame('unplaced'), loaderId: 'unplaced-doc' } },
+      });
+      await flush();
+    };
     const mark = w.sent.length;
     const pause = phase === 'proof' ? 'DOM.getFrameOwner' : picture;
     w.hold((m) => {
@@ -482,16 +497,12 @@ for (const [phase, change] of [
     const count = () =>
       w.clients(mark).filter((m) => m.id === shot.id && m.sessionId === page).length;
     assert.equal(count(), phase === 'proof' ? 0 : 1);
-    if (change === 'unattributed then worker ends') {
-      w.emit({
-        method: 'Page.frameNavigated',
-        sessionId: 'unknown',
-        params: { frame: { ...plainFrame('unplaced'), loaderId: 'unplaced-doc' } },
-      });
+    if (change === 'unattributed then worker ends') await unattributed();
+    for (const [i, targetId] of ends.entries()) {
+      if (i && change.includes(', ')) await unattributed();
+      w.emit({ method: 'Target.targetDestroyed', params: { targetId } });
       await flush();
     }
-    w.emit({ method: 'Target.targetDestroyed', params: { targetId: ended } });
-    await flush();
     if (change === 'worker ends then other tab') {
       const frame = { ...sibling.tree.frame, loaderId: 'sibling-next' };
       sibling.tree.frame = frame;
@@ -507,7 +518,7 @@ for (const [phase, change] of [
     });
     w.release(pending, { result: phase === 'proof' ? { backendNodeId: 17 } : { data: png } });
     const answer = await shot.answer;
-    if (change !== 'worker ends') {
+    if (change !== 'worker ends' && change !== 'two workers end') {
       assert.equal(answer.error?.message, PROTECTED);
       assert.equal(answer.result, undefined);
       return assert.equal(count(), phase === 'proof' ? 0 : 1);
