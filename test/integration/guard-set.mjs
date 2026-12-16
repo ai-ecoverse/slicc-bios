@@ -188,6 +188,45 @@ async function linkFixture(scope, seven, timedOut, exclusive = false) {
 
 const COMMAND_MS = 20000;
 
+const RECOVERY_ROWS = /^C8\.(?:protected-error-page|protected-document-restore)/;
+
+function recoveryPhase(client, phase = { reloaded: false, recovery: 'not-sent' }) {
+  const send = client.send;
+  client.send = async (method, params, sessionId) => {
+    const recovery =
+      method === 'Page.navigate' &&
+      phase.reloaded &&
+      phase.recovery === 'not-sent' &&
+      sessionId === phase.session;
+    if (method === 'Page.reload' && !phase.reloaded) {
+      phase.reloaded = true;
+      phase.session = sessionId;
+    }
+    if (!recovery) return send(method, params, sessionId);
+    phase.recovery = 'sent';
+    try {
+      const result = await send(method, params, sessionId);
+      phase.recovery = 'ok';
+      return result;
+    } catch (error) {
+      const message = String(error.cdp?.message ?? '');
+      phase.recovery = message.startsWith('slicc: refused:')
+        ? 'refused'
+        : message.endsWith('got no answer through the guard')
+          ? 'no-answer'
+          : 'error';
+      throw error;
+    }
+  };
+  return phase;
+}
+
+const recoveryLoad = (phase, row) => {
+  const blank = row.observations?.guarded?.blank;
+  if (phase.recovery !== 'ok' || typeof blank !== 'boolean') return 'unmeasured';
+  return blank ? 'observed' : 'not-observed';
+};
+
 function cdpError(error) {
   const failure = new Error(error.message);
   failure.cdp = error;
@@ -1083,6 +1122,7 @@ export function shared(path, { variants, except = [], group, part }, test) {
         const durations = [];
         let transportEvents;
         const evidence = new Map();
+        const recoveries = new Map();
         const jarReads = [];
         const execution = await execute(subset(target), {
           ...(path === 'link' ? { jarReads } : {}),
@@ -1091,6 +1131,11 @@ export function shared(path, { variants, except = [], group, part }, test) {
             transportEvents = made.client.transportEvents;
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
+            if (path !== 'link' && RECOVERY_ROWS.test(configuration.vector.id)) {
+              const { id } = configuration.vector;
+              const kept = configuration.leg === 'guarded' ? recoveries.get(id) : undefined;
+              recoveries.set(id, recoveryPhase(made.client, kept));
+            }
             return made;
           },
           rowTimeoutMs: rowBudget(variant),
@@ -1234,6 +1279,19 @@ export function shared(path, { variants, except = [], group, part }, test) {
             process.stdout.write(
               `GUARD-FRAMES ${path} ${row.id} ${target} ${variant} ${JSON.stringify({ ...evidence.get(row.id), observations: row.observations })}\n`
             );
+        }
+        for (const row of execution.results.filter(
+          (row) => failing(row) && recoveries.has(row.id)
+        )) {
+          const phase = recoveries.get(row.id);
+          const summary = {
+            reloaded: phase.reloaded,
+            recovery: phase.recovery,
+            load: recoveryLoad(phase, row),
+          };
+          process.stdout.write(
+            `GUARD-RECOVERY ${path} ${row.id} ${target} ${variant} ${JSON.stringify(summary)}\n`
+          );
         }
       }
       const failed = results.filter((row) => row.variant === variant && failing(row));
