@@ -1482,6 +1482,7 @@ class Guard {
     this.shots = new Set();
     this.gone = new Set();
     this.detachedSessions = new Set();
+    this.guardianDetaches = new Map();
     this.pages = new Set();
     this.frames = new Map();
     this.errorFrames = new Set();
@@ -6842,7 +6843,7 @@ class Guard {
     );
   }
 
-  async detachPrivate(sessionId, retired, release) {
+  async detachPrivate(sessionId, retired, release, guardian) {
     if (release) release.started = Date.now();
     const answer = await this.call('Target.detachFromTarget', { sessionId }).catch(() => null);
     if (
@@ -6855,6 +6856,15 @@ class Guard {
           release.started <= release.detachedAt && Date.now() - release.started < NAV_MS;
       return true;
     }
+    if (
+      guardian?.witnessed === true &&
+      this.guardianDetaches.get(sessionId) === guardian &&
+      !release &&
+      Number.isInteger(answer?.error?.code) &&
+      typeof answer.error.message === 'string' &&
+      !TIMEOUTS.has(answer)
+    )
+      return true;
     if (
       answer?.error &&
       !TIMEOUTS.has(answer) &&
@@ -8803,8 +8813,21 @@ class Guard {
       const retired = this.closingPages.get(targetId);
       const ownsSession = this.navSessions.get(session) === nav;
       this.navSessions.delete(session);
-      if (!this.closed && !nav.detached && !this.detachedSessions.has(session))
-        await this.detachPrivate(session, ownsSession && retired?.nav === nav && retired);
+      if (!this.closed && !nav.detached && !this.detachedSessions.has(session)) {
+        const guardian = { nav, witnessed: false };
+        this.guardianDetaches.set(session, guardian);
+        try {
+          await this.detachPrivate(
+            session,
+            ownsSession && retired?.nav === nav && retired,
+            undefined,
+            guardian
+          );
+        } finally {
+          if (this.guardianDetaches.get(session) === guardian)
+            this.guardianDetaches.delete(session);
+        }
+      }
       this.refusePending(session);
       await nav.arming;
       this.privateSessions.delete(session);
@@ -16278,8 +16301,14 @@ class Guard {
       this.internal.delete(message.id);
       return resolve(message);
     }
-    if (message.method === 'Target.detachedFromTarget' && message.params?.sessionId)
+    if (message.method === 'Target.detachedFromTarget' && message.params?.sessionId) {
+      const guardian =
+        message.sessionId === undefined && this.privateSessions.has(message.params.sessionId)
+          ? this.guardianDetaches.get(message.params.sessionId)
+          : undefined;
+      if (guardian) guardian.witnessed = true;
       this.detachReceived(message.params.sessionId);
+    }
     const key = requestKey(message);
     if (message.id !== undefined && !this.asked.has(key)) return;
     const was = message.id === undefined ? undefined : this.asked.get(key);
@@ -16892,6 +16921,7 @@ class Guard {
       this.srcdocOwners,
       this.srcdocReleases,
       this.privateSessions,
+      this.guardianDetaches,
       this.commands,
       this.asked,
       this.callerIds,
