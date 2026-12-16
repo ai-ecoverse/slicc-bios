@@ -16,6 +16,7 @@ import {
   UNSUPPORTED_EXTENSION,
 } from './real-extension.mjs';
 import { recoveryEvidence } from './recovery-evidence.mjs';
+import { walkerSetup, withWalkerEvidence } from './walker-evidence.mjs';
 
 const hits = [];
 const heard = [];
@@ -1314,6 +1315,7 @@ const listed = async (id) => (await devtools('/json/list')).some((tab) => tab.id
 
 test('the guard keeps seven’s tabs and the vault out of reach, and a protected document’s requests away from the agent', async (t) => {
   const page = await chrome.page(t);
+  let walkerSummary;
   const extension = await fakeExtension(page);
   t.after(extension.close);
   await boot(page);
@@ -1325,62 +1327,79 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
   const seven = (await devtools('/json/list')).find(
     (tab) => tab.type === 'page' && tab.url.startsWith(new URL('/os/', chrome.url).href)
   ).id;
-  await page.evaluate(async () => {
-    const { guardProtected } = await import(new URL('guard.js', location.href).href);
-    const { extensionConnection } = await import(new URL('cdp.js', location.href).href);
-    const connection = guardProtected(
-      extensionConnection(globalThis.sliccExtension.cdp),
-      location.origin,
-      new Map(),
-      { kind: 'extension', version: globalThis.sliccExtension.version },
-      typeof globalThis.sliccExtension.frames === 'function'
-        ? (targetId) => globalThis.sliccExtension.frames(Number(targetId))
-        : undefined
-    );
-    const pending = new Map();
-    const events = [];
-    let next = 0;
-    connection.onmessage = (text) => {
-      const message = JSON.parse(text);
-      if (message.id !== undefined) {
-        pending.get(message.id)?.(message);
-        pending.delete(message.id);
-        return;
-      }
-      events.push(message);
-      if (message.method === 'Fetch.requestPaused') {
-        connection.send(
-          JSON.stringify({
-            id: ++next,
-            method: 'Fetch.continueRequest',
-            params: { requestId: message.params.requestId },
-            sessionId: message.sessionId,
-          })
-        );
-      }
-    };
-    window.guarded = {
-      events,
-      send: (method, params = {}, sessionId) =>
-        new Promise((resolve) => {
-          next += 1;
-          const id = next;
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            resolve({ error: { message: `${method} got no answer` } });
-          }, 20000);
-          pending.set(id, (message) => {
-            clearTimeout(timer);
-            resolve(message);
-          });
+  await page.evaluate(
+    walkerSetup(async (evidence) => {
+      const { guardProtected } = await import(new URL('guard.js', location.href).href);
+      const { extensionConnection } = await import(new URL('cdp.js', location.href).href);
+      const connection = guardProtected(
+        evidence.observe(extensionConnection(globalThis.sliccExtension.cdp)),
+        location.origin,
+        new Map(),
+        { kind: 'extension', version: globalThis.sliccExtension.version },
+        typeof globalThis.sliccExtension.frames === 'function'
+          ? (targetId) => globalThis.sliccExtension.frames(Number(targetId))
+          : undefined
+      );
+      const pending = new Map();
+      const events = [];
+      let next = 0;
+      connection.onmessage = (text) => {
+        const message = JSON.parse(text);
+        if (message.id !== undefined) {
+          pending.get(message.id)?.(message);
+          pending.delete(message.id);
+          return;
+        }
+        events.push(message);
+        if (message.method === 'Fetch.requestPaused') {
           connection.send(
-            JSON.stringify({ id: next, method, params, ...(sessionId ? { sessionId } : {}) })
+            JSON.stringify({
+              id: ++next,
+              method: 'Fetch.continueRequest',
+              params: { requestId: message.params.requestId },
+              sessionId: message.sessionId,
+            })
           );
-        }),
-    };
-  });
-  const send = (method, params, sessionId) =>
-    page.evaluate(([m, p, s]) => window.guarded.send(m, p, s), [method, params, sessionId]);
+        }
+      };
+      window.guarded = {
+        events,
+        send: (method, params = {}, sessionId, observation) =>
+          new Promise((resolve) => {
+            next += 1;
+            const id = next;
+            if (observation === 'attach') evidence.select(params.targetId);
+            const finish = (message) => {
+              if (observation === 'attach') evidence.attached(params.targetId, id, message);
+              if (observation === 'poll' || observation === 'last-poll') {
+                evidence.poll(sessionId, id, message);
+                if (observation === 'last-poll' && !evidence.isBlank(message))
+                  return resolve({ message, summary: evidence.summary() });
+                return resolve({ message });
+              }
+              resolve(message);
+            };
+            const timer = setTimeout(() => {
+              pending.delete(id);
+              finish({ error: { message: `${method} got no answer` } });
+            }, 20000);
+            pending.set(id, (message) => {
+              clearTimeout(timer);
+              finish(message);
+            });
+            connection.send(
+              JSON.stringify({ id: next, method, params, ...(sessionId ? { sessionId } : {}) })
+            );
+          }),
+      };
+    }),
+    `${VAULT}?walked`
+  );
+  const send = (method, params, sessionId, observation) =>
+    page.evaluate(
+      ([m, p, s, o]) => window.guarded.send(m, p, s, o),
+      [method, params, sessionId, observation]
+    );
   const events = () => page.evaluate(() => window.guarded.events);
   const REFUSAL =
     'slicc: refused: this page or frame is protected and cannot be read or controlled.';
@@ -1421,13 +1440,15 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
     let href = null;
     for (let n = 0; n < 50 && href !== 'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E'; n += 1) {
       await new Promise((resolve) => setTimeout(resolve, 200));
-      href = (
-        await send(
-          'Runtime.evaluate',
-          { expression: 'location.href', returnByValue: true },
-          sessionId
-        )
-      ).result?.result?.value;
+      walkerSummary = undefined;
+      const { message, summary } = await send(
+        'Runtime.evaluate',
+        { expression: 'location.href', returnByValue: true },
+        sessionId,
+        n === 49 ? 'last-poll' : 'poll'
+      );
+      walkerSummary = summary;
+      href = message.result?.result?.value;
     }
     return href;
   };
@@ -1504,8 +1525,9 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
 
   const walker = await tabAt(`http://localhost:${standPort}/walker`, 'WALKER-MARK');
   t.after(() => fetch(`http://127.0.0.1:${port}/json/close/${walker}`));
-  const walking = (await send('Target.attachToTarget', { targetId: walker, flatten: true })).result
-    .sessionId;
+  const walking = (
+    await send('Target.attachToTarget', { targetId: walker, flatten: true }, undefined, 'attach')
+  ).result.sessionId;
   for (const method of ['Page.enable', 'Network.enable', 'Runtime.enable']) {
     assert.deepEqual((await send(method, {}, walking)).error, undefined, method);
   }
@@ -1524,10 +1546,16 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
     { expression: `location.href = ${JSON.stringify(`${VAULT}?walked`)}` },
     walking
   );
-  assert.equal(
-    await errorPage(walking),
-    'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E',
-    'the walk into the vault ends on a blank page, and the client keeps its session'
+  await withWalkerEvidence(
+    async () => {
+      assert.equal(
+        await errorPage(walking),
+        'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E',
+        'the walk into the vault ends on a blank page, and the client keeps its session'
+      );
+    },
+    () => walkerSummary,
+    (summary) => console.log('WALKER-BLANK', JSON.stringify(summary))
   );
   await new Promise((resolve) => setTimeout(resolve, 3000));
   assert.ok(
