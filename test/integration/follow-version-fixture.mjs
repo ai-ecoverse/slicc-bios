@@ -2,17 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
-import {
-  agentState,
-  agentUp,
-  booting,
-  connectAccount,
-  listsAccount,
-  ready,
-  run,
-  screen,
-  shows,
-} from './bios.mjs';
+import { agentState, agentUp, booting, connectAccount, listsAccount, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { model, startHub } from './fake-hub.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
@@ -86,9 +76,10 @@ function answer(body) {
   return text('Done.');
 }
 
-export const owners = await launch({ intercept: [], agent: true, timeout: 60000 });
+export const owners = await launch({ intercept: [], agent: true, tools: false, timeout: 60000 });
 export const followers = await launch({
   agent: true,
+  tools: false,
   timeout: 60000,
   args: ['--disable-features=IsolateSandboxedIframes'],
 });
@@ -139,7 +130,8 @@ const confirmDialog = () => {
   return deep(document)?.shadowRoot?.querySelector('dialog[open]') ?? null;
 };
 
-const attempts = (page) => page.console.filter((line) => line.includes('following the agent:'));
+export const attempts = (page) =>
+  page.console.filter((line) => line.includes('following the agent:'));
 
 const integrityLog = async () => {
   try {
@@ -151,14 +143,18 @@ const integrityLog = async () => {
   }
 };
 
-async function agentVersion(page) {
-  await run(
-    page,
-    `clear; v=$(grep -o '"version": "[^"]*"' /opt/agent/node_modules/@ai-ecoverse/slicc-agent/package.json); echo "agent $v at-$((6 * 7))"`
-  );
-  await shows(page, 'at-42');
-  return (await screen(page)).match(/agent "version": "([^"]+)" at-42/)?.[1] ?? null;
-}
+export const installed = (page) =>
+  page.evaluate(async (name) => {
+    try {
+      let dir = await navigator.storage.getDirectory();
+      for (const part of ['opt', 'agent', 'node_modules', ...name.split('/')])
+        dir = await dir.getDirectoryHandle(part);
+      return JSON.parse(await (await (await dir.getFileHandle('package.json')).getFile()).text())
+        .version;
+    } catch {
+      return null;
+    }
+  }, AGENT);
 
 export const receipts = (page) =>
   page.evaluate(async () => {
@@ -195,9 +191,11 @@ const top = (page) =>
     `)
   );
 
-async function follows(page, owner, joinUrl) {
-  await page.goto(`/#follow=${encodeURIComponent(joinUrl)}`);
-  await page.until(new Function(`return !!(${confirmDialog})()`));
+async function asks(page, owner, joinUrl) {
+  await booting({ owner, follower: page }, 'follower', 'opening the follow link', async () => {
+    await page.goto(`/#follow=${encodeURIComponent(joinUrl)}`);
+    await page.until(new Function(`return !!(${confirmDialog})()`));
+  });
   await page.evaluate(
     new Function(
       `[...(${confirmDialog})().getRootNode().host.shadowRoot.querySelectorAll('swc-button')].find((b) => b.textContent.trim() === 'Follow').click()`
@@ -213,7 +211,6 @@ async function follows(page, owner, joinUrl) {
       .links.devices.some((d) => d.kind === 'seven' && d.asking)
   );
   const [device] = await model(owner, (network) => network.status().links.devices);
-  await model(owner, (network, id) => network.setAccess(id, 'view', true), device.id);
   return device;
 }
 
@@ -305,7 +302,7 @@ async function sameSessionStaysRefused(page, owner, hub, device) {
   );
 }
 
-async function followsAgain(page, why, ms) {
+export async function followsAgain(page, why, ms) {
   const following = await page
     .within(
       ms,
@@ -328,47 +325,52 @@ async function followsAgain(page, why, ms) {
   assert.match(following.owner, /^SLICC on /);
 }
 
-async function pair(t, { owner: ownerAgent = null, follower: followerAgent = null }) {
-  const hub = await startHub();
-  t.after(() => hub.close());
+export async function lead(t, hub, { agent = null, init = null } = {}) {
   const owner = await owners.page(t);
-  const page = await followers.page(t);
-  for (const [path, body] of Object.entries(ownerAgent ?? {})) owners.overrides.set(path, body);
-  for (const [path, body] of Object.entries(followerAgent ?? {}))
-    followers.overrides.set(path, body);
-  const roles = { owner, follower: page };
-  await booting(roles, 'owner', 'cold boot', async () => {
+  for (const [path, body] of Object.entries(agent ?? {})) owners.overrides.set(path, body);
+  if (init) await owner.init(init);
+  await owner.init(
+    `() => { if (location.origin === ${JSON.stringify(new URL(owners.url).origin)}) localStorage.setItem('slicc-os.tray-hub', ${JSON.stringify(hub.url)}); }`
+  );
+  await booting({ owner }, 'owner', 'cold boot', async () => {
     await owner.goto('/');
     await ready(owner);
   });
-  await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
-  await booting(roles, 'owner', 'reload', async () => {
-    await owner.reload();
-    await ready(owner);
-  });
-  await booting(roles, 'follower', 'cold boot', async () => {
+  return owner;
+}
+
+export const boots = (page, who) =>
+  booting({ [who]: page }, who, 'cold boot', async () => {
     await page.goto('/');
     await ready(page);
   });
+
+export async function pair(t, { owner: ownerAgent = null, follower: followerAgent = null }) {
+  const hub = await startHub();
+  t.after(() => hub.close());
+  const page = await followers.page(t);
+  for (const [path, body] of Object.entries(followerAgent ?? {}))
+    followers.overrides.set(path, body);
+  const [owner] = await Promise.all([lead(t, hub, { agent: ownerAgent }), boots(page, 'follower')]);
   await Promise.all([
     agentUp(owner, { label: 'owner agent' }),
     agentUp(page, { label: 'follower agent' }),
   ]);
-  return { hub, owner, page, roles };
+  const joinUrl = await owner.until(
+    () => document.querySelector('slicc-app').model.network.status().links?.joinUrl
+  );
+  const device = await asks(page, owner, joinUrl);
+  await model(owner, (network, id) => network.setAccess(id, 'view', true), device.id);
+  return { hub, owner, page, device };
 }
 
-export async function oldOwner(t, version, { before = null, after: upgraded = null } = {}) {
-  const { hub, owner, page, roles } = await pair(t, { owner: fixture(version) });
-  assert.equal(await agentVersion(owner), version);
-  assert.match(await agentVersion(page), PINNED_MAJOR);
-  if (before) await before(owner);
-  await listsAccount(owner, 'amazon-bedrock');
-  await connectAccount(owner, 'amazon-bedrock', KEY);
-  const { joinUrl } = await model(owner, (network) => network.status().links);
-  const device = await follows(page, owner, joinUrl);
+async function refusedOwner({ hub, owner, page, device }) {
   await refusedWarning(page, owner);
+  assert.match(await installed(page), PINNED_MAJOR);
   await sameSessionStaysRefused(page, owner, hub, device);
 
+  await listsAccount(owner, 'amazon-bedrock');
+  await connectAccount(owner, 'amazon-bedrock', KEY);
   await owner.evaluate(() => {
     const { notices } = document.querySelector('slicc-app').model;
     for (const notice of notices.list()) notices.dismiss(notice.id);
@@ -406,9 +408,17 @@ export async function oldOwner(t, version, { before = null, after: upgraded = nu
     }),
     /approval denied/
   );
+}
 
+export async function oldOwner(t, version, { before = null, after: upgraded = null } = {}) {
+  const paired = await pair(t, { owner: fixture(version) });
+  const { owner, page } = paired;
+  assert.equal(await installed(owner), version);
+  if (before) await before(owner);
+  await refusedOwner(paired);
   for (const [path, body] of Object.entries(PINNED_AGENT)) owners.overrides.set(path, body);
   await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
   await owner
     .within(
       20 * 60 * 1000,
@@ -426,12 +436,12 @@ export async function oldOwner(t, version, { before = null, after: upgraded = nu
     5 * 60 * 1000,
     () => document.querySelector('slicc-app').model.updates.get('agent')?.state === 'current'
   );
-  await booting(roles, 'owner', 'reload after the upgrade', async () => {
+  await booting({ owner, follower: page }, 'owner', 'reload after the upgrade', async () => {
     await owner.reload();
     await ready(owner);
   });
   await agentUp(owner, { label: 'owner agent after the upgrade' });
-  assert.match(await agentVersion(owner), PINNED_MAJOR);
+  assert.match(await installed(owner), PINNED_MAJOR);
   if (upgraded) await upgraded(owner);
   await followsAgain(page, 'after it upgraded', 5 * 60 * 1000);
   const log = await page.evaluate(integrityLog);
@@ -439,16 +449,14 @@ export async function oldOwner(t, version, { before = null, after: upgraded = nu
 }
 
 export async function oldFollower(t, version) {
-  const { hub, owner, page } = await pair(t, { follower: fixture(version) });
-  assert.match(await agentVersion(owner), PINNED_MAJOR);
-  assert.equal(await agentVersion(page), version);
-  await listsAccount(owner, 'amazon-bedrock');
-  await connectAccount(owner, 'amazon-bedrock', KEY);
-  const { joinUrl } = await model(owner, (network) => network.status().links);
-  const device = await follows(page, owner, joinUrl);
+  const { hub, owner, page, device } = await pair(t, { follower: fixture(version) });
+  assert.match(await installed(owner), PINNED_MAJOR);
   await refusedWarning(page, owner);
+  assert.equal(await installed(page), version);
   await sameSessionStaysRefused(page, owner, hub, device);
 
+  await listsAccount(owner, 'amazon-bedrock');
+  await connectAccount(owner, 'amazon-bedrock', KEY);
   await owner.evaluate(() => {
     const { notices } = document.querySelector('slicc-app').model;
     for (const notice of notices.list()) notices.dismiss(notice.id);
@@ -465,5 +473,5 @@ export async function oldFollower(t, version) {
 
   for (const [path, body] of Object.entries(PINNED_AGENT)) followers.overrides.set(path, body);
   await page.reload();
-  await followsAgain(page, 'once it took the pinned agent', 20 * 60 * 1000);
+  await followsAgain(page, 'once it took the pinned agent', 5 * 60 * 1000);
 }

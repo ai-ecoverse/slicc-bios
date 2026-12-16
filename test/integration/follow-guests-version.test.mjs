@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentUp, ready } from './bios.mjs';
+import { agentUp } from './bios.mjs';
 import { startHub } from './fake-hub.mjs';
 import {
+  boots,
   fixture,
   followers,
-  owners,
+  installed,
+  lead,
   PINNED,
   receipts,
   SENTENCE,
@@ -42,15 +44,6 @@ function deep() {
     window.deep('slicc-guest-invite')?.shadowRoot?.querySelector(selector);
 }
 
-const installed = (page) =>
-  page.evaluate(async () => {
-    let dir = await navigator.storage.getDirectory();
-    for (const part of ['opt', 'agent', 'node_modules', '@ai-ecoverse', 'slicc-agent'])
-      dir = await dir.getDirectoryHandle(part);
-    return JSON.parse(await (await (await dir.getFileHandle('package.json')).getFile()).text())
-      .version;
-  });
-
 const seatPage = (page) =>
   page.evaluate(() => {
     const state = document.querySelector('[data-seat-state]');
@@ -64,21 +57,15 @@ const seatPage = (page) =>
   });
 
 test('a guest on the pinned 10.x agent who opens a seat link of a SLICC on the genuine 8.13.0 agent sees the agent’s EVERSION sentence, gets no chat and no seat, and its page forgets the link and dials the hub no more, so a reload only says the link isn’t valid any more', {
-  timeout: 40 * 60 * 1000,
+  timeout: 30 * 60 * 1000,
 }, async (t) => {
   const hub = await startHub();
   t.after(() => hub.close());
-  const owner = await owners.page(t);
   const guest = await followers.page(t);
-  for (const [path, body] of Object.entries(fixture(EIGHT))) owners.overrides.set(path, body);
-  await owner.init(deep);
-  await owner.goto('/');
-  await ready(owner);
-  await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
-  await owner.reload();
-  await ready(owner);
-  await guest.goto('/');
-  await ready(guest);
+  const [owner] = await Promise.all([
+    lead(t, hub, { agent: fixture(EIGHT), init: deep }),
+    boots(guest, 'guest'),
+  ]);
   await Promise.all([
     agentUp(owner, { label: 'owner agent' }),
     agentUp(guest, { label: 'guest browser agent' }),
@@ -110,7 +97,7 @@ test('a guest on the pinned 10.x agent who opens a seat link of a SLICC on the g
   const tray = hub.seats.get('g1').tray;
 
   await guest.goto(`/${seatAt.hash}`);
-  await guest.until(() => location.pathname === '/os/join.html' && !location.hash);
+  await guest.within(3 * 60 * 1000, () => location.pathname === '/os/join.html' && !location.hash);
   const ended = await guest
     .within(
       10 * 60 * 1000,
