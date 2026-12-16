@@ -1,0 +1,8 @@
+{
+  "name": "slicc-bios-agent",
+  "private": true,
+  "dependencies": {
+    "@ai-ecoverse/slicc-agent": "10.1.2-bundle.0",
+    "@ai-ecoverse/slicc-kernel": "1.204.4"
+  }
+}
