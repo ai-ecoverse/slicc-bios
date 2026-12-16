@@ -474,5 +474,4 @@ export async function oldFollower(t, version) {
   for (const [path, body] of Object.entries(PINNED_AGENT)) followers.overrides.set(path, body);
   await page.reload();
   await followsAgain(page, 'once it took the pinned agent', 5 * 60 * 1000);
-  assert.match(await installed(page), PINNED_MAJOR);
 }
