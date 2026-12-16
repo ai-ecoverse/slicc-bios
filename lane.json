@@ -1,0 +1,1 @@
+{"candidate":"ebbf0875a486cb90c56e39fc678db59a023f8c44","branch":"bb/b2020-frame-red-family-c4-mixed-frame-placement-thr_wc93jimifg","family":"frame-negatives","files":["test/integration/guard-state-error-seal.test.mjs","test/integration/guard-frame-error-protected.test.mjs","test/integration/guard-lock-boundary.test.mjs","test/integration/guard-ordering-error-commit.test.mjs"]}
