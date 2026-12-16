@@ -923,60 +923,8 @@ test('turning Screen off while the agent decides refuses the request at once wit
   assert.deepEqual(page.errors, []);
 });
 
-test('a click nobody answers times out after 5 minutes with nobody clicked within 5 min', async (t) => {
-  const page = await seven(t);
-  await run(
-    page,
-    `sleep 8; printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "late $?"`
-  );
-  await page.until(() => window.clickItems().length === 1);
-  await shows(page, 'nobody clicked within 5 min', 330000);
-  await shows(page, 'late 1');
-  await page.until(() => window.clickItems().length === 0);
-  assert.equal(await page.evaluate(() => window.displays.length), 0);
-  assert.deepEqual(page.errors, []);
-});
-
 const DECIDING = 'waiting for the agent to answer the request to capture';
-const UNANSWERED = "the agent couldn't answer the request to capture";
-const ANSWER_MS = 360000;
 const count = (text, part) => text.split(part).length - 1;
-
-test('an agent that never answers is refused after 6 min with the agent couldn’t answer, after one waiting line, and its late answer opens nothing', async (t) => {
-  const page = await seven(t);
-  await answer(page, 'hold');
-  const started = Date.now();
-  await run(
-    page,
-    `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "unanswered $?"`
-  );
-  await shows(page, DECIDING);
-  assert.equal(await page.evaluate(() => window.faux.held.length), 1);
-  await shows(page, UNANSWERED, ANSWER_MS + 60000);
-  await shows(page, 'unanswered 1');
-  const took = Date.now() - started;
-  assert.ok(took >= ANSWER_MS - 5000 && took < ANSWER_MS + 60000, `refused after ${took} ms`);
-  assert.equal(count(await screen(page), DECIDING), 1);
-  assert.deepEqual(await page.evaluate(() => window.faux.aborted), [UNANSWERED]);
-  assert.equal(await page.evaluate(() => window.prompted), 0);
-
-  await page.evaluate(() => {
-    for (const resolve of window.faux.held) resolve('once');
-  });
-  await answer(page, { answer: 'deny', message: 'capture: after the late answer' });
-  await run(
-    page,
-    `printf '%s\\n' '{"kind":"capture.screen","type":"image/png"}' | cat > /dev/embedder; echo "next $?"`
-  );
-  await shows(page, 'capture: after the late answer');
-  await shows(page, 'next 1');
-  assert.equal(await page.evaluate(() => window.displays.length), 0);
-  assert.deepEqual(await page.evaluate(() => window.clickItems()), []);
-  assert.deepEqual(await page.evaluate(() => window.chips()), []);
-  assert.equal(await page.evaluate(() => window.prompted), 0);
-  assert.equal(count(await screen(page), DECIDING), 1);
-  assert.deepEqual(page.errors, []);
-});
 
 test('an agent that answers once after 3 s shows one waiting line and then the click item as before', async (t) => {
   const page = await seven(t);

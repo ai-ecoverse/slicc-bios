@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createClicks, waitingLine } from '../../src/seed/clicks.js';
+import { CLICK_LATE, createClicks, waitingLine } from '../../src/seed/clicks.js';
 import { createLive } from '../../src/seed/live.js';
 import {
-  ANSWER_MS,
   audioPrompts,
   capturePrompts,
   captures,
@@ -113,12 +112,19 @@ function seven({
   agent = async () => 'once',
   running = () => ({}),
   timers = idle(),
+  clicking = idle(),
   label = async () => undefined,
   permission = async () => 'prompt',
 } = {}) {
   const events = new EventTarget();
   const switches = createSwitches({ storage, events });
-  const clicks = createClicks({ channel, tab, events: {}, notice: () => () => {}, timers: idle() });
+  const clicks = createClicks({
+    channel,
+    tab,
+    events: {},
+    notice: () => () => {},
+    timers: clicking,
+  });
   const live = createLive({ channel: lone(), tab, events: {}, timers: idle() });
   const seen = { shown: [], ended: [], chips: [], handled: [], gestures: 0 };
   clicks.port.on('approvals', (list) => seen.shown.push(list.map((item) => item.id)));
@@ -479,7 +485,7 @@ test('a program that gives up while the agent decides keeps its own reason, whic
   assert.deepEqual(page.seen.handled, []);
 });
 
-test("an agent that never answers is still refused after its wait with the agent couldn't answer, after one waiting line, and a switch turned off afterwards changes neither the text nor the signal's reason", async () => {
+test("an agent that never answers is still refused after 6 min with the agent couldn't answer, after one waiting line, and a switch turned off afterwards changes neither the text nor the signal's reason", async () => {
   const clock = manual();
   const agent = deciding();
   const page = seven({ agent: agent.agent, timers: clock });
@@ -487,7 +493,9 @@ test("an agent that never answers is still refused after its wait with the agent
   await eventually(() => assert.equal(agent.asked.length, 1));
   clock.fire(SLOW_MS);
   assert.deepEqual(shot.lines, [DECIDING]);
-  clock.fire(ANSWER_MS);
+  clock.fire(5 * 60 * 1000);
+  assert.equal(shot.asked.state, 'pending');
+  clock.fire(6 * 60 * 1000);
   await eventually(() => assert.deepEqual(shot.asked, unanswered));
   assert.deepEqual(agent.signals(), { 'capture.screen': UNANSWERED });
   page.switches.set('screen', false);
@@ -514,4 +522,25 @@ test("an agent that can't take the request (EAGAIN) still leaves it to seven's o
   assert.equal(page.seen.gestures, 1);
   assert.deepEqual(page.seen.handled, ['audio.record']);
   assert.deepEqual(page.seen.shown, []);
+});
+
+test('a click nobody answers is refused after 5 min with nobody clicked within 5 min, its item ends as expired, and the capture never runs', async () => {
+  const clock = manual();
+  const page = seven({ clicking: clock });
+  const shot = page.request('capture.screen', STILL, CONE);
+  await eventually(() => assert.equal(page.ids().length, 1));
+  const [item] = page.clicks.list();
+  assert.equal(item.expiresAt - item.createdAt, 5 * 60 * 1000);
+  assert.equal(shot.asked.state, 'pending');
+  clock.fire(5 * 60 * 1000);
+  await eventually(() =>
+    assert.deepEqual(shot.asked, { state: 'rejected', name: 'NotAllowedError', error: CLICK_LATE })
+  );
+  assert.equal(CLICK_LATE, 'nobody clicked within 5 min');
+  assert.deepEqual(page.ids(), []);
+  assert.deepEqual(page.seen.ended, [{ id: item.id, reason: 'expired' }]);
+  assert.deepEqual(shot.lines, [CHOOSE]);
+  assert.deepEqual(page.seen.handled, []);
+  assert.deepEqual(page.seen.chips, []);
+  assert.equal(page.seen.gestures, 0);
 });
