@@ -1,4 +1,5 @@
 import { fetchTransport } from '@ai-ecoverse/slicc-kernel';
+import { BODY_IDLE_MS } from './limits.js';
 import { redirectMode } from './redirects.js';
 
 export const EXTENSION_REDIRECT_MINIMUM = '7.11.0';
@@ -20,7 +21,6 @@ export function extensionRedirects(version, minimum = EXTENSION_REDIRECT_MINIMUM
 
 const DATABASE = 'slicc-os';
 const STORE = 'transport';
-const BODY_IDLE_MS = 120000;
 export const HINT = 'for the whole web, run npx sliccy@next or install slicc-extension';
 
 function request(operation) {

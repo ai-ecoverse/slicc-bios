@@ -1,3 +1,4 @@
+import { PNPM_IDLE } from './limits.js';
 import { FOLDER } from './runtimes.js';
 import { pnpm, readable, remove, text, write } from './update.js';
 
@@ -6,7 +7,7 @@ export const WORKSPACE =
 const SAFE = ['--ignore-scripts', '--ignore-pnpmfile'];
 export const RESOLVE = ['pnpm', 'install', '--lockfile-only', ...SAFE];
 export const INSTALL = ['pnpm', 'install', '--frozen-lockfile', ...SAFE];
-export const LIMIT = 180;
+export const LIMIT = PNPM_IDLE;
 const MANIFEST = `${FOLDER}/package.json`;
 const LOCK = `${FOLDER}/pnpm-lock.yaml`;
 

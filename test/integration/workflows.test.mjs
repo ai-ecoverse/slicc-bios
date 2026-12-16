@@ -19,11 +19,12 @@ const secrets = ['AWS_BEARER_TOKEN_BEDROCK', 'PIPELINE_RELEASE_SECRET_1']
   .map((name) => `      ${name}: \${{ secrets.${name} }}\n`)
   .join('');
 
-test('CI uses the pinned shared pipeline; the cutover candidate, lease interop and vault drift have independent workflows', async () => {
+test('CI uses the pinned shared pipeline; the cutover candidate, lease interop, vault drift and the real-clock limits have independent workflows', async () => {
   assert.deepEqual(await readdir(new URL('../../.github/workflows/', import.meta.url)), [
     'ci.yml',
     'cutover-candidate.yml',
     'lease-interop.yml',
+    'real-clock.yml',
     'vault-drift.yml',
   ]);
   assert.deepEqual(await readdir(new URL('../../.github/', import.meta.url)), [
@@ -156,6 +157,54 @@ test('vault drift compares vault-preview to the root pin on main and on a schedu
   assert.match(check, /stripFrameAncestors|frame-ancestors <dynamic>/);
   assert.match(check, /Object\.entries\(expected\)/);
   assert.match(check, /vault drift: headers differ/);
+});
+
+test('the real-clock limits run nightly, by hand, and on a pull request that changes them; their cases run with read-only contents and no secret, and only the scheduled run on main may write the alert issue', async () => {
+  const flow = await read('.github/workflows/real-clock.yml');
+  assert.match(
+    flow,
+    /^name: real clock\n\non:\n {2}schedule:\n {4}- cron: "[^"]+"\n {2}workflow_dispatch:\n {2}pull_request:\n {4}paths:\n {6}- \.github\/workflows\/real-clock\.yml\n {6}- test\/integration\/real-clock\/\*\*\n {6}- src\/seed\/limits\.js\n\npermissions:\n {2}contents: read\n\n/
+  );
+  assert.doesNotMatch(flow, /pull_request_target|workflow_run/);
+  const jobs = flow.split('\njobs:\n')[1];
+  assert.deepEqual(jobs.match(/^ {2}[a-z-]+:$/gm), ['  plan:', '  case:', '  alert:']);
+  const job = (name) =>
+    jobs.match(new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\n)+)`, 'm'))?.[1] ?? '';
+  const [plan, run, alert] = ['plan', 'case', 'alert'].map(job);
+  assert.match(
+    plan,
+    /^ {4}if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\n/
+  );
+  for (const body of [plan, run]) {
+    assert.doesNotMatch(body, /permissions:|secrets\./);
+    assert.match(body, /\n {4}timeout-minutes: /);
+  }
+  assert.match(
+    run,
+    /^ {4}needs: plan\n {4}name: real clock \/ \$\{\{ matrix\.case \}\}\n {4}runs-on: cloud-run-job\n/
+  );
+  assert.match(run, /\n {4}timeout-minutes: \$\{\{ matrix\.minutes \}\}\n/);
+  assert.match(run, /include: \$\{\{ fromJSON\(needs\.plan\.outputs\.cases\) \}\}/);
+  assert.match(run, /node test\/integration\/real-clock\/verdict\.mjs /);
+  assert.match(
+    alert,
+    /^ {4}needs: \[plan, case\]\n {4}if: always\(\) && github\.event_name == 'schedule' && github\.ref == 'refs\/heads\/main'\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 10\n {4}permissions:\n {6}actions: read\n {6}contents: read\n {6}issues: write\n/
+  );
+  assert.equal(flow.match(/issues: write/g).length, 1);
+  assert.equal(flow.match(/secrets\./g).length, 1);
+  assert.match(alert, /\n {10}GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}\n/);
+  assert.match(alert, /\n {8}run: node test\/integration\/real-clock\/alert\.mjs\n/);
+  for (const line of flow.split('\n')) {
+    assert.doesNotMatch(line, /^\s*#/);
+    const used = line.match(/^\s+(?:- )?uses:\s+(\S+)\s*$/);
+    if (used) assert.match(used[1], /^[^@]+@[0-9a-f]{40}$/);
+    const node = line.match(/^\s+node-version: (.+)$/);
+    if (node) assert.equal(node[1], input('node-version'));
+    assert.ok(
+      !/\$\{\{[^}]*\}\}/.test(line) || !/^\s+run:/.test(line),
+      `no expression in a run line: ${line}`
+    );
+  }
 });
 
 test('CI runs on pull requests, merge groups and pushes to main, cancels a superseded run only on a pull request, and keys a pull request run by its number so it never joins main', () => {

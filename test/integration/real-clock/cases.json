@@ -1,0 +1,26 @@
+[
+  {
+    "case": "capture",
+    "file": "test/integration/real-clock/capture-limits.test.mjs",
+    "tests": 2,
+    "minutes": 30
+  },
+  {
+    "case": "pnpm",
+    "file": "test/integration/real-clock/pnpm-stall.test.mjs",
+    "tests": 1,
+    "minutes": 25
+  },
+  {
+    "case": "body",
+    "file": "test/integration/real-clock/quiet-body.test.mjs",
+    "tests": 1,
+    "minutes": 20
+  },
+  {
+    "case": "installer",
+    "file": "test/integration/real-clock/stuck-installer.test.mjs",
+    "tests": 1,
+    "minutes": 20
+  }
+]

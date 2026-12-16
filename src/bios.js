@@ -1,5 +1,6 @@
 import { activated } from './seed/activate.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
+import { STUCK_MS as STUCK } from './seed/limits.js';
 import { neverCached } from './seed/site.js';
 import { usersMode } from './seed/users.js';
 import { resetInstaller, writers } from './seed/writers.js';
@@ -71,7 +72,6 @@ function connect() {
 }
 
 const HELLO = 30000;
-const STUCK = 120000;
 const QUIET = 15000;
 
 function within(promise, ms, what) {
@@ -278,6 +278,7 @@ await step('seed', async () => {
     'link-udp.js',
     'link-ws.js',
     'link.js',
+    'limits.js',
     'live.js',
     'loopback.js',
     'midi.js',
