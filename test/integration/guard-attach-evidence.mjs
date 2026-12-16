@@ -1,3 +1,4 @@
+import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import * as guard from '../../src/seed/guard.js';
 
 export function attachRecorder() {
@@ -276,11 +277,27 @@ function infos(row) {
   return [params.targetInfo, result.targetInfo, ...(result.targetInfos ?? [])].filter(Boolean);
 }
 
+const CATALOG = new Map(Object.entries(catalog.refusals).map(([key, text]) => [text, key]));
+const CODES = new Set([-32000, -32001, -32601, -32602]);
+
 function errorKind(value) {
   const text = value?.message;
   if (typeof text !== 'string') return 'unmeasured';
-  if (known.has(text)) return 'refused';
-  return native.has(text) ? 'native' : 'unmeasured';
+  const code = CODES.has(value.code) ? value.code : 'other';
+  const source = CATALOG.get(text)
+    ? `catalog.${CATALOG.get(text)}`
+    : known.has(text)
+      ? 'guard'
+      : native.has(text)
+        ? 'native'
+        : text.startsWith('slicc: refused:')
+          ? 'refused-other'
+          : text.startsWith('slicc')
+            ? 'slicc-other'
+            : text.startsWith('{"code"')
+              ? 'wrapped'
+              : 'other';
+  return `${source}/${code}`;
 }
 
 const kind = (type) => (SHAPE_TYPES.has(type) ? type : 'unmeasured');
