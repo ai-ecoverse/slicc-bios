@@ -221,11 +221,18 @@ async function errorRoot(targetId) {
 const failedAt = (root, origin) =>
   root?.url === ERROR_DOCUMENT && URL.parse(root.unreachableUrl ?? '')?.origin === origin;
 
-const originOnly = (tree, sessionId, { id, loaderId }, origin) =>
-  tree.sessionId === sessionId &&
-  isDeepStrictEqual(tree.result, {
-    frameTree: { frame: { id, loaderId, url: origin, unreachableUrl: origin, securityOrigin: '' } },
-  });
+const originOnly = (tree, sessionId, { id, loaderId }, origin) => {
+  const { childFrames = [], ...projected } = tree.result?.frameTree ?? {};
+  return (
+    tree.sessionId === sessionId &&
+    Object.keys(tree.result ?? {}).join() === 'frameTree' &&
+    Array.isArray(childFrames) &&
+    !childFrames.length &&
+    isDeepStrictEqual(projected, {
+      frame: { id, loaderId, url: origin, unreachableUrl: origin, securityOrigin: '' },
+    })
+  );
+};
 
 async function errorPage(targetId, ms) {
   const deadline = Date.now() + ms;
