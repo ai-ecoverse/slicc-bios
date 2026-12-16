@@ -4,21 +4,25 @@ import { STARTS_FROM } from '../../src/seed/agent.js';
 import { AGENT_BUDGET, agentUp, connectAccount, ready } from './bios.mjs';
 import {
   agentRow,
+  holdTarball,
   installedOld,
   installs,
   KEY,
   NEW_VERSION,
   oneHolder,
+  relabelled,
   say,
 } from './old-agent-fixture.mjs';
 
 const INSTALLING = ['checking', 'downloading', 'linking'];
 
-test(`slicc-agent 5.0.3, which honours held but is older than ${STARTS_FROM}, isn't started at boot: seven installs its agent first with the updating notice, then starts the new one, with no Restart agent to wait for`, {
+test(`an installed agent older than ${STARTS_FROM} that honours held, seven's own repacked as 5.0.3, isn't started at boot: seven installs its agent first with the updating notice, then starts the new one, with no Restart agent to wait for`, {
   timeout: 60 * 60 * 1000,
 }, async (t) => {
-  const { page, owner } = await installedOld(t, '5.0.3');
+  const { page, owner } = await installedOld(t, '5.0.3', await relabelled('5.0.3'));
   assert.match(owner, /options\.held/);
+  const tarball = holdTarball(NEW_VERSION);
+  t.after(tarball.open);
   await page.evaluate(() => document.querySelector('slicc-app').show('chat'));
   const reloaded = Date.now();
   await page.reload();
@@ -35,6 +39,7 @@ test(`slicc-agent 5.0.3, which honours held but is older than ${STARTS_FROM}, is
     INSTALLING
   );
   assert.equal(installing.from, '5.0.3');
+  await tarball.asked(AGENT_BUDGET);
   await page.evaluate(() => document.querySelector('slicc-app').show('chat'));
   const shown = await page.within(AGENT_BUDGET, () => {
     const notice = window.installNotice();
@@ -49,6 +54,7 @@ test(`slicc-agent 5.0.3, which honours held but is older than ${STARTS_FROM}, is
     0,
     'an agent listed its cones while seven was still installing the new one'
   );
+  tarball.open();
 
   await agentUp(page, { label: 'agent after 5.0.3' });
   const up = Date.now();

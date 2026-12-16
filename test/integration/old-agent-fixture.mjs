@@ -5,19 +5,89 @@ import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harne
 import { AGENT_BUDGET, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
+import { fakeRelease } from './fake-npm.mjs';
 
 export const KEY = 'dummy-bedrock-key-0000';
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
-const deployed = (version) =>
+const AGENT = '@ai-ecoverse/slicc-agent';
+const FILES = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
+const read = (folder) =>
   Object.fromEntries(
-    ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'].map((file) => [
+    FILES.map((file) => [
       `/packages/agent/${file}`,
-      readFileSync(new URL(`fixtures/agent-${version}/${file}`, import.meta.url), 'utf8'),
+      readFileSync(new URL(`${folder}/${file}`, import.meta.url), 'utf8'),
     ])
   );
-export const NEW_VERSION = JSON.parse(
-  readFileSync(new URL('../../src/packages/agent/package.json', import.meta.url), 'utf8')
-).dependencies['@ai-ecoverse/slicc-agent'];
+const deployed = (version) => read(`fixtures/agent-${version}`);
+const shipped = read('../../src/packages/agent');
+export const NEW_VERSION = JSON.parse(shipped['/packages/agent/package.json']).dependencies[AGENT];
+const releases = [];
+const holds = new Map();
+
+export async function relabelled(version) {
+  const release = await fakeRelease({
+    name: AGENT,
+    from: NEW_VERSION,
+    version,
+    repository: 'https://github.com/ai-ecoverse/slicc-agent',
+  });
+  releases.push(release);
+  const lock = shipped['/packages/agent/pnpm-lock.yaml'];
+  const pinned = `'${AGENT}@${NEW_VERSION}':\n    resolution: {integrity: `;
+  const integrity = lock.split(pinned)[1]?.split('}')[0];
+  assert.ok(integrity, `the shipped lockfile pins no ${AGENT}@${NEW_VERSION}`);
+  const importer = (at) => `'${AGENT}':\n        specifier: ${at}\n        version: ${at}(`;
+  const swap = (text, from, to) => {
+    assert.ok(text.includes(from), `the shipped agent files have no ${JSON.stringify(from)}`);
+    return text.replaceAll(from, to);
+  };
+  return {
+    ...shipped,
+    '/packages/agent/package.json': swap(
+      shipped['/packages/agent/package.json'],
+      `"${AGENT}": "${NEW_VERSION}"`,
+      `"${AGENT}": "${version}"`
+    ),
+    '/packages/agent/pnpm-lock.yaml': swap(
+      swap(
+        swap(lock, importer(NEW_VERSION), importer(version)),
+        `'${AGENT}@${NEW_VERSION}`,
+        `'${AGENT}@${version}`
+      ),
+      integrity,
+      release.integrity
+    ),
+  };
+}
+
+export function holdTarball(version) {
+  const file = `/${AGENT}/-/slicc-agent-${version}.tgz`;
+  let open;
+  let arrive;
+  const opened = new Promise((resolve) => {
+    open = resolve;
+  });
+  const arrived = new Promise((resolve) => {
+    arrive = resolve;
+  });
+  holds.set(file, { opened, arrive });
+  return {
+    open: () => {
+      holds.delete(file);
+      open();
+    },
+    asked: (ms) => {
+      let timer;
+      const late = new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`seven didn't ask npm for ${AGENT}@${version} in ${ms} ms`)),
+          ms
+        );
+      });
+      return Promise.race([arrived, late]).finally(() => clearTimeout(timer));
+    },
+  };
+}
 
 const answer = Buffer.concat([
   eventFrame('messageStart', { role: 'assistant' }),
@@ -37,7 +107,15 @@ export const llm = await fakeLlm(chrome.cdp, {
   answer: async (request) => {
     if (request.url.startsWith('https://registry.npmjs.org/')) {
       const type = request.url.endsWith('.tgz') ? 'application/octet-stream' : 'application/json';
-      return { status: 200, headers: [['content-type', type]], body: await download(request.url) };
+      const held = holds.get(decodeURIComponent(new URL(request.url).pathname));
+      if (held) {
+        held.arrive();
+        await held.opened;
+      }
+      let body = null;
+      for (const release of releases) body ??= await release.serve(request.url);
+      body ??= await download(request.url);
+      return { status: 200, headers: [['content-type', type]], body: Buffer.from(body) };
     }
     if (!request.url.startsWith(BEDROCK))
       return { status: 404, headers: [], body: Buffer.alloc(0) };
@@ -162,10 +240,9 @@ export const agentRow = () =>
     .model.updates.list()
     .find((item) => item.id === 'agent');
 
-export async function installedOld(t, old) {
+export async function installedOld(t, old, fixture = deployed(old)) {
   const page = await chrome.page(t);
   await page.init(helpers);
-  const fixture = deployed(old);
   for (const [path, body] of Object.entries(fixture)) chrome.overrides.set(path, body);
   t.after(() => {
     for (const path of Object.keys(fixture)) chrome.overrides.delete(path);
