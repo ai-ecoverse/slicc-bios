@@ -1,0 +1,50 @@
+name: BIOS hook workbench
+
+on:
+  push:
+    branches: ['ci/bios-hook/run/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bios-hook-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  commit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Request
+        run: |
+          set -eu
+          WB=$RUNNER_TEMP/wb
+          echo "WB=$WB" >> "$GITHUB_ENV"
+          git fetch --quiet --no-tags origin +refs/heads/ci/bios-hook/workbench:refs/hook/control
+          mkdir -p "$WB"
+          cp -R .github/bios-hook "$RUNNER_TEMP/control"
+          node "$RUNNER_TEMP/control/hook.mjs" request
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '>=26.13.0 <27'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: 0.13.16
+          enable-cache: false
+      - name: Workbench
+        run: bash "$RUNNER_TEMP/control/bench.sh"
+      - name: Receipt
+        if: always()
+        run: node "$RUNNER_TEMP/control/hook.mjs" receipt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: bios-hook-workbench
+          path: ${{ runner.temp }}/wb/out/
+          retention-days: 14
+          if-no-files-found: error
