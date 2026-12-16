@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { ready } from './bios.mjs';
 import { observeOrdinaryPage } from './ordinary-extension-boundaries.mjs';
+import { ordinaryGuardBuild } from './ordinary-guard-decision.mjs';
 import { realExtension, SEVEN } from './real-extension.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
@@ -52,11 +53,12 @@ async function exercise(mode, destination) {
   }
 }
 
-for (const mode of ['notify', 'await', 'notify-boundary'])
+for (const mode of ['notify', 'await', 'notify-boundary', 'notify-guard-decision'])
   test(`ordinary navigation with ${mode} through the real extension and the kernel tab helper`, {
     timeout: 300000,
   }, async (t) => {
-    const observe = mode === 'notify-boundary';
+    const decision = mode === 'notify-guard-decision';
+    const observe = mode === 'notify-boundary' || decision;
     const wasm = await readFile(observe ? new URL('ordinary-boundary.wasm', binary) : binary);
     const digest = observe ? boundarySha : wasmSha;
     assert.equal(createHash('sha256').update(wasm).digest('hex'), digest);
@@ -85,6 +87,8 @@ for (const mode of ['notify', 'await', 'notify-boundary'])
       args: ['--no-proxy-server'],
     });
     t.after(() => chrome.close());
+    const url = `http://navigation.test:${site.address().port}/ordinary.html`;
+    if (decision) chrome.overrides.set('/seed/guard.js', await ordinaryGuardBuild(url));
     const page = await chrome.page(t);
     await page.init(() => {
       globalThis.sliccKernelDebug = true;
@@ -103,19 +107,36 @@ for (const mode of ['notify', 'await', 'notify-boundary'])
     t.diagnostic(
       `mode=${mode} runtime=${product} extension=${extension.version}:${extension.sha256} wasm=${digest} cdp-client=2.15.9 target=wasm32-wasip1 navigation=10s`
     );
-    const url = `http://navigation.test:${site.address().port}/ordinary.html`;
-    const result = await within(
+    const guest = within(
       observe ? page.evaluate(observeOrdinaryPage, url) : page.evaluate(exercise, mode, url),
       50000,
       () =>
         `ordinary ${mode} guest did not finish setup, navigation and cleanup; fixture GET count=${requests}`
     );
+    let result;
+    try {
+      result = await guest;
+    } finally {
+      if (decision) {
+        const receipt = await within(
+          page.evaluate(async () => {
+            const guard = await import(new URL('guard.js', location.href).href);
+            return typeof guard.ordinaryGuardReceipt === 'function'
+              ? guard.ordinaryGuardReceipt()
+              : { phase: 'overlay-not-installed' };
+          }),
+          5000,
+          'fixture guard decision snapshot'
+        ).catch(() => ({ phase: 'snapshot-unavailable' }));
+        t.diagnostic(`ordinary-guard-decision ${JSON.stringify(receipt)}`);
+      }
+    }
     t.diagnostic(
       `mode=${mode} started=${result.started} ${result.receipt} status=${result.status} firstGET=${requests !== 0} ${result.failure ?? ''}`
     );
     if (observe)
       t.diagnostic(
-        `notify-boundary ${JSON.stringify({ extensionAtResult: result.atResult ?? 'unknown', extensionAfterExit: result.afterExit, serverAtResultDelivery: atResult, serverAfterExit: requests !== 0, wire: result.wire, continuation: result.continuation, rejectionWording: result.rejectionWording })}`
+        `${mode} ${JSON.stringify({ extensionAtResult: result.atResult ?? 'unknown', extensionAfterExit: result.afterExit, serverAtResultDelivery: atResult, serverAfterExit: requests !== 0, wire: result.wire, continuation: result.continuation, rejectionWording: result.rejectionWording })}`
       );
     assert.equal(
       result.receipt,
