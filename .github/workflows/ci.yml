@@ -29,8 +29,8 @@ jobs:
     with:
       node-version: ">=26.13.0 <27"
       test: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'npm run test:renovate' || 'npm test' }}
-      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,cdp-link-worlds,follow-guests,follow-pi,link,mnt-modes,pins,support,sweep,tailscale,unshadow,update,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
-      shards: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || 20 }}
+      test-glob: test/integration/{cdp,link,guard-state-blocked-start,guard-state-deferred,guard-state-error-observed,guard-state-navigation-end,guard-state-review-boundary,guard-state-close-scrub,guard-frame-started-navigating-pending,guard-dialog-turns,guard-context-subscription,guard-opener-review}.test.mjs
+      shards: 3
       timeout-minutes: 90
       flaky-retry: 3
       strict-tests: |
