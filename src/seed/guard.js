@@ -17361,7 +17361,7 @@ export async function passGate(guard, message, method, sessionId) {
     return 'blocked';
   if (
     guard.scopedRead(method, sessionId) &&
-    guard.locked(sessionId) &&
+    guard.locked(sessionId, method) &&
     !guard.blankAdmission(message)
   )
     return 'locked';
