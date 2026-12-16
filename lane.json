@@ -1,0 +1,1 @@
+{"candidate":"8b577d5ea82ab9d856fed76263712544659d4e93","branch":"bb/b2020-frame-red-family-c4-mixed-frame-placement-thr_wc93jimifg","family":"frame","files":["test/integration/guard-ordering-placement-proof.test.mjs","test/integration/guard-ordering-placement-error-tree.test.mjs","test/integration/guard-snapshot-owners-before-tree.test.mjs"]}
