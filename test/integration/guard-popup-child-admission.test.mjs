@@ -1189,9 +1189,9 @@ for (const [name, options] of Object.entries(EVIDENCE)) {
           ? [
               CREATED,
               ['Target.attachedToTarget', ids.auto, '', ''],
-              ['Target.targetInfoChanged', undefined, OWN, OWN],
+              ['Target.targetInfoChanged', undefined, ERROR_PAGE, ERROR_PAGE],
             ]
-          : [['Target.targetCreated', undefined, OWN, OWN]];
+          : [['Target.targetCreated', undefined, ERROR_PAGE, ERROR_PAGE]];
       assert.deepEqual(events, expected, name + ': metadata never carries unverified titles');
       assert.equal(wire.sent.some(blankNavigation), false);
     } else {
