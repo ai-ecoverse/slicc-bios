@@ -120,8 +120,8 @@ function placementMeter(tickets, causesFor, describeEdge) {
   function replied(guard, was, message) {
     try {
       const obs = observers.get(guard);
-      if (!obs || !was || obs.command !== was || obs.ticket.reply) return;
-      obs.ticket.reply = {
+      if (!obs || !was || obs.command !== was || obs.ticket.guardInbound) return;
+      obs.ticket.guardInbound = {
         at: Date.now(),
         error: !!message.error,
         image: typeof message.result?.data === 'string' && message.result.data.length > 0,
@@ -313,6 +313,20 @@ const subjects = {
   pictureVersionCurrent: 'picture',
   singlePictureOwner: 'snapshot',
 };
+
+export function beforeEvidence(report, failed) {
+  if (!report) return report;
+  const { guardInbound, taint, refusal, ...kept } = report;
+  if (failed)
+    return {
+      ...report,
+      guardInboundAfterDispatchMs:
+        guardInbound && report.dispatchAt !== null ? guardInbound.at - report.dispatchAt : null,
+    };
+  const { checks, ...plainTaint } = taint ?? {};
+  const { admissionChecks, ...plainRefusal } = refusal ?? {};
+  return { ...kept, taint: taint && plainTaint, refusal: refusal && plainRefusal };
+}
 
 export function observedPlacement(source) {
   const require = createRequire(import.meta.resolve('monocart-coverage-reports'));

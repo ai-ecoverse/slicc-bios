@@ -10,7 +10,7 @@ import { boot, eventually } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
 import { closeSummary, observeClose, stockCloseStages } from './stock-close-stages.mjs';
-import { observedPlacement } from './stock-placement-trace.mjs';
+import { beforeEvidence, observedPlacement } from './stock-placement-trace.mjs';
 import { removalMarkup, removalWorkflow } from './stock-removal.mjs';
 import { removalResult, removalTraffic } from './stock-removal-client.mjs';
 import { RemovalDeadline, removalProgress } from './stock-removal-progress.mjs';
@@ -387,27 +387,26 @@ async function bridge(t, route, removal) {
                 dispatchAt: ticket.dispatchAt ?? null,
                 taint: ticket.taint ?? null,
                 refusal: ticket.refusal ?? null,
-                reply: ticket.reply ?? null,
+                guardInbound: ticket.guardInbound ?? null,
               }
             : null;
         }, pub.actor)
         .then((report) => {
           if (!report) return null;
           const timeout = removal.beforeTimeout;
-          return {
-            ...report,
-            timeout: timeout ?? null,
-            taintAfterDispatchMs:
-              report.taint && report.dispatchAt !== null
-                ? report.taint.at - report.dispatchAt
-                : null,
-            taintAfterObservedTimeoutMs:
-              report.taint && timeout ? report.taint.at - timeout.at : null,
-            replyAfterDispatchMs:
-              report.reply && report.dispatchAt !== null
-                ? report.reply.at - report.dispatchAt
-                : null,
-          };
+          return beforeEvidence(
+            {
+              ...report,
+              timeout: timeout ?? null,
+              taintAfterDispatchMs:
+                report.taint && report.dispatchAt !== null
+                  ? report.taint.at - report.dispatchAt
+                  : null,
+              taintAfterObservedTimeoutMs:
+                report.taint && timeout ? report.taint.at - timeout.at : null,
+            },
+            !pub.before.match
+          );
         });
     };
   }

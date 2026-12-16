@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { observedPlacement } from './stock-placement-trace.mjs';
+import { beforeEvidence, observedPlacement } from './stock-placement-trace.mjs';
 
 const inert = `class Guard {
   constructor(caller) {}
@@ -316,10 +316,53 @@ for (const mode of ['image', 'refused first', 'unrelated'])
       const reply = { id: message.id, sessionId: message.sessionId };
       g.receivedEvidence({ ...reply, result: { data: image } }, was);
       g.receivedEvidence({ ...reply, error: { message: 'later' } }, was);
-      if (mode === 'unrelated') return assert.equal(ticket.reply, undefined);
-      const { at: when, ...seen } = ticket.reply;
+      if (mode === 'unrelated') return assert.equal(ticket.guardInbound, undefined);
+      const { at: when, ...seen } = ticket.guardInbound;
       assert.ok(Number.isFinite(when));
       assert.deepEqual(seen, { error: false, image: true, refused: mode === 'refused first' });
       assert.ok(!JSON.stringify(ticket).includes(image));
     }
   );
+
+const legacy = {
+  dispatchRecorded: true,
+  dispatchAt: 100,
+  timeout: null,
+  taintAfterDispatchMs: null,
+  taintAfterObservedTimeoutMs: null,
+};
+
+test('a matched before-shot keeps its earlier summary and adds no predicate or guard-inbound field', () => {
+  assert.equal(beforeEvidence(null, false), null);
+  const guardInbound = { at: 130, error: false, image: true, refused: false };
+  assert.deepEqual(beforeEvidence({ ...legacy, taint: null, refusal: null, guardInbound }, false), {
+    ...legacy,
+    taint: null,
+    refusal: null,
+  });
+  const taint = { at: 110, site: 's', action: 'taint-set', causes: ['c'], checks: { tree: null } };
+  const refusal = { site: 'r', at: 111, admissionChecks: { owner: null }, tainted: true };
+  const silent = beforeEvidence({ ...legacy, taint, refusal, guardInbound }, false);
+  assert.deepEqual(silent, {
+    ...legacy,
+    taint: { at: 110, site: 's', action: 'taint-set', causes: ['c'] },
+    refusal: { site: 'r', at: 111, tainted: true },
+  });
+  assert.ok(!/checks|guardInbound/i.test(JSON.stringify(silent)));
+});
+
+test('an unmatched before-shot adds its predicate samples and the guard-inbound timing', () => {
+  const guardInbound = { at: 130, error: true, image: false, refused: true };
+  const taint = { at: 110, checks: { tree: null } };
+  const report = { ...legacy, taint, refusal: null, guardInbound };
+  assert.deepEqual(beforeEvidence(report, true), { ...report, guardInboundAfterDispatchMs: 30 });
+  assert.equal(
+    beforeEvidence({ ...legacy, dispatchAt: null, taint, refusal: null, guardInbound }, true)
+      .guardInboundAfterDispatchMs,
+    null
+  );
+  assert.equal(
+    beforeEvidence({ ...report, guardInbound: null }, true).guardInboundAfterDispatchMs,
+    null
+  );
+});
