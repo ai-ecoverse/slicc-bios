@@ -7,6 +7,7 @@ import { unpackTar } from 'modern-tar';
 import { ready } from './bios.mjs';
 import { realExtension, SEVEN, stableExtension } from './real-extension.mjs';
 import { within } from './remote-cdp-waits.mjs';
+import { sessionInteropPin } from './session-interop-artifacts.mjs';
 
 const archive = 'https://registry.npmjs.org/@ai-ecoverse/slicc-cdp/-/slicc-cdp-2.16.3.tgz';
 const tgzHash = 'f06121978a1e1c5fab971f8e3f691ea93e1f8a3a565a84da0f380563ebeae92f';
@@ -57,7 +58,7 @@ async function invoke(path, args) {
   }
 }
 
-async function ordinaryGoto(t, extension) {
+async function ordinaryGoto(t, extension, comparison) {
   let requested, committedAt, loaded;
   const loadedSignal = Promise.withResolvers();
   const html = '<!doctype html><title>Ordinary navigation fixture</title>';
@@ -96,6 +97,8 @@ async function ordinaryGoto(t, extension) {
     `full-bios asset=${extension.url} extension=${extension.version}:${extension.sha256} cli=2.16.3:${wasmHash} chrome=${product} gotoBudget=10s`
   );
   assert.match(product, /^(?:Headless)?Chrome\/\d+(?:\.\d+){3}$/);
+  if (comparison)
+    assert.ok(comparison.sameChrome(product.split('/')[1]), 'session interop Chrome build differs');
   const installed = await page.evaluate(setup, exe, await published());
   t.diagnostic(`published-version exit=${installed.code} exact=${installed.exactVersion}`);
   assert.deepEqual(installed, {
@@ -171,11 +174,16 @@ async function ordinaryGoto(t, extension) {
   );
 }
 
-export function publishedGoto(version, digest) {
-  const extension = stableExtension(version, digest);
+export function publishedGoto(version, digest, comparison) {
+  const extension = comparison
+    ? sessionInteropPin(comparison.label, version, digest)
+    : stableExtension(version, digest);
+  const name = comparison
+    ? `extension ${version} (${comparison.label} ${digest})`
+    : `released extension ${version}`;
   return [
-    `published playwright-cli 2.16.3 opens a blank tab and loads an ordinary page through seven and released extension ${extension.version}`,
+    `published playwright-cli 2.16.3 opens a blank tab and loads an ordinary page through seven and ${name}`,
     { timeout: 300000 },
-    (t) => ordinaryGoto(t, extension),
+    (t) => ordinaryGoto(t, extension, comparison),
   ];
 }

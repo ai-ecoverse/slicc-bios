@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
 import { stableExtension } from './real-extension.mjs';
 import { within } from './remote-cdp-waits.mjs';
+import { sessionInteropPin } from './session-interop-artifacts.mjs';
 
 const driver = fileURLToPath(new URL('extension-jerk-case.mjs', import.meta.url));
 const phaseMs = 12 * 60000;
@@ -54,13 +55,15 @@ function checkReceipt(seen, mode, t) {
   );
 }
 
-async function row(t, mode, extension) {
+async function row(t, mode, extension, comparison) {
   t.diagnostic(`installed ${mode}: ${extension.url} sha256=${extension.sha256}`);
   const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
   assert.ok(executable, 'hosted Chrome for Testing is required');
   const home = await mkdtemp(join(tmpdir(), 'installed-jerk-'));
   const seen = [];
-  const child = fork(driver, [home, mode, extension.version, extension.sha256], {
+  const args = [home, mode, extension.version, extension.sha256];
+  if (comparison) args.push(comparison.label);
+  const child = fork(driver, args, {
     detached: true,
     env: { PATH: process.env.PATH, HOME: home, CHROME_PATH: executable },
     execArgv: [],
@@ -86,6 +89,8 @@ async function row(t, mode, extension) {
           return reject(new Error('invalid installed case stage'));
         seen.push(message);
         t.diagnostic(`installed ${mode}: ${message}`);
+        if (comparison && message.startsWith('chrome=') && !comparison.sameChrome(message.slice(7)))
+          return reject(new Error('session interop Chrome build differs'));
         if (message === 'create-submitted') submitted.resolve();
         if (message === 'done' || message === 'failed' || setupFailure.test(message))
           resolve(message);
@@ -110,10 +115,13 @@ async function row(t, mode, extension) {
   }
 }
 
-export function installedJerk(version, digest) {
-  const extension = stableExtension(version, digest);
+export function installedJerk(version, digest, comparison) {
+  const extension = comparison
+    ? sessionInteropPin(comparison.label, version, digest)
+    : stableExtension(version, digest);
+  const label = comparison ? ` (${comparison.label} ${digest})` : '';
   return [
-    `installed extension ${extension.version}: one ordinary jerk create exits and changes the public list from absent to present; rejected inputs leave separate vaults empty`,
+    `installed extension ${extension.version}${label}: one ordinary jerk create exits and changes the public list from absent to present; rejected inputs leave separate vaults empty`,
     {
       skip:
         process.env.GITHUB_ACTIONS !== 'true' ||
@@ -122,12 +130,12 @@ export function installedJerk(version, digest) {
       timeout: 3 * (2 * phaseMs + 15000),
     },
     async (t) => {
-      await row(t, 'valid', extension);
-      await t.test('wrong state: natural rejection and absent record', (sub) =>
-        row(sub, 'state', extension)
+      await row(t, 'valid', extension, comparison);
+      await t.test(`wrong state: natural rejection and absent record${label}`, (sub) =>
+        row(sub, 'state', extension, comparison)
       );
-      await t.test('wrong origin: page refusal, natural timeout and absent record', (sub) =>
-        row(sub, 'origin', extension)
+      await t.test(`wrong origin: page refusal, natural timeout and absent record${label}`, (sub) =>
+        row(sub, 'origin', extension, comparison)
       );
     },
   ];

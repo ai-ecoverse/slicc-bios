@@ -11,6 +11,7 @@ import { exerciseReceipt, requires, SetupFailure, setupStep } from './jerk-recei
 import { provider } from './native-jerk-provider.mjs';
 import { display, front, stableExtension, unpacked } from './real-extension.mjs';
 import { realVault } from './real-vault.mjs';
+import { sessionInteropPin } from './session-interop-artifacts.mjs';
 
 const host = 'receipt-fixture.sliccy.ai';
 const origin = `https://${host}`;
@@ -27,8 +28,12 @@ function extensionRoute(version) {
   );
 }
 
-async function exercise(home, mode, version, digest) {
-  const extension = await setupStep('pin', () => stableExtension(version, digest));
+async function exercise(home, mode, version, digest, comparisonLabel) {
+  const extension = await setupStep('pin', () =>
+    comparisonLabel === undefined
+      ? stableExtension(version, digest)
+      : sessionInteropPin(comparisonLabel, version, digest)
+  );
   const root = await setupStep('extension-archive', () => unpacked(extension, home));
   await setupStep('extension-manifest', async () => {
     const actual = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
