@@ -412,6 +412,90 @@ test('a pending client attach does not admit a different-session auto-attach onc
   );
 });
 
+test('a blanked popup that commits a fresh ordinary page auto-attaches again', {
+  timeout: 10000,
+}, async (t) => {
+  const wire = protocol(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { entry, openerSession, auto } = await cutProtectedPopup(
+    wire,
+    'fresh-ordinary-popup',
+    t.mock.timers
+  );
+  await releaseCut(wire, openerSession, auto);
+  blankInfo(entry);
+  await blankedAutoAttach(wire, entry, openerSession, 'fresh-ordinary-popup-second', false);
+  await advance(t.mock.timers, 2000);
+  const id = entry.info.targetId;
+  const frame = {
+    id,
+    url: 'https://ordinary.invalid/after',
+    securityOrigin: 'https://ordinary.invalid',
+    loaderId: `${id}-fresh-loader`,
+  };
+  entry.info.url = frame.url;
+  entry.info.title = 'after';
+  entry.tree.frame = frame;
+  wire.emit({ method: 'Page.frameNavigated', sessionId: `guard-${id}`, params: { frame } });
+  wire.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: { ...entry.info } } });
+  await advance(t.mock.timers, 2000);
+  const from = wire.delivered.length;
+  const fresh = 'fresh-ordinary-popup-fresh';
+  wire.sessions.set(fresh, id);
+  wire.emit({
+    method: 'Target.attachedToTarget',
+    sessionId: openerSession,
+    params: {
+      sessionId: fresh,
+      targetInfo: { ...entry.info, attached: true },
+      waitingForDebugger: false,
+    },
+  });
+  await advance(t.mock.timers, 2000);
+  assert.deepEqual(
+    clientAttaches(wire, id, from).map((message) => message.params.sessionId),
+    [fresh],
+    'an independently ordinary document is published again'
+  );
+});
+
+test("the client's own blanked popup session survives a repeated announcement", {
+  timeout: 10000,
+}, async (t) => {
+  const wire = protocol(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { entry, openerSession, auto } = await cutProtectedPopup(
+    wire,
+    'owned-blank-popup',
+    t.mock.timers
+  );
+  await releaseCut(wire, openerSession, auto);
+  blankInfo(entry);
+  await blankedAutoAttach(wire, entry, openerSession, 'owned-blank-popup-second', false);
+  await advance(t.mock.timers, 2000);
+  const reply = await clientAttachOnly(wire, entry, wire.delivered.length);
+  wire.emit({
+    method: 'Target.attachedToTarget',
+    sessionId: openerSession,
+    params: {
+      sessionId: reply,
+      targetInfo: { ...entry.info, attached: true },
+      waitingForDebugger: false,
+    },
+  });
+  await advance(t.mock.timers, 2000);
+  assert.equal(
+    wire.sent.some(
+      (message) =>
+        message.method === 'Target.detachFromTarget' && message.params?.sessionId === reply
+    ),
+    false,
+    "the client's returned session is not cut"
+  );
+  const answer = await wire.send('Runtime.evaluate', { expression: '1' }, reply);
+  assert.equal(answer.error, undefined, JSON.stringify(answer.error));
+});
+
 test('blanked empty-url auto-attach does not orphan a detach at the client', {
   timeout: 10000,
 }, async (t) => {
