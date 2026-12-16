@@ -3716,9 +3716,13 @@ class Guard {
 
   placedChildren(targetId) {
     const placed = new Set();
+    const tree = this.scopes.get(targetId)?.treeFrames;
+    if (!tree) return placed;
     for (const [id, child] of this.scopes)
       if (
         child.parent === targetId &&
+        !tree.has(id) &&
+        !tree.has(child.root) &&
         this.targets.get(id)?.type === 'iframe' &&
         !this.retiredTargets.has(id) &&
         child.sessionId !== undefined &&
