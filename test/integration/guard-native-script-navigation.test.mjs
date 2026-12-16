@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
-import { guest, nativeBrowser, nativeHome } from './native-jerk-case.mjs';
+import { guest, nativeBrowser, nativeHome, nativeRoute } from './native-jerk-case.mjs';
+import { whileReady } from './native-watcher.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
 async function catalog(cleanup) {
@@ -11,7 +12,7 @@ async function catalog(cleanup) {
   const html = { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' };
   const server = createServer((req, res) => {
     const url = `http://${req.headers.host}${req.url}`;
-    if (url === callback) returns++;
+    if (req.headers.host === `localhost:${port}` && req.url.split('?')[0] === '/return') returns++;
     if (req.method !== 'GET' || ![start, relay, source, preview, final].includes(url))
       return res.writeHead(404).end();
     gets.set(url, (gets.get(url) ?? 0) + 1);
@@ -75,31 +76,46 @@ async function observePlacement() {
   });
 }
 
-test('released jerk retains its native tab across a trusted script navigation from the library to its reading list', {
-  skip:
-    process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux' || process.arch !== 'x64',
-  timeout: 600000,
-}, async (t) => {
-  const { home, cleanup } = await nativeHome(t);
-  const site = await catalog(cleanup);
-  const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
-  assert.ok(executable, 'hosted Chrome for Testing');
-  const { page, context, vault } = await nativeBrowser(home, {
-    executable,
-    cleanup,
-    diagnostic: (line) => t.diagnostic(line),
-    args: [
-      '--host-resolver-rules=MAP directory.test 127.0.0.1, MAP library.test 127.0.0.1, MAP reading.test 127.0.0.1',
-    ],
-  });
-  await page.waitForFunction(
-    (origin) =>
-      URL.parse(document.querySelector('iframe[data-vault=core]')?.src)?.origin === origin &&
-      document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready',
-    vault.origin,
-    { timeout: 60000 }
-  );
-  const config = `[providers.library]
+const build = '159.0.8154.59';
+
+for (const watched of [false, true])
+  test(`native watcher co-presence control: ${watched ? 'agents and approvals watching' : 'no watchers'}`, {
+    skip:
+      process.env.GITHUB_ACTIONS !== 'true' ||
+      process.platform !== 'linux' ||
+      process.arch !== 'x64',
+    timeout: 600000,
+  }, async (t) => {
+    const { home, cleanup } = await nativeHome(t);
+    const site = await catalog(cleanup);
+    t.after(() => assert.equal(site.returns(), 0, 'no method reached the app-return listener'));
+    const installed = await findBrowser({ version: build });
+    assert.equal(
+      installed?.source,
+      'installed',
+      'setup-inconclusive: exact installed CfT required'
+    );
+    assert.equal(installed.version, build);
+    const { page, context, vault, watch, options, chromeVersion } = await nativeBrowser(home, {
+      executable: installed.executable,
+      cleanup,
+      diagnostic: (line) => t.diagnostic(line),
+      args: [
+        '--host-resolver-rules=MAP directory.test 127.0.0.1, MAP library.test 127.0.0.1, MAP reading.test 127.0.0.1',
+      ],
+    });
+    assert.equal(chromeVersion, build, 'setup-inconclusive: running browser version');
+    t.diagnostic(
+      `CfT Linux ${chromeVersion}; disposable profile; options=${options.join(',')}; three synthetic site mappings to loopback; no local-network feature overrides`
+    );
+    await page.waitForFunction(
+      (origin) =>
+        URL.parse(document.querySelector('iframe[data-vault=core]')?.src)?.origin === origin &&
+        document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready',
+      vault.origin,
+      { timeout: 60000 }
+    );
+    const config = `[providers.library]
 name = "Library fixture"
 env = ["LIBRARY_FIXTURE"]
 cors_origins = ["${new URL(site.start).origin}"]
@@ -112,11 +128,30 @@ redirect_uri = "${site.callback}"
 capture = { at = "callback", from = "body", param = "unused" }
 timeout = "4m"
 `;
-  const run = (command) =>
-    page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
-  assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
-  assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
-  await page.evaluate(observePlacement);
+    const run = (command) =>
+      page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
+    assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
+    assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
+    await page.evaluate(observePlacement);
+    const watchers = watched ? watch() : [];
+    const states = () => watchers.map((watcher) => watcher.state()).join(',') || 'none';
+    try {
+      await whileReady(watchers, async (check) => {
+        assert.equal(
+          await page.evaluate(nativeRoute, '1.94.0'),
+          true,
+          'setup-inconclusive: native route changed'
+        );
+        t.diagnostic(`watchers ready=${states()}`);
+        check();
+        return navigate(t, page, context, site, run, check);
+      });
+    } finally {
+      t.diagnostic(`watchers at end=${states()}; returnReceipts=${site.returns()}`);
+    }
+  });
+
+async function navigate(t, page, context, site, run, check) {
   let guestStatus = 'running';
   const opened = context.waitForEvent('page', { timeout: 60000 });
   void run('create').then(
@@ -209,6 +244,7 @@ timeout = "4m"
     returnReceipts: site.returns(),
   });
   try {
+    check();
     await tab
       .getByRole('button', { name: 'Open reading list' })
       .click({ noWaitAfter: true, timeout: 15000 });
@@ -227,4 +263,4 @@ timeout = "4m"
       `root script navigation: ${JSON.stringify(seen())}; childAborted=${childAborted}; guest=${guestStatus}`
     );
   }
-});
+}

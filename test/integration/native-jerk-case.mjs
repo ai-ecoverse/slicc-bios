@@ -11,6 +11,7 @@ import manifest from '../../package.json' with { type: 'json' };
 import { devtools } from './chrome.mjs';
 import { fetchReleaseBytes } from './extension-download.mjs';
 import { provider } from './native-jerk-provider.mjs';
+import { watcherState } from './native-watcher.mjs';
 import { realVault } from './real-vault.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
@@ -133,7 +134,7 @@ export async function guest({ command, config, name, variable }) {
   }
 }
 
-function nativeRoute(version) {
+export function nativeRoute(version) {
   const peers = globalThis.sliccLinkedBrowsers?.();
   return (
     !globalThis.sliccExtension &&
@@ -188,9 +189,16 @@ export async function nativeBrowser(
     SLICC_NO_UPDATE_CHECK: '1',
     SLICC_NO_TELEMETRY: '1',
   };
-  const owned = (exe, args) => {
-    const child = spawn(exe, args, { env, stdio: 'ignore', detached: Boolean(cleanup) });
-    const exited = new Promise((resolve) => child.once('close', resolve));
+  const owned = (exe, args, event) => {
+    const child = spawn(exe, args, {
+      env,
+      stdio: event ? ['ignore', 'pipe', 'ignore'] : 'ignore',
+      detached: Boolean(cleanup),
+    });
+    const watcher = event && watcherState(child, event);
+    const exited = new Promise((resolve) =>
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    );
     cleanup?.(async () => {
       if (!child.pid) return;
       await using group = new AsyncDisposableStack();
@@ -202,14 +210,25 @@ export async function nativeBrowser(
         }
         await within(exited, 3000, 'owned process exit after group shutdown');
       });
-      child.kill('SIGTERM');
-      await within(exited, 6000, 'owned process exit after SIGTERM');
+      watcher?.stop();
+      child.kill(watcher ? 'SIGINT' : 'SIGTERM');
+      const { code, signal } = await within(
+        exited,
+        6000,
+        watcher ? `teardown: ${event} watcher exit` : 'owned process exit after SIGTERM'
+      );
+      if (watcher) {
+        const normal = code === 0 || code === 130 || signal === 'SIGINT';
+        diagnostic(
+          `${event} watcher teardown=${normal ? 'stopped' : 'unexpected-exit'} last=${watcher.state()}`
+        );
+        assert.ok(normal, `teardown: ${event} watcher did not stop normally`);
+      }
     });
     child.on('error', () => diagnostic('child-launch-error'));
-    return child;
+    return watcher ?? child;
   };
-  const chrome = owned(executable, [
-    `--user-data-dir=${profile}`,
+  const options = [
     '--remote-debugging-port=0',
     '--headless=new',
     '--no-first-run',
@@ -217,6 +236,10 @@ export async function nativeBrowser(
     '--disable-extensions',
     '--no-sandbox',
     '--no-proxy-server',
+  ];
+  const chrome = owned(executable, [
+    `--user-data-dir=${profile}`,
+    ...options,
     ...args,
     'about:blank',
   ]);
@@ -262,7 +285,14 @@ export async function nativeBrowser(
     page.waitForFunction(nativeRoute, version, { timeout: 90000 })
   );
   diagnostic('native-link');
-  return { page, context, vault, chrome, native };
+  const watch = () =>
+    [
+      ['agents', 'inventory'],
+      ['approvals', 'approvals'],
+    ].map(([verb, event]) =>
+      owned(cli, [verb, '--cdp', endpoint, '--origin', origin, '--watch', '--json'], event)
+    );
+  return { page, context, vault, chrome, native, watch, options, chromeVersion: browser.version() };
 }
 
 async function exercise(home, mode) {
