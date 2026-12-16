@@ -16,6 +16,11 @@ const inert = `class Guard {
   recordDocument() {
     return { version: ++this.documentVersion };
   }
+  destroyed(message) {
+    const targetId = message.params?.targetId;
+    this.documentVersion++;
+    this.targets.delete(targetId);
+  }
   stopCasts(command, add) {
     if (add) return this.checkPendingComposite(command) && this.aggregateTaint.add(command);
     return this.refuse(command);
@@ -398,15 +403,47 @@ for (const mode of ['after the pin', 'before the pin', 'none', 'overflow'])
       issued.retired = true;
       g.stopCasts(message, true);
       const [{ versionMoves }] = plain(ticket.taint.checks).documents;
-      const commit = 'commitFrame@' + at('this.documentVersion++'),
+      const commit = 'commitFrame@' + at('this.documentVersion++;\n  }'),
         record = 'recordDocument@' + at('++this.documentVersion');
       const expected = {
-        none: { count: 0, sites: [], truncated: false },
-        overflow: { count: 40, sites: [commit], truncated: true },
+        none: { count: 0, sites: [], truncated: false, ends: [] },
+        overflow: { count: 40, sites: [commit], truncated: true, ends: [] },
       };
       assert.deepEqual(
         versionMoves,
-        expected[mode] ?? { count: 2, sites: [commit, record], truncated: false }
+        expected[mode] ?? { count: 2, sites: [commit, record], truncated: false, ends: [] }
       );
     }
   );
+
+test('the first taint classifies a target ended after the pinned picture without its identifier', () => {
+  const { g, ticket, issued, message, pin } = setup();
+  g.documentVersion = 0;
+  g.publishedInfo = new Map([['parent', {}]]);
+  g.hints = new Map([['helper', { params: { targetInfo: { type: 'webview' } } }]]);
+  g.targets.set('parent', { info: { type: 'page' } });
+  g.targets.set('kid', { info: { type: 'iframe' } });
+  g.targets.set('late', { info: { type: 'service_worker' } });
+  g.destroyed({ method: 'Target.targetDestroyed', params: { targetId: 'early' } });
+  pin.picture.version = g.documentVersion;
+  for (const targetId of ['parent', 'kid', 'helper', 'gone', 'late'])
+    g.destroyed({ method: 'Target.targetDestroyed', params: { targetId } });
+  assert.ok(!g.targets.has('kid'));
+  issued.retired = true;
+  g.stopCasts(message, true);
+  const [{ versionMoves }] = plain(ticket.taint.checks).documents;
+  assert.deepEqual(versionMoves, {
+    count: 5,
+    sites: ['destroyed@' + at('this.documentVersion++;\n    this.targets')],
+    truncated: false,
+    ends: [
+      { type: 'page', relation: 'owner', published: true },
+      { type: 'iframe', relation: 'child', published: false },
+      { type: 'other', relation: 'other', published: false },
+      { type: 'unknown', relation: 'other', published: false },
+    ],
+  });
+  const text = JSON.stringify(ticket.taint);
+  for (const id of ['parent', 'kid', 'helper', 'gone', 'late', 'early'])
+    assert.ok(!text.includes('"' + id + '"'), id);
+});

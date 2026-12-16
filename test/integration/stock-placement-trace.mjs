@@ -107,14 +107,26 @@ function placementMeter(tickets, causesFor, describeEdge) {
         });
     } catch {}
   }
-  function moves(guard, obs, picture) {
-    const from = picture?.version;
+  const kinds = ['page', 'iframe', 'worker', 'shared_worker', 'service_worker', 'other'];
+  function ended(pin, end) {
+    if (!end) return null;
+    let relation = 'other';
+    if (end.target === pin.owner) relation = 'owner';
+    else if (end.target === pin.target) relation = 'child';
+    return { type: end.type, relation, published: end.published };
+  }
+  function moves(guard, obs, pin) {
+    const from = pin.picture?.version;
     if (!Number.isInteger(from) || !Number.isInteger(guard.documentVersion)) return null;
     const later = obs.bumps.filter((b) => b.to > from);
     return {
       count: guard.documentVersion - from,
       sites: [...new Set(later.map((b) => b.site))].slice(0, 8),
       truncated: later.length < guard.documentVersion - from,
+      ends: later
+        .filter((b) => b.end)
+        .slice(0, 4)
+        .map((b) => ended(pin, b.end)),
     };
   }
   function checks(guard, obs, m, pins) {
@@ -124,18 +136,31 @@ function placementMeter(tickets, causesFor, describeEdge) {
       documents: [...(pins ?? [])].slice(0, 2).map((pin) => ({
         pin: flags(pin),
         picture: flags(pin.picture),
-        versionMoves: moves(guard, obs, pin.picture),
+        versionMoves: moves(guard, obs, pin),
       })),
       tree: obs.latest.privateTreeMatches ?? null,
       owner: obs.latest.singlePictureOwner ?? null,
       pageCommit: obs.latest.notePicturePageCommit ?? null,
     };
   }
-  function bump(guard, site, value) {
+  function bump(guard, site, value, target) {
     try {
       const obs = observers.get(guard);
       if (obs) {
-        obs.bumps.push({ site, to: guard.documentVersion });
+        let end;
+        if (typeof target === 'string') {
+          const info =
+            guard.targets.get(target)?.info ??
+            guard.hints?.get(target)?.params?.targetInfo ??
+            guard.publishedInfo?.get(target)?.info;
+          const type = info?.type;
+          end = {
+            target,
+            type: type === undefined ? 'unknown' : kinds.includes(type) ? type : 'other',
+            published: !!guard.publishedInfo?.has(target),
+          };
+        }
+        obs.bumps.push({ site, to: guard.documentVersion, end });
         if (obs.bumps.length > 32) obs.bumps.shift();
       }
     } catch {}
@@ -414,7 +439,7 @@ export function observedPlacement(source) {
         if (a.type !== 'MemberExpression' || a.object.type !== 'ThisExpression') return;
         if (a.property.name !== 'documentVersion' || a.computed) return;
         insert(n.start, 'stockMeter.bump(this,"' + name + '@' + site(n) + '",(', true);
-        insert(n.end, '))');
+        insert(n.end, name === 'destroyed' ? '),targetId)' : '))');
       },
       IfStatement(n) {
         terminalReturn(name, n, source, insert);
