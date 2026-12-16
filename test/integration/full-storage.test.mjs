@@ -226,7 +226,7 @@ define('navigator', {
 define('location', { origin: 'https://seven.example.test' });
 define('fetch', () => Promise.reject(new TypeError('no network in this test')));
 
-function visit(kept) {
+function visit(kept, { idle: available = true } = {}) {
   const headline = el('p', 'headline');
   const dots = el('div', 'dots');
   const drawer = el(
@@ -256,7 +256,9 @@ function visit(kept) {
   });
   define('localStorage', kept);
   define('addEventListener', (type) => keys.push(type));
-  define('requestIdleCallback', (callback) => idle.push(callback));
+  if (available)
+    define('requestIdleCallback', (callback, options) => idle.push({ callback, options }));
+  else delete globalThis.requestIdleCallback;
   const interval = globalThis.setInterval;
   globalThis.setInterval = () => 0;
   try {
@@ -284,6 +286,8 @@ function visit(kept) {
       toggle: toggle.listeners.click?.length ?? 0,
       idle: idle.length,
     },
+    idle,
+    render: () => drawer.querySelector('[data-key="render"]').textContent,
   };
 }
 
@@ -321,6 +325,43 @@ for (const name of REFUSALS) {
     assert.equal(stuck.getItem(TIP), '4');
   });
 }
+
+function scheduled(t, options) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const media = [];
+  define('matchMedia', (query) => {
+    media.push(query);
+    return { matches: true };
+  });
+  return { ...visit(storage(), options), media };
+}
+
+const started = ['static artwork, reduced motion', ['(prefers-reduced-motion: reduce)']];
+
+test('with requestIdleCallback the splash waits for its idle callback, which it gives a 300 ms timeout, and a repeat visit starts the scene 1.5 s after it', (t) => {
+  const splash = scheduled(t);
+  assert.deepEqual(
+    splash.idle.map(({ options }) => options),
+    [{ timeout: 300 }]
+  );
+  t.mock.timers.tick(0);
+  t.mock.timers.tick(1500);
+  assert.deepEqual([splash.render(), splash.media], ['static artwork', []]);
+  splash.idle[0].callback();
+  t.mock.timers.tick(1499);
+  assert.deepEqual([splash.render(), splash.media], ['static artwork', []]);
+  t.mock.timers.tick(1);
+  assert.deepEqual([splash.render(), splash.media], started);
+});
+
+test('without requestIdleCallback, as WKWebView on iOS lacks it, a repeat visit still starts the scene, 1.5 s after the splash attaches', (t) => {
+  const splash = scheduled(t, { idle: false });
+  assert.equal('requestIdleCallback' in globalThis, false);
+  t.mock.timers.tick(1499);
+  assert.deepEqual([splash.render(), splash.media], ['static artwork', []]);
+  t.mock.timers.tick(1);
+  assert.deepEqual([splash.render(), splash.media], started);
+});
 
 function gidStorage(stored, { remove = null } = {}) {
   const kept = new Map(stored === undefined ? [] : [[SUDO_KEY, stored]]);

@@ -378,7 +378,8 @@ export function attach(boot) {
     .catch(() => {
       find('.credits').textContent = '© ai-ecoverse. SLICC, built in the open.';
     });
-  requestIdleCallback(
+  const idle = typeof requestIdleCallback === 'function' ? requestIdleCallback : (then) => then();
+  idle(
     () =>
       setTimeout(
         () =>
