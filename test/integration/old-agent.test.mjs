@@ -16,7 +16,7 @@ import {
 
 const INSTALLING = ['checking', 'downloading', 'linking'];
 
-test(`an installed agent older than ${STARTS_FROM} that honours held, seven's own repacked as 5.0.3, isn't started at boot: seven installs its agent first with the updating notice, then starts the new one, with no Restart agent to wait for`, {
+test(`seven's current agent relabelled as 5.0.3, older than ${STARTS_FROM}, isn't started at boot: seven installs its agent first with the updating notice, then starts the new one, with no Restart agent to wait for`, {
   timeout: 60 * 60 * 1000,
 }, async (t) => {
   const { page, owner } = await installedOld(t, '5.0.3', await relabelled('5.0.3'));
