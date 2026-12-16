@@ -573,6 +573,7 @@ export async function guardHost(
       const commands = [];
       let sink = null;
       let hold = null;
+      let captured = null;
       raw.onmessage = (text) => {
         try {
           const message = JSON.parse(text);
@@ -671,6 +672,63 @@ export async function guardHost(
         forwarded() {
           return forwards.map(({ sessionId, method, params }) => ({ sessionId, method, params }));
         },
+        captureGuard(instance) {
+          captured = instance;
+        },
+        popupProbe() {
+          const methods = {};
+          let blankNavigations = 0;
+          const failReasons = [];
+          const autoAttach = [];
+          for (const { method, params } of forwards) {
+            methods[method] = (methods[method] ?? 0) + 1;
+            if (method === 'Page.navigate' && String(params?.url).startsWith('data:text/html'))
+              blankNavigations += 1;
+            if (method === 'Fetch.failRequest') failReasons.push(String(params?.errorReason));
+            if (method === 'Target.setAutoAttach')
+              autoAttach.push([params?.autoAttach === true, params?.waitForDebuggerOnStart === true]);
+          }
+          const guard = captured;
+          const popups = [];
+          if (guard)
+            for (const [targetId, entry] of guard.targets) {
+              if (!entry?.openerId) continue;
+              const nav = guard.navs.get(targetId);
+              const sessions = [...guard.sessions].filter(([, owned]) => owned.targetId === targetId);
+              popups.push({
+                type: String(entry.type),
+                urlKind: !entry.url
+                  ? 'empty'
+                  : entry.url.startsWith('data:text/html')
+                    ? 'blank'
+                    : entry.url.startsWith('about:')
+                      ? 'about'
+                      : guard.is.url(entry.url, { readOnly: true })
+                        ? 'protected'
+                        : 'other',
+                guarded: entry.guarded === true,
+                nav: nav
+                  ? {
+                      held: nav.held === true,
+                      taken: nav.taken === true,
+                      failed: nav.failed === true,
+                      done: nav.done === true,
+                      retired: nav.retired === true,
+                      admitted: nav.admitted === true,
+                      session: Boolean(nav.session),
+                      waiting: [...(nav.waiting ?? [])].map(String),
+                    }
+                  : null,
+                refusedSetup: guard.refusedSetups.has(targetId),
+                sessions: sessions.length,
+                paused: sessions.filter(([id]) => guard.pausedSessions.has(id)).length,
+                blocked: sessions.filter(([id]) => guard.blocked.has(id)).length,
+                shown: sessions.filter(([id]) => guard.shown.has(id)).length,
+                published: sessions.filter(([id]) => guard.published.has(id)).length,
+              });
+            }
+          return { methods, blankNavigations, failReasons, autoAttach, captured: Boolean(guard), popups };
+        },
       };
     };
     const guards = new Map();
@@ -746,6 +804,9 @@ export async function guardHost(
       },
       forwarded(row) {
         return guards.get(row)?.gated.forwarded() ?? [];
+      },
+      popupProbe(row) {
+        return guards.get(row)?.gated.popupProbe() ?? null;
       },
       send(row, method, params, sessionId, wait) {
         const guard = guards.get(row);
@@ -866,6 +927,12 @@ export async function guardHost(
       let hook;
       const close = async () => {
         rows.delete(row);
+        if (process.env.GUARD_POPUP_PROBE && vector?.id?.startsWith('C3.')) {
+          const summary = await seven
+            .evaluate((row) => window.guards.popupProbe(row), row)
+            .catch(() => 'unmeasured');
+          console.log('POPUP-PROBE', JSON.stringify({ id: vector.id, target, variant, path, summary }));
+        }
         await seven.evaluate((row) => window.guards.close(row), row).catch(() => false);
       };
       let ledger = [];
