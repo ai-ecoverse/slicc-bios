@@ -494,6 +494,7 @@ test("an agent that never answers is still refused after 6 min with the agent co
   clock.fire(SLOW_MS);
   assert.deepEqual(shot.lines, [DECIDING]);
   clock.fire(5 * 60 * 1000);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(shot.asked.state, 'pending');
   clock.fire(6 * 60 * 1000);
   await eventually(() => assert.deepEqual(shot.asked, unanswered));
