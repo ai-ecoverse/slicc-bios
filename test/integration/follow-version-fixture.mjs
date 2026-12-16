@@ -192,15 +192,10 @@ const top = (page) =>
   );
 
 async function asks(page, owner, joinUrl) {
-  await booting(
-    { owner, follower: page },
-    'follower',
-    'cold boot into the follow link',
-    async () => {
-      await page.goto(`/#follow=${encodeURIComponent(joinUrl)}`);
-      await page.until(new Function(`return !!(${confirmDialog})()`));
-    }
-  );
+  await booting({ owner, follower: page }, 'follower', 'opening the follow link', async () => {
+    await page.goto(`/#follow=${encodeURIComponent(joinUrl)}`);
+    await page.until(new Function(`return !!(${confirmDialog})()`));
+  });
   await page.evaluate(
     new Function(
       `[...(${confirmDialog})().getRootNode().host.shadowRoot.querySelectorAll('swc-button')].find((b) => b.textContent.trim() === 'Follow').click()`
@@ -348,20 +343,27 @@ export async function lead(t, hub, { agent = null, init = null } = {}) {
   return owner;
 }
 
+export const boots = (page, who) =>
+  booting({ [who]: page }, who, 'cold boot', async () => {
+    await page.goto('/');
+    await ready(page);
+  });
+
 export async function pair(t, { owner: ownerAgent = null, follower: followerAgent = null }) {
   const hub = await startHub();
   t.after(() => hub.close());
-  const owner = await lead(t, hub, { agent: ownerAgent });
   const page = await followers.page(t);
   for (const [path, body] of Object.entries(followerAgent ?? {}))
     followers.overrides.set(path, body);
+  const [owner] = await Promise.all([lead(t, hub, { agent: ownerAgent }), boots(page, 'follower')]);
+  await Promise.all([
+    agentUp(owner, { label: 'owner agent' }),
+    agentUp(page, { label: 'follower agent' }),
+  ]);
   const joinUrl = await owner.until(
     () => document.querySelector('slicc-app').model.network.status().links?.joinUrl
   );
-  const [, device] = await Promise.all([
-    agentUp(owner, { label: 'owner agent' }),
-    asks(page, owner, joinUrl),
-  ]);
+  const device = await asks(page, owner, joinUrl);
   await model(owner, (network, id) => network.setAccess(id, 'view', true), device.id);
   return { hub, owner, page, device };
 }
@@ -417,11 +419,11 @@ export async function oldOwner(t, version) {
 export async function ownerUpgrades(t, version, { before, after: upgraded }) {
   const { owner, page } = await pair(t, { owner: fixture(version) });
   assert.equal(await installed(owner), version);
+  assert.match(await installed(page), PINNED_MAJOR);
   await before(owner);
+  await refusedNotice(page, owner);
   for (const [path, body] of Object.entries(PINNED_AGENT)) owners.overrides.set(path, body);
   await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await refusedNotice(page, owner);
-  assert.match(await installed(page), PINNED_MAJOR);
 
   await owner
     .within(

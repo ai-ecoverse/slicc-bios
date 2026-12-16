@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { agentUp } from './bios.mjs';
 import { startHub } from './fake-hub.mjs';
 import {
+  boots,
   fixture,
   followers,
   installed,
@@ -60,10 +61,17 @@ test('a guest on the pinned 10.x agent who opens a seat link of a SLICC on the g
 }, async (t) => {
   const hub = await startHub();
   t.after(() => hub.close());
-  const owner = await lead(t, hub, { agent: fixture(EIGHT), init: deep });
   const guest = await followers.page(t);
-  await agentUp(owner, { label: 'owner agent' });
+  const [owner] = await Promise.all([
+    lead(t, hub, { agent: fixture(EIGHT), init: deep }),
+    boots(guest, 'guest'),
+  ]);
+  await Promise.all([
+    agentUp(owner, { label: 'owner agent' }),
+    agentUp(guest, { label: 'guest browser agent' }),
+  ]);
   assert.equal(await installed(owner), EIGHT);
+  assert.equal(await installed(guest), PINNED);
   assert.deepEqual((await receipts(owner)).marker, { durableSchema: 2, agent: EIGHT });
   await owner.until(
     () => document.querySelector('slicc-app').model.network.status().links?.sync === 'ready'
@@ -115,7 +123,6 @@ test('a guest on the pinned 10.x agent who opens a seat link of a SLICC on the g
     seated: null,
     kept: null,
   });
-  assert.equal(await installed(guest), PINNED);
   const dialed = hub.dials[tray] ?? 0;
   assert.ok(dialed >= 1, `the guest never dialled the hub: ${JSON.stringify(hub.dials)}`);
   await owner
