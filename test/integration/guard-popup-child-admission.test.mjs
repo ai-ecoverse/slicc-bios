@@ -1561,3 +1561,57 @@ for (const [mutant, name, reason] of MUTANT_ROWS)
     const check = await CASES[name](t, await loadGuard(mutant));
     assert.throws(check, reason);
   });
+
+test('probe metadata arrival evidence', { timeout: 120000 }, async (t) => {
+  const summary = {};
+  const kind = (url) =>
+    url === OWN ? 'origin' : url === ERROR_PAGE ? 'neutral' : url === '' ? 'empty' : 'other';
+  for (const name of ['unreachable URL present', 'guard saw the failure', 'current entry protected']) {
+    const log = [];
+    const protect = (raw, origin, map) => {
+      const capture = raw.captureGuard;
+      raw.captureGuard = (g) => {
+        capture(g);
+        const notice = g.noticeDocument.bind(g);
+        g.noticeDocument = (targetId) => {
+          const root = g.documentRoots.get(targetId) ?? g.frameRoots.get(targetId) ?? targetId;
+          const doc = g.ownOrigins.get(root);
+          const fact = g.currentHostFact(targetId, root);
+          const out = notice(targetId);
+          log.push([
+            'arrival',
+            Boolean(doc),
+            doc?.errorPage === true,
+            doc?.frame === root,
+            Boolean(doc?.loader),
+            Boolean(doc?.failedUrl),
+            Boolean(fact),
+            Boolean(fact?.failed) && fact?.failed === doc?.failedUrl,
+            Boolean(out),
+          ]);
+          return out;
+        };
+        const sealed = g.sealedTargetFields.bind(g);
+        g.sealedTargetFields = (info, source) => {
+          const out = sealed(info, source);
+          if (source)
+            log.push([
+              'delivery',
+              source.method,
+              Boolean(g.noticeDocuments.get(source)),
+              Boolean(g.noticeDocument(info.targetId)),
+              out ? kind(out.url) : 'none',
+            ]);
+          return out;
+        };
+      };
+      return stockGuard(raw, origin, map);
+    };
+    const outcome = await replay(t, protect, { ...EVIDENCE_ROW, ...EVIDENCE[name] });
+    summary[name] = {
+      log: log.slice(0, 80),
+      events: outcome.events.map(([method, , url]) => [method, kind(url)]),
+    };
+  }
+  assert.fail(`PROBE ${JSON.stringify(summary)}`);
+});
