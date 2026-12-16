@@ -13,6 +13,7 @@ import {
   isHeld,
   observeFlight,
 } from './held.js';
+import { nativeSubscriptions } from './link-child-proof.js';
 
 const { refusal, foreignWorld } = engine();
 export const PROTECTED = refusal('surface.protected');
@@ -1394,6 +1395,7 @@ class Guard {
   bindingProofs = new WeakMap();
   contextOwners = new WeakMap();
   subscriptionArrivals = new WeakMap();
+  nativeFenced = new WeakSet();
   noticeDocuments = new WeakMap();
   subscriptionProof = new Map();
   pendingLocations = new Set();
@@ -1735,6 +1737,7 @@ class Guard {
     if (
       message.id === undefined &&
       /^(?:Network|Fetch)\./.test(message.method) &&
+      !this.nativeFenced.delete(source) &&
       this.subscriptionWithheld(message.sessionId, source) &&
       !(message.method === 'Network.loadingFailed' && source !== message)
     )
@@ -2020,7 +2023,14 @@ class Guard {
       this.publishedTabs.delete(message.params.targetId);
   }
 
-  call(method, params, sessionId, deadline, tabRetirement, { current, unplacedTree } = {}) {
+  call(
+    method,
+    params,
+    sessionId,
+    deadline,
+    tabRetirement,
+    { current, unplacedTree, observe = true } = {}
+  ) {
     if (this.closed || this.gone.has(sessionId))
       return Promise.resolve({ error: { code: -32000, message: UNGUARDED } });
     const placement = this.placements.get(sessionId);
@@ -2033,7 +2043,7 @@ class Guard {
       let timer;
       const answer = async (message) => {
         clearTimeout(timer);
-        if (current && !current()) return resolve(message);
+        if (!observe || (current && !current())) return resolve(message);
         if (!this.closed && method === 'Page.getFrameTree' && !message.error) {
           const tree = message.result?.frameTree;
           if (!this.observeDocuments(this.scopeTarget(sessionId), tree, documentVersion)) {
@@ -7233,14 +7243,20 @@ class Guard {
     const commit = entry?.contextTurn && this.navs.get(entry.targetId)?.contextCommit;
     const failed = this.subscriptionFailed(message.sessionId, commit);
     const registration = this.pauseRegistration(message);
+    const native = registration && failed && this.native?.arrival(message, entry);
     if (entry?.contextTurn || registration)
       this.subscriptionArrivals.set(message, {
         turn: entry.contextTurn,
         commit,
         failed,
         registration,
+        native,
       });
-    if (failed && !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method))
+    if (
+      failed &&
+      !native &&
+      !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
+    )
       this.unsafe.add(message);
   }
 
@@ -7664,6 +7680,7 @@ class Guard {
       nav,
       guardian: nav?.session,
     };
+    this.native?.child(record);
     records.set(context.id, record);
     this.readContext(record);
   }
@@ -7806,6 +7823,7 @@ class Guard {
     if (!this.verifiedReplacement(record, this.navs.get(targetId))) {
       this.subscriptionProof.set(targetId, failed ? true : record);
       record.epoch = this.proofEpoch.get(targetId);
+      if (!failed && record.child) this.native.retired(record);
     }
   }
 
@@ -9622,11 +9640,24 @@ class Guard {
     return true;
   }
 
-  offerPause(message) {
+  async offerPause(message) {
     const { sessionId, params = {} } = message;
     const { requestId } = params;
     const entry = this.sessions.get(sessionId);
     const arrival = this.subscriptionArrivals.get(message);
+    if (arrival?.native) {
+      const end = await this.native.confirm(arrival.native);
+      if (
+        end &&
+        this.native.admits(arrival.native, end) &&
+        this.pauseRegistration(message) === arrival.registration &&
+        !this.unsafe.has(message) &&
+        !this.eventError(message)
+      ) {
+        this.nativeFenced.add(message);
+        return this.publishPause(message, entry, requestId);
+      }
+    }
     if (
       arrival?.registration &&
       (arrival.failed || this.subscriptionWithheld(sessionId, message)) &&
@@ -9636,6 +9667,22 @@ class Guard {
       void this.call('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
       return;
     }
+    if (arrival?.native) {
+      if (
+        this.publishing(
+          sessionId,
+          arrival.native.proof.record.targetId,
+          arrival.native.proof.record.entry
+        )
+      )
+        this.discardEvent(message);
+      return;
+    }
+    this.publishPause(message, entry, requestId);
+  }
+
+  publishPause(message, entry, requestId) {
+    const { params } = message;
     this.remember(requestId, false);
     if (entry) {
       const offered = (entry.offered ??= new Map());
@@ -12688,7 +12735,7 @@ class Guard {
     if (this.projectedFrameEvent(message)) return;
     if (sessionId && this.naming({ ...message, method })) return;
     if (sessionId && method.startsWith('Page.') && !this.pages.has(sessionId)) return;
-    this.publishEvent(message);
+    return this.publishEvent(message);
   }
 
   publishEvent(message) {
@@ -15580,6 +15627,7 @@ class Guard {
 
   received(text, eligible, tabReceipt) {
     const message = parse(text);
+    this.native?.receive(message, eligible);
     this.noteSrcdocRelease(message);
     if (
       typeof eligible === 'function' &&
@@ -16319,6 +16367,7 @@ class Guard {
   start() {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
+    this.native = nativeSubscriptions(this);
     connection.onmessage = (text, eligible, tabReceipt) => {
       if (!this.closed) return this.received(text, eligible, tabReceipt);
     };

@@ -1,4 +1,5 @@
 import { bareHost, loopback } from './exits.js';
+import { placementReceiver } from './link-placement.js';
 import { linkUdp } from './link-udp.js';
 import { linkWebSocket } from './link-ws.js';
 import { checkRedirect, redirectMode } from './redirects.js';
@@ -390,7 +391,8 @@ export function createSession({
     if (!parsed || parsed.id === 0) return close('a malformed frame');
     const { type, id, payload } = parsed;
     if (type === OPEN) return incoming(channel, id, payload);
-    streams.get(id)?.receive(type, payload);
+    const receiver = streams.get(id);
+    if (receiver?.channel === channel) receiver.receive(type, payload);
   }
 
   function say() {
@@ -667,13 +669,17 @@ export function linkExit(
       };
     },
     browsers: () => (sharesBrowsers(session.peer()) ? browsers() : []),
-    async cdp(browser) {
+    async cdp(browser, placement = false) {
       if (!sharesBrowsers(session.peer()))
         throw failure(
           `EACCES: ${label()} runs a slicc older than ${CDP_MIN}; update it to share its browsers`
         );
-      const s = await session.open({ kind: 'cdp', browser });
-      return cdpConnection(s);
+      const s = await session.open({
+        kind: 'cdp',
+        browser,
+        ...(placement ? { placement: 1 } : {}),
+      });
+      return cdpConnection(s, placement);
     },
     async websocket(request) {
       if (!session.caps().includes('ws'))
@@ -1494,7 +1500,7 @@ export function browserList(list) {
 
 const sharedBrowsers = (peer, list) => (sharesBrowsers(peer) ? browserList(list) : []);
 
-export function cdpConnection(stream) {
+export function cdpConnection(stream, requested = false) {
   let ended = false;
   let writes = Promise.resolve();
   const connection = {
@@ -1511,19 +1517,41 @@ export function cdpConnection(stream) {
     close() {
       if (ended) return;
       ended = true;
+      placement?.end();
       writes.then(() => stream.closeWrite());
     },
   };
+  let placement;
+  if (stream.info?.placement !== undefined) {
+    try {
+      if (!requested || stream.info.placement !== 1)
+        throw new Error('EPROTO: unexpected CDP placement version');
+      const transport = stream.channel;
+      if (
+        transport?.ordered !== true ||
+        transport.maxRetransmits !== null ||
+        transport.maxPacketLifeTime !== null
+      )
+        throw new Error('EPROTO: CDP placement requires an ordered, reliable channel');
+      placement = placementReceiver(connection, stream.info.nonce);
+    } catch (error) {
+      stream.close();
+      throw error;
+    }
+  }
   const finish = (why) => {
     ended = true;
+    placement?.end();
     connection.onclose?.(why);
   };
+  const maxLength = MAX_CDP_MESSAGE + (placement ? 35 : 0);
+  const receive = placement?.receive ?? ((body) => connection.onmessage?.(decoder.decode(body)));
   (async () => {
     let buffer = new Uint8Array(0);
     const size = () => new DataView(buffer.buffer, buffer.byteOffset).getUint32(0);
     for (;;) {
       while (buffer.length < 4 || buffer.length < 4 + size()) {
-        if (buffer.length >= 4 && size() > MAX_CDP_MESSAGE) {
+        if (buffer.length >= 4 && size() > maxLength) {
           stream.close();
           return finish('EMSGSIZE: a CDP message over 64 MiB');
         }
@@ -1538,10 +1566,13 @@ export function cdpConnection(stream) {
         buffer = merged;
       }
       const length = size();
-      connection.onmessage?.(decoder.decode(buffer.subarray(4, 4 + length)));
+      receive(buffer.subarray(4, 4 + length));
       buffer = buffer.slice(4 + length);
     }
-  })().catch((error) => finish(error.message));
+  })().catch((error) => {
+    if (placement) stream.close();
+    finish(error.message);
+  });
   return connection;
 }
 

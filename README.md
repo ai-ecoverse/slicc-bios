@@ -183,6 +183,8 @@ If a popup fails to load a protected page, SLICC does not hand out an unsolicite
 
 A screenshot can include a child that a read of the parent document does not. SLICC can refuse a screenshot until it can verify all the frames that would appear in it.
 
+On a native CLI link that supports placement records, the guard uses records from its own connection only. Same-origin code with a raw link session can open a separate stream and observe the order and timing of placement changes, including changes whose details are hidden. Those records cannot authorize a request on the guard’s stream. Ordinary CDP clients receive no placement records.
+
 **Read-only leases:** `lease start --allow <https origin> --for <duration>` asks another machine's owner to let an agent read pages where they're signed in; the owner approves with `slicc lease review` and can revoke. Only `goto` and `snapshot` work, and what the agent reads becomes part of the conversation.
 
 ## Secrets
