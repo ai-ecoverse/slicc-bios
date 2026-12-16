@@ -1607,11 +1607,13 @@ test('probe metadata arrival evidence', { timeout: 120000 }, async (t) => {
       };
       return stockGuard(raw, origin, map);
     };
-    const outcome = await replay(t, protect, { ...EVIDENCE_ROW, ...EVIDENCE[name] });
-    summary[name] = {
-      log: log.slice(0, 80),
-      events: outcome.events.map(([method, , url]) => [method, kind(url)]),
-    };
+    await t.test(name, { timeout: 60000 }, async (st) => {
+      const outcome = await replay(st, protect, { ...EVIDENCE_ROW, ...EVIDENCE[name] });
+      summary[name] = {
+        log: log.slice(0, 80),
+        events: outcome.events.map(([method, , url]) => [method, kind(url)]),
+      };
+    });
   }
   assert.fail(`PROBE ${JSON.stringify(summary)}`);
 });
