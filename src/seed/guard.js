@@ -4664,14 +4664,19 @@ class Guard {
   pictureVersionCurrent(picture, first) {
     const version = picture.version;
     if (version === this.documentVersion) return true;
-    const commit = this.picturePageCommit;
-    return (
-      commit?.from === version &&
-      commit.to === this.documentVersion &&
-      commit.target !== first.owner &&
-      commit.target !== first.frame &&
-      commit.target !== first.target
+    return [this.picturePageCommit, this.pictureWorkerEnd].some(
+      (moved) =>
+        moved?.from === version &&
+        moved.to === this.documentVersion &&
+        moved.target !== first.owner &&
+        moved.target !== first.frame &&
+        moved.target !== first.target
     );
+  }
+
+  notePictureWorkerEnd(target, info, from) {
+    if (!this.aggregateBranches.size || info?.type !== 'worker' || info.targetId !== target) return;
+    this.pictureWorkerEnd = { target, from, to: this.documentVersion };
   }
 
   sharedDocumentCurrent(pin, checking = false) {
@@ -16076,6 +16081,10 @@ class Guard {
 
   destroyed(message) {
     const targetId = message.params?.targetId;
+    const info =
+      this.hints.get(targetId)?.params.targetInfo ??
+      this.targets.get(targetId)?.info ??
+      this.publishedInfo.get(targetId)?.info;
     this.noteTargetRemoval(message, targetId);
     this.srcdocOwners.delete(targetId);
     for (const [id, entry] of this.sessions)
@@ -16088,7 +16097,9 @@ class Guard {
     this.readiness.delete(targetId);
     this.refusedSetups.delete(targetId);
     this.reloadCandidates.delete(targetId);
+    const from = this.documentVersion;
     this.documentVersion++;
+    this.notePictureWorkerEnd(targetId, info, from);
     this.retireProof(targetId);
     for (const command of this.attachments.keys())
       if (command.params.targetId === targetId) {
