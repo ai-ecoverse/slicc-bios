@@ -162,6 +162,7 @@ export async function nativeBrowser(
     version = '1.94.0',
     executable = process.env.CHROME_PATH,
     tools = true,
+    beforeAttach,
     args = [],
     diagnostic = mark,
     cleanup,
@@ -272,6 +273,7 @@ export async function nativeBrowser(
       { timeout: 180000 }
     );
   });
+  await beforeAttach?.({ page, vault, chromeVersion: browser.version() });
   const native = owned(cli, [
     'attach',
     '--cdp',

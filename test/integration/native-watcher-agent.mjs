@@ -73,6 +73,42 @@ async function awaitAgent(page, diagnostic) {
   }
 }
 
+function selectedFixtureModel(id) {
+  const { agent, settings } = document.querySelector('slicc-app').model;
+  const server = globalThis.fixtureModel;
+  return Boolean(
+    server?.listed &&
+      !server.ended &&
+      !server.unexpected &&
+      settings?.accounts?.().some((a) => a.id === 'local' && a.status === 'connected') &&
+      settings?.models?.().some((m) => m.id === id) &&
+      agent?.list?.().some((row) => row.id === agent.active() && row.model === id)
+  );
+}
+
+export async function requireWatcherAgent(page, diagnostic) {
+  const facts = await within(page.evaluate(agentFacts), 1000, 'agent facts').catch(() => null);
+  const selected = await within(
+    page.evaluate(selectedFixtureModel, model),
+    1000,
+    'selected fixture model'
+  ).catch(() => false);
+  diagnostic(
+    `after native attach: agent ${facts ? JSON.stringify(facts) : 'unknown'}; selectedFixtureModel=${selected}`
+  );
+  if (
+    facts?.agentRow === 'failed' ||
+    !facts?.updatesReady ||
+    !facts.accountsPresent ||
+    !facts.localFields ||
+    !facts.localKeyOptional ||
+    !selected
+  )
+    throw new Error(
+      'setup-inconclusive: agent attachment or selected model not confirmed after native attach'
+    );
+}
+
 export async function watcherAgent(page, cleanup, diagnostic) {
   const source = await readFile(
     new URL('./fixtures/watcher-model-list.mjs', import.meta.url),
@@ -198,18 +234,7 @@ export async function watcherAgent(page, cleanup, diagnostic) {
         const { agent } = document.querySelector('slicc-app').model;
         return agent.setModel(agent.active(), id);
       }, model);
-      await page.waitForFunction(
-        (id) => {
-          const { agent } = document.querySelector('slicc-app').model;
-          return (
-            !globalThis.fixtureModel.ended &&
-            !globalThis.fixtureModel.unexpected &&
-            agent.list().some((row) => row.id === agent.active() && row.model === id)
-          );
-        },
-        model,
-        { timeout: 30000 }
-      );
+      await page.waitForFunction(selectedFixtureModel, model, { timeout: 30000 });
     },
     35000
   );

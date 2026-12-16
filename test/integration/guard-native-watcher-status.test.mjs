@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import modelList from './fixtures/watcher-model-list.mjs';
 import { watcherState, whileReady } from './native-watcher.mjs';
-import { agentFacts } from './native-watcher-agent.mjs';
+import { agentFacts, requireWatcherAgent } from './native-watcher-agent.mjs';
 
 test('agent installation, attachment and the keyless local option are independent public observations', (t) => {
   const row = { id: 'agent', state: 'starting', from: null, log: 'fixture-private-log' };
@@ -46,6 +46,41 @@ test('agent installation, attachment and the keyless local option are independen
     localFields: true,
     localKeyOptional: true,
   });
+});
+
+test('the post-attach check re-reads the active model and rejects a lost choice without configuring it', async (t) => {
+  const id = 'local/watcher-fixture';
+  const active = { id: 'inert-agent', model: id };
+  const model = {
+    updates: { ready: () => true, list: () => [{ id: 'agent', state: 'current', from: '10.1.2' }] },
+    settings: {
+      accounts: () => [{ id: 'local', status: 'connected' }],
+      providers: () => [{ id: 'local', auth: 'fields', keyOptional: true }],
+      models: () => [{ id }],
+    },
+    agent: { active: () => active.id, list: () => [active] },
+  };
+  const keys = {
+    document: { querySelector: () => ({ model }) },
+    fixtureModel: { listed: true, ended: false, unexpected: false },
+  };
+  for (const [key, value] of Object.entries(keys)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, key, saved);
+      else delete globalThis[key];
+    });
+  }
+  const page = { evaluate: async (f, arg) => f(arg) };
+  const stages = [];
+  const check = () => requireWatcherAgent(page, (s) => stages.push(s));
+  await check();
+  active.model = 'another-fixture-model';
+  await assert.rejects(check, /not confirmed after native attach/);
+  assert.match(stages[0], /selectedFixtureModel=true$/);
+  assert.match(stages[1], /selectedFixtureModel=false$/);
+  assert.doesNotMatch(stages.join(' '), /inert-agent|another-fixture-model/);
 });
 
 for (const [request, status] of [

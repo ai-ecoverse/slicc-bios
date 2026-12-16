@@ -4,7 +4,7 @@ import test from 'node:test';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
 import { guest, nativeBrowser, nativeHome, nativeRoute } from './native-jerk-case.mjs';
 import { whileReady } from './native-watcher.mjs';
-import { watcherAgent } from './native-watcher-agent.mjs';
+import { requireWatcherAgent, watcherAgent } from './native-watcher-agent.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
 async function catalog(cleanup) {
@@ -101,26 +101,35 @@ for (const watched of [false, true])
       'setup-inconclusive: exact installed CfT required'
     );
     assert.equal(installed.version, build);
-    const { page, context, vault, watch, options, chromeVersion } = await nativeBrowser(home, {
+    const { page, context, watch, options, chromeVersion } = await nativeBrowser(home, {
       executable: installed.executable,
       tools: false,
       cleanup,
+      beforeAttach: async ({ page, vault, chromeVersion }) => {
+        assert.equal(chromeVersion, build, 'setup-inconclusive: running browser version');
+        t.diagnostic(
+          'before native attach: optional tools catalog off; pinned agent installation enabled'
+        );
+        await page.waitForFunction(
+          (origin) =>
+            URL.parse(document.querySelector('iframe[data-vault=core]')?.src)?.origin === origin &&
+            document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready',
+          vault.origin,
+          { timeout: 60000 }
+        );
+        await watcherAgent(page, cleanup, (line) => t.diagnostic(`before native attach: ${line}`));
+        t.diagnostic(
+          'before native attach: agent attached; fixture model listed and selected (keyless); no inference'
+        );
+      },
       diagnostic: (line) => t.diagnostic(line),
       args: [
         ...scheduling,
         '--host-resolver-rules=MAP directory.test 127.0.0.1, MAP library.test 127.0.0.1, MAP reading.test 127.0.0.1',
       ],
     });
-    assert.equal(chromeVersion, build, 'setup-inconclusive: running browser version');
     t.diagnostic(
       `CfT Linux ${chromeVersion}; disposable profile; options=${[...options, ...scheduling].join(',')}; three synthetic site mappings to loopback; no local-network feature overrides`
-    );
-    await page.waitForFunction(
-      (origin) =>
-        URL.parse(document.querySelector('iframe[data-vault=core]')?.src)?.origin === origin &&
-        document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready',
-      vault.origin,
-      { timeout: 60000 }
     );
     const config = `[providers.library]
 name = "Library fixture"
@@ -139,9 +148,7 @@ timeout = "4m"
       page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
     assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
     assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
-    t.diagnostic('optional tools catalog off; pinned agent installation enabled');
-    await watcherAgent(page, cleanup, (line) => t.diagnostic(line));
-    t.diagnostic('agent attached; fixture model listed and selected (keyless); no inference');
+    await requireWatcherAgent(page, (line) => t.diagnostic(line));
     await page.evaluate(observePlacement);
     const watchers = watched ? watch() : [];
     const states = () => watchers.map((watcher) => watcher.state()).join(',') || 'none';
