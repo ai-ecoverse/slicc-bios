@@ -1638,6 +1638,8 @@ class Guard {
     const placementRevision = this.revisions.get(placement);
     const nav = this.navSessions.get(sessionId);
     const revision = this.revisions.get(nav?.targetId);
+    const scrub = observe && method === 'Page.getFrameTree' ? nav?.scrubTicket : null;
+    const until = Date.now() + ANSWER_MS;
     const work = new Promise((resolve) => {
       const id = ++this.next;
       let timer;
@@ -1649,6 +1651,7 @@ class Guard {
           if (nav?.session === sessionId) this.recordDocument(nav.targetId, tree?.frame);
           this.rememberTreeError(tree, sessionId, nav, revision);
           if (!nav) await this.rememberExistingNavError(message.result?.frameTree, sessionId);
+          if (scrub) scrub.observe(message, until);
         }
         const owner = this.scopes.get(placement)?.sessionId;
         if (
@@ -6012,7 +6015,7 @@ class Guard {
     nav.scrubTicket = ticket;
     nav.scrubDocument = frame?.url?.startsWith('chrome-error:') ? frame : null;
     return new Promise((resolve) => {
-      const done = () => {
+      const done = (confirmed) => {
         if (nav.scrubTicket !== ticket) return;
         clearTimeout(nav.scrubTimer);
         nav.scrubTicket = null;
@@ -6020,7 +6023,7 @@ class Guard {
         nav.wiped = null;
         nav.scrub = null;
         nav.retried = false;
-        resolve();
+        resolve(confirmed === true);
       };
       const sameDocument = (frame) => {
         const previous = nav.scrubDocument;
@@ -6036,15 +6039,63 @@ class Guard {
             this.protectedFrame(frame)
         );
       };
+      const proved = (answer, frames) => {
+        const frame = frames?.[0];
+        return Boolean(
+          answer?.sessionId === nav.session &&
+            frame?.url.startsWith('chrome-error:') &&
+            sameDocument(frame) &&
+            frame.unreachableUrl === nav.scrubDocument.unreachableUrl &&
+            !frames.some((each) => this.frameLive(each)) &&
+            this.strandable(nav.targetId, nav, false) &&
+            !this.pageLocked(nav.targetId, new Set(), false, this.errorView(nav.targetId, frames))
+        );
+      };
       const blank = async () => {
         nav.retried = true;
-        ticket.blank = this.call('Page.navigate', { url: BLANKED }, nav.session);
+        const session = nav.session;
+        ticket.blank = this.call('Page.navigate', { url: BLANKED }, session);
         if (ticket.closing) {
           await this.answered(ticket.blank);
           return done();
         }
-        nav.scrubTimer = setTimeout(expire, SCRUB_MS);
+        nav.scrubTimer = setTimeout(() => {
+          if (nav.scrubTicket !== ticket) return;
+          done();
+          this.cutTarget(nav.targetId);
+        }, SCRUB_MS);
         nav.scrubTimer.unref?.();
+        const moved = await ticket.blank;
+        if (nav.scrubTicket !== ticket || ticket.closing) return;
+        if (!blankAcknowledged(moved, session, nav.scrubDocument.id)) {
+          done();
+          return this.cutTarget(nav.targetId);
+        }
+        ticket.ack = moved.result;
+        if (ticket.committed)
+          done(ticket.ack.loaderId === undefined || ticket.ack.loaderId === ticket.committed);
+      };
+      ticket.commit = (frame, session) => {
+        if (frame.url !== BLANKED || frame.unreachableUrl !== undefined) return false;
+        if (session !== nav.session) return true;
+        if (
+          frame.id !== nav.scrubDocument.id ||
+          typeof frame.loaderId !== 'string' ||
+          !frame.loaderId ||
+          frame.loaderId === nav.scrubDocument.loaderId
+        )
+          return false;
+        ticket.committed = frame.loaderId;
+        if (ticket.ack)
+          done(ticket.ack.loaderId === undefined || ticket.ack.loaderId === frame.loaderId);
+        return true;
+      };
+      ticket.observe = (answer, until) => {
+        if (nav.scrubTicket !== ticket || ticket.checking || nav.retried || Date.now() >= until)
+          return;
+        if (!proved(answer, this.documentFrames(answer.result?.frameTree))) return;
+        clearTimeout(nav.scrubTimer);
+        void blank();
       };
       const probe = async () => {
         const answer = await this.scrubTree(nav);
@@ -6056,13 +6107,7 @@ class Guard {
         if (ticket.closing && !sameDocument(frame)) return done();
         if (frame && !frame.url.startsWith('chrome-error:') && !this.is.url(frame.url))
           return done();
-        if (
-          !nav.retried &&
-          frame?.url.startsWith('chrome-error:') &&
-          this.strandable(nav.targetId, nav, false) &&
-          !this.pageLocked(nav.targetId, new Set(), false, this.errorView(nav.targetId, frames))
-        )
-          return blank();
+        if (!nav.retried && proved(answer, frames)) return blank();
         done();
         this.cutTarget(nav.targetId);
       };
@@ -6084,8 +6129,9 @@ class Guard {
     });
   }
 
-  wiping(nav, frame) {
+  wiping(nav, frame, sessionId) {
     if (!nav?.wiped || frame.parentId) return;
+    if (nav.retried && nav.scrubTicket?.commit(frame, sessionId)) return;
     if (
       !frame.url?.startsWith('chrome-error:') ||
       (nav.scrubDocument?.loaderId &&
@@ -9579,6 +9625,7 @@ class Guard {
             : 'target',
       });
     if (targetId) this.reviseDebuggerLease(targetId, message.method, message.params);
+    if (message.method === 'Page.frameStartedNavigating') this.scrubMoved(message);
     if (message.method !== 'Page.frameNavigated' || !message.params?.frame) return;
     const { frame } = message.params;
     const nav = this.navs.get(targetId);
@@ -9603,10 +9650,16 @@ class Guard {
       const record = this.tabs.get(targetId);
       if (record) delete record.error;
     }
-    this.wiping(nav, frame);
+    this.wiping(nav, frame, message.sessionId);
     if (nav && !frame.parentId) nav.document = frame;
     if (targetId && this.frameLive(frame)) this.commitScope(targetId);
     this.refreshHint(message, committed);
+  }
+
+  scrubMoved({ sessionId, params = {} }) {
+    const nav = this.navSessions.get(sessionId);
+    if (!nav?.wiped || !nav.scrubDocument || params.frameId !== nav.scrubDocument.id) return;
+    if (!nav.retried || params.url !== BLANKED) nav.wiped();
   }
 
   completeStopping(message) {
@@ -10064,17 +10117,7 @@ class Guard {
 
   blanking(sessionId) {
     const nav = this.navs.get(this.sessions.get(sessionId)?.targetId);
-    return Boolean(nav?.scrub && nav.retried && nav.scrubTicket);
-  }
-
-  async awaitOwnedBlank(sessionId) {
-    if (this.ownedBlank(sessionId) || !this.blanking(sessionId)) return this.ownedBlank(sessionId);
-    const deadline = Date.now() + SCRUB_MS;
-    while (Date.now() < deadline) {
-      if (this.ownedBlank(sessionId) || !this.blanking(sessionId)) break;
-      await pause(POLL_MS);
-    }
-    return this.ownedBlank(sessionId);
+    return nav?.scrub && nav.retried && nav.scrubTicket ? nav : undefined;
   }
 
   contentStillUnsafe(message) {
@@ -10086,15 +10129,21 @@ class Guard {
 
   async refuseUnsafeContent(message) {
     if (!this.contentStillUnsafe(message)) return false;
-    if (
+    const nav =
       contentRead(message.method) &&
       this.errorDocument(message.sessionId, message.method) &&
       !this.ownedBlank(message.sessionId) &&
-      this.blanking(message.sessionId)
-    ) {
-      await this.awaitOwnedBlank(message.sessionId);
+      this.blanking(message.sessionId);
+    if (nav) {
+      const ticket = nav.scrubTicket;
+      const confirmed = await this.within(nav.scrub, SCRUB_MS);
       if (this.finished.has(message) || !this.owns(message)) return true;
-      if (!this.contentStillUnsafe(message)) return false;
+      if (
+        confirmed === true &&
+        this.proofCommits.get(nav.targetId)?.loader === ticket.committed &&
+        !this.contentStillUnsafe(message)
+      )
+        return false;
     }
     this.refuse(message);
     return true;
@@ -10201,6 +10250,20 @@ class Guard {
     };
     return guarded;
   }
+}
+
+function blankAcknowledged(moved, sessionId, frameId) {
+  const result = moved?.result;
+  return Boolean(
+    !moved.error &&
+      moved.sessionId === sessionId &&
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result) &&
+      !result.errorText &&
+      !result.isDownload &&
+      (result.frameId === undefined || result.frameId === frameId)
+  );
 }
 
 function narrowed(message, device) {
