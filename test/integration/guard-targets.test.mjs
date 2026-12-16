@@ -179,12 +179,19 @@ test('a popup that seven opens is held for life', async (t) => {
   browser.page('seven', SEVEN);
   browser.page('ordinary', ORDINARY);
   const popup = browser.page('popup', 'https://ims.example/authorize', { openerId: 'seven' });
-  const noopener = browser.page('noopener', '', { openerId: 'seven', canAccessOpener: false });
+  const noopener = browser.page('noopener', `${ORDINARY}?noopener`, {
+    openerId: 'seven',
+    canAccessOpener: false,
+  });
   browser.emit({ method: 'Target.targetCreated', params: { targetInfo: popup.info } });
   browser.emit({ method: 'Target.targetCreated', params: { targetInfo: noopener.info } });
   await flush();
   assert.equal(isHeld('popup'), true);
-  assert.equal(isHeld('noopener'), false, 'an empty no-opener popup is not a sign-in');
+  assert.equal(
+    isHeld('noopener'),
+    false,
+    'a tab seven opened without opener access is not a sign-in'
+  );
   popup.info.url = OTHER;
   await refused(
     browser,
@@ -290,7 +297,7 @@ test('a lost guardian cuts the client too', async (t) => {
   await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
 });
 
-test('the guardian blocks protected documents with an empty answer and lets the rest through', async (t) => {
+test('the guardian fails protected documents as blocked by the client and lets the rest through', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('ordinary', ORDINARY);
   await browser.attach('ordinary');
@@ -311,15 +318,13 @@ test('the guardian blocks protected documents with an empty answer and lets the 
       params: { requestId, request: { url }, resourceType: 'Document', frameId: 'ordinary' },
     });
   await flush();
-  const fulfilled = browser
-    .internal('Fetch.fulfillRequest')
-    .map((m) => [m.params.requestId, m.params.responseCode]);
-  assert.deepEqual(fulfilled, [
-    ['seven', 204],
-    ['vault', 204],
-    ['own', 204],
-    ['signin', 204],
-  ]);
+  const failed = browser
+    .internal('Fetch.failRequest')
+    .map((m) => [m.params.requestId, m.params.errorReason]);
+  assert.deepEqual(
+    failed,
+    ['seven', 'vault', 'own', 'signin'].map((id) => [id, 'BlockedByClient'])
+  );
   assert.deepEqual(
     browser.internal('Fetch.continueRequest').map((m) => m.params.requestId),
     ['ordinary']
@@ -629,4 +634,105 @@ test('a new tab opens in the background, and closing the client releases the gua
     detached.map((m) => m.params.sessionId),
     [guardian]
   );
+});
+
+test('a root error page for a protected URL cuts the tab; the client is told and refused', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  await passed(browser, 'Target.setDiscoverTargets', { discover: true });
+  const session = await browser.attach('ordinary');
+  const error = {
+    id: 'ordinary',
+    url: 'chrome-error://chromewebdata/',
+    securityOrigin: '://',
+    unreachableUrl: `${SEVEN}?walked`,
+  };
+  browser.emit({
+    method: 'Page.frameNavigated',
+    sessionId: browser.guardian('ordinary'),
+    params: { frame: error },
+  });
+  await flush();
+  assert.deepEqual(
+    browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
+    [session]
+  );
+  await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+  await refused(
+    browser,
+    'Target.attachToTarget',
+    { targetId: 'ordinary', flatten: true },
+    undefined,
+    PROTECTED
+  );
+});
+
+test('a paused popup or iframe is resumed, watched and announced only once its first document is ordinary', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('watcher', ORDINARY);
+  const session = await browser.attach('watcher');
+  const popups = {
+    good: browser.page('good', '', { openerId: 'watcher' }),
+    bad: browser.page('bad', '', { openerId: 'watcher' }),
+    frame: browser.page('frame', '', { type: 'iframe', parentFrameId: 'watcher' }),
+  };
+  for (const [id, { info }] of Object.entries(popups))
+    browser.emit({
+      method: 'Target.attachedToTarget',
+      ...(id === 'frame' ? { sessionId: session } : {}),
+      params: { sessionId: `auto-${id}`, targetInfo: info, waitingForDebugger: true },
+    });
+  for (let i = 0; i < 6; i += 1) await flush();
+  const resumed = browser.internal('Runtime.runIfWaitingForDebugger').map((m) => m.sessionId);
+  assert.deepEqual(resumed.sort(), ['auto-bad', 'auto-frame', 'auto-good']);
+  assert.deepEqual(
+    browser.internal('Fetch.enable').filter((m) => m.sessionId !== browser.guardian('watcher')),
+    []
+  );
+  assert.equal(browser.events('Target.attachedToTarget').length, 1, 'nothing announced yet');
+  const commit = (id, url) => {
+    browser.targets.get(id).info.url = url;
+    browser.emit({
+      method: 'Page.frameNavigated',
+      sessionId: browser.guardian(id),
+      params: { frame: { id, url, securityOrigin: new URL(url).origin } },
+    });
+  };
+  commit('good', OTHER);
+  commit('bad', VAULT);
+  commit('frame', 'https://frame.example/inner');
+  for (let i = 0; i < 12; i += 1) await flush();
+  const announced = browser
+    .events('Target.attachedToTarget')
+    .slice(1)
+    .map((m) => [
+      m.params.targetInfo.targetId,
+      m.params.targetInfo.url,
+      m.params.waitingForDebugger,
+    ]);
+  assert.deepEqual(announced.sort(), [
+    ['frame', 'https://frame.example/inner', false],
+    ['good', OTHER, false],
+  ]);
+  assert.ok(
+    browser.internal('Target.detachFromTarget').some((m) => m.params.sessionId === 'auto-bad')
+  );
+  await passed(browser, 'Runtime.evaluate', {}, 'auto-good');
+  await refused(browser, 'Runtime.evaluate', {}, 'auto-bad', UNGUARDED);
+});
+
+test('a paused new page is released once the guardian is attached, before its checks answer', async (t) => {
+  const browser = fakeBrowser(t);
+  const fresh = browser.page('fresh', 'about:blank');
+  browser.replies.set('Fetch.enable', 'hold');
+  browser.emit({
+    method: 'Target.attachedToTarget',
+    params: { sessionId: 'paused-fresh', targetInfo: fresh.info, waitingForDebugger: true },
+  });
+  for (let i = 0; i < 6; i += 1) await flush();
+  assert.deepEqual(
+    browser.events('Target.attachedToTarget').map((m) => m.params.waitingForDebugger),
+    [true]
+  );
+  assert.equal(browser.internal('Fetch.enable').length, 1, 'Fetch was asked before the release');
 });

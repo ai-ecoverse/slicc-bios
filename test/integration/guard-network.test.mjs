@@ -165,7 +165,7 @@ test('network events about protected requests stay hidden and their bodies unrea
   const responses = browser
     .events('Network.responseReceivedExtraInfo')
     .map((m) => m.params.headers);
-  assert.deepEqual(responses, [{}, {}, { X: '1' }]);
+  assert.deepEqual(responses, [{}, { X: '1' }], 'an extra info for an unseen request waits');
   browser.emit({
     method: 'Network.responseReceivedExtraInfo',
     sessionId: session,
@@ -320,4 +320,53 @@ test('protection fails closed on what it can’t read', () => {
     signsIn('https://ims.example/authorize?redirect_uri=https://www.sliccy.ai./other'),
     true
   );
+});
+
+test('a redirect whose Location names the vault hides both ids, and extra info waits for its request', async (t) => {
+  const { browser, session } = await attached(t);
+  await passed(
+    browser,
+    'Fetch.enable',
+    { patterns: [{ urlPattern: '*', requestStage: 'Response' }] },
+    session
+  );
+  browser.emit({
+    method: 'Network.requestWillBeSent',
+    sessionId: session,
+    params: { requestId: 'net-1', request: { url: OTHER } },
+  });
+  browser.emit({
+    method: 'Fetch.requestPaused',
+    sessionId: session,
+    params: {
+      requestId: 'fetch-1',
+      networkId: 'net-1',
+      request: { url: OTHER },
+      responseStatusCode: 302,
+      responseHeaders: [{ name: 'Location', value: `${SEVEN}/?code=secret` }],
+    },
+  });
+  browser.emit({
+    method: 'Network.requestWillBeSentExtraInfo',
+    sessionId: session,
+    params: { requestId: 'early', headers: { Cookie: 'sid=1' } },
+  });
+  browser.emit({
+    method: 'Network.requestWillBeSent',
+    sessionId: session,
+    params: { requestId: 'early', request: { url: OTHER } },
+  });
+  await flush();
+  assert.equal(browser.events('Fetch.requestPaused').length, 0);
+  assert.deepEqual(
+    browser.events('Network.loadingFailed').map((m) => m.params.requestId),
+    ['net-1']
+  );
+  await refused(browser, 'Network.getResponseBody', { requestId: 'net-1' }, session, UNSEEN);
+  await refused(browser, 'Fetch.getResponseBody', { requestId: 'fetch-1' }, session, UNSEEN);
+  const methods = browser.got.filter((m) => m.params?.requestId === 'early').map((m) => m.method);
+  assert.deepEqual(methods, ['Network.requestWillBeSent', 'Network.requestWillBeSentExtraInfo']);
+  assert.deepEqual(browser.events('Network.requestWillBeSentExtraInfo').at(-1).params.headers, {
+    Cookie: 'sid=1',
+  });
 });

@@ -44,6 +44,7 @@ export const TAB_PREFIX = 'tab-';
 export const ARM = [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }];
 export const GUARD_IDS = 2 ** 30;
 export const SETUP_MS = 5000;
+export const WATCH_MS = 3000;
 
 const words = (text) => new Set(text.trim().split(/\s+/));
 export const NEVER = words(`
@@ -131,21 +132,22 @@ const opaque = (origin) => [undefined, '', 'null', '://', 'about://'].includes(o
 const requestKey = ({ id, sessionId }) => JSON.stringify([sessionId ?? null, id]);
 const answerOf = (message) => ({ error: { code: -32000, message } });
 const scoped = (sessionId) => (sessionId === undefined ? {} : { sessionId });
+const attempt = (run, fallback) => {
+  try {
+    return run();
+  } catch {
+    return fallback;
+  }
+};
 const parse = (text) => {
-  try {
-    const message = JSON.parse(text);
-    return message && typeof message === 'object' && !Array.isArray(message) ? message : {};
-  } catch {
-    return {};
-  }
+  const message = attempt(() => JSON.parse(text), {});
+  return message && typeof message === 'object' && !Array.isArray(message) ? message : {};
 };
-const decoded = (text) => {
-  try {
-    return atob(text);
-  } catch {
-    return '';
-  }
-};
+const decoded = (text) => attempt(() => atob(text), '');
+const header = (headers, name) =>
+  Array.isArray(headers)
+    ? headers.find((entry) => entry?.name?.toLowerCase() === name)?.value
+    : Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1];
 
 function bounded(map, key, value, max = 256) {
   if (map.size >= max) map.delete(map.keys().next().value);
@@ -176,16 +178,13 @@ const callbackOrigin = (uri) => {
   parsed.hostname = parsed.hostname.replace(/\.$/, '');
   return parsed.origin === CALLBACK_ORIGIN;
 };
+const byte = (_, hex) => String.fromCharCode(Number.parseInt(hex, 16));
 const decodeOnce = (text) =>
-  text.replace(/\+/g, ' ').replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run.replace(/%([0-9a-f]{2})/gi, (_, hex) =>
-        String.fromCharCode(Number.parseInt(hex, 16))
-      );
-    }
-  });
+  text
+    .replace(/\+/g, ' ')
+    .replace(/(?:%[0-9a-f]{2})+/gi, (run) =>
+      attempt(() => decodeURIComponent(run), run.replace(/%([0-9a-f]{2})/gi, byte))
+    );
 const named = (lower, key, test) =>
   [...lower.matchAll(new RegExp(`[?&#]${key}=([^&#\\s]*)`, 'g'))].some(([, value]) => test(value));
 const signInClient = (id) => [...SIGN_IN_CLIENTS].some((client) => client.toLowerCase() === id);
@@ -209,13 +208,8 @@ export function protection(own, { cut = false } = {}) {
   const matcher = protectedOrigins(catalog.protectedOrigins, owned(own));
   const safe =
     (decide) =>
-    (...args) => {
-      try {
-        return decide(...args) !== false;
-      } catch {
-        return true;
-      }
-    };
+    (...args) =>
+      attempt(() => decide(...args) !== false, true);
   const cache = new Map();
   const web = safe(matcher.url);
   const url = (text, options) => {
@@ -420,17 +414,11 @@ class Guard {
     this.is = protection(own, { cut: this.route === 'link' });
     this.redact = redacting(this.is);
     this.next = GUARD_IDS;
-    this.internals = new Map();
-    this.calls = new Map();
-    this.targets = new Map();
-    this.shown = new Set();
-    this.cut = new Set();
-    this.sessions = new Map();
-    this.guardians = new Map();
-    this.privates = new Map();
-    this.attaching = new Map();
-    this.contexts = new Set();
-    this.lanes = new Map();
+    for (const name of 'internals calls targets sessions guardians privates attaching lanes'.split(
+      ' '
+    ))
+      this[name] = new Map();
+    for (const name of ['shown', 'cut', 'contexts']) this[name] = new Set();
     this.events = Promise.resolve();
     this.closed = false;
     this.guarded = { onmessage: null, onclose: null };
@@ -447,15 +435,9 @@ class Guard {
     guarded.send = (text) => this.send(text);
     guarded.close = () => {
       if (this.closed) return;
+      const detach = (params) => ({ id: this.next++, method: 'Target.detachFromTarget', params });
       for (const { sessionId } of this.guardians.values())
-        if (sessionId)
-          connection.send(
-            JSON.stringify({
-              id: this.next++,
-              method: 'Target.detachFromTarget',
-              params: { sessionId },
-            })
-          );
+        if (sessionId) connection.send(JSON.stringify(detach({ sessionId })));
       this.finish();
       connection.close();
     };
@@ -623,7 +605,8 @@ class Guard {
   }
 
   protectedFrame(frame) {
-    return frame && !errorFrame(frame) && !this.extensionFrame(frame) && this.is.frame(frame);
+    if (errorFrame(frame)) return !frame.parentId && this.is.url(frame.unreachableUrl);
+    return Boolean(frame) && !this.extensionFrame(frame) && this.is.frame(frame);
   }
 
   async known(targetId) {
@@ -652,7 +635,7 @@ class Guard {
     this.targets.set(info.targetId, info);
     if (!first || info.type !== 'page' || !info.openerId) return;
     const opener = this.targets.get(info.openerId);
-    const noopener = info.url === '' && info.canAccessOpener === false;
+    const noopener = info.canAccessOpener === false;
     if (this.heldLine(info) || (opener && this.is.target(opener) && !noopener)) hold(info.targetId);
   }
 
@@ -685,31 +668,40 @@ class Guard {
     return false;
   }
 
-  guardian(targetId, waiting = false) {
+  guardian(targetId, mode = undefined) {
     let guardian = this.guardians.get(targetId);
     if (!guardian) {
       guardian = { sessionId: null, frames: new Map(), ...worlds() };
-      guardian.checked = this.arm(targetId, guardian);
-      guardian.ready = waiting ? guardian.fetching.then(Boolean) : guardian.checked;
+      guardian.attached = new Promise((resolve) => {
+        guardian.armed = resolve;
+      });
+      guardian.checked = this.arm(targetId, guardian, mode);
+      guardian.ready = mode === 'paused' ? guardian.attached : guardian.checked;
       this.guardians.set(targetId, guardian);
     }
     return guardian.ready;
   }
 
-  async arm(targetId, guardian) {
-    let fetched;
-    guardian.fetching = new Promise((resolve) => {
-      fetched = resolve;
-    });
+  async arm(targetId, guardian, mode) {
     const attaching = this.internal('Target.attachToTarget', { targetId, flatten: true });
     this.attaching.set(targetId, attaching);
     const sessionId = (await attaching).result?.sessionId;
     if (sessionId) this.privates.set(sessionId, targetId);
     this.attaching.delete(targetId);
-    if (!sessionId) return fetched(this.lose(targetId, false));
+    if (!sessionId) return guardian.armed(this.lose(targetId, false));
     guardian.sessionId = sessionId;
+    const current = () => this.guardians.get(targetId) === guardian;
+    if (mode === 'watch') {
+      const committed = new Promise((resolve) => {
+        guardian.committed = resolve;
+        setTimeout(resolve, WATCH_MS).unref?.();
+      });
+      await this.internal('Page.enable', {}, sessionId);
+      await committed;
+      if (!current()) return false;
+    }
     const fetching = this.internal('Fetch.enable', { patterns: ARM }, sessionId);
-    void fetching.then((step) => fetched(!step.error && this.guardians.get(targetId) === guardian));
+    guardian.armed(current());
     const steps = await Promise.all([
       fetching,
       this.internal('Page.enable', {}, sessionId),
@@ -771,20 +763,11 @@ class Guard {
     const guardian = this.guardians.get(targetId);
     if (!guardian) return;
     if (method === 'Fetch.requestPaused') {
-      const { requestId, frameId } = params;
+      const { requestId } = params;
       if (!this.is.url(params.request?.url))
         return void this.internal('Fetch.continueRequest', { requestId }, sessionId);
-      if (guardian.frames.get(frameId)?.parentId)
-        return void this.internal(
-          'Fetch.failRequest',
-          { requestId, errorReason: 'BlockedByClient' },
-          sessionId
-        );
-      return void this.internal(
-        'Fetch.fulfillRequest',
-        { requestId, responseCode: 204 },
-        sessionId
-      );
+      const blocked = { requestId, errorReason: 'BlockedByClient' };
+      return void this.internal('Fetch.failRequest', blocked, sessionId);
     }
     if (method.startsWith('Runtime.')) return learn(guardian, this.is, method, params);
     if (method === 'Page.frameAttached')
@@ -793,6 +776,7 @@ class Guard {
     if (method === 'Page.frameNavigated' && params.frame?.id) {
       guardian.frames.set(params.frame.id, params.frame);
       if (this.framesProtected(guardian)) this.lose(targetId, true);
+      if (!params.frame.parentId) guardian.committed?.();
     }
     if (method === 'Inspector.detached' || method === 'Inspector.targetCrashed')
       this.lose(targetId, false);
@@ -851,6 +835,7 @@ class Guard {
       type: type ?? this.targets.get(targetId)?.type,
       requests: new Map(),
       hiddenRequests: new Set(),
+      extras: new Map(),
       paused: new Set(),
       streams: new Set(),
       ...worlds(),
@@ -873,42 +858,54 @@ class Guard {
   }
 
   networkEvent(session, message) {
-    const { method, params = {}, sessionId } = message;
-    const url = params.request?.url ?? params.response?.url ?? params.url;
-    const hidden =
-      this.is.url(url) ||
-      this.is.url(params.documentURL) ||
-      this.is.url(params.redirectResponse?.url) ||
-      session.hiddenRequests.has(params.requestId);
-    if (method === 'Fetch.requestPaused' || method === 'Fetch.authRequired') {
-      if (hidden) {
-        const { requestId } = params;
-        return void this.internal('Fetch.continueRequest', { requestId }, sessionId);
-      }
-      remember(session.paused, params.requestId);
+    const { method, params = {} } = message;
+    const { requestId, networkId } = params;
+    const direct = params.request?.url ?? params.response?.url ?? params.url;
+    const url = direct ?? session.requests.get(requestId);
+    const moved = header(
+      params.responseHeaders ?? params.headers ?? params.response?.headers,
+      'location'
+    );
+    const hops = [
+      url,
+      params.documentURL,
+      params.redirectResponse?.url,
+      URL.parse(moved, url)?.href,
+    ];
+    const ids = [requestId, networkId].filter((id) => id !== undefined);
+    if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id)))
+      return this.hideRequest(session, message, ids);
+    if (/^Fetch\.(?:requestPaused|authRequired)$/.test(method)) {
+      remember(session.paused, requestId);
       return this.deliver(message);
     }
-    const { requestId } = params;
-    if (hidden) {
-      if (session.requests.delete(requestId) && !method.startsWith('Fetch.'))
-        this.deliver({
-          method: 'Network.loadingFailed',
-          sessionId,
-          params: {
-            requestId,
-            timestamp: params.timestamp,
-            type: params.type ?? 'Other',
-            errorText: 'net::ERR_BLOCKED_BY_CLIENT',
-            canceled: false,
-          },
-        });
-      return remember(session.hiddenRequests, requestId);
+    const extra = method.endsWith('ExtraInfo');
+    if (extra && url === undefined)
+      return bounded(session.extras, requestId, [
+        ...(session.extras.get(requestId) ?? []),
+        message,
+      ]);
+    if (direct !== undefined) bounded(session.requests, requestId, direct, 4096);
+    const safe = extra && this.cookieSafe(url);
+    this.deliver(extra ? { ...message, params: cookieless(params, this.is, safe) } : message);
+    const waiting = direct !== undefined && session.extras.get(requestId);
+    session.extras.delete(requestId);
+    for (const held of waiting || []) this.networkEvent(session, held);
+  }
+
+  hideRequest(session, { method, params, sessionId }, ids) {
+    const paused = /^Fetch\.(?:requestPaused|authRequired)$/.test(method);
+    const { timestamp, type = 'Other', requestId, networkId } = params;
+    const errorText = 'net::ERR_BLOCKED_BY_CLIENT';
+    for (const id of ids) {
+      const failed = { requestId: id, timestamp, type, errorText, canceled: false };
+      if (session.requests.delete(id) && (id === networkId || !paused))
+        this.deliver({ method: 'Network.loadingFailed', sessionId, params: failed });
+      session.paused.delete(id);
+      session.extras.delete(id);
+      remember(session.hiddenRequests, id);
     }
-    if (url !== undefined || !session.requests.has(requestId))
-      bounded(session.requests, requestId, url ?? session.requests.get(requestId), 4096);
-    if (!method.endsWith('ExtraInfo')) return this.deliver(message);
-    const safe = this.cookieSafe(session.requests.get(requestId));
-    this.deliver({ ...message, params: cookieless(params, this.is, safe) });
+    if (paused) void this.internal('Fetch.continueRequest', { requestId }, sessionId);
   }
 
   cookieSafe(url) {
@@ -958,18 +955,37 @@ class Guard {
     const parent = parentId === undefined ? null : this.sessions.get(parentId);
     if (parentId !== undefined && !parent) return;
     await this.vet(info);
+    const blank = ['', 'about:blank'].includes(info.url);
+    const watch = waitingForDebugger && blank && (info.type === 'iframe' || info.openerId);
+    if (!watch) return this.admit(message, parent, waitingForDebugger && 'paused');
+    void this.internal('Runtime.runIfWaitingForDebugger', {}, sessionId);
+    void this.admit(message, parent, 'watch');
+  }
+
+  async admit(message, parent, mode) {
+    const { params, sessionId: parentId } = message;
+    const { sessionId, targetInfo: info, waitingForDebugger } = params;
+    let shown = info;
     let admitted = !this.hidden(info, parent);
     if (admitted && GUARDED_TYPES.has(info.type))
-      admitted = await this.guardian(info.targetId, waitingForDebugger);
+      admitted = await this.guardian(info.targetId, mode);
+    if (admitted && mode === 'watch') {
+      const { targetId } = info;
+      shown = (await this.internal('Target.getTargetInfo', { targetId })).result?.targetInfo;
+      this.note(shown);
+      admitted = Boolean(shown) && !this.hidden(shown, parent);
+    }
     if (!admitted && parent?.type === 'tab') this.cutTarget(parent.targetId);
     if (!admitted || this.cut.has(info.targetId)) {
-      if (waitingForDebugger) void this.internal('Runtime.runIfWaitingForDebugger', {}, sessionId);
+      if (mode === 'paused') void this.internal('Runtime.runIfWaitingForDebugger', {}, sessionId);
       void this.internal('Target.detachFromTarget', { sessionId }, parentId);
       return;
     }
     this.adopt(sessionId, info.targetId, parentId, info.type);
     this.shown.add(info.targetId);
-    this.deliver(message);
+    const waiting = waitingForDebugger && mode !== 'watch';
+    const targetInfo = shown;
+    this.deliver({ ...message, params: { ...params, targetInfo, waitingForDebugger: waiting } });
   }
 }
 

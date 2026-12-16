@@ -53,45 +53,50 @@ export function agentFacts(stage) {
 const AGENT_BUDGET = 25 * 60 * 1000;
 const AGENT_STALL = 5 * 60 * 1000;
 
-function agentProgress() {
-  const row = document
-    .querySelector('slicc-app')
-    ?.model?.updates?.list?.()
-    .find((item) => item.id === 'agent');
+function agentState(seen) {
+  const model = document.querySelector('slicc-app')?.model;
+  const row = model?.updates?.list?.().find((item) => item.id === 'agent');
   const progress = row?.progress;
-  return progress ? `${progress.phase} ${progress.done}/${progress.total}` : null;
+  const accounts = model?.settings?.accounts?.();
+  const facts = {
+    row: row?.state ?? 'no-row',
+    progress: progress ? `${progress.phase} ${progress.done}/${progress.total}` : null,
+    ready: model?.updates?.ready?.() === true,
+    attached: Array.isArray(accounts) && accounts.length > 0,
+  };
+  const now = JSON.stringify(facts);
+  if (seen === undefined) return now;
+  const settled = facts.row === 'failed' || (facts.ready && facts.attached);
+  return now !== seen || settled ? now : false;
 }
 
 async function awaitAttachment(page, diagnostic) {
   const start = Date.now();
-  let moved = start;
-  let seen;
+  let seen = await within(page.evaluate(agentState), 5000, 'agent state').catch(() => 'unknown');
   for (;;) {
-    const facts = await within(page.evaluate(agentFacts), 5000, 'agent facts').catch(() => null);
-    const progress = await within(page.evaluate(agentProgress), 5000, 'agent progress').catch(
-      () => null
-    );
-    const now = Date.now();
-    const key = JSON.stringify([facts?.agentRow, progress, facts?.updatesReady]);
-    if (key !== seen) {
-      seen = key;
-      moved = now;
-      diagnostic(
-        `agent attachment after ${Math.round((now - start) / 1000)} s: ${facts?.agentRow ?? 'unknown'}${progress ? ` ${progress}` : ''}`
-      );
-    }
-    if (facts?.agentRow === 'failed') throw new Error('setup-inconclusive: agent install failed');
-    if (facts?.updatesReady && facts.accountsPresent) return facts;
-    if (now - moved >= AGENT_STALL)
-      throw new Error(`setup-inconclusive: agent attachment stalled in ${seen}`);
-    if (now - start >= AGENT_BUDGET)
-      throw new Error(`setup-inconclusive: agent attachment not observed in ${seen}`);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const { row, ready, attached } = JSON.parse(seen === 'unknown' ? '{}' : seen);
+    diagnostic(`agent attachment after ${Math.round((Date.now() - start) / 1000)} s: ${seen}`);
+    if (row === 'failed') throw new Error('setup-inconclusive: agent install failed');
+    if (ready && attached) return seen;
+    const left = AGENT_BUDGET - (Date.now() - start);
+    if (left <= 0) throw new Error(`setup-inconclusive: agent attachment not observed in ${seen}`);
+    const next = await page
+      .waitForFunction(agentState, seen, { timeout: Math.min(AGENT_STALL, left) })
+      .then(async (handle) => {
+        try {
+          return await handle.jsonValue();
+        } finally {
+          await handle.dispose();
+        }
+      })
+      .catch(() => null);
+    if (next === null) throw new Error(`setup-inconclusive: agent attachment stalled in ${seen}`);
+    seen = next;
   }
 }
 
 async function awaitAgent(page, diagnostic) {
-  diagnostic(`agent attachment: ${JSON.stringify(await awaitAttachment(page, diagnostic))}`);
+  diagnostic(`agent attachment: ${await awaitAttachment(page, diagnostic)}`);
   const result = await page
     .waitForFunction(agentFacts, 'catalog', { timeout: 180000 })
     .then(async (handle) => {

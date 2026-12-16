@@ -170,7 +170,7 @@ test("over the guarded extension route, an agent's Back from an ordinary page to
       )
     );
     return refused.length > 0 &&
-      [BLANKED, seven, elsewhere].includes(at.href) &&
+      ([BLANKED, seven, elsewhere].includes(at.href) || at.href.startsWith('chrome-error:')) &&
       at.ready === 'complete'
       ? { done: true, ...at }
       : at;
@@ -192,7 +192,7 @@ test("over the guarded extension route, an agent's Back from an ordinary page to
     LOST
   );
   assert.ok(
-    [BLANKED, seven, elsewhere].includes(landed.href),
+    [BLANKED, seven, elsewhere].includes(landed.href) || landed.href.startsWith('chrome-error:'),
     `the Back went somewhere unexpected: ${landed.href}`
   );
 
@@ -218,7 +218,13 @@ test("over the guarded extension route, an agent's Back from an ordinary page to
       LOST
     );
   }
-  if (landed.href === elsewhere) {
+  if (landed.href.startsWith('chrome-error:')) {
+    assert.match(
+      after.read.error?.message ?? '',
+      /^slicc: refused:/,
+      `the blocked Back leaves an error page the agent can't read: ${JSON.stringify(after.read).slice(0, 300)}`
+    );
+  } else if (landed.href === elsewhere) {
     assert.match(
       after.read.result?.result?.value ?? '',
       /id="elsewhere"/,

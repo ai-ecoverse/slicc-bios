@@ -1534,25 +1534,30 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
     { expression: `location.href = ${JSON.stringify(`${VAULT}?walked`)}` },
     walking
   );
-  await new Promise((resolve) => setTimeout(resolve, 3000));
+  await page.within(
+    20000,
+    (session) =>
+      window.guarded.events.some(
+        (event) =>
+          event.method === 'Target.detachedFromTarget' && event.params?.sessionId === session
+      ),
+    walking
+  );
   assert.ok(
     !heard.some((hit) => hit.path === '/vault?walked'),
     `the walk into the vault is failed at the request: ${JSON.stringify(heard)}`
   );
-  const walkerUrl = `http://localhost:${standPort}/walker`;
-  assert.equal(
-    (await send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, walking))
-      .result?.result?.value,
-    walkerUrl,
-    'the walk into the vault is blocked, the tab stays on its page, and the client keeps its session'
+  assert.match(
+    (await send('Runtime.evaluate', { expression: 'location.href' }, walking)).error?.message ?? '',
+    /^slicc: refused:/,
+    'the tab left on the blocked error page is cut: its session is refused'
   );
-  assert.equal((await devtools('/json/list')).find((tab) => tab.id === walker)?.url, walkerUrl);
   assert.equal(
-    (await send('Target.getTargetInfo', { targetId: walker })).result?.targetInfo.url,
-    walkerUrl
+    (await send('Target.attachToTarget', { targetId: walker, flatten: true })).error?.message,
+    REFUSAL,
+    'and it stays refused'
   );
-  assert.equal((await send('Target.activateTarget', { targetId: walker })).error, undefined);
-  assert.equal(await listed(walker), true);
+  assert.equal(await listed(walker), true, 'the tab itself still exists');
   const seen = JSON.stringify(await events());
   assert.ok(!seen.includes('VAULT') && !seen.includes('vault.sliccy.ai'), seen.slice(0, 2000));
 
