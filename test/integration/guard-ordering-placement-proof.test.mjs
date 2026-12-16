@@ -164,7 +164,7 @@ for (const [method, refused] of [
   test(`residual a privately placed child turning protected in flight ${refused ? 'refuses' : 'keeps'} the parent ${method} at release`, {
     timeout: 5000,
   }, async (t) => {
-    const { wire, child, session } = await placed(t);
+    const { wire, child, session } = await placed(t, true);
     wire.hold((message) => message.id < 2 ** 30 && message.method === method);
     const read = wire.request(method, { type: 'mouseMoved', x: 1, y: 1 }, session);
     const sent = () =>
@@ -173,6 +173,10 @@ for (const [method, refused] of [
     for (; turns < 200 && !sent(); turns += 1) await flush();
     const held = sent();
     assert.ok(held, `${method} did not reach the wire within ${turns} turns`);
+    assert.equal(
+      wire.delivered.some((message) => message.id === read.id),
+      false
+    );
     const frame = {
       ...child.tree.frame,
       url: `${protectedOrigin}/private`,
