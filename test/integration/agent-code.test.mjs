@@ -143,7 +143,7 @@ test("after an agent update that changes a module and a dependency's entry (the 
   );
   t.diagnostic(
     packages.length
-      ? `the page loads ${packages.length} packages from /opt/agent besides the agent, so the update also moves @earendil-works/chord's entry`
+      ? `the page loads ${packages.length} packages from /opt/agent besides the agent, so the update also moves @earendil-works/chord's entry: ${packages.join(', ')}`
       : 'the page loads no package from /opt/agent besides the agent (a bundled agent), so the moved entry is the worker-side slicc-kernel only'
   );
   const entries = await upgrade(page, chord);
@@ -170,6 +170,9 @@ test("after an agent update that changes a module and a dependency's entry (the 
     },
     chord ? 'next' : null
   );
+  t.diagnostic(
+    `after Restart agent: ${JSON.stringify(await page.evaluate(() => window.agentBuild()))}`
+  );
   const again = (await transformed(page)).slice(before.length).filter(({ url }) => served.has(url));
   assert.ok(again.length > 0, 'Restart agent fetched none of the modules the agent had served');
   assert.deepEqual(
@@ -194,6 +197,9 @@ test("after an agent update that changes a module and a dependency's entry (the 
       return build.adapter === 'next' && build.dependency === 'next' && build.chord === wanted;
     },
     chord ? 'next' : null
+  );
+  t.diagnostic(
+    `after the next load: ${JSON.stringify(await page.evaluate(() => window.agentBuild()))}`
   );
   assert.deepEqual(page.errors, []);
 });
