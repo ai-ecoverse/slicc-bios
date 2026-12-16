@@ -1,0 +1,6 @@
+{
+  "candidate": "787f0197fb2c460a36152c9b48869368c8652a74",
+  "branch": "bb/b2020-walker-red-family-walker-blank-and-protect-thr_a8f3sdtuw2",
+  "family": "walker",
+  "files": ["test/integration/guard-state-blocked-start.test.mjs", "test/integration/cdp.test.mjs", "test/integration/link.test.mjs", "test/integration/guard-state-deferred.test.mjs"]
+}
