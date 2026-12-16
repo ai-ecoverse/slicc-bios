@@ -61,13 +61,45 @@ export const DETACH_ANSWERS = Object.freeze([
   'ok',
 ]);
 
+export const DETACH_CALLERS = Object.freeze([
+  'unmarked',
+  'guardian retirement',
+  'cancelled wire attach',
+  'private inspection release',
+]);
+
+export const DETACH_ARRIVALS = Object.freeze([
+  'not before reply',
+  'before dispatch',
+  'between dispatch and reply',
+]);
+
 const FATAL = 'this.fatalClose()';
+const HEAD = '  async detachPrivate(sessionId, retired, release) {\n';
+const RECEIVED =
+  '  received(text, eligible, tabReceipt, stamp, original) {\n    const message = parse(text);\n';
+const CALLERS = [
+  [
+    'await this.detachPrivate(session, ownsSession && retired?.nav === nav && retired);',
+    'await ((this.stockCaller = 1), this.detachPrivate(session, ownsSession && retired?.nav === nav && retired));',
+  ],
+  [
+    'await this.detachPrivate(session);',
+    'await ((this.stockCaller = 2), this.detachPrivate(session));',
+  ],
+  [
+    'this.detachPrivate(session, undefined, inspection)',
+    '((this.stockCaller = 3), this.detachPrivate(session, undefined, inspection))',
+  ],
+];
 const DETACH =
   "    const answer = await this.call('Target.detachFromTarget', { sessionId }).catch(() => null);\n";
 const METHOD = /^ {2}(?:async )?([A-Za-z]+)\(/;
 
 export function fatalSiteBuild(source) {
   if (source.split(DETACH).length !== 2) throw new Error('one private detach anchor');
+  for (const anchor of [HEAD, RECEIVED, ...CALLERS.map(([from]) => from)])
+    if (source.split(anchor).length !== 2) throw new Error('one anchor: ' + anchor.trim());
   const lines = source.split('\n');
   const sites = [];
   const out = lines.map((line, n) => {
@@ -82,13 +114,25 @@ export function fatalSiteBuild(source) {
   });
   if (sites.length !== FATAL_SITES.length || sites.some((at, i) => at !== i))
     throw new Error('the fatal close sites changed');
-  return out
+  let built = out
     .join('\n')
     .replace(
       DETACH,
       DETACH.slice(0, -1) +
-        'globalThis.stockDetachAnswer = answer ? (TIMEOUTS.has(answer) ? 1 : answer.error ? 2 : answer.sessionId !== undefined ? 3 : invalidAck(answer.result) ? 4 : 5) : 0;globalThis.stockDetachSeen = this.detachedSessions.has(sessionId);\n'
+        'globalThis.stockDetachAnswer = answer ? (TIMEOUTS.has(answer) ? 1 : answer.error ? 2 : answer.sessionId !== undefined ? 3 : invalidAck(answer.result) ? 4 : 5) : 0;globalThis.stockDetachSeen = this.detachedSessions.has(sessionId);globalThis.stockDetachCaller = stockCaller;globalThis.stockDetachArrival = stockBefore ? 1 : this.stockArrived?.has(sessionId) ? 2 : 0;globalThis.stockDetachRoot = this.stockRootArrived?.has(sessionId) === true;\n'
+    )
+    .replace(
+      HEAD,
+      HEAD +
+        '    const stockCaller = this.stockCaller ?? 0;this.stockCaller = 0;const stockBefore = this.stockArrived?.has(sessionId) === true;\n'
+    )
+    .replace(
+      RECEIVED,
+      RECEIVED +
+        "    try { if (message?.method === 'Target.detachedFromTarget' && typeof message.params?.sessionId === 'string') { (this.stockArrived ??= new Set()).add(message.params.sessionId); if (message.sessionId === undefined) (this.stockRootArrived ??= new Set()).add(message.params.sessionId); } } catch {}\n"
     );
+  for (const [from, to] of CALLERS) built = built.replace(from, to);
+  return built;
 }
 
 const LINK_ENDED = new Set(['the browser closed']);
@@ -116,7 +160,10 @@ export function connectionEnd(unguarded) {
     childKnown = false,
     fatalSite = 'unmeasured',
     lastDetachAnswer = 'unmeasured',
-    detachKnownAtAnswer = 'unmeasured';
+    detachKnownAtAnswer = 'unmeasured',
+    detachCaller = 'unmeasured',
+    privateDetachArrival = 'unmeasured',
+    privateDetachAtRoot = 'unmeasured';
   const note = (event) => {
     if (END_EVENTS.includes(event) && !order.includes(event)) order.push(event);
   };
@@ -160,12 +207,18 @@ export function connectionEnd(unguarded) {
       note('client socket closed');
     },
     guard(read) {
-      const [site, detach, seen] = Array.isArray(read) ? read : [];
+      const [site, detach, seen, caller, arrival, root] = Array.isArray(read) ? read : [];
       if (site === null) fatalSite = 'none';
       else if (Number.isInteger(site)) fatalSite = FATAL_SITES[site] ?? 'other';
       if (detach === null) lastDetachAnswer = 'none';
       else if (Number.isInteger(detach)) lastDetachAnswer = DETACH_ANSWERS[detach] ?? 'other';
       if (typeof seen === 'boolean') detachKnownAtAnswer = seen;
+      if (caller === null) detachCaller = 'none';
+      else if (Number.isInteger(caller)) detachCaller = DETACH_CALLERS[caller] ?? 'other';
+      if (arrival === null) privateDetachArrival = 'none';
+      else if (Number.isInteger(arrival))
+        privateDetachArrival = DETACH_ARRIVALS[arrival] ?? 'other';
+      if (typeof root === 'boolean') privateDetachAtRoot = root;
     },
     report() {
       return {
@@ -176,6 +229,9 @@ export function connectionEnd(unguarded) {
         fatalSite,
         lastDetachAnswer,
         detachKnownAtAnswer,
+        detachCaller,
+        privateDetachArrival,
+        privateDetachAtRoot,
       };
     },
   };
@@ -203,6 +259,14 @@ export function endLine(label, failed, report) {
       : 'unmeasured',
     detachKnownAtAnswer:
       typeof r.detachKnownAtAnswer === 'boolean' ? r.detachKnownAtAnswer : 'unmeasured',
+    detachCaller: [...DETACH_CALLERS, 'none', 'other'].includes(r.detachCaller)
+      ? r.detachCaller
+      : 'unmeasured',
+    privateDetachArrival: [...DETACH_ARRIVALS, 'none', 'other'].includes(r.privateDetachArrival)
+      ? r.privateDetachArrival
+      : 'unmeasured',
+    privateDetachAtRoot:
+      typeof r.privateDetachAtRoot === 'boolean' ? r.privateDetachAtRoot : 'unmeasured',
   };
   return 'STOCK-REMOVAL-END ' + label + ' ' + JSON.stringify(safe);
 }

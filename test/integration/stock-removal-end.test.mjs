@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   connectionEnd,
   DETACH_ANSWERS,
+  DETACH_ARRIVALS,
+  DETACH_CALLERS,
   END_EVENTS,
   END_REASONS,
   END_STAGES,
@@ -59,10 +61,13 @@ test('the link removal end line keeps only fixed enums, flags and first-seen ord
     'childKnown',
     'closeReason',
     'closeStage',
+    'detachCaller',
     'detachKnownAtAnswer',
     'fatalSite',
     'lastDetachAnswer',
     'order',
+    'privateDetachArrival',
+    'privateDetachAtRoot',
   ]);
   assert.deepEqual(body, {
     closeReason: 'guard session unguarded',
@@ -80,6 +85,9 @@ test('the link removal end line keeps only fixed enums, flags and first-seen ord
     fatalSite: 'unmeasured',
     lastDetachAnswer: 'unmeasured',
     detachKnownAtAnswer: 'unmeasured',
+    detachCaller: 'unmeasured',
+    privateDetachArrival: 'unmeasured',
+    privateDetachAtRoot: 'unmeasured',
   });
   for (const raw of [ID, SECRET, 'vault', 'token', pub.parent, 'slicc: refused'])
     assert.equal(text.includes(raw), false, 'no raw value: ' + raw);
@@ -115,6 +123,9 @@ test('an unknown stage, a foreign frame and a malformed report stay unmeasured o
     fatalSite: 'unmeasured',
     lastDetachAnswer: 'unmeasured',
     detachKnownAtAnswer: 'unmeasured',
+    detachCaller: 'unmeasured',
+    privateDetachArrival: 'unmeasured',
+    privateDetachAtRoot: 'unmeasured',
   });
   const forged = parsed(
     endLine('playwright-link-removal', true, {
@@ -125,6 +136,9 @@ test('an unknown stage, a foreign frame and a malformed report stay unmeasured o
       fatalSite: SECRET,
       lastDetachAnswer: ID,
       detachKnownAtAnswer: 'true',
+      detachCaller: SECRET,
+      privateDetachArrival: ID,
+      privateDetachAtRoot: 1,
       extra: ID,
     })
   );
@@ -136,6 +150,9 @@ test('an unknown stage, a foreign frame and a malformed report stay unmeasured o
     fatalSite: 'unmeasured',
     lastDetachAnswer: 'unmeasured',
     detachKnownAtAnswer: 'unmeasured',
+    detachCaller: 'unmeasured',
+    privateDetachArrival: 'unmeasured',
+    privateDetachAtRoot: 'unmeasured',
   });
   assert.deepEqual(
     endLine('playwright-link-removal', true, undefined) &&
@@ -148,59 +165,106 @@ test('an unknown stage, a foreign frame and a malformed report stay unmeasured o
       fatalSite: 'unmeasured',
       lastDetachAnswer: 'unmeasured',
       detachKnownAtAnswer: 'unmeasured',
+      detachCaller: 'unmeasured',
+      privateDetachArrival: 'unmeasured',
+      privateDetachAtRoot: 'unmeasured',
     }
   );
   assert.equal(END_EVENTS.length, new Set(END_EVENTS).size);
   assert.equal(END_STAGES.length, new Set(END_STAGES).size);
 });
 
-test('the guard close site and private detach answer map only to fixed names', () => {
+test('the guard close site and private detach facts map only to fixed names', () => {
   const read = (value) => {
     const end = connectionEnd(UNGUARDED);
     end.guard(value);
-    return parsed(endLine('puppeteer-link-removal', true, end.report())).body;
+    const body = parsed(endLine('puppeteer-link-removal', true, end.report())).body;
+    return [
+      body.fatalSite,
+      body.lastDetachAnswer,
+      body.detachKnownAtAnswer,
+      body.detachCaller,
+      body.privateDetachArrival,
+      body.privateDetachAtRoot,
+    ];
   };
-  assert.deepEqual(
-    [read([1, 2, false]), read([null, null, null]), read([99, 99, true]), read(SECRET)].map(
-      ({ fatalSite, lastDetachAnswer, detachKnownAtAnswer }) => [
-        fatalSite,
-        lastDetachAnswer,
-        detachKnownAtAnswer,
-      ]
-    ),
-    [
-      ['detachPrivate', 'error reply', false],
-      ['none', 'none', 'unmeasured'],
-      ['other', 'other', true],
-      ['unmeasured', 'unmeasured', 'unmeasured'],
-    ]
-  );
+  assert.deepEqual(read([1, 2, false, 1, 0, false]), [
+    'detachPrivate',
+    'error reply',
+    false,
+    'guardian retirement',
+    'not before reply',
+    false,
+  ]);
+  assert.deepEqual(read([null, null, null, null, null, null]), [
+    'none',
+    'none',
+    'unmeasured',
+    'none',
+    'none',
+    'unmeasured',
+  ]);
+  assert.deepEqual(read([99, 99, true, 99, 99, true]), [
+    'other',
+    'other',
+    true,
+    'other',
+    'other',
+    true,
+  ]);
+  assert.deepEqual(read(SECRET), Array(6).fill('unmeasured'));
+  assert.deepEqual(read([0, 5, true, 3, 2, 'x']).slice(3), [
+    'private inspection release',
+    'between dispatch and reply',
+    'unmeasured',
+  ]);
   assert.equal(DETACH_ANSWERS.length, 6);
+  assert.equal(DETACH_CALLERS.length, 4);
+  assert.equal(DETACH_ARRIVALS.length, 3);
 });
 
-test('the fatal site build marks each fatal close by its method and the detach answer', () => {
+test('the fatal site build marks each fatal close, detach caller and private detach arrival', () => {
   const detach =
     '    const answer = await this.call(' +
     "'Target.detachFromTarget', { sessionId }).catch(() => null);";
-  const source = FATAL_SITES.map(
-    (name, i) =>
-      '  ' +
-      (i % 2 ? 'async ' : '') +
-      name +
-      '(sessionId) {\n' +
-      (name === 'detachPrivate' ? detach + '\n' : '') +
-      '    if (x) this.fatalClose();\n  }'
-  ).join('\n\n');
+  const callers = [
+    '        await this.detachPrivate(session, ownsSession && retired?.nav === nav && retired);',
+    '      await this.detachPrivate(session);',
+    '      x = this.detachPrivate(session, undefined, inspection);',
+  ];
+  const received =
+    '  received(text, eligible, tabReceipt, stamp, original) {\n    const message = parse(text);';
+  const source = [
+    ...FATAL_SITES.map(
+      (name, i) =>
+        '  ' +
+        (i % 2 ? 'async ' : '') +
+        name +
+        (name === 'detachPrivate' ? '(sessionId, retired, release)' : '(sessionId)') +
+        ' {\n' +
+        (name === 'detachPrivate' ? detach + '\n' : '') +
+        (callers[i] ? callers[i] + '\n' : '') +
+        '    if (x) this.fatalClose();\n  }'
+    ),
+    received + '\n    return message;\n  }',
+  ].join('\n\n');
   const built = fatalSiteBuild(source);
   FATAL_SITES.forEach((_, i) =>
     assert.ok(built.includes('(globalThis.stockFatalSite ??= ' + i + ', this.fatalClose())'))
   );
+  [1, 2, 3].forEach((n) => assert.ok(built.includes('(this.stockCaller = ' + n + ')')));
   assert.equal(built.split('stockDetachAnswer').length, 2);
-  const restored = built
-    .replace(/\(globalThis\.stockFatalSite \?\?= \d, (this\.fatalClose\(\))\)/g, '$1')
-    .replace(/globalThis\.stockDetach[^\n]*/, '');
-  assert.equal(restored, source);
+  assert.equal(built.split('globalThis.stockDetachArrival').length, 2);
+  assert.equal(built.split('this.stockArrived ??= new Set()').length, 2);
+  assert.equal(built.split('\n').length, source.split('\n').length + 2);
+  const marked = /stockFatalSite|stockCaller|stockDetach|stockArrived|stockRootArrived/;
+  for (const line of source.split('\n'))
+    if (!line.includes('fatalClose') && !line.includes('detachPrivate('))
+      assert.ok(built.split('\n').some((b) => b.startsWith(line)), 'kept: ' + line.trim());
+  assert.ok(built.split('\n').filter((b) => marked.test(b)).length >= 12);
   assert.throws(() => fatalSiteBuild(source.replace(detach, '')), /one private detach anchor/);
+  assert.throws(() => fatalSiteBuild(source.replace(callers[1], '')), /one anchor/);
+  assert.throws(() => fatalSiteBuild(source.replace(received, '')), /one anchor/);
   assert.throws(
     () => fatalSiteBuild(source.replace('sendOwned', 'renamed')),
     /the fatal close sites changed/

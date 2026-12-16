@@ -384,6 +384,9 @@ async function bridge(t, route, removal) {
           globalThis.stockFatalSite ?? null,
           globalThis.stockDetachAnswer ?? null,
           globalThis.stockDetachSeen ?? null,
+          globalThis.stockDetachCaller ?? null,
+          globalThis.stockDetachArrival ?? null,
+          globalThis.stockDetachRoot ?? null,
         ]);
     } catch {
       chrome.overrides.delete('/seed/guard.js');
