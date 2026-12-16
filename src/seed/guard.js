@@ -734,7 +734,8 @@ const contentRead = (method = '') =>
   RENDERED.has(method) ||
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
 const sealedAllowed = new Set(catalog.protectedOrigins.sealedAllowed);
-const sealable = (method = '') => Boolean(method) && !sealedAllowed.has(method);
+const sealable = (method = '') =>
+  Boolean(method) && !sealedAllowed.has(method) && method !== 'Page.stopScreencast';
 const subscriptionAck = (method = '') =>
   sealedAllowed.has(method) &&
   ((method.endsWith('.enable') && method !== 'Fetch.enable') ||
