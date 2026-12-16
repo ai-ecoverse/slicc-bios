@@ -6113,6 +6113,7 @@ class Guard {
         if (
           nav.scrubTicket !== ticket ||
           !ticket.denial ||
+          ticket.moved ||
           ticket.checking ||
           nav.retried ||
           Date.now() >= until
@@ -6163,7 +6164,8 @@ class Guard {
     if (!close && (!MOVES.has(method) || !this.shown.has(sessionId))) return;
     const nav = this.navs.get(close ? params.targetId : this.sessions.get(sessionId)?.targetId);
     if (!nav?.scrubTicket?.denial) return;
-    if (params.frameId === undefined || params.frameId === nav.scrubDocument?.id) nav.wiped();
+    if (params.frameId === undefined || params.frameId === nav.scrubDocument?.id)
+      nav.scrubTicket.moved = true;
   }
 
   wiping(nav, frame, sessionId) {
