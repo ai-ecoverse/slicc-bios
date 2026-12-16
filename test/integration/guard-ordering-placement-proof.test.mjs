@@ -156,6 +156,41 @@ test('residual a privately placed child on a protected document keeps parent pix
   assert.ok(wire.clients(mark).some((message) => message.method === 'DOM.getDocument'));
 });
 
+for (const [method, refused] of [
+  ['Page.captureScreenshot', true],
+  ['Input.dispatchMouseEvent', true],
+  ['DOM.getDocument', false],
+]) {
+  test(`residual a privately placed child turning protected in flight ${refused ? 'refuses' : 'keeps'} the parent ${method} at release`, {
+    timeout: 5000,
+  }, async (t) => {
+    const { wire, child, session } = await placed(t);
+    wire.hold((message) => message.id < 2 ** 30 && message.method === method);
+    const read = wire.request(method, { type: 'mouseMoved', x: 1, y: 1 }, session);
+    await flush();
+    const held = wire.held.find((message) => message.id === read.id);
+    assert.ok(held, `${method} reached the wire before the child changed`);
+    const frame = {
+      ...child.tree.frame,
+      url: `${protectedOrigin}/private`,
+      securityOrigin: protectedOrigin,
+    };
+    child.tree = { frame };
+    wire.emit({ method: 'Page.frameNavigated', sessionId: 'placement-child', params: { frame } });
+    await flush();
+    wire.hold(() => false);
+    wire.release(held);
+    const answer = await read.answer;
+    if (refused) {
+      assert.match(answer.error?.message ?? '', /^slicc: refused:/);
+      assert.equal(answer.result, undefined);
+    } else {
+      assert.equal(answer.error, undefined);
+      assert.ok(answer.result.root);
+    }
+  });
+}
+
 for (const outcome of ['malformed', 'metadata-error', 'tree-error', 'unanswered']) {
   test(`residual a privately placed child without a url keeps parent content ordinary despite a ${outcome} proof`, {
     timeout: 5000,
