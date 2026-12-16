@@ -2,7 +2,67 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import modelList from './fixtures/watcher-model-list.mjs';
 import { watcherState, whileReady } from './native-watcher.mjs';
+
+for (const [request, status] of [
+  ['GET /v1/models', '200 OK'],
+  ['POST /v1/chat/completions', '404 Not Found'],
+])
+  test(`the kernel-local model fixture serves ${request} as ${status}`, {
+    timeout: 2000,
+  }, async () => {
+    const output = [],
+      stages = [];
+    const closed = Promise.withResolvers();
+    const socket = {
+      readable: new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(`${request} HTTP/1.1\r\nHost: fixture\r\n\r\n`));
+          c.close();
+        },
+      }),
+      writable: new WritableStream({
+        write(bytes) {
+          output.push(new TextDecoder().decode(bytes));
+        },
+      }),
+      close: () => closed.resolve(),
+    };
+    const end = new Error('fixture listener closed');
+    let first = true;
+    const done = modelList({
+      argv: ['watcher-model-list', 'serve'],
+      write: (_, s) => stages.push(s.trim()),
+      net: {
+        listen: ({ host, port }) => {
+          assert.equal(host, '127.0.0.1');
+          assert.equal(port, 0);
+          return {
+            port: 42000,
+            async accept() {
+              if (first) {
+                first = false;
+                return socket;
+              }
+              await closed.promise;
+              throw end;
+            },
+          };
+        },
+      },
+    });
+    await assert.rejects(done, end);
+    const [head, body] = output.join('').split('\r\n\r\n');
+    assert.ok(head.startsWith(`HTTP/1.1 ${status}\r\n`));
+    assert.deepEqual(stages, ['listening 42000', status === '200 OK' ? 'listed' : 'unexpected']);
+    if (status === '200 OK')
+      assert.deepEqual(
+        JSON.parse(body).data.map(({ id }) => id),
+        ['watcher-fixture']
+      );
+    else assert.equal(body, '');
+  });
 
 function stream(expected) {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
@@ -30,7 +90,7 @@ test('only both complete, matching stock event kinds start the comparison', {
 
 for (const [event, reason] of [
   ['reconnecting', 'reconnecting'],
-  ['error', 'error'],
+  ['error', 'error/unknown'],
   ['inventory', 'unexpected-event'],
 ])
   test(`a watcher reporting ${event} instead of approvals yields a category, not a navigation outcome`, {
@@ -42,6 +102,23 @@ for (const [event, reason] of [
       whileReady([row.state], () => assert.fail('no measurement')),
       { message: `setup-inconclusive: approvals watcher ${reason}` }
     );
+  });
+
+for (const [message, category] of [
+  ['the agent is not running', 'agent-not-running'],
+  ['other fixture message', 'unknown'],
+])
+  test(`a stock retryable service-open error reports only EOPNOTSUPP/${category}, not readiness`, {
+    timeout: 2000,
+  }, async () => {
+    const row = stream('inventory');
+    row.child.stdout.write(
+      `${JSON.stringify({ schema: 1, event: 'error', retryable: true, message })}\n`
+    );
+    row.report('inventory');
+    await assert.rejects(row.state.ready(), {
+      message: `setup-inconclusive: inventory watcher service-open/EOPNOTSUPP/${category}`,
+    });
   });
 
 test('a watcher that exits after readiness invalidates an outstanding measurement', {

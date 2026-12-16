@@ -18,7 +18,7 @@ export function watcherState(child, expected) {
     lost.resolve();
   };
   child.once('error', () => fail('process-error'));
-  child.once('exit', () => fail('early-exit'));
+  child.once('exit', (code) => fail(code === 3 ? 'exit-no-control' : 'early-exit'));
   child.stdout.once('end', () => fail('output-ended'));
   child.stdout.on('error', () => fail('output-error'));
   child.stdout.setEncoding('utf8');
@@ -30,9 +30,18 @@ export function watcherState(child, expected) {
     for (const line of lines) {
       if (line.length > MAX_LINE) return fail('oversize');
       try {
-        const { schema, event } = JSON.parse(line);
-        if (schema !== 1 || event !== expected)
-          return fail(event === 'reconnecting' || event === 'error' ? event : 'unexpected-event');
+        const { schema, event, message, retryable } = JSON.parse(line);
+        if (schema !== 1) return fail('unexpected-event');
+        if (event === 'error') {
+          if (retryable === true)
+            return fail(
+              message === 'the agent is not running'
+                ? 'service-open/EOPNOTSUPP/agent-not-running'
+                : 'service-open/EOPNOTSUPP/unknown'
+            );
+          return fail('error/unknown');
+        }
+        if (event !== expected) return fail(event === 'reconnecting' ? event : 'unexpected-event');
       } catch {
         return fail('invalid-event');
       }

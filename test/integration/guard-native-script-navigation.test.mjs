@@ -4,6 +4,7 @@ import test from 'node:test';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
 import { guest, nativeBrowser, nativeHome, nativeRoute } from './native-jerk-case.mjs';
 import { whileReady } from './native-watcher.mjs';
+import { watcherAgent } from './native-watcher-agent.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
 async function catalog(cleanup) {
@@ -137,6 +138,8 @@ timeout = "4m"
       page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
     assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
     assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
+    await watcherAgent(page, cleanup);
+    t.diagnostic('agent attached; fixture model listed and selected (keyless); no inference');
     await page.evaluate(observePlacement);
     const watchers = watched ? watch() : [];
     const states = () => watchers.map((watcher) => watcher.state()).join(',') || 'none';
