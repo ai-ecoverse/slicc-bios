@@ -3537,6 +3537,7 @@ class Guard {
     }
     if (!Array.isArray(frames) || !frames.every(ordinaryFrame)) {
       retain();
+      if (Array.isArray(frames)) scope.privateUnproven = true;
       scope.privatePlacement = {
         outcome: 'suspended',
         framesRevision: list?.revision,
@@ -3546,6 +3547,7 @@ class Guard {
       return;
     }
     const rooted = this.privateFrameListRooted(list, frames, scope, loader);
+    scope.privateUnproven = false;
     if (rooted) {
       scope.privateProtected = false;
       for (const owner of list.remoteOwners)
@@ -3649,7 +3651,8 @@ class Guard {
     if (this.ownOrigin(targetId) || isHeld(targetId)) return true;
     const scope = this.scopes.get(targetId);
     if (!scope) return false;
-    if (scope.privateProtected || scope.knownProtectedOwner) return true;
+    if (scope.privateProtected || scope.knownProtectedOwner || this.unprovenOwner(targetId, scope))
+      return true;
     for (const [id, child] of this.targets) {
       if (
         child.type === 'iframe' &&
@@ -3683,6 +3686,20 @@ class Guard {
         return true;
     }
     return false;
+  }
+
+  unprovenOwner(targetId, scope) {
+    if (!scope.privateUnproven || !scope.remoteBackendOwners?.size) return false;
+    for (const [id, child] of this.scopes)
+      if (
+        child.parent === targetId &&
+        child.ready &&
+        child.sessionId !== undefined &&
+        this.placements.get(child.sessionId) === id &&
+        !this.gone.has(child.sessionId)
+      )
+        return false;
+    return true;
   }
 
   debuggerLocked(targetId, seen = new Set()) {
@@ -5588,7 +5605,10 @@ class Guard {
     if (local.size !== scope.treeFrames.size || owners.length !== local.size - 1) return refused();
     this.recordOwners(targetId, { children: owners });
     scope.remoteBackendOwners = remote;
-    if (!remote.size) scope.privateProtected = false;
+    if (!remote.size) {
+      scope.privateProtected = false;
+      scope.privateUnproven = false;
+    }
   }
 
   snapshotDocumentOwners(scope, documents, strings, nodes, backend, owners, remote) {

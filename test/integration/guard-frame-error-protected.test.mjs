@@ -62,9 +62,6 @@ const refused = (answer, what) =>
 
 const pageLocked = (answer, what) => assert.equal(answer.error?.message, PROTECTED, what);
 
-const drivable = (answer, what) =>
-  assert.equal(answer.error, undefined, `${what}: ${JSON.stringify(answer)}`);
-
 test('an error iframe the extension marks errorProtected: false is an ordinary frame, and its page is placed and drivable', async (t) => {
   const { p, debug, read, shot } = await drive(
     t,
@@ -95,14 +92,13 @@ for (const [name, entry] of [
   ['errorProtected: {}', { kind: 'error', errorProtected: {} }],
   ['errorProtected: false on an unknown kind', { kind: 'unknown', errorProtected: false }],
 ]) {
-  const locked = entry.errorProtected === true;
-  test(`an error iframe with ${name} ${locked ? 'locks' : 'does not lock'} DOM; paint and debugger require ordinary placement`, async (t) => {
+  test(`an error iframe with ${name} keeps its page locked for debugger, DOM and paint`, async (t) => {
     const { p, debug, read, shot } = await drive(t, placeable([entry]));
     refused(debug, 'Debugger.enable');
-    const check = locked ? pageLocked : drivable;
-    check(read, 'DOM.getDocument');
+    pageLocked(read, 'DOM.getDocument');
     pageLocked(shot, 'Page.captureScreenshot');
     assert.equal(shot.result, undefined);
+    assert.doesNotMatch(JSON.stringify(p.delivered), /ordinary-cross\.test/);
     assert.deepEqual(
       p
         .clients()
@@ -110,7 +106,7 @@ for (const [name, entry] of [
           ['Debugger.enable', 'DOM.getDocument', 'Page.captureScreenshot'].includes(method)
         )
         .map(({ method }) => method),
-      locked ? [] : ['DOM.getDocument']
+      []
     );
   });
 }
