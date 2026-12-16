@@ -219,17 +219,22 @@ for (const [caller, release] of [
     assert.equal(r.open(), false, 'the other caller stays fatal');
   });
 
-test('link: a retirement that arrived before the guardian detach was sent does not answer it', {
+test('link: a retirement that arrives before removal leaves no private detach to answer', {
   timeout: 15000,
 }, async (t) => {
   const r = await removed(t);
   r.retire(r.guardian);
   await settle();
   r.remove();
-  const pending = await r.pending();
-  r.p.release(pending, GONE);
-  await settle();
-  assert.equal(r.open(), false, 'an earlier retirement is no witness for a later operation');
+  await settle(1000);
+  assert.equal(r.p.held.filter(r.detach).length, 0, 'no later private detach reuses the session');
+  assert.ok(r.open(), 'a retired guardian session needs no answered failure');
+  const mark = r.p.sent.length;
+  await r.p.send('Runtime.evaluate', { expression: 'document.title' }, r.client);
+  assert.ok(
+    !r.p.sent.slice(mark).some((m) => m.sessionId === r.guardian),
+    'nothing reaches the retired private session'
+  );
 });
 
 test('link: a witnessed failed detach of a sign-in-held child keeps the hold and sends nothing to it', {
