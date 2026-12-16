@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, errors as playwrightErrors } from 'playwright-core';
 import puppeteer, { TimeoutError as PuppeteerTimeoutError } from 'puppeteer-core';
 import { WebSocket, WebSocketServer } from 'ws';
+import { UNGUARDED } from '../../src/seed/guard.js';
 import { boot, eventually } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
@@ -13,6 +14,7 @@ import { closeSummary, observeClose, stockCloseStages } from './stock-close-stag
 import { observedPlacement } from './stock-placement-trace.mjs';
 import { removalMarkup, removalWorkflow } from './stock-removal.mjs';
 import { removalResult, removalTraffic } from './stock-removal-client.mjs';
+import { connectionEnd, endLine } from './stock-removal-end.mjs';
 import { RemovalDeadline, removalProgress } from './stock-removal-progress.mjs';
 import { removalWire } from './stock-removal-wire.mjs';
 
@@ -344,28 +346,15 @@ async function bridge(t, route, removal) {
     if (!removal) return watched(id, text, out);
     try {
       const m = JSON.parse(text);
-      const pub = removal.traffic.summary();
-      const role = (s) =>
-        s === undefined
-          ? 'browser'
-          : s === pub.parent
-            ? 'parent'
-            : s === pub.child?.session
-              ? 'child'
-              : 'other';
-      if (id === pub.actor || pub.actor === undefined) {
-        removal.tail.push([
-          Date.now(),
-          id,
-          out ? '>' : '<',
-          m.method ?? (m.error ? 'error' : 'reply'),
-          role(m.sessionId),
-          m.params?.sessionId === undefined ? '' : role(m.params.sessionId),
-          m.method === 'Page.frameDetached' ? String(m.params?.reason) : '',
-        ]);
-        if (removal.tail.length > 60) removal.tail.shift();
+      const phase = removal.traffic.packet(id, m, out);
+      if (removal.end && !out) {
+        const pub = removal.traffic.summary();
+        if (id === pub.actor) {
+          removal.end.child(!!pub.child);
+          removal.end.inbound(m, pub);
+        }
       }
-      return removal.traffic.packet(id, m, out);
+      return phase;
     } catch {
       removal.incomplete = true;
       removal.traffic.lost(id);
@@ -383,20 +372,6 @@ async function bridge(t, route, removal) {
       : '';
   const stages = { enabled: false, role: null, steps: [] };
   const seven = await chrome.page(t);
-  if (process.env.GITHUB_ACTIONS === 'true' && removal && route === 'link') {
-    const source = readFileSync(new URL('../../src/seed/guard.js', import.meta.url), 'utf8');
-    const anchor = '    if (this.disconnected) return;\n';
-    assert.equal(source.split(anchor).length, 2, 'one disconnect anchor');
-    chrome.overrides.set(
-      '/seed/guard.js',
-      source.replace(
-        anchor,
-        "    if (this.disconnected) return;try{(globalThis.stockDisconnects??=[]).push({why:String(why).slice(0,200),fatal,route:this.route,at:Date.now(),stack:String(new Error().stack).split('\\n').slice(1,12).map((s)=>s.trim().slice(0,160))})}catch{}\n"
-      )
-    );
-    t.after(() => chrome.overrides.delete('/seed/guard.js'));
-    removal.disconnects = () => seven.evaluate(() => globalThis.stockDisconnects ?? null);
-  }
   if (process.env.GITHUB_ACTIONS === 'true' && removal && route !== 'link') {
     try {
       stockPlacementBuild ??= observedPlacement(
@@ -596,7 +571,8 @@ async function bridge(t, route, removal) {
     const socket = sockets.get(id);
     if (!socket) return;
     if (closed !== undefined) {
-      if (removal) removal.closed.push({ id, at: Date.now(), reason: closed.slice(0, 200) });
+      if (removal?.end && id === removal.traffic.summary().actor)
+        removal.end.closed(closed, removal.stage());
       removal?.traffic.lost(id);
       socket.close(1011, closed.slice(0, 120));
     } else if (socket.readyState === 1) {
@@ -718,6 +694,8 @@ async function bridge(t, route, removal) {
         .catch(() => {});
     });
     socket.on('close', () => {
+      if (removal?.end && id === removal.traffic.summary().actor)
+        removal.end.socket(removal.stage());
       removal?.traffic.lost(id);
       sockets.delete(id);
       chain = chain.then(() => seven.evaluate((id) => window.stockClose(id), id)).catch(() => {});
@@ -1295,17 +1273,27 @@ for (const route of ['devtools', 'extension', 'link']) {
       const label = client.toLowerCase() + '-' + route + '-removal',
         url = ORDINARY + '/stock-removal?case=' + label,
         inner = FRAME + '/inner?case=' + label;
-      const removal = { url, inner, traffic: removalTraffic(url), tail: [], closed: [], stages: [] };
+      const removal = {
+        url,
+        inner,
+        traffic: removalTraffic(url),
+        end: route === 'link' ? connectionEnd(UNGUARDED) : undefined,
+      };
       const progress = removalProgress(
         (e) =>
           e instanceof
           (client === 'Playwright' ? playwrightErrors.TimeoutError : PuppeteerTimeoutError)
       );
       const bounded = (name, work) => step(route, client, name, work, false);
+      removal.stage = () => progress.state.stage;
       const run = (name, work) =>
         progress.at(name, () => {
-          removal.stages.push([name, Date.now()]);
           const result = bounded(name, work);
+          if (name === 'remove the exact iframe' && removal.end)
+            result.then(
+              () => removal.end.note('removal click returned'),
+              () => {}
+            );
           if (name !== 'before removal screenshot' || !removal.preReport) return result;
           return result.catch((error) => {
             const kind = progress.kind(error);
@@ -1361,26 +1349,8 @@ for (const route of ['devtools', 'extension', 'link']) {
             errors.push(error);
           }
         const pub = removal.traffic.summary();
-        if (removal.disconnects) {
-          const disconnects = await bounded('read disconnects', removal.disconnects).catch(
-            (e) => String(e?.message ?? e).slice(0, 120)
-          );
-          const t0 = removal.stages[0]?.[1] ?? 0;
-          console.log(
-            'STOCK-PROBE ' +
-              label +
-              ' ' +
-              JSON.stringify({
-                actor: pub.actor,
-                stages: removal.stages.map(([n, at]) => [n, at - t0]),
-                closed: removal.closed.map((c) => ({ ...c, at: c.at - t0 })),
-                disconnects: Array.isArray(disconnects)
-                  ? disconnects.map((d) => ({ ...d, at: d.at - t0 }))
-                  : disconnects,
-                tail: removal.tail.map(([at, ...rest]) => [at - t0, ...rest]),
-              })
-          );
-        }
+        const ended = removal.end && endLine(label, errors.length > 0, removal.end.report());
+        if (ended) console.log(ended);
         if (removal.preReport) {
           const flags = await bounded('read pre-capture flags', removal.preReport).catch(
             () => null
