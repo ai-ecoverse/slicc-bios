@@ -1,0 +1,1 @@
+{"candidate":"64c582302ef8b18e761265965f4a0d06ba06a939","branch":"bb/b2020-five-second-acknowledged-blank-thr_wm29yrky4s","family":"five-second-ack","files":["test/integration/guard-state-error-observed.test.mjs","test/integration/guard-state-reconnect.test.mjs","test/integration/guard-state-scrub-attach.test.mjs"]}
