@@ -126,9 +126,12 @@ const DEMO = '/home/demo';
 test('the polyglot pipeline: a Linux, a Windows and a macOS curl in one pipe, installed from Install / Update', {
   skip: NEEDS,
 }, async (t) => {
+  const began = Date.now();
   await catalogOf(chrome, ROWS);
   const page = await seven(chrome, t);
+  console.log(`POLYGLOT-TIME seven ${Date.now() - began} ms`);
   await toolsSettled(page);
+  console.log(`POLYGLOT-TIME tools ${Date.now() - began} ms`);
   const names = ['curl-linux', 'curl.exe', 'curl-macos', ...(WIN64 ? ['curl64.exe'] : [])];
   for (const name of names) await place(page, `${DEMO}/${name}`, await binary(name));
   const chmod = await sh(page, `chmod 755 ${names.join(' ')}`, DEMO);
@@ -146,9 +149,14 @@ test('the polyglot pipeline: a Linux, a Windows and a macOS curl in one pipe, in
   );
   assert.equal(stub.stdout.trim(), '126 0 126 0 126', stub.stderr);
 
+  console.log(`POLYGLOT-TIME stubs ${Date.now() - began} ms`);
   const install = async (id) =>
     assert.equal(await actPackage(page, id, 'install', { budget: 20 * 60 * 1000 }), 'ok', id);
-  for (const id of ['linux', 'windows', 'macos']) await install(id);
+  for (const id of ['linux', 'macos', 'windows']) {
+    const at = Date.now();
+    await install(id);
+    console.log(`POLYGLOT-TIME install ${id} ${Date.now() - at} ms`);
+  }
   if (WIN64) {
     const needs = await sh(page, './curl64.exe --version', DEMO);
     assert.equal(needs.status, 126, needs.stderr);
@@ -168,8 +176,10 @@ test('the polyglot pipeline: a Linux, a Windows and a macOS curl in one pipe, in
     '@ai-ecoverse/slicc-windows',
   ]);
 
-  for (const name of Object.keys(MISSING)) {
+  for (const name of ['curl-linux', 'curl-macos', 'curl.exe']) {
+    const at = Date.now();
     const version = await sh(page, `./${name} --version`, DEMO);
+    console.log(`POLYGLOT-TIME first ${name} ${Date.now() - at} ms (in page ${version.ms} ms)`);
     assert.equal(version.status, 0, `${name}: ${version.stderr}`);
     assert.match(version.stdout, /^curl 8\./, name);
   }

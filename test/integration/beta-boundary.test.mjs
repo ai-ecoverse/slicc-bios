@@ -22,11 +22,14 @@ test('nobody but the owner tab can turn developer mode on or install a beta: not
   timeout: 30 * 60 * 1000,
 }, async (t) => {
   registry.asked.length = 0;
+  const began = Date.now();
   const page = await chrome.page(t);
   const extension = await fakeExtension(page);
   t.after(extension.close);
   await boot(page);
+  console.log(`BETA-TIME first boot ${Date.now() - began} ms`);
   await agentUp(page);
+  console.log(`BETA-TIME first agentUp ${Date.now() - began} ms`);
   await rowSettled(page, 'agent');
 
   await t.test('another tab has no switch, and its Install beta is refused', async () => {
@@ -125,11 +128,16 @@ test('under report, a user’s pnpm pin in /opt/agent that brings an uncertified
     for (const one of [pinned, DEPRECATED])
       if (releases.includes(one)) releases.splice(releases.indexOf(one), 1);
   });
+  const began = Date.now();
+  const at = (label) => console.log(`BETA-TIME ${label} ${Date.now() - began} ms`);
   const page = await chrome.page(t);
   await page.goto('/#users=report');
   await ready(page);
+  at('ready');
   await agentUp(page);
+  at('agentUp');
   await rowSettled(page, 'agent');
+  at('settled');
   await run(
     page,
     `jq '.dependencies["${AGENT}"] = "${pinned.version}"' /opt/agent/package.json > /tmp/p && cp /tmp/p /opt/agent/package.json; echo "pin-""done-$?"`
@@ -142,8 +150,11 @@ test('under report, a user’s pnpm pin in /opt/agent that brings an uncertified
   );
   chrome.overrides.set('/packages/agent/pnpm-lock.yaml', `${lock}\n`);
   t.after(() => chrome.overrides.delete('/packages/agent/pnpm-lock.yaml'));
+  at('pinned');
   await act(page, 'retry');
+  at('retry');
   await rowSettled(page, 'agent');
+  at('settled again');
   const id = `user:agent:${AGENT}`;
   const own = await page
     .within(
@@ -161,6 +172,7 @@ test('under report, a user’s pnpm pin in /opt/agent that brings an uncertified
       );
       throw new Error(`the pin was never refused, rows ${rows}: ${error.message}`);
     });
+  at('refused');
   const certs = JSON.parse(
     await readFile(new URL('../../src/packages/certs.json', import.meta.url), 'utf8')
   );

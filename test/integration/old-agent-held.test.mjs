@@ -17,7 +17,9 @@ import { shoot } from './shots.mjs';
 test("slicc-agent 3.26.0, which ignores held, isn't started at boot: seven's agent installs, the chat queues what's sent here and in another tab, and the new agent gets it once, with Install / Update open and without a reload", {
   timeout: 60 * 60 * 1000,
 }, async (t) => {
+  const began = Date.now();
   const { page, owner } = await installedOld(t, '3.26.0');
+  console.log(`OLD-TIME installedOld ${Date.now() - began} ms`);
   assert.match(owner, /const release = await holdLock\(/);
   assert.doesNotMatch(owner, /options\.held/);
   const reloaded = Date.now();
@@ -100,6 +102,7 @@ test("slicc-agent 3.26.0, which ignores held, isn't started at boot: seven's age
   );
   await queue(other, 'From the other tab while it installs');
 
+  console.log(`OLD-TIME before agentUp ${Date.now() - began} ms`);
   await agentUp(page, { label: 'agent after 3.26.0' });
   const up = Date.now();
   const follower = await other.within(60000, () => {
@@ -159,6 +162,7 @@ test("slicc-agent 3.26.0, which ignores held, isn't started at boot: seven's age
   t.diagnostic(
     `agent 3.26.0 → ${NEW_VERSION}: the chat waited ${up - reloaded} ms after the reload, the install took ${(done ?? up) - started} ms`
   );
+  console.log(`OLD-TIME before connect ${Date.now() - began} ms`);
   await connectAccount(page, 'amazon-bedrock', KEY);
   await say(page, 'Say hello');
   assert.deepEqual(

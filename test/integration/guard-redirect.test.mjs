@@ -185,7 +185,7 @@ async function rig({ port, override }) {
       pending.delete(message.id);
     } else if (message.method === 'Fetch.requestPaused') paused.push(message);
   };
-  const send = (method, params = {}, sessionId) =>
+  const rawSend = (method, params = {}, sessionId) =>
     new Promise((resolve) => {
       next += 1;
       const id = next;
@@ -199,6 +199,22 @@ async function rig({ port, override }) {
       });
       connection.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });
+  const times = [];
+  let mark0 = 0;
+  let marks = [];
+  const tick = (label) => {
+    const now = performance.now();
+    marks.push(`${label}=${Math.round(now - mark0)}`);
+    mark0 = now;
+  };
+  const slow = [];
+  const send = async (method, params, sessionId) => {
+    const at = performance.now();
+    const answer = await rawSend(method, params, sessionId);
+    const took = performance.now() - at;
+    if (took > 300) slow.push(`${method}:${Math.round(took)}${answer.error ? '!' : ''}`);
+    return answer;
+  };
   const wait = async (check, ms) => {
     const deadline = Date.now() + ms;
     while (Date.now() < deadline) {
@@ -230,7 +246,10 @@ async function rig({ port, override }) {
   const frame = async () =>
     (await send('Page.getFrameTree', {}, state.session)).result?.frameTree?.frame ?? {};
   const expect = async (what, check) => {
-    if (await wait(check, 10000)) return;
+    tick('pre');
+    const ok = await wait(check, 10000);
+    tick(`[${what.split(' ').at(-1)}]`);
+    if (ok) return;
     answers.stuck.push({
       what,
       frame: await frame(),
@@ -280,6 +299,7 @@ async function rig({ port, override }) {
   };
   await send('Target.setDiscoverTargets', { discover: true });
   window.rig = {
+    times: () => times,
     async begin(fetching) {
       state.fetching = fetching;
       const created = await send('Target.createTarget', { url: `${origin}/start` });
@@ -288,9 +308,11 @@ async function rig({ port, override }) {
         await send('Target.attachToTarget', { targetId: state.targetId, flatten: true })
       ).result?.sessionId;
       if (!state.session) return `attach: ${JSON.stringify(created)}`;
+      tick('attach');
       for (const domain of ['Page', 'Network', 'Runtime', 'Log', 'Console', 'DOM', 'CSS']) {
         await send(`${domain}.enable`, {}, state.session);
       }
+      tick('enables');
       state.pumping = true;
       state.pumped = pump();
       if (fetching !== 'none') {
@@ -307,12 +329,25 @@ async function rig({ port, override }) {
       return null;
     },
     async step(step) {
+      mark0 = performance.now();
+      marks = [];
+      slow.length = 0;
+      const t0 = mark0;
+      const result = await window.rig.inner(step);
+      times.push(
+        `${state.fetching} ${step.path} total=${Math.round(performance.now() - t0)} ${marks.join(' ')} slow[${slow.join(' ')}]`
+      );
+      return result;
+    },
+    async inner(step) {
       if (state.targetId) {
         state.pumping = false;
         await state.pumped;
         await send('Target.closeTarget', { targetId: state.targetId });
       }
+      tick('close');
       const fresh = await window.rig.begin(state.fetching);
+      tick('begin');
       if (fresh) return fresh;
       const { session, targetId } = state;
       await send('Page.navigate', { url: `${origin}/start` }, session);
@@ -366,6 +401,7 @@ async function rig({ port, override }) {
           since().some((m) => m.method === 'Page.frameAttached')
         );
       }
+      tick('waits');
       const hop = `${origin}/hop/${step.path.split('/').pop()}`;
       if (step.path.startsWith('/hop/')) state.hop = hop;
       const requestIds = seen
@@ -458,6 +494,7 @@ async function rig({ port, override }) {
       await send('Target.getTargets');
       await send('Page.getNavigationHistory', {}, session);
       await send('Page.getResourceTree', {}, session);
+      tick('reads');
       return requestIds.length;
     },
     async end(fetching) {
@@ -585,6 +622,8 @@ async function check(t) {
     seen.push(...out.seen);
   }
   const { answers } = await page.evaluate(() => window.rig.collect());
+  for (const line of await page.evaluate(() => window.rig.times()))
+    console.log(`REDIRECT-TIME ${line}`);
   assert.deepEqual(answers.stuck, [], 'every step committed');
   for (const step of steps) {
     assert.ok(hits.get(`ordinary.test${step.path}`), `the ordinary page ${step.path} was served`);
