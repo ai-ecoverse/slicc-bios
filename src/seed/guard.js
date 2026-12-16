@@ -3537,7 +3537,11 @@ class Guard {
     }
     if (!Array.isArray(frames) || !frames.every(ordinaryFrame)) {
       retain();
-      if (Array.isArray(frames)) scope.privateUnproven = true;
+      if (
+        Array.isArray(frames) &&
+        frames.some((frame) => frame?.kind === 'error' && !Object.hasOwn(frame, 'errorProtected'))
+      )
+        scope.privateUnproven = true;
       scope.privatePlacement = {
         outcome: 'suspended',
         framesRevision: list?.revision,
