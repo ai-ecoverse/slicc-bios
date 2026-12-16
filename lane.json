@@ -1,0 +1,1 @@
+{"candidate":"1f9bbfc2d7eb8b2427f03ebc46615fe703fd2108","branch":"bb/b2020-frame-callback-refusals-thr_wc93jimifg","family":"frame-callback","files":["test/integration/guard-frame-proof-oopif.test.mjs","test/integration/guard-extension-frame.test.mjs","test/integration/guard-paint-pending-placement.test.mjs","test/integration/guard-snapshot-owners-before-tree.test.mjs"]}
