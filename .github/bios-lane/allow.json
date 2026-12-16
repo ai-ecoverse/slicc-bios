@@ -1,0 +1,10 @@
+[
+  "^test/integration/guard-[a-z0-9-]+\\.test\\.mjs$",
+  "^test/integration/stock-[a-z0-9-]+\\.test\\.mjs$",
+  "^test/integration/bfcache(-extension)?\\.test\\.mjs$",
+  "^test/integration/cdp(-link-worlds)?\\.test\\.mjs$",
+  "^test/integration/link(-[a-z0-9-]+)?\\.test\\.mjs$",
+  "^test/integration/extension-[a-z0-9-]+\\.test\\.mjs$",
+  "^test/integration/browser-frame-guard\\.test\\.mjs$",
+  "^test/integration/real-vault\\.test\\.mjs$"
+]

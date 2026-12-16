@@ -1,0 +1,146 @@
+name: BIOS lane
+
+on:
+  push:
+    branches: ['ci/bios-lane/run/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bios-lane-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LEFTHOOK: '0'
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      owner: ${{ steps.lane.outputs.owner }}
+      control: ${{ steps.lane.outputs.control }}
+      candidate: ${{ steps.lane.outputs.candidate }}
+      branch: ${{ steps.lane.outputs.branch }}
+      family: ${{ steps.lane.outputs.family }}
+      files: ${{ steps.lane.outputs.files }}
+      head: ${{ steps.reach.outputs.head }}
+      relation: ${{ steps.reach.outputs.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git fetch --no-tags origin +refs/heads/ci/bios-lane/harness:refs/lane/harness
+      - id: lane
+        run: node .github/bios-lane/lane.mjs select
+      - id: reach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ steps.lane.outputs.candidate }}
+          BRANCH: ${{ steps.lane.outputs.branch }}
+        run: node .github/bios-lane/lane.mjs reach
+
+  test:
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      OWNER: ${{ needs.select.outputs.owner }}
+      CONTROL: ${{ needs.select.outputs.control }}
+      CANDIDATE: ${{ needs.select.outputs.candidate }}
+      BRANCH: ${{ needs.select.outputs.branch }}
+      BRANCH_HEAD: ${{ needs.select.outputs.head }}
+      RELATION: ${{ needs.select.outputs.relation }}
+      FAMILY: ${{ needs.select.outputs.family }}
+      FILES_JSON: ${{ needs.select.outputs.files }}
+      TEST: npm test
+      GLOB: test/integration/*.test.mjs
+      FLAKY_RETRY: '3'
+      FLAKY: ''
+      TIMEOUT_MINUTES: '40'
+      SHA: ${{ needs.select.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.select.outputs.candidate }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: .lane
+          persist-credentials: false
+      - name: Candidate
+        run: |
+          set -eu
+          mv .lane/.github/bios-lane "$RUNNER_TEMP/lane"
+          rm -rf .lane
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain)"
+          node -e 'for (const file of JSON.parse(process.env.FILES_JSON)) console.log(file)' | while IFS= read -r file; do
+            test "$(git ls-tree HEAD -- "$file" | cut -c1-12)" = '100644 blob '
+          done
+          echo "candidate $(git rev-parse HEAD) tree $(git rev-parse 'HEAD^{tree}')"
+          node "$RUNNER_TEMP/lane/lane.mjs" strict
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '>=26.13.0 <27'
+      - id: downloads
+        env:
+          LOCKS: ${{ hashFiles('**/package-lock.json', '**/pnpm-lock.yaml') }}
+        run: echo "key=slicc-harness-cdn-$RUNNER_OS-$LOCKS" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: node_modules/.cache/slicc-harness/cdn
+          key: ${{ steps.downloads.outputs.key }}
+          restore-keys: slicc-harness-cdn-${{ runner.os }}-
+      - name: Chrome
+        run: |
+          set -eu
+          browser=$(node_modules/.bin/slicc-cdp install-browser --with-deps)
+          test -x "$browser"
+          echo "CHROME_VERSION=$("$browser" --version | head -n 1)" >> "$GITHUB_ENV"
+      - name: Integration tests
+        id: run
+        run: |
+          shard=node_modules/@ai-ecoverse/slicc-shared-web/harness/shard.cjs
+          flaky=node_modules/@ai-ecoverse/slicc-shared-web/bin/slicc-flaky.mjs
+          test -f "$shard"
+          test -f "$flaky"
+          mkdir -p junit
+          SLICC_TEST_FILES=$(node -e 'for (const file of JSON.parse(process.env.FILES_JSON)) console.log(file)')
+          FILES=$FILES_JSON
+          SLICC_TEST_ALL=$(node -e 'for (const file of require("node:fs").globSync(process.argv[1])) console.log(file)' "$GLOB")
+          SLICC_TEST_SHARD=0
+          SHARD=0
+          SLICC_TEST_JUNIT=$PWD/junit/0.xml
+          SLICC_TEST_DOWNLOADS=$PWD/junit/0.downloads
+          SLICC_TEST_NODE_OPTIONS="${NODE_OPTIONS:-}"
+          NODE_OPTIONS="$SLICC_TEST_NODE_OPTIONS --require $PWD/$shard --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=$PWD/junit/0.xml"
+          if [ -z "${DISPLAY:-}" ]; then
+            command -v Xvfb > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq xvfb; }
+            nohup Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+            for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
+            export DISPLAY=:99
+          fi
+          export FILES SHARD SLICC_TEST_FILES SLICC_TEST_ALL SLICC_TEST_SHARD SLICC_TEST_JUNIT SLICC_TEST_DOWNLOADS SLICC_TEST_NODE_OPTIONS NODE_OPTIONS
+          set +e
+          timeout --kill-after=60s 42m node "$flaky" retry
+          status=$?
+          set -e
+          echo "RUNNER_EXIT=$status" >> "$GITHUB_ENV"
+      - name: Receipt
+        if: always() && steps.run.outcome != 'skipped'
+        env:
+          RECEIPT_DIR: ${{ runner.temp }}/receipt
+        run: node "$RUNNER_TEMP/lane/lane.mjs" receipt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always() && steps.run.outcome != 'skipped'
+        with:
+          name: bios-lane-receipt
+          path: ${{ runner.temp }}/receipt/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Verdict
+        run: test "${RUNNER_EXIT:-1}" = 0
