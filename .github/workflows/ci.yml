@@ -28,8 +28,8 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: node --test --test-concurrency=1 --test-timeout=900000 --test-global-setup=test/integration/global.mjs test/integration/guard-state-deferred.test.mjs test/integration/guard-ordering-blank-wipe.test.mjs
-      test-glob: 'test/integration/{guard-state-deferred,guard-ordering-blank-wipe}.test.mjs'
+      test: node --test --test-concurrency=1 --test-timeout=900000 --test-global-setup=test/integration/global.mjs test/integration/guard-state-deferred.test.mjs test/integration/guard-ordering-blank-wipe.test.mjs test/integration/guard-state-close-races.test.mjs test/integration/guard-state-close-scrub.test.mjs test/integration/guard-state-error-observed.test.mjs test/integration/guard-state-reconnect.test.mjs test/integration/guard-state-review-boundary.test.mjs test/integration/guard-state-scrub-attach.test.mjs test/integration/guard-popup-outcome.test.mjs test/integration/guard-popup-chrome-error.test.mjs test/integration/guard-restored-boundary.test.mjs test/integration/cdp.test.mjs
+      test-glob: 'test/integration/{guard-state-deferred,guard-ordering-blank-wipe,guard-state-close-races,guard-state-close-scrub,guard-state-error-observed,guard-state-reconnect,guard-state-review-boundary,guard-state-scrub-attach,guard-popup-outcome,guard-popup-chrome-error,guard-restored-boundary,cdp}.test.mjs'
       shards: 1
       timeout-minutes: 90
       flaky-retry: 3
