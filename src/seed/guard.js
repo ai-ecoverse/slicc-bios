@@ -3039,7 +3039,7 @@ class Guard {
         : frame;
     const order = this.documentOrder(ids, frame, version, positive);
     if (order === 'obsolete') return false;
-    this.observeErrorContent(targetId, error, replace && order === 'current');
+    this.observeErrorContent(targetId, error, replace && order === 'current', committed);
     replace = replace && frame.loaderId && order === 'current';
     if (replace) {
       if (this.ownOrigins.get(frame.id)?.loader !== frame.loaderId)
@@ -11585,7 +11585,7 @@ class Guard {
     }
   }
 
-  observeErrorContent(targetId, frame, replace) {
+  observeErrorContent(targetId, frame, replace, committed) {
     const prior = this.contentErrors.get(frame.id);
     const failed =
       frame.unreachableUrl ??
@@ -11604,9 +11604,19 @@ class Guard {
       if (targetId) this.documentRoots.set(targetId, frame.id);
       this.cutSealedChild(targetId ?? this.frameTarget(frame.id));
       this.taintContent();
-    } else if (prior && replace && frame.loaderId && frame.loaderId !== prior.loaderId) {
+    } else if (prior && replace && this.replacesSeal(frame, prior, committed)) {
       this.contentErrors.delete(frame.id);
     }
+  }
+
+  replacesSeal(frame, prior, committed) {
+    if (frame.loaderId) return frame.loaderId !== prior.loaderId;
+    return (
+      committed &&
+      prior.loaderId === undefined &&
+      frame.url !== ERROR_PAGE &&
+      !this.frameLive(frame)
+    );
   }
 
   cutSealedChild(child) {
