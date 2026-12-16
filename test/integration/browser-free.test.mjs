@@ -12,6 +12,7 @@ import {
   guarded,
   LINKS,
   link,
+  outsideGit,
   PORTS,
   wrapper,
 } from './browser-free.mjs';
@@ -86,14 +87,22 @@ test('linking writes wrappers for the wanted browser-free files only, and leaves
   );
 });
 
-test('the changed files are the branch’s test files since origin/main, staged, unstaged or new', (t) => {
+test('the changed files are the branch’s test files since origin/main, staged, unstaged or new, even from inside a git hook', (t) => {
   const root = tree(t, fixture);
+  const decoy = tree(t, {});
   const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
   const git = (...args) =>
     execFileSync('git', [...identity, '-c', 'commit.gpgsign=false', ...args], {
       cwd: root,
       encoding: 'utf8',
+      env: outsideGit(process.env),
     });
+  execFileSync('git', ['init', '-q', decoy], { env: outsideGit(process.env) });
+  const hook = { GIT_DIR: join(decoy, '.git'), GIT_INDEX_FILE: join(decoy, '.git', 'index') };
+  Object.assign(process.env, hook);
+  t.after(() => {
+    for (const key of Object.keys(hook)) delete process.env[key];
+  });
   git('init', '-q');
   git('add', '--', ...Object.keys(fixture));
   git('commit', '-q', '-m', 'base');
@@ -108,6 +117,11 @@ test('the changed files are the branch’s test files since origin/main, staged,
     'test/integration/node.test.mjs',
     'test/integration/playwright.test.mjs',
   ]);
+  const refs = execFileSync('git', ['-C', decoy, 'for-each-ref'], {
+    encoding: 'utf8',
+    env: outsideGit(process.env),
+  });
+  assert.equal(refs, '', 'the hook’s own repository is left alone');
 });
 
 test('a guarded run gets a CHROME_PATH that is not a file and the integration ports, so a stray launch fails at once', (t) => {
