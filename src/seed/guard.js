@@ -9413,8 +9413,8 @@ class Guard {
   unclaimedPopup(nav) {
     const { targetId } = nav;
     return (
-      nav.done &&
-      !nav.failed &&
+      Boolean(nav.session) &&
+      this.navSessions.get(nav.session) === nav &&
       !nav.retired &&
       this.targets.get(targetId)?.type === 'page' &&
       Boolean(this.targets.get(targetId)?.openerId) &&
