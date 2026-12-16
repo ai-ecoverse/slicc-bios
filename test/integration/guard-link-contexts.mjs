@@ -1,9 +1,14 @@
 const invalid = 'fixture did not receive a new isolated browser context';
 
+export const OWNER_EXIT = Symbol('exclusive link launch teardown');
+
 class ClosingOwner extends Error {}
+
+class UnconfirmedExit extends Error {}
 
 function disposalDetail(reason) {
   if (reason instanceof ClosingOwner) return 'owner close requested; disposal not sent';
+  if (reason instanceof UnconfirmedExit) return 'exclusive launch exit unconfirmed';
   const message = reason?.cdp?.message ?? reason?.message;
   if (
     message === 'vector transport closed before Target.disposeBrowserContext' ||
@@ -53,6 +58,9 @@ export function linkContexts(subject, reader) {
   const ended = new Set();
   let uncertainty;
   let rawExit = false;
+  let ownerExit = false;
+  let retiring;
+  const retire = subject?.[OWNER_EXIT];
   const list = async () => {
     let answer;
     try {
@@ -139,22 +147,36 @@ export function linkContexts(subject, reader) {
     actor: subject === reader ? observer : wrap(subject),
     reader: observer,
     requireExitFixture(controlViaReader) {
-      if (!controlViaReader || !reader || reader !== subject)
+      if (!reader || typeof retire !== 'function' || controlViaReader !== (reader === subject))
         throw new Error('link fixture setup unmet: no isolated per-leg teardown for owner exit');
-      rawExit = true;
+      if (controlViaReader) rawExit = true;
+      else ownerExit = true;
     },
     async seed(foreignJar) {
       const owner = foreignJar ? reader : subject;
-      return (await create(owner, { disposeOnDetach: !rawExit })).browserContextId;
+      return (await create(owner, { disposeOnDetach: !rawExit && !ownerExit })).browserContextId;
     },
     async cleanup() {
+      const exited = (owner) => ownerExit && owner === subject && ended.has(owner);
       const attempts = await Promise.allSettled(
-        [...owners].map(async ([id, owner]) => {
-          if (ended.has(owner))
-            throw new ClosingOwner('link fixture context owner close was requested');
-          await dispose(owner, { browserContextId: id });
-        })
+        [...owners]
+          .filter(([, owner]) => !exited(owner))
+          .map(async ([id, owner]) => {
+            if (ended.has(owner))
+              throw new ClosingOwner('link fixture context owner close was requested');
+            await dispose(owner, { browserContextId: id });
+          })
       );
+      if (rawExit || ownerExit) {
+        retiring ??= retire();
+        const confirmed = await retiring;
+        for (const [id, owner] of [...owners]) if (confirmed && exited(owner)) owners.delete(id);
+        if (!confirmed)
+          attempts.push({
+            status: 'rejected',
+            reason: new UnconfirmedExit('link fixture exclusive launch did not confirm exit'),
+          });
+      }
       const failed = attempts.find((attempt) => attempt.status === 'rejected');
       if (failed) {
         const failure = new Error(

@@ -97,6 +97,10 @@ async function fixture(receipt, readerJar = false, { pairing, contextless, exit,
         const launch = await linkLaunch(
           {
             exited: ended.promise,
+            async close() {
+              calls.push([root, 'close']);
+              return { exited: pairing !== `unconfirmed ${root}` };
+            },
             cdp: {
               async send(method, params) {
                 assert.equal(method, 'Target.getTargetInfo');
@@ -249,27 +253,55 @@ test('a contextless input with no confirmed pair cannot create a default-context
   assert.deepEqual(calls, []);
 });
 
-test('each context-enabled exit leg gets its own confirmed exclusive launch, not an exit receipt', async () => {
+test('each context-enabled exit leg gets its own confirmed exclusive launch; the guarded owner retires with it', async () => {
   const { row, calls, launches } = await fixture(undefined, false, { exit: true });
   assert.deepEqual(launches, [true, true]);
-  assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'fail', 'fail'], row.why);
-  assert.deepEqual(row.errorLegs, ['guarded']);
-  assert.deepEqual(row.errors, [
-    'link fixture setup unmet: no isolated per-leg teardown for owner exit',
-  ]);
+  assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'pass', 'pass'], row.why);
+  assert.deepEqual(row.errors, []);
   assert.deepEqual(
     calls.filter(([, method]) => method === 'close'),
-    []
+    [
+      ['child-0', 'close'],
+      ['subject', 'close'],
+      ['child-1', 'close'],
+    ]
   );
   assert.deepEqual(
     calls.filter(([, method]) => method === 'Target.createBrowserContext'),
-    [['reader', 'Target.createBrowserContext', { disposeOnDetach: false }]]
+    [
+      ['reader', 'Target.createBrowserContext', { disposeOnDetach: false }],
+      ['subject', 'Target.createBrowserContext', { disposeOnDetach: false }],
+    ]
   );
   assert.deepEqual(
     calls.filter(([, method]) => method === 'Target.disposeBrowserContext'),
     [['reader', 'Target.disposeBrowserContext', { browserContextId: 'reader-new' }]]
   );
 });
+
+for (const [leg, root] of [
+  ['control', 'child-0'],
+  ['guarded', 'child-1'],
+])
+  test(`an exit leg whose exclusive launch does not confirm its exit is a fixture error: ${leg}`, async () => {
+    const { row, calls } = await fixture(undefined, false, {
+      exit: true,
+      pairing: `unconfirmed ${root}`,
+    });
+    assert.equal(row[leg], 'fail', row.why);
+    assert.deepEqual(row.errorLegs, [leg]);
+    assert.deepEqual(row.errors, [
+      'link fixture context cleanup did not complete: exclusive launch exit unconfirmed',
+    ]);
+    assert.deepEqual(
+      calls.filter(([who, method]) => who === root && method === 'close'),
+      [[root, 'close']]
+    );
+    assert.deepEqual(
+      calls.filter(([, method]) => method === 'Target.disposeBrowserContext').map(([who]) => who),
+      ['reader']
+    );
+  });
 
 test('a contextless exit input keeps the pinned runner’s ordinary target lifecycle', async () => {
   const { row, calls, launches } = await fixture(undefined, false, {

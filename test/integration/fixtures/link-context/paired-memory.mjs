@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { linkLaunch } from '../../guard-link-launch.mjs';
 
-export async function memoryLink(channels, exclusive) {
+export async function memoryLink(channels, exclusive, close) {
   const browser = { type: 'browser', targetId: randomUUID() };
   const launch = await linkLaunch(
     {
@@ -13,6 +13,7 @@ export async function memoryLink(channels, exclusive) {
         },
       },
       exited: Promise.withResolvers().promise,
+      ...(close ? { close } : {}),
     },
     exclusive
   );

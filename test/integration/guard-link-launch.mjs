@@ -15,6 +15,11 @@ export function requireLinkPair({ client, unguarded }, exclusive) {
   return pair.live;
 }
 
+export function exclusiveRetire({ client, unguarded }) {
+  const pair = pairs.get(client);
+  return pair?.exclusive && pair.claimed && pair.reader === unguarded ? pair.retire : undefined;
+}
+
 export async function openFixtureLink(runtime, nonce, wait) {
   const matches = globalThis.sliccLinkedBrowsers().filter((entry) => entry.runtime === runtime);
   if (matches.length !== 1)
@@ -71,9 +76,15 @@ export async function openFixtureLink(runtime, nonce, wait) {
 export async function linkLaunch(chrome, exclusive = false) {
   let ended = false;
   let used = false;
+  let retired;
   void chrome.exited.then(() => {
     ended = true;
   });
+  const retire = async () => {
+    retired ??= Promise.resolve().then(() => chrome.close());
+    const closed = await retired.catch(() => null);
+    return closed?.exited === true;
+  };
   const { targetInfo } = await chrome.cdp.send('Target.getTargetInfo', {}, undefined, 20000);
   const root = targetInfo?.targetId;
   if (
@@ -113,6 +124,7 @@ export async function linkLaunch(chrome, exclusive = false) {
         exclusive,
         launched: () => !ended,
         live: async () => !ended && (await opened.connected()) && reader.connected() && !ended,
+        ...(exclusive ? { retire } : {}),
       });
     },
   };

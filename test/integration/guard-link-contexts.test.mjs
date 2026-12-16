@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { run as pinnedRun } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import { memoryLink } from './fixtures/link-context/paired-memory.mjs';
-import { linkContexts } from './guard-link-contexts.mjs';
+import { linkContexts, OWNER_EXIT } from './guard-link-contexts.mjs';
 import { run } from './guard-link-runner.mjs';
 
 function host({ contextless = false } = {}) {
@@ -87,7 +87,16 @@ function host({ contextless = false } = {}) {
       }
     },
   });
-  return { ids, calls, socket, pages, pageReads };
+  const exit = (name, exited) => {
+    calls.push([name, 'exit']);
+    for (const [id, owner] of ids)
+      if (owner === name) {
+        ids.delete(id);
+        for (const [page, context] of pages) if (context === id) pages.delete(page);
+      }
+    return { exited };
+  };
+  return { ids, calls, socket, pages, pageReads, exit };
 }
 
 for (const failure of ['ambiguous create', 'ambiguous inventory', 'missing pre-list'])
@@ -414,15 +423,18 @@ for (const [shape, result, confirmed] of [
     assert.ok(!h.calls.some(([, method]) => method === 'Target.disposeBrowserContext'));
   });
 
-async function exitFixture(execute, capabilities, defaultContext = false) {
+async function exitFixture(execute, capabilities, defaultContext = false, exits = () => true) {
   const h = host({ contextless: capabilities.browserContexts !== true || defaultContext }),
     reader = h.socket('reader');
   let clients = 0;
-  const factory = ({ exclusiveLink }) =>
-    memoryLink(
-      (who) => (who === 'reader' ? reader : h.socket('subject-' + ++clients)),
-      exclusiveLink
+  const factory = ({ exclusiveLink }) => {
+    const name = 'subject-' + ++clients;
+    return memoryLink(
+      (who) => (who === 'reader' ? reader : h.socket(name)),
+      exclusiveLink,
+      async () => h.exit(name, exits(name))
     );
+  };
   const check = { result: 'read', path: 'ok', equals: true, observer: 'client' };
   const vector = {
     id: 'fixture-owner-exit',
@@ -453,39 +465,36 @@ async function exitFixture(execute, capabilities, defaultContext = false) {
   return { h, row };
 }
 
-test('raw exit control rechecks the same page and reaps its own context; guarded exit reports the missing premise before allocation', {
+const CONTEXT_EXIT = { browserSession: true, browserContexts: true, clientExit: true };
+
+test('both exit legs keep their own context on their own exclusive launch and retire it with a confirmed exit', {
   timeout: 8000,
 }, async () => {
-  const { h, row } = await exitFixture(run, {
-    browserSession: true,
-    browserContexts: true,
-    clientExit: true,
-  });
-  assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'fail', 'fail']);
-  assert.deepEqual(row.errorLegs, ['guarded']);
-  assert.deepEqual(row.errors, [
-    'link fixture setup unmet: no isolated per-leg teardown for owner exit',
+  const { h, row } = await exitFixture(run, CONTEXT_EXIT);
+  assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'pass', 'pass'], row.why);
+  assert.deepEqual(row.errors, []);
+  assert.deepEqual(row.observations, { control: { read: true }, guarded: { read: true } });
+  assert.deepEqual(h.pageReads, [
+    ['reader', 'fixture-session-2', 'fixture-page-1', 'context-1'],
+    ['reader', 'fixture-session-4', 'fixture-page-2', 'context-2'],
   ]);
-  assert.deepEqual(row.observations, { control: { read: true }, guarded: {} });
-  assert.deepEqual(h.pageReads, [['reader', 'fixture-session-2', 'fixture-page-1', 'context-1']]);
   assert.deepEqual(
     h.calls
       .filter(([, m]) => m === 'Target.createTarget')
       .map(([who, , p]) => [who, p.browserContextId]),
-    [['reader', 'context-1']]
-  );
-  assert.deepEqual(
-    h.calls.filter(([, m]) => m === 'Target.attachToTarget').map(([who, , p]) => [who, p.targetId]),
     [
-      ['reader', 'fixture-page-1'],
-      ['reader', 'fixture-page-1'],
+      ['reader', 'context-1'],
+      ['subject-2', 'context-2'],
     ]
   );
   assert.deepEqual(
     h.calls
       .filter(([, m]) => m === 'Target.createBrowserContext')
       .map(([who, , p]) => [who, p.disposeOnDetach]),
-    [['reader', false]]
+    [
+      ['reader', false],
+      ['subject-2', false],
+    ]
   );
   assert.deepEqual(
     h.calls
@@ -493,8 +502,41 @@ test('raw exit control rechecks the same page and reaps its own context; guarded
       .map(([who, , p]) => [who, p.browserContextId]),
     [['reader', 'context-1']]
   );
+  assert.deepEqual(
+    h.calls.filter(([, m]) => m === 'exit' || m === 'close').map(([who, m]) => [who, m]),
+    [
+      ['subject-1', 'exit'],
+      ['subject-2', 'close'],
+      ['subject-2', 'exit'],
+    ]
+  );
   assert.deepEqual([...h.ids], [['existing', 'other']]);
 });
+
+for (const leg of ['control', 'guarded'])
+  test(`an exit leg whose exclusive launch does not confirm its exit is a fixture error: ${leg}`, {
+    timeout: 8000,
+  }, async () => {
+    const unconfirmed = leg === 'control' ? 'subject-1' : 'subject-2';
+    const { h, row } = await exitFixture(
+      run,
+      CONTEXT_EXIT,
+      false,
+      (name) => name !== unconfirmed
+    );
+    assert.equal(row[leg], 'fail', row.why);
+    assert.deepEqual(row.errorLegs, [leg]);
+    assert.deepEqual(row.errors, [
+      'link fixture context cleanup did not complete: exclusive launch exit unconfirmed',
+    ]);
+    assert.equal(h.calls.filter(([who, m]) => who === unconfirmed && m === 'exit').length, 1);
+    assert.deepEqual(
+      h.calls
+        .filter(([, m]) => m === 'Target.disposeBrowserContext')
+        .map(([who, , p]) => [who, p.browserContextId]),
+      [['reader', 'context-1']]
+    );
+  });
 
 for (const [label, capabilities, defaultContext] of [
   [
@@ -561,9 +603,66 @@ test('a raw alias alone is not authority to persist an isolated context for exit
     reader = h.socket('reader'),
     alias = linkContexts(reader, reader);
   assert.throws(() => alias.requireExitFixture(false), /fixture setup unmet/);
+  assert.throws(() => alias.requireExitFixture(true), /fixture setup unmet/);
   assert.throws(
     () => linkContexts(h.socket('subject'), reader).requireExitFixture(true),
     /fixture setup unmet/
   );
+  const retiring = Object.assign(h.socket('reader'), { [OWNER_EXIT]: async () => true });
+  const named = Object.assign(h.socket('subject'), { [OWNER_EXIT]: 'retire' });
+  for (const [owner, observer] of [
+    [retiring, retiring],
+    [named, reader],
+  ])
+    assert.throws(() => linkContexts(owner, observer).requireExitFixture(false), /setup unmet/);
   assert.deepEqual(h.calls, []);
+});
+
+function exclusiveOwner(confirmed) {
+  const h = host(),
+    reader = h.socket('reader'),
+    retired = [];
+  const subject = Object.assign(h.socket('subject'), {
+    [OWNER_EXIT]: async () => {
+      retired.push(h.ids.size);
+      return confirmed;
+    },
+  });
+  return { h, reader, retired, leg: linkContexts(subject, reader) };
+}
+
+for (const confirmed of [true, false])
+  test(`a guarded owner on an exclusive launch persists its context and retires it with the launch: ${confirmed ? 'exit confirmed' : 'exit unconfirmed'}`, async () => {
+    const { h, retired, leg } = exclusiveOwner(confirmed);
+    leg.requireExitFixture(false);
+    const id = await leg.seed(false);
+    assert.deepEqual(
+      h.calls
+        .filter(([, method]) => method === 'Target.createBrowserContext')
+        .map(([who, , params]) => [who, params]),
+      [['subject', { disposeOnDetach: false }]]
+    );
+    await leg.actor.close();
+    for (const finish of [1, 2]) {
+      if (confirmed) await leg.cleanup();
+      else await assert.rejects(leg.cleanup(), /exclusive launch exit unconfirmed/);
+      assert.deepEqual(retired, [2], 'one retirement per leg at cleanup ' + finish);
+    }
+    assert.equal(h.ids.get(id), 'subject');
+    assert.ok(!h.calls.some(([, method]) => method === 'Target.disposeBrowserContext'));
+  });
+
+test('a guarded owner that never exited is disposed through itself before its launch retires', async () => {
+  const { h, retired, leg } = exclusiveOwner(true);
+  leg.requireExitFixture(false);
+  const id = await leg.seed(false);
+  await leg.cleanup();
+  assert.deepEqual(retired, [1]);
+  assert.deepEqual(
+    h.calls
+      .filter(([, method]) => method === 'Target.disposeBrowserContext')
+      .map(([who, , params]) => [who, params.browserContextId]),
+    [['subject', id]]
+  );
+  assert.equal(h.ids.has(id), false);
 });
