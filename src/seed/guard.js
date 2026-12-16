@@ -1396,7 +1396,7 @@ class Guard {
   bindingProofs = new WeakMap();
   contextOwners = new WeakMap();
   subscriptionArrivals = new WeakMap();
-  nativeFenced = new WeakSet();
+  fencedPauses = new WeakSet();
   noticeDocuments = new WeakMap();
   subscriptionProof = new Map();
   pendingLocations = new Set();
@@ -1738,7 +1738,7 @@ class Guard {
     if (
       message.id === undefined &&
       /^(?:Network|Fetch)\./.test(message.method) &&
-      !this.nativeFenced.delete(source) &&
+      !this.fencedPauses.delete(source) &&
       this.subscriptionWithheld(message.sessionId, source) &&
       !(message.method === 'Network.loadingFailed' && source !== message)
     )
@@ -7255,13 +7255,26 @@ class Guard {
       return entry.documentPattern;
   }
 
-  noteSubscription(message) {
+  noteSubscription(message, stamp, original) {
     if (message.id !== undefined || !/^(?:Network|Fetch)\./.test(message.method)) return;
     const entry = this.sessions.get(message.sessionId);
+    const witness = this.subscriptionProof.get(entry?.targetId)?.childProof;
     const commit = entry?.contextTurn && this.navs.get(entry.targetId)?.contextCommit;
     const failed = this.subscriptionFailed(message.sessionId, commit);
     const registration = this.pauseRegistration(message);
     const native = registration && failed && this.native?.arrival(message, entry);
+    const candidate =
+      registration &&
+      failed &&
+      witness?.record.entry === entry &&
+      message.params?.frameId === witness?.root &&
+      witness?.opened &&
+      this.childCurrent(witness) &&
+      stamp?.fresh === true &&
+      this.placement.live(original) &&
+      this.laterStamp(stamp, witness.opened)
+        ? witness
+        : undefined;
     if (entry?.contextTurn || registration)
       this.subscriptionArrivals.set(message, {
         turn: entry.contextTurn,
@@ -7269,10 +7282,14 @@ class Guard {
         failed,
         registration,
         native,
+        candidate,
+        original: candidate && original,
+        ingress: candidate && stamp.ingress,
       });
     if (
       failed &&
       !native &&
+      !candidate &&
       !['Network.loadingFinished', 'Network.loadingFailed'].includes(message.method)
     )
       this.unsafe.add(message);
@@ -7699,6 +7716,7 @@ class Guard {
       guardian: nav?.session,
     };
     this.native?.child(record);
+    if (this.placement) this.noteExtensionChild(record);
     records.set(context.id, record);
     this.readContext(record);
   }
@@ -7842,7 +7860,261 @@ class Guard {
       this.subscriptionProof.set(targetId, failed ? true : record);
       record.epoch = this.proofEpoch.get(targetId);
       if (!failed && record.child) this.native.retired(record);
+      if (!failed && record.childRoot) this.startChildCheck(record);
     }
+  }
+
+  noteExtensionChild(record) {
+    const { message, entry, targetId, nav } = record;
+    const { context } = message.params;
+    const frame = context.auxData.frameId;
+    const root = this.frameRoots.get(targetId);
+    const scope = this.scopes.get(targetId);
+    const loader = nav?.contextCommit?.loader ?? scope?.loader;
+    if (
+      entry &&
+      root &&
+      loader &&
+      frame !== root &&
+      typeof context.uniqueId === 'string' &&
+      context.uniqueId &&
+      this.contextOwners.get(message)?.entry === entry &&
+      scope?.treeFrames?.has(frame) &&
+      !scope.knownProtectedOwner &&
+      !this.failedScope(message.sessionId) &&
+      !this.locked(message.sessionId) &&
+      !this.is.contextOrigin(context.origin) &&
+      !this.is.url(this.frames.get(frame)) &&
+      !this.errorFrames.has(frame) &&
+      !this.contentErrors.has(frame)
+    )
+      record.childRoot = { id: root, url: this.targets.get(targetId)?.url, loader };
+  }
+
+  startChildCheck(record) {
+    const { targetId, nav, entry } = record;
+    const { loader } = record.childRoot;
+    const tab = Number(targetId);
+    if (
+      !nav?.session ||
+      !loader ||
+      !Number.isSafeInteger(tab) ||
+      tab < 0 ||
+      String(tab) !== targetId
+    )
+      return;
+    const proof = {
+      record,
+      tab,
+      loader,
+      turn: entry.contextTurn,
+      revision: this.revisions.get(targetId),
+      root: record.childRoot.id,
+      url: record.childRoot.url,
+    };
+    record.childProof = proof;
+    void this.checkRetiredChild(proof)
+      .catch(() => {})
+      .finally(() => {
+        if (!proof.opened) delete record.childProof;
+      });
+  }
+
+  childCurrent(proof) {
+    const { record, revision, turn, root, url } = proof;
+    const {
+      entry,
+      nav,
+      targetId,
+      epoch,
+      message: { sessionId },
+    } = record;
+    return (
+      record.childProof === proof &&
+      this.subscriptionProof.get(targetId) === record &&
+      this.proofEpoch.get(targetId) === epoch &&
+      this.revisions.get(targetId) === revision &&
+      entry.contextTurn === turn &&
+      this.publishing(sessionId, targetId, entry) &&
+      entry.published &&
+      this.shown.has(sessionId) &&
+      !this.quarantined.has(sessionId) &&
+      this.navs.get(targetId) === nav &&
+      this.navSessions.get(nav.session) === nav &&
+      this.strandable(targetId, nav) &&
+      !nav.scrub &&
+      !this.opening.has(nav.session) &&
+      !this.targets.get(targetId)?.guarded &&
+      !this.retiredTargets.has(targetId) &&
+      !this.placementsPending.has(targetId) &&
+      !this.scopes.get(targetId)?.protectedOwner &&
+      !this.scopes.get(targetId)?.remoteBackendOwners?.size &&
+      !this.gone.has(nav.session) &&
+      this.frameRoots.get(targetId) === root &&
+      this.scopes.get(targetId)?.loader === proof.loader &&
+      this.frames.get(root) === url &&
+      this.targets.get(targetId)?.url === url &&
+      !this.unsafeUrl(url) &&
+      !this.locked(sessionId) &&
+      [...(this.contextChecks.get(sessionId)?.values() ?? [])].every(
+        (item) => item.done || item === record
+      ) &&
+      !this.closed &&
+      !this.closing &&
+      !nav.retired &&
+      !this.rootSealed(sessionId) &&
+      !this.errorRecord(targetId) &&
+      !this.pendingTarget(targetId) &&
+      ![...this.failedProof.keys()].some((id) => this.relatedProof(targetId, id)) &&
+      ![...this.subscriptionProof].some(
+        ([id, cause]) => cause !== record && this.relatedProof(targetId, id)
+      )
+    );
+  }
+
+  rootInventory(list, { root, loader }) {
+    return (
+      list?.version === 2 &&
+      Number.isSafeInteger(list.revision) &&
+      list.revision >= 0 &&
+      list.rootFrameId === root &&
+      list.rootLoaderId === loader &&
+      Array.isArray(list.frames) &&
+      list.frames.length === 1 &&
+      list.frames[0]?.kind === 'ordinary' &&
+      list.frames[0].frameId === 0 &&
+      list.frames[0].parentFrameId === -1 &&
+      Array.isArray(list.localFrames) &&
+      list.localFrames.length === 1 &&
+      list.localFrames[0] === root &&
+      Array.isArray(list.remoteOwners) &&
+      !list.remoteOwners.length
+    );
+  }
+
+  async checkRetiredChild(proof) {
+    if (!this.childCurrent(proof)) return;
+    const {
+      record: { nav, targetId },
+      loader,
+      url,
+      root,
+      tab,
+    } = proof;
+    const list = await this.answered(this.privateFrames(targetId));
+    if (
+      !this.rootInventory(list, proof) ||
+      !this.placement?.live(list) ||
+      !this.childCurrent(proof)
+    )
+      return;
+    const deadline = Date.now() + ANSWER_MS;
+    const current = () => this.childCurrent(proof) && Date.now() < deadline;
+    const target = await this.openerInfo(targetId);
+    if (
+      !target ||
+      !current() ||
+      !this.sameAttachedTargetInfo(target, this.targets.get(targetId)?.info) ||
+      target.type !== 'page' ||
+      target.url !== url ||
+      target.parentId ||
+      target.openerId ||
+      this.hinted(target) ||
+      this.errorRecord(targetId) ||
+      this.pendingTarget(targetId)
+    )
+      return;
+    const tree = await this.call('Page.getFrameTree', {}, nav.session, deadline, undefined, {
+      current,
+      observe: false,
+    });
+    const frames = !tree.error && this.documentFrames(tree.result?.frameTree);
+    if (
+      !current() ||
+      tree.sessionId !== nav.session ||
+      frames?.length !== 1 ||
+      !this.ordinaryPlacementRoot(frames[0], root, url, loader)
+    )
+      return;
+    const owners = await this.call(
+      'DOMSnapshot.captureSnapshot',
+      { computedStyles: [], includeDOMRects: false, includePaintOrder: false },
+      nav.session,
+      deadline,
+      undefined,
+      { current, observe: false }
+    );
+    if (
+      !current() ||
+      owners.error ||
+      owners.sessionId !== nav.session ||
+      !this.rootWithoutOwners(owners.result, root, url) ||
+      !this.placement?.live(list)
+    )
+      return;
+    const opened = await this.answered(this.placement.fence(tab, list));
+    if (
+      this.childCurrent(proof) &&
+      this.placement.live(opened) &&
+      this.laterStamp(opened, {
+        framesRevision: list.revision,
+        rootLoaderId: loader,
+        ingress: list.revision,
+      })
+    )
+      proof.opened = opened;
+  }
+
+  rootWithoutOwners(snapshot, root, url) {
+    const { documents, strings } = snapshot ?? {};
+    const document = documents?.[0];
+    const nodes = document?.nodes;
+    return (
+      Array.isArray(documents) &&
+      documents.length === 1 &&
+      Array.isArray(strings) &&
+      strings[document?.frameId] === root &&
+      strings[document.documentURL] === url &&
+      Array.isArray(nodes?.nodeName) &&
+      nodes.nodeName.length > 0 &&
+      strings[nodes.nodeName[0]] === '#document' &&
+      Array.isArray(nodes.backendNodeId) &&
+      Array.isArray(nodes.attributes) &&
+      nodes.backendNodeId.length === nodes.nodeName.length &&
+      nodes.attributes.length === nodes.nodeName.length &&
+      this.snapshotContentReady(nodes) &&
+      !nodes.contentDocumentIndex.index.length &&
+      nodes.nodeName.every(
+        (index) =>
+          Number.isSafeInteger(index) &&
+          typeof strings[index] === 'string' &&
+          !['IFRAME', 'FRAME'].includes(strings[index].toUpperCase())
+      )
+    );
+  }
+
+  ordinaryPlacementRoot(frame, root, url, loader) {
+    return (
+      frame.id === root &&
+      !frame.parentId &&
+      frame.loaderId === loader &&
+      frame.url === url &&
+      /^https?:/.test(url) &&
+      URL.parse(url)?.origin === frame.securityOrigin &&
+      !frame.unreachableUrl &&
+      !this.protectedFrame(frame) &&
+      !this.errorFrames.has(root)
+    );
+  }
+
+  laterStamp(stamp, opened) {
+    return (
+      stamp &&
+      stamp.framesRevision === opened.framesRevision &&
+      stamp.rootLoaderId === opened.rootLoaderId &&
+      Number.isSafeInteger(stamp.ingress) &&
+      stamp.ingress > opened.ingress
+    );
   }
 
   verifiedReplacement(retired, nav) {
@@ -9666,19 +9938,33 @@ class Guard {
     const { requestId } = params;
     const entry = this.sessions.get(sessionId);
     const arrival = this.subscriptionArrivals.get(message);
+    const proof = arrival?.candidate;
+    const alive = () => this.placement?.live(proof.opened) && this.placement.live(arrival.original);
+    let fenced = false;
     if (arrival?.native) {
       const end = await this.native.confirm(arrival.native);
-      if (
-        end &&
-        this.native.admits(arrival.native, end) &&
-        this.pauseRegistration(message) === arrival.registration &&
-        !this.unsafe.has(message) &&
-        !this.eventError(message)
-      ) {
-        this.nativeFenced.add(message);
-        return this.publishPause(message, entry, requestId);
-      }
+      fenced = end && this.native.admits(arrival.native, end);
+    } else if (proof && this.childCurrent(proof) && alive()) {
+      const { opened, tab } = proof;
+      const end = await this.answered(
+        this.placement.fence(tab, opened, opened.ingress).catch(() => undefined)
+      );
+      fenced =
+        this.placement?.live(end) &&
+        alive() &&
+        this.laterStamp(end, { ...opened, ingress: arrival.ingress }) &&
+        this.childCurrent(proof);
     }
+    if (
+      fenced &&
+      this.pauseRegistration(message) === arrival.registration &&
+      !this.unsafe.has(message) &&
+      !this.eventError(message)
+    ) {
+      this.fencedPauses.add(message);
+      return this.publishPause(message, entry, requestId);
+    }
+    if (proof && !alive()) return;
     if (
       arrival?.registration &&
       (arrival.failed || this.subscriptionWithheld(sessionId, message)) &&
@@ -9688,15 +9974,9 @@ class Guard {
       void this.call('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
       return;
     }
-    if (arrival?.native) {
-      if (
-        this.publishing(
-          sessionId,
-          arrival.native.proof.record.targetId,
-          arrival.native.proof.record.entry
-        )
-      )
-        this.discardEvent(message);
+    const record = proof?.record ?? arrival?.native?.proof?.record;
+    if (record) {
+      if (this.publishing(sessionId, record.targetId, record.entry)) this.discardEvent(message);
       return;
     }
     this.publishPause(message, entry, requestId);
@@ -13998,6 +14278,14 @@ class Guard {
         this.openerInfo(targetId)
       );
       if (info?.type !== 'page') return PROTECTED;
+      if (
+        message.method === 'Fetch.continueRequest' &&
+        info.canAccessOpener === true &&
+        !info.openerId &&
+        this.sessions.get(message.sessionId)?.offered?.get(message.params?.requestId)?.type ===
+          'Document'
+      )
+        return PROTECTED;
       if (await this.sessionReserved(info)) {
         this.cutReserved(message.sessionId);
         return SIGNIN_HELD;
@@ -15926,9 +16214,20 @@ class Guard {
     }
   }
 
-  received(text, eligible, tabReceipt) {
+  notePlacement(message, stamp) {
+    if (!this.placement || !stamp) return;
+    const record = this.subscriptionProof.get(this.scopeTarget(message.sessionId));
+    if (
+      record?.childProof?.opened &&
+      stamp.framesRevision !== record.childProof.opened.framesRevision
+    )
+      delete record.childProof;
+  }
+
+  received(text, eligible, tabReceipt, stamp, original) {
     const message = parse(text);
     this.native?.receive(message, eligible);
+    this.notePlacement(message, stamp);
     this.noteSrcdocRelease(message);
     if (
       typeof eligible === 'function' &&
@@ -15954,7 +16253,7 @@ class Guard {
     this.rememberFetchAnswer(message);
     this.loadingEvent(message);
     this.completeStopping(message);
-    this.noteSubscription(message);
+    this.noteSubscription(message, stamp, original);
     const notice = this.receiveAttachment(message, tabReceipt);
     this.receiveFrame(message);
     this.receiveNavigation(message);
@@ -16661,12 +16960,21 @@ class Guard {
     return this.forward(message);
   }
 
-  start() {
+  start(watchPlacement) {
     const { connection, guarded } = this;
     if (typeof connection.captureGuard === 'function') connection.captureGuard(this);
     this.native = nativeSubscriptions(this);
-    connection.onmessage = (text, eligible, tabReceipt) => {
-      if (!this.closed) return this.received(text, eligible, tabReceipt);
+    if (this.extensionFrames && typeof this.privateFrames === 'function' && watchPlacement)
+      void watchPlacement(({ tabId }) => {
+        const record = this.subscriptionProof.get(String(tabId));
+        if (record?.childProof) delete record.childProof;
+      })
+        .then((placement) => {
+          if (!this.closed && !this.closing) this.placement = placement;
+        })
+        .catch(() => {});
+    connection.onmessage = (text, eligible, tabReceipt, stamp, original) => {
+      if (!this.closed) return this.received(text, eligible, tabReceipt, stamp, original);
     };
     connection.onclose = (why) => this.disconnect(why);
     guarded.send = (text) => {
@@ -16998,7 +17306,10 @@ export function guardProtected(
   route,
   privateFrames,
   caller,
-  documentHost
+  documentHost,
+  watchPlacement
 ) {
-  return new Guard(connection, own, tabs, route, privateFrames, caller, documentHost).start();
+  return new Guard(connection, own, tabs, route, privateFrames, caller, documentHost).start(
+    watchPlacement
+  );
 }

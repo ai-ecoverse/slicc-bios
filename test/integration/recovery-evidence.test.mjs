@@ -6,13 +6,14 @@ import { recoveryBranch, recoveryEvidence, recoverySource } from './recovery-evi
 
 const destination = 'http://localhost:9876/recovery-destination.html';
 const args = `
-      await open(),
+      connection,
       own,
       browser ? tabs.get(browser) : undefined,
       route,
       privateFrames,
       caller,
-      browser ?? openerHosts.get(open)
+      browser ?? openerHosts.get(open),
+      placementWatchers.get(connection)
     );`;
 
 async function fixture(overrides = new Map()) {
@@ -60,7 +61,7 @@ async function fixture(overrides = new Map()) {
     assert.equal(source, original.replace(site, observed), 'only the selected callee changed');
     runInContext('const recordRecovery = ' + observer, context);
     return runInContext(
-      '(async (guardProtected, open, own, tabs, route, privateFrames, caller, browser, openerHosts) => { ' +
+      '(async (guardProtected, open, own, tabs, route, privateFrames, caller, browser, openerHosts, placementWatchers = new Map()) => { const connection = await open(); ' +
         observed +
         ' })',
       context
@@ -97,9 +98,9 @@ test('the served recovery diagnostic preserves the extension guard and both dire
   });
   const guard = (connection, ...options) => {
     assert.equal(connection, raw);
-    for (const [i, arg] of [own, records, route, frames, caller, host].entries())
+    for (const [i, arg] of [own, records, route, frames, caller, host, watch].entries())
       assert.equal(options[i], arg);
-    assert.equal(options.length, 6);
+    assert.equal(options.length, 7);
     assert.equal(connection.onmessage, null);
     connection.onmessage = function (...values) {
       assert.equal(this, raw);
@@ -107,7 +108,19 @@ test('the served recovery diagnostic preserves the extension guard and both dire
     };
     return publicSocket;
   };
-  const client = await openGuard(guard, () => raw, own, tabs, route, frames, caller, host);
+  const watch = () => {};
+  const client = await openGuard(
+    guard,
+    () => raw,
+    own,
+    tabs,
+    route,
+    frames,
+    caller,
+    host,
+    undefined,
+    new Map([[raw, watch]])
+  );
   assert.equal(client, publicSocket);
   assert.equal(client.onmessage, null);
   const received = [];

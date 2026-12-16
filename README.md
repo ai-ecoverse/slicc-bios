@@ -45,7 +45,7 @@ root
 
 ### The agent
 
-Chat needs a model account under **Settings → Accounts**: an AWS Bedrock API key, or **Connect** on the Adobe account, which signs you in and keeps the key in the vault. The agent's requests need a route the browser's CORS rules don't block, so install [slicc-extension](https://github.com/ai-ecoverse/slicc-extension) or link a computer (below).
+Chat needs a model account under **Settings → Accounts**: an AWS Bedrock API key, or **Connect** on the Adobe account, which signs you in and keeps the key in the vault. The agent's requests need a route the browser's CORS rules don't block, so install [slicc-extension](https://github.com/ai-ecoverse/slicc-extension), open seven in Crest, or link a computer (below).
 
 Cones are agents you talk to, each its own user. A cone starts scoops with `agent --prompt …` (wait for the answer) or `agent --async …` (report back later), and `agent send` in a `crontab` schedules work. **Settings → MCP servers** adds MCP servers by name and `https:` URL. See [slicc-agent](https://github.com/ai-ecoverse/slicc-agent).
 
@@ -117,7 +117,8 @@ In every case, `document.cookie` in the frame sees only `SameSite=None` cookies.
 Programs in the kernel reach the internet through the first route that applies:
 
 1. **[slicc-extension](https://github.com/ai-ecoverse/slicc-extension)**, if installed: not bound by CORS, so it reaches every site.
-2. **The page's own `fetch`**, which the browser's CORS rules limit. A blocked request gets a `502` saying to install slicc-extension or link a computer.
+2. **[Crest](https://github.com/ai-ecoverse/Crest)'s `crestNetwork`**, on a page Crest lists under Allowed Websites while **Let allowed websites reach any site** is on (Settings › Agents, DevTools Port): Crest fetches without CORS and without your cookies, so it reaches every site too.
+3. **The page's own `fetch`**, which the browser's CORS rules limit. A blocked request gets a `502` saying to install slicc-extension or link a computer.
 
 On top of that you can add exits. The Network panel's **Internet traffic** picker chooses between **Directly**, a Tailscale exit node and a linked device.
 

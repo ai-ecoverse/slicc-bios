@@ -150,7 +150,7 @@ function recoveryRecorder(token, destination, cap) {
 }
 
 export function recoverySource(source, token, destination) {
-  const site = 'return guardProtected(\n      await open(),';
+  const site = 'return guardProtected(\n      connection,';
   if (source.includes('recordRecovery') || source.split(site).length !== 2) return null;
   return (
     source.replace(site, site.replace('guardProtected(', 'recordRecovery(guardProtected,')) +

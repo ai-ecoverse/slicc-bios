@@ -9,17 +9,23 @@ const FAILURES = 20;
 
 const ROUTE = {
   extension: 'extension',
+  crest: 'crest',
   page: 'page',
 };
 
+const WHOLE_WEB = new Set(['extension', 'crest']);
+
 const BASE = {
   extension: () => 'slicc-extension',
+  crest: () => 'Crest',
   page: () => "this page's own fetch",
 };
 
 const STOPPED = {
   extension: () =>
     'slicc-extension stopped answering: check that it is still installed and enabled',
+  crest: () =>
+    'Crest stopped answering: check that Let allowed websites reach any site is on in its DevTools Port settings',
 };
 
 function tailnetActions(tailnet) {
@@ -212,7 +218,7 @@ export function createNetwork(choice, options = {}) {
 
   const status = () => {
     const route = ROUTE[choice.kind];
-    const fullWeb = route === 'extension';
+    const fullWeb = WHOLE_WEB.has(route);
     const stopped = fullWeb && failing;
     const tailnet = options.tailnet?.status();
     const exit = tailnet?.state === 'running' && tailnet.exitNode;
