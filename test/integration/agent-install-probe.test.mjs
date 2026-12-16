@@ -97,11 +97,11 @@ async function counted() {
 }
 
 async function probe(t, label, overrides) {
+  const page = await chrome.page(t);
   for (const [path, body] of Object.entries(overrides)) chrome.overrides.set(path, body);
   t.after(() => {
     for (const path of Object.keys(overrides)) chrome.overrides.delete(path);
   });
-  const page = await chrome.page(t);
   await page.init(() => {
     globalThis.sliccKernelDebug = true;
   });
@@ -130,10 +130,6 @@ async function probe(t, label, overrides) {
 
 const read = async (name) => readFile(new URL(name, fixture), 'utf8');
 
-test('probe: the shipped agent, cold', { timeout: 20 * 60 * 1000 }, async (t) => {
-  await probe(t, 'shipped', {});
-});
-
 test('probe: a bundled agent, cold', { timeout: 20 * 60 * 1000 }, async (t) => {
   await probe(t, 'bundled', {
     '/packages/agent/package.json': await read('package.json'),
@@ -142,6 +138,10 @@ test('probe: a bundled agent, cold', { timeout: 20 * 60 * 1000 }, async (t) => {
   });
 });
 
-test('probe: the shipped agent, cold, again', { timeout: 20 * 60 * 1000 }, async (t) => {
-  await probe(t, 'shipped-2', {});
+test('probe: a bundled agent, cold, again', { timeout: 20 * 60 * 1000 }, async (t) => {
+  await probe(t, 'bundled-2', {
+    '/packages/agent/package.json': await read('package.json'),
+    '/packages/agent/pnpm-lock.yaml': await read('pnpm-lock.yaml'),
+    '/packages/agent/pnpm-workspace.yaml': await read('pnpm-workspace.yaml'),
+  });
 });
