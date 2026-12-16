@@ -2143,12 +2143,13 @@ class Guard {
     if (!info?.targetId) return;
     this.noteWorkerOwner(info);
     const known = this.targets.get(info.targetId);
+    const url = info.url ?? '';
     const openerId =
       typeof info.openerId === 'string' && info.openerId.length > 0
         ? info.openerId
         : known?.openerId;
     this.targets.set(info.targetId, {
-      url: info.url ?? '',
+      url,
       securityOrigin: info.securityOrigin,
       contextOrigin: info.contextOrigin,
       documentURL: info.documentURL,
@@ -2158,6 +2159,7 @@ class Guard {
       parentId: info.parentId ?? known?.parentId,
       parentFrameId: info.parentFrameId ?? known?.parentFrameId,
       guarded: this.privateTarget(info),
+      was: (url === BLANKED || !ORDINARY.test(url)) && Boolean(known?.was || known?.guarded),
       context: info.browserContextId ?? known?.context,
       reported: info.url ?? known?.reported,
       at: Date.now(),
@@ -3251,7 +3253,7 @@ class Guard {
     if (info?.url !== BLANKED) return false;
     const known = this.targets.get(info.targetId);
     if (!known) return false;
-    const sticky = this.ownOrigin(info.targetId);
+    const sticky = known.was || this.ownOrigin(info.targetId);
     const committed = this.proofCommits.get(info.targetId)?.url === BLANKED;
     return sticky || committed;
   }
