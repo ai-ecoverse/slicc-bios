@@ -1096,9 +1096,12 @@ export function shared(path, { variants, except = [], group }, test) {
             if (
               data.side !== 'guarded' ||
               !data.calls ||
-              !['C8.iframe-error', 'C4.static-cross-site', 'C4.script-cross-site'].includes(
-                current?.id
-              )
+              ![
+                'C8.iframe-error',
+                'C4.static-cross-site',
+                'C4.script-cross-site',
+                'C3.ordinary-parent-iframes.page',
+              ].includes(current?.id)
             )
               return;
             const snapshot = data.calls.snapshot;
