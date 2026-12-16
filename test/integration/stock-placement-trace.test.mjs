@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { observedPlacement } from './stock-placement-trace.mjs';
@@ -8,9 +9,27 @@ const inert = `class Guard {
   constructor(caller) {}
   recordCommand(message) {}
   recordDispatch(message) {}
+  receivedEvidence(message, was) {}
   stopCasts(command, add) {
-    if (add) return this.aggregateTaint.add(command);
+    if (add) return this.checkPendingComposite(command) && this.aggregateTaint.add(command);
     return this.refuse(command);
+  }
+  checkPendingComposite(message) {
+    for (const pin of this.privateCompositeReads.get(message).documents.values())
+      if (!this.sharedDocumentCurrent(pin)) return true;
+    return !this.confirmed;
+  }
+  sharedDocumentCurrent(pin) {
+    if (pin.lost || this.revision !== pin.parentRevision) return false;
+    return this.sharedMembersCurrent(pin);
+  }
+  sharedMembersCurrent(pin) {
+    for (const edge of pin.members.keys())
+      if (edge.retired && edge !== pin.picture.retired) return false;
+    return true;
+  }
+  privateTreeMatches(reply, edge) {
+    return !reply.error && reply.sessionId === edge.session;
   }
   refuse(message) { return false; }
   async forward(message, pin) {
@@ -22,17 +41,25 @@ const inert = `class Guard {
     if (!(await this.proveSharedDocument(message, pin, deadline))) return false;
     return true;
   }
-  async proveSharedDocument(message, pin, deadline) {
-    const current = () => this.live;
+  async proveSharedDocument(message, pin, deadline, checking = false) {
+    const current = () => this.live && this.sharedDocumentCurrent(pin);
     if (!current()) return false;
     const child = this.metadata;
     if (!current() || child?.type !== 'iframe' || child.parentId !== pin.owner) return false;
     const session = this.recipient, enabled = this.ack;
     if (!current() || enabled.error || enabled.sessionId !== session) return false;
+    const reply = this.tree;
+    if ((checking && !this.sameCompositeTree(pin, session, reply)) || !current() || !this.privateTreeMatches(reply, { session })) return false;
     if (this.lateOwnerCheck) return this.lateOwnerCheck();
     return true;
   }
 }`;
+
+function at(text) {
+  const lines = inert.slice(0, inert.indexOf(text)).split('\n');
+  assert.equal(inert.indexOf(text), inert.lastIndexOf(text), text);
+  return lines.length + ':' + lines.at(-1).length;
+}
 
 test('the before-shot recorder anchors to terminal returns in the actual guard without executing it', () => {
   const guard = readFileSync(new URL('../../src/seed/guard.js', import.meta.url), 'utf8');
@@ -103,6 +130,7 @@ function setup() {
     metadata: { type: 'iframe', parentId: pin.owner },
     recipient: issued.session,
     ack: { sessionId: issued.session },
+    tree: { sessionId: issued.session },
   });
   g.privateCompositeReads.set(message, { documents: new Map([[pin.target, pin]]) });
   g.recordCommand(message);
@@ -177,3 +205,121 @@ for (const mode of ['entry', 'metadata', 'enable', 'owner', 'success', 'already 
       }
     );
   });
+
+test('the before-shot recorder samples the shared-document predicates and the backend answer of the actual guard', () => {
+  const guard = readFileSync(new URL('../../src/seed/guard.js', import.meta.url), 'utf8');
+  const built = observedPlacement(guard);
+  for (const [subject, name] of [
+    ['pin', 'sharedDocumentCurrent'],
+    ['pin', 'sharedMembersCurrent'],
+    ['pin', 'sharedParentRevision'],
+    ['pin', 'matchingChildEvidence'],
+    ['pin', 'proveSharedDocument'],
+    ['pin', 'confirmPictureOwner'],
+    ['picture', 'pictureCurrent'],
+    ['picture', 'pictureVersionCurrent'],
+    ['snapshot', 'singlePictureOwner'],
+    ['message', 'checkPendingComposite'],
+    ['message', 'pendingReplyDenied'],
+    ['message', 'pendingChildRefresh'],
+  ])
+    assert.ok(built.includes(`stockMeter.sample(this,${subject},"${name}",`), name);
+  assert.equal(built.split('stockMeter.replied(this,was,message);').length, 2);
+  const require = createRequire(import.meta.resolve('monocart-coverage-reports'));
+  assert.doesNotThrow(() =>
+    require('acorn').parse(built, { ecmaVersion: 'latest', sourceType: 'module' })
+  );
+});
+
+const located = (flags) =>
+  Object.values(flags).every(
+    ([site, value, ...rest]) =>
+      /^\d+:\d+$/.test(site) && typeof value === 'boolean' && rest.length === 0
+  );
+
+for (const change of ['parent revision', 'member retired', 'current'])
+  test('the first taint records the deciding shared-document predicate: ' + change, () => {
+    const { g, ticket, issued, message } = setup();
+    if (change === 'parent revision') g.revision = {};
+    if (change === 'member retired') issued.retired = true;
+    if (change === 'current') g.confirmed = true;
+    const tainted = g.stopCasts(message, true);
+    if (change === 'current') {
+      assert.equal(tainted, false);
+      return assert.equal(ticket.taint, undefined);
+    }
+    assert.equal(tainted, g.aggregateTaint);
+    const { command, documents } = ticket.taint.checks;
+    assert.deepEqual(command.checkPendingComposite, [
+      at('this.sharedDocumentCurrent(pin)) return true'),
+      false,
+    ]);
+    assert.equal(documents.length, 1);
+    const [{ pin, picture }] = documents;
+    assert.deepEqual(picture, {});
+    assert.ok(located(command) && located(pin));
+    const revision = at('this.revision !== pin.parentRevision');
+    if (change === 'parent revision') {
+      assert.deepEqual(pin.sharedDocumentCurrent, [revision, true]);
+      return assert.equal(pin.sharedMembersCurrent, undefined);
+    }
+    assert.deepEqual(pin.sharedDocumentCurrent, [revision, false]);
+    assert.deepEqual(pin.sharedMembersCurrent, [at('edge !== pin.picture.retired'), true]);
+  });
+
+for (const mode of ['parent revision', 'published tree'])
+  test(
+    'the matched before-shot admission failure records its deciding predicate: ' + mode,
+    async () => {
+      const { g, message, ticket, pin } = setup();
+      if (mode === 'parent revision') g.revision = {};
+      if (mode === 'published tree') g.tree = { sessionId: 'elsewhere' };
+      assert.equal(await g.forward(message, pin), false);
+      const { admissionFailure, admissionChecks } = ticket.refusal;
+      const [{ pin: checked }] = admissionChecks.documents;
+      assert.ok(located(checked));
+      if (mode === 'parent revision') {
+        assert.deepEqual(
+          { ...admissionFailure },
+          { stage: 'entry', role: 'unmeasured', reason: 'not-current' }
+        );
+        assert.deepEqual(checked.sharedDocumentCurrent, [
+          at('this.revision !== pin.parentRevision'),
+          true,
+        ]);
+        return assert.deepEqual(checked.proveSharedDocument, [
+          at('current()) return false;\n    const child'),
+          false,
+        ]);
+      }
+      assert.deepEqual(
+        { ...admissionFailure },
+        { stage: 'child-tree', role: 'published', reason: 'unmeasured' }
+      );
+      assert.deepEqual(checked.proveSharedDocument, [
+        at('this.privateTreeMatches(reply, { session })'),
+        false,
+      ]);
+      assert.deepEqual(admissionChecks.tree, [at('reply.sessionId === edge.session'), false]);
+      assert.equal(admissionChecks.owner, null);
+    }
+  );
+
+for (const mode of ['image', 'refused first', 'unrelated'])
+  test(
+    'the matched before-shot records only the arrival of its first backend answer: ' + mode,
+    () => {
+      const { g, message, ticket } = setup();
+      const image = 'synthetic-backend-image';
+      if (mode === 'refused first') g.finished.add(message);
+      const was = mode === 'unrelated' ? { ...message } : message;
+      const reply = { id: message.id, sessionId: message.sessionId };
+      g.receivedEvidence({ ...reply, result: { data: image } }, was);
+      g.receivedEvidence({ ...reply, error: { message: 'later' } }, was);
+      if (mode === 'unrelated') return assert.equal(ticket.reply, undefined);
+      const { at: when, ...seen } = ticket.reply;
+      assert.ok(Number.isFinite(when));
+      assert.deepEqual(seen, { error: false, image: true, refused: mode === 'refused first' });
+      assert.ok(!JSON.stringify(ticket).includes(image));
+    }
+  );

@@ -84,6 +84,7 @@ function placementMeter(tickets, causesFor, describeEdge) {
   function sample(guard, key, name, line, value) {
     try {
       const obs = observers.get(guard);
+      if (obs) obs.latest[name] = [line, Boolean(value)];
       if (obs && key && typeof key === 'object') {
         const flags = obs.seen.get(key) ?? {};
         flags[name] = [line, Boolean(value)];
@@ -96,7 +97,36 @@ function placementMeter(tickets, causesFor, describeEdge) {
     try {
       const ticket = tickets?.get(caller);
       if (ticket)
-        observers.set(guard, { ticket, seen: new WeakMap(), ordinals: new WeakMap(), next: 0 });
+        observers.set(guard, {
+          ticket,
+          seen: new WeakMap(),
+          latest: {},
+          ordinals: new WeakMap(),
+          next: 0,
+        });
+    } catch {}
+  }
+  function checks(obs, m, pins) {
+    const flags = (key) => ({ ...(key && obs.seen.get(key)) });
+    return {
+      command: flags(m),
+      documents: [...(pins ?? [])]
+        .slice(0, 2)
+        .map((pin) => ({ pin: flags(pin), picture: flags(pin.picture) })),
+      tree: obs.latest.privateTreeMatches ?? null,
+      owner: obs.latest.singlePictureOwner ?? null,
+    };
+  }
+  function replied(guard, was, message) {
+    try {
+      const obs = observers.get(guard);
+      if (!obs || !was || obs.command !== was || obs.ticket.reply) return;
+      obs.ticket.reply = {
+        at: Date.now(),
+        error: !!message.error,
+        image: typeof message.result?.data === 'string' && message.result.data.length > 0,
+        refused: guard.finished.has(was),
+      };
     } catch {}
   }
   function claim(guard, m) {
@@ -132,9 +162,11 @@ function placementMeter(tickets, causesFor, describeEdge) {
       obs.ticket.taint = record;
       const causes = new Set();
       const pending = guard.pendingCompositeReplies?.get(m);
-      const documents =
-        pending?.documents ?? guard.privateCompositeReads.get(m)?.documents?.values();
-      for (const pin of documents ?? []) causesFor(guard, pin, causes);
+      const documents = [
+        ...(pending?.documents ?? guard.privateCompositeReads.get(m)?.documents?.values() ?? []),
+      ];
+      record.checks = checks(obs, m, documents);
+      for (const pin of documents) causesFor(guard, pin, causes);
       if (site.startsWith('checkPendingComposite@')) causes.add('recheck-unconfirmed');
       if (causes.size) record.causes = [...causes];
     } catch {}
@@ -160,6 +192,7 @@ function placementMeter(tickets, causesFor, describeEdge) {
         else if (guard.placements.get(session) === pin.target) role = 'placement';
       }
       obs.failure = { stage, role, reason };
+      obs.failureChecks = checks(obs, m, [pin]);
     } catch {}
   }
   function stop(guard, m, site) {
@@ -193,7 +226,10 @@ function placementMeter(tickets, causesFor, describeEdge) {
         at: Date.now(),
         ...(obs.failure &&
           !obs.ticket.dispatched &&
-          site.startsWith('forward@') && { admissionFailure: obs.failure }),
+          site.startsWith('forward@') && {
+            admissionFailure: obs.failure,
+            admissionChecks: obs.failureChecks,
+          }),
         commandChecks: flags(m),
         observedChildChecks: flags(guard.sessions.get(publicChild?.session)),
         tainted: guard.aggregateTaint.has(m),
@@ -213,7 +249,7 @@ function placementMeter(tickets, causesFor, describeEdge) {
       return false;
     }
   }
-  return { bind, claim, sent, stop, newTaint, taint, terminal, sample };
+  return { bind, claim, sent, replied, stop, newTaint, taint, terminal, sample };
 }
 
 const proofReturns = [
@@ -264,6 +300,18 @@ const subjects = {
   reaching: 'message',
   onlyPrivatePlacement: 'this.scopes.get(target)',
   privateCompositeReady: 'edge',
+  checkPendingComposite: 'message',
+  pendingReplyDenied: 'message',
+  pendingChildRefresh: 'message',
+  sharedDocumentCurrent: 'pin',
+  sharedMembersCurrent: 'pin',
+  sharedParentRevision: 'pin',
+  matchingChildEvidence: 'pin',
+  proveSharedDocument: 'pin',
+  confirmPictureOwner: 'pin',
+  pictureCurrent: 'picture',
+  pictureVersionCurrent: 'picture',
+  singlePictureOwner: 'snapshot',
 };
 
 export function observedPlacement(source) {
@@ -286,6 +334,7 @@ export function observedPlacement(source) {
     constructor: 'bind(this,caller)',
     recordCommand: 'claim(this,message)',
     recordDispatch: 'sent(this,message)',
+    receivedEvidence: 'replied(this,was,message)',
   };
   for (const method of guard.body.body) {
     if (method.type !== 'MethodDefinition') continue;

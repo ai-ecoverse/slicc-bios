@@ -387,6 +387,7 @@ async function bridge(t, route, removal) {
                 dispatchAt: ticket.dispatchAt ?? null,
                 taint: ticket.taint ?? null,
                 refusal: ticket.refusal ?? null,
+                reply: ticket.reply ?? null,
               }
             : null;
         }, pub.actor)
@@ -402,6 +403,10 @@ async function bridge(t, route, removal) {
                 : null,
             taintAfterObservedTimeoutMs:
               report.taint && timeout ? report.taint.at - timeout.at : null,
+            replyAfterDispatchMs:
+              report.reply && report.dispatchAt !== null
+                ? report.reply.at - report.dispatchAt
+                : null,
           };
         });
     };
