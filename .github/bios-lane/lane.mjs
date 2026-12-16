@@ -21,10 +21,16 @@ const output = (pairs) =>
 const clean = (text, most) =>
   String(text ?? '')
     .replace(/[^\x20-\x7e]+/g, ' ')
-    .replace(/[A-Za-z0-9+/=_-]{32,}/g, '[long]')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, most);
+const redact = (text, most) =>
+  clean(
+    String(text ?? '')
+      .replace(/[0-9A-Fa-f]{32,}/g, '[hex]')
+      .replace(/[A-Za-z0-9+/_=-]{48,}/g, '[long]'),
+    most
+  );
 
 const REF = /^refs\/heads\/ci\/bios-lane\/run\/(thr_[a-z0-9]{6,20})\/([a-z0-9][a-z0-9.-]{0,60})$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -134,7 +140,7 @@ function tally(tests, files, statusOf) {
       const line = String(test.error ?? '')
         .split('\n')
         .find((text) => text.trim());
-      row.first = { name: clean(test.name, 240), assertion: clean(line, 240) };
+      row.first = { name: clean(test.name, 240), assertion: redact(line, 240) };
     }
   }
   return { files: rows, outside: other };
@@ -163,7 +169,7 @@ function junit(tests, statusOf) {
     const line = String(test.error ?? '')
       .split('\n')
       .find((text) => text.trim());
-    return `  ${head}><failure message="${xml(clean(line, 240))}"/></testcase>`;
+    return `  ${head}><failure message="${xml(redact(line, 240))}"/></testcase>`;
   });
   return `<?xml version="1.0" encoding="utf-8"?>\n<testsuite name="bios-lane" tests="${cases.length}">\n${cases.join('\n')}\n</testsuite>\n`;
 }
