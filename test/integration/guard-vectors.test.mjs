@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer as createHttp } from 'node:http';
 import { after, test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { DEBUGGER_ROUTE_UPDATE } from '../../src/seed/debugger.js';
 import { UNANSWERED } from '../../src/seed/guard.js';
 import { boot } from './bios.mjs';
@@ -217,9 +218,14 @@ async function errorRoot(targetId) {
   return tree.result?.frameTree?.frame;
 }
 
-const originOnly = ({ id, loaderId }, origin) => ({
-  frameTree: { frame: { id, loaderId, url: origin, unreachableUrl: origin, securityOrigin: '' } },
-});
+const failedAt = (root, origin) =>
+  root?.url === ERROR_DOCUMENT && URL.parse(root.unreachableUrl ?? '')?.origin === origin;
+
+const originOnly = (tree, sessionId, { id, loaderId }, origin) =>
+  tree.sessionId === sessionId &&
+  isDeepStrictEqual(tree.result, {
+    frameTree: { frame: { id, loaderId, url: origin, unreachableUrl: origin, securityOrigin: '' } },
+  });
 
 async function errorPage(targetId, ms) {
   const deadline = Date.now() + ms;
@@ -1866,10 +1872,11 @@ for (const [detach, lag] of DETACH) {
           const tree = await guard.send('Page.getFrameTree', {}, page.session);
           const root = await errorRoot(page.targetId);
           const origin = new URL(base).origin;
-          assert.equal(root?.url, ERROR_DOCUMENT, `${id}: the tab holds Chrome's error document`);
-          assert.equal(new URL(root.unreachableUrl).origin, origin, id);
-          assert.equal(tree.sessionId, page.session, JSON.stringify(tree));
-          assert.deepEqual(tree.result, originOnly(root, origin), JSON.stringify(tree));
+          assert.ok(failedAt(root, origin), `${id}: the tab holds the failed origin's error page`);
+          assert.ok(
+            originOnly(tree, page.session, root, origin),
+            `${id}: the caller's session gets only the sealed origin-only frame tree`
+          );
           const history = await guard.send('Page.getNavigationHistory', {}, page.session);
           assert.equal(history.error, undefined, JSON.stringify(history));
           for (const reply of [
@@ -2729,16 +2736,17 @@ for (const route of ['extension', 'link']) {
       }
       assert.equal(served(destination, requested), false);
       const origin = new URL(SEVEN).origin;
-      assert.equal(new URL(root.unreachableUrl).origin, origin, route);
+      assert.ok(failedAt(root, origin), `${route}: the tab holds the failed origin's error page`);
       const tree = await guard.send('Page.getFrameTree', {}, session);
-      assert.equal(tree.sessionId, session, JSON.stringify(tree));
-      assert.deepEqual(tree.result, originOnly(root, origin), JSON.stringify(tree));
+      assert.ok(
+        originOnly(tree, session, root, origin),
+        `${route}: the caller's session gets only the sealed origin-only frame tree`
+      );
       assert.ok(!JSON.stringify(tree).includes('?wipe=' + route));
-      assert.equal(
-        (await guard.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
-          ?.message,
-        PROTECTED,
-        `${route}: the error document's content stays refused`
+      const inert = await guard.send('Runtime.evaluate', { expression: '0' }, session);
+      assert.ok(
+        inert.error?.message === PROTECTED,
+        `${route}: an inert evaluation on the error document stays refused`
       );
       await refused();
       const after = `data:text/html,%3Ctitle%3Eafter-wipe-${route}%3C%2Ftitle%3E`;
