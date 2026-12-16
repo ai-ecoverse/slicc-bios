@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
-import { nativeBrowser } from './native-jerk-case.mjs';
+import { nativeBrowser, nativeHome } from './native-jerk-case.mjs';
 import { exe, invoke, published, setup } from './published-playwright-goto.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
@@ -87,46 +84,39 @@ for (const version of ['1.92.2', '1.94.0'])
   }, async (t) => {
     const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
     assert.ok(executable, 'hosted Chrome for Testing is required');
-    const home = await mkdtemp(join(tmpdir(), 'native-federated-'));
-    const cleanups = [() => rm(home, { recursive: true, force: true })];
-    const cleanup = (f) => cleanups.push(f);
-    try {
-      const { direct, redirects, gets } = await sites(cleanup);
-      const { page, context } = await nativeBrowser(home, {
-        version,
-        executable,
-        cleanup,
-        diagnostic: (line) => t.diagnostic(line),
-        args: ['--host-resolver-rules=MAP start.test 127.0.0.1, MAP federated.test 127.0.0.1'],
+    const { home, cleanup } = await nativeHome(t);
+    const { direct, redirects, gets } = await sites(cleanup);
+    const { page, context } = await nativeBrowser(home, {
+      version,
+      executable,
+      cleanup,
+      diagnostic: (line) => t.diagnostic(line),
+      args: ['--host-resolver-rules=MAP start.test 127.0.0.1, MAP federated.test 127.0.0.1'],
+    });
+    const runtime = await page.evaluate(() => globalThis.sliccLinkedBrowsers()[0].runtime);
+    const installed = await page.evaluate(setup, [exe, await published()]);
+    assert.deepEqual(installed, {
+      code: 0,
+      exactVersion: true,
+      route: 'link',
+      extension: undefined,
+    });
+    const command = (...args) => page.evaluate(invoke, [exe, ['--runtime', runtime, ...args]]);
+    const [tab, opened] = await Promise.all([
+      context.waitForEvent('page', { timeout: 30000 }),
+      within(command('open', 'about:blank'), 30000, 'published open on linked browser'),
+    ]);
+    assert.equal(opened, 0, 'published open exit');
+    assert.equal(tab.url(), 'about:blank');
+    const rows = [];
+    for (const [first, final] of [[direct, direct], ...redirects])
+      rows.push(await measure(t, tab, command, first, final, gets));
+    for (const row of rows)
+      assert.deepEqual(row, {
+        exit: 0,
+        firstGET: 1,
+        finalGET: 1,
+        rootCommit: true,
+        rootLoad: true,
       });
-      const runtime = await page.evaluate(() => globalThis.sliccLinkedBrowsers()[0].runtime);
-      const installed = await page.evaluate(setup, [exe, await published()]);
-      assert.deepEqual(installed, {
-        code: 0,
-        exactVersion: true,
-        route: 'link',
-        extension: undefined,
-      });
-      const command = (...args) => page.evaluate(invoke, [exe, ['--runtime', runtime, ...args]]);
-      const [tab, opened] = await Promise.all([
-        context.waitForEvent('page', { timeout: 30000 }),
-        within(command('open', 'about:blank'), 30000, 'published open on linked browser'),
-      ]);
-      assert.equal(opened, 0, 'published open exit');
-      assert.equal(tab.url(), 'about:blank');
-      const rows = [];
-      for (const [first, final] of [[direct, direct], ...redirects])
-        rows.push(await measure(t, tab, command, first, final, gets));
-      for (const row of rows)
-        assert.deepEqual(row, {
-          exit: 0,
-          firstGET: 1,
-          finalGET: 1,
-          rootCommit: true,
-          rootLoad: true,
-        });
-    } finally {
-      for (const close of cleanups.reverse())
-        await within(close(), 10000, 'native fixture shutdown');
-    }
   });
