@@ -80,8 +80,11 @@ export function browserFree(root = ROOT) {
   return tests(root).filter((file) => browser(root, file) === undefined);
 }
 
+export const outsideGit = (vars) =>
+  Object.fromEntries(Object.entries(vars).filter(([key]) => !key.startsWith('GIT_')));
+
 function git(root, ...args) {
-  const run = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const run = spawnSync('git', args, { cwd: root, encoding: 'utf8', env: outsideGit(env) });
   return run.status === 0 ? run.stdout.split('\n').filter(Boolean) : [];
 }
 
