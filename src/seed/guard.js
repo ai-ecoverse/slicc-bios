@@ -6856,7 +6856,13 @@ class Guard {
           release.started <= release.detachedAt && Date.now() - release.started < NAV_MS;
       return true;
     }
-    if (answer?.error && !TIMEOUTS.has(answer) && !release && this.retiredPrivate.has(sessionId))
+    if (
+      Number.isInteger(answer?.error?.code) &&
+      typeof answer.error.message === 'string' &&
+      !TIMEOUTS.has(answer) &&
+      !release &&
+      this.retiredPrivate.has(sessionId)
+    )
       return true;
     if (
       answer?.error &&
