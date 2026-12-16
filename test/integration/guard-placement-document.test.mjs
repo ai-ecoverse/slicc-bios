@@ -163,6 +163,11 @@ for (const route of ['devtools', 'extension'])
 for (const [route, outcome] of [
   ['extension', 'ordinary'],
   ['devtools', 'ordinary'],
+  ['devtools', 'ordinary parent title'],
+  ['extension', 'ordinary parent title'],
+  ['devtools', 'parent metadata changed'],
+  ['extension', 'parent title on another recipient'],
+  ['extension', 'parent title then owner lost'],
   ['devtools', 'protected tree'],
   ['devtools', 'owner gone'],
   ['extension', 'another physical owner'],
@@ -186,6 +191,18 @@ for (const [route, outcome] of [
       wrongDetach: outcome === 'unmatched detach',
     });
     const root = w.targets.get('page');
+    const parentUpdate = [
+      'ordinary parent title',
+      'parent metadata changed',
+      'parent title on another recipient',
+      'parent title then owner lost',
+    ].includes(outcome);
+    if (parentUpdate) {
+      root.info = { ...root.info, title: 'original parent title' };
+      w.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: root.info } });
+      await flush();
+      assert.equal(guard.targets.get(root.info.targetId).info.title, root.info.title);
+    }
     if (outcome === 'ordinary with guardian commit') {
       w.emit({
         method: 'Page.frameNavigated',
@@ -247,13 +264,30 @@ for (const [route, outcome] of [
         'changed document',
         'held child at reply',
         'different physical owner at reply',
+        'parent metadata changed',
+        'parent title on another recipient',
+        'parent title then owner lost',
       ].includes(outcome)
     ) {
       assert.ok(
         shot && shot.id === cmd.id,
         'current owner and three live child trees precede dispatch'
       );
-      if (outcome === 'owner gone') root.dom.children = [];
+      if (parentUpdate) {
+        root.info = {
+          ...root.info,
+          title: 'updated parent title',
+          ...(outcome === 'parent metadata changed' && { attached: !root.info.attached }),
+        };
+        w.emit({
+          method: 'Target.targetInfoChanged',
+          ...(outcome === 'parent title on another recipient' && { sessionId: page }),
+          params: { targetInfo: root.info },
+        });
+        await flush();
+      }
+      if (outcome === 'owner gone' || outcome === 'parent title then owner lost')
+        root.dom.children = [];
       if (outcome === 'held child at reply') {
         const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
         Object.defineProperty(globalThis, 'localStorage', {

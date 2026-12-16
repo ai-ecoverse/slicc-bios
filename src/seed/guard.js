@@ -4530,7 +4530,8 @@ class Guard {
     if (pins.size || documents.size) return { pins, documents };
   }
 
-  attachedPicture({ method, sessionId: caller }, branch, first) {
+  attachedPicture(message, branch, first) {
+    const { method, sessionId: caller } = message;
     if (
       method !== 'Page.captureScreenshot' ||
       (this.route !== 'devtools' && this.route !== 'extension') ||
@@ -4556,6 +4557,7 @@ class Guard {
     return {
       retired,
       issued,
+      command: message,
       document: { id: seen.frame, loader: seen.loader, url: seen.url },
       epoch: this.proofEpoch.get(first.target),
       version: this.documentVersion,
@@ -4682,7 +4684,7 @@ class Guard {
       (checking
         ? this.revisions.get(target)?.replyPlacement !== pin.replyGeneration
         : this.placementGeneration(target) !== pin.generation) ||
-      this.revisions.get(owner) !== pin.parentRevision ||
+      !this.sharedParentRevision(pin) ||
       this.proofEpoch.get(owner) !== pin.parentEpoch ||
       !entry.published ||
       !this.published.has(caller) ||
@@ -4740,6 +4742,17 @@ class Guard {
     )
       return false;
     return this.sharedMembersCurrent(pin, peers);
+  }
+
+  sharedParentRevision(pin) {
+    const latest = this.revisions.get(pin.owner);
+    return (
+      latest === pin.parentRevision ||
+      (pin.picture?.backend !== undefined &&
+        pin.parentRevision?.token !== undefined &&
+        latest?.parentTitleFrom === pin.parentRevision.token &&
+        this.privateCompositeReads.get(pin.picture.command)?.sent === true)
+    );
   }
 
   sharedMembersCurrent(pin, peers) {
@@ -15071,6 +15084,30 @@ class Guard {
     return {};
   }
 
+  pictureParentTitle(target, { id, method, sessionId, params }, previous) {
+    if (
+      !previous ||
+      !this.aggregateParents.has(target) ||
+      method !== 'Target.targetInfoChanged' ||
+      id !== undefined ||
+      sessionId !== undefined
+    )
+      return;
+    const info = params?.targetInfo;
+    const before = this.hints.get(target)?.params.targetInfo ?? this.targets.get(target)?.info;
+    if (
+      info?.type === 'page' &&
+      info.targetId === target &&
+      typeof before?.title === 'string' &&
+      typeof info.title === 'string' &&
+      info.title !== before.title &&
+      httpLocation(info.url) &&
+      this.sameDocumentOrdinary(info.url) &&
+      this.onlySkippableTargetChange(before, info)
+    )
+      return previous.token;
+  }
+
   blankTitleUpdate({ method, params }) {
     const info = params?.targetInfo;
     if (
@@ -15202,6 +15239,7 @@ class Guard {
           placement === prev?.placement || sameLocation ? prev?.replyPlacement : placement,
         token: Symbol(),
         previous: this.revisions.get(targetId)?.token,
+        parentTitleFrom: this.pictureParentTitle(targetId, message, prev),
         blankTitle: this.blankTitleUpdate(message),
         event:
           STRUCTURE.has(message.method) || NAVIGATED.has(message.method)
