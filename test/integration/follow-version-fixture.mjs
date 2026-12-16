@@ -214,7 +214,7 @@ async function asks(page, owner, joinUrl) {
   return device;
 }
 
-async function refusedNotice(page, owner) {
+async function refusedWarning(page, owner) {
   const shown = await page
     .within(
       3 * 60 * 1000,
@@ -232,10 +232,6 @@ async function refusedNotice(page, owner) {
   assert.equal(shown.tone, 'warning');
   assert.equal(shown.dismissible, false);
   assert.match(shown.body, SENTENCE);
-}
-
-async function refusedWarning(page, owner) {
-  await refusedNotice(page, owner);
   const refused = await page
     .within(30000, () => document.querySelector('slicc-app').model.follow.state().refused ?? null)
     .catch(async (error) => {
@@ -369,8 +365,12 @@ export async function pair(t, { owner: ownerAgent = null, follower: followerAgen
 }
 
 export async function oldOwner(t, version) {
-  const { hub, owner, page, device } = await pair(t, { owner: fixture(version) });
-  assert.equal(await installed(owner), version);
+  const paired = await pair(t, { owner: fixture(version) });
+  assert.equal(await installed(paired.owner), version);
+  await refusedOwner(paired);
+}
+
+async function refusedOwner({ hub, owner, page, device }) {
   await refusedWarning(page, owner);
   assert.match(await installed(page), PINNED_MAJOR);
   await sameSessionStaysRefused(page, owner, hub, device);
@@ -417,11 +417,11 @@ export async function oldOwner(t, version) {
 }
 
 export async function ownerUpgrades(t, version, { before, after: upgraded }) {
-  const { owner, page } = await pair(t, { owner: fixture(version) });
+  const paired = await pair(t, { owner: fixture(version) });
+  const { owner, page } = paired;
   assert.equal(await installed(owner), version);
-  assert.match(await installed(page), PINNED_MAJOR);
   await before(owner);
-  await refusedNotice(page, owner);
+  await refusedOwner(paired);
   for (const [path, body] of Object.entries(PINNED_AGENT)) owners.overrides.set(path, body);
   await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 
@@ -455,10 +455,28 @@ export async function ownerUpgrades(t, version, { before, after: upgraded }) {
 }
 
 export async function oldFollower(t, version) {
-  const { owner, page } = await pair(t, { follower: fixture(version) });
+  const { hub, owner, page, device } = await pair(t, { follower: fixture(version) });
   assert.match(await installed(owner), PINNED_MAJOR);
   await refusedWarning(page, owner);
   assert.equal(await installed(page), version);
+  await sameSessionStaysRefused(page, owner, hub, device);
+
+  await listsAccount(owner, 'amazon-bedrock');
+  await connectAccount(owner, 'amazon-bedrock', KEY);
+  await owner.evaluate(() => {
+    const { notices } = document.querySelector('slicc-app').model;
+    for (const notice of notices.list()) notices.dismiss(notice.id);
+    const { agent } = document.querySelector('slicc-app').model;
+    document.querySelector('slicc-app').show('chat');
+    void agent.send(agent.active(), 'Are you there?');
+  });
+  await owner.within(5 * 60 * 1000, () => {
+    const { agent } = document.querySelector('slicc-app').model;
+    const id = agent.active();
+    return !agent.busy(id) && JSON.stringify(agent.messages(id)).includes('Owner still here.');
+  });
+  assert.deepEqual(owner.errors, []);
+
   for (const [path, body] of Object.entries(PINNED_AGENT)) followers.overrides.set(path, body);
   await page.reload();
   await followsAgain(page, 'once it took the pinned agent', 5 * 60 * 1000);

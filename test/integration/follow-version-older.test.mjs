@@ -44,7 +44,7 @@ test('a 7.x follower of a 10.x owner only sees its link close: no chat, no other
   const { owner, page } = await pair(t, { follower: fixture(OLD_VERSION) });
   assert.equal(await installed(owner), PINNED);
 
-  await tried(page, 3, 3 * 60 * 1000, 'the 7.x follower stopped trying').catch(async (error) => {
+  await tried(page, 3, 60 * 1000, 'the 7.x follower stopped trying').catch(async (error) => {
     throw new Error(`${error.message}\nowner: ${await agentState(owner)}`);
   });
   assert.equal(await installed(page), OLD_VERSION);
