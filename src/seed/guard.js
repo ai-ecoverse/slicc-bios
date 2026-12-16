@@ -3492,6 +3492,7 @@ class Guard {
     };
     let list;
     let timer;
+    let refused = false;
     try {
       list = await Promise.race([
         this.privateFrames(targetId),
@@ -3500,6 +3501,7 @@ class Guard {
         }),
       ]);
     } catch {
+      refused = true;
     } finally {
       clearTimeout(timer);
     }
@@ -3537,11 +3539,8 @@ class Guard {
     }
     if (!Array.isArray(frames) || !frames.every(ordinaryFrame)) {
       retain();
-      if (
-        Array.isArray(frames) &&
-        frames.some((frame) => frame?.kind === 'error' && !Object.hasOwn(frame, 'errorProtected'))
-      )
-        scope.privateUnproven = true;
+      const omitted = (frame) => frame?.kind === 'error' && !Object.hasOwn(frame, 'errorProtected');
+      if (refused || (Array.isArray(frames) && frames.some(omitted))) scope.privateUnproven = true;
       scope.privatePlacement = {
         outcome: 'suspended',
         framesRevision: list?.revision,
