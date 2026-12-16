@@ -77,6 +77,10 @@ async function observePlacement() {
 }
 
 const build = '159.0.8154.59';
+const scheduling = [
+  '--enable-features=ForceForegroundPriorityForAllTabs',
+  '--disable-features=IntensiveWakeUpThrottling',
+];
 
 for (const watched of [false, true])
   test(`native watcher co-presence control: ${watched ? 'agents and approvals watching' : 'no watchers'}`, {
@@ -101,12 +105,13 @@ for (const watched of [false, true])
       cleanup,
       diagnostic: (line) => t.diagnostic(line),
       args: [
+        ...scheduling,
         '--host-resolver-rules=MAP directory.test 127.0.0.1, MAP library.test 127.0.0.1, MAP reading.test 127.0.0.1',
       ],
     });
     assert.equal(chromeVersion, build, 'setup-inconclusive: running browser version');
     t.diagnostic(
-      `CfT Linux ${chromeVersion}; disposable profile; options=${options.join(',')}; three synthetic site mappings to loopback; no local-network feature overrides`
+      `CfT Linux ${chromeVersion}; disposable profile; options=${[...options, ...scheduling].join(',')}; three synthetic site mappings to loopback; no local-network feature overrides`
     );
     await page.waitForFunction(
       (origin) =>
