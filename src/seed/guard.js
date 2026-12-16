@@ -10588,13 +10588,17 @@ class Guard {
     }
   }
 
+  proveRestoredHint(message, info) {
+    if (!this.is.url(info?.url)) return;
+    for (const [id, ticket] of this.quarantined)
+      if (ticket.hint === message && this.shown.has(id)) this.startHint(id, ticket);
+  }
+
   async targetHint(message) {
     const info = message.params?.targetInfo;
     this.learnTargetHint(info);
     const targetId = info?.targetId;
-    if (this.is.url(info?.url))
-      for (const [id, ticket] of this.quarantined)
-        if (ticket.hint === message && this.shown.has(id)) this.startHint(id, ticket);
+    this.proveRestoredHint(message, info);
     const guarded = await this.hintCurrent(info, message);
     if (this.hints.get(targetId) !== message) return;
     if (guarded === false && !this.privateTarget(info)) {
