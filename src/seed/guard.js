@@ -6938,11 +6938,17 @@ class Guard {
       if (transfer && !pending.release) transferred = transfer(answer, session);
       return answer;
     } finally {
-      if (!transferred) await release();
-      if (inspection && this.srcdocReleases.get(inspection.session) === inspection)
-        this.srcdocReleases.delete(inspection.session);
-      this.pendingAttachments.delete(pending);
-      if (owner) delete owner.probe;
+      const settle = () => {
+        if (inspection && this.srcdocReleases.get(inspection.session) === inspection)
+          this.srcdocReleases.delete(inspection.session);
+        this.pendingAttachments.delete(pending);
+        if (owner) delete owner.probe;
+      };
+      if (transferred) settle();
+      else if (owner || inspection || proof) {
+        await release();
+        settle();
+      } else void release().then(settle, settle);
     }
   }
 

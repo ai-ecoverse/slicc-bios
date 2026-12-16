@@ -501,6 +501,55 @@ test('host policy: an opaque sandboxed srcdoc under Seven is listed, attachable 
   );
 });
 
+test('host policy: an opaque srcdoc under Seven is listed, attachable and readable while the guard still awaits its own probe detach', async (t) => {
+  const { p } = await underPage(t, SEVEN);
+  frame(p, 'sprinkle', 'about:srcdoc', 'root', {
+    securityOrigin: '://',
+    sandboxFlags: ['scripts'],
+  });
+  const probeDetach = (m) => m.method === 'Target.detachFromTarget' && m.id >= 2 ** 30;
+  p.hold(probeDetach);
+  const listing = p.request('Target.getTargets', {});
+  await settle();
+  assert.ok(p.held.some(probeDetach), 'the guard detaches its own probe session');
+  const list = p.delivered.find((m) => m.id === listing.id);
+  assert.ok(list, 'the listing is answered before the probe detach is acknowledged');
+  assert.equal(
+    list.result.targetInfos.find((info) => info.targetId === 'sprinkle')?.url,
+    'about:srcdoc'
+  );
+  assert.equal(list.result.targetInfos.some((info) => info.targetId === 'root'), false);
+  const attach = p.request('Target.attachToTarget', { targetId: 'sprinkle', flatten: true });
+  await settle();
+  const attached = p.delivered.find((m) => m.id === attach.id);
+  assert.equal(attached?.error, undefined);
+  assert.ok(attached?.result?.sessionId, 'the client receives its own child session');
+  const read = p.request(
+    'Runtime.evaluate',
+    { expression: 'document.title' },
+    attached.result.sessionId
+  );
+  await settle();
+  assert.equal(
+    p.delivered.find((m) => m.id === read.id)?.result?.result?.value,
+    'synthetic-content'
+  );
+  assert.match(
+    (await p.send('Target.attachToTarget', { targetId: 'root', flatten: true })).error?.message ??
+      '',
+    REFUSED
+  );
+  const g = p.inner();
+  assert.ok(g.pendingAttachments.size > 0, 'unacknowledged probes stay registered');
+  p.hold(() => false);
+  for (const detach of p.held.filter(probeDetach)) p.release(detach);
+  await settle();
+  assert.equal(g.pendingAttachments.size, 0);
+  assert.equal(g.published.has(attached.result.sessionId), true);
+  for (const session of p.sent.filter(probeDetach).map((m) => m.params.sessionId))
+    assert.equal(g.published.has(session), false);
+});
+
 test('link: a verified opaque child attaches without an answer about its protected embedding page', {
   timeout: 5000,
 }, async (t) => {
