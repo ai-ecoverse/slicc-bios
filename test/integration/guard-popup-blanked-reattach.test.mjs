@@ -339,8 +339,7 @@ test('a pending client attach does not admit a different-session auto-attach', {
   });
   await flush();
   for (const message of [...wire.held]) {
-    if (message.method === 'Target.attachToTarget')
-      wire.release(message, { result: { sessionId: reply } });
+    if (message.method === 'Target.attachToTarget') wire.release(message);
   }
   wire.hold(() => false);
   const attached = await pending;
@@ -456,8 +455,7 @@ test('a client attach event that races ahead of its reply still reaches the clie
   });
   await flush();
   for (const message of [...wire.held]) {
-    if (message.method === 'Target.attachToTarget')
-      wire.release(message, { result: { sessionId: reply } });
+    if (message.method === 'Target.attachToTarget') wire.release(message);
   }
   wire.hold(() => false);
   const attached = await pending;
@@ -594,8 +592,7 @@ test('a client blank attach that races ahead of its reply still reaches the clie
   });
   await flush();
   for (const message of [...wire.held]) {
-    if (message.method === 'Target.attachToTarget')
-      wire.release(message, { result: { sessionId: reply } });
+    if (message.method === 'Target.attachToTarget') wire.release(message);
   }
   wire.hold(() => false);
   const attached = await pending;
@@ -692,8 +689,7 @@ test('a held intruder is dropped when its session detaches before the client rep
   });
   await flush();
   for (const message of [...wire.held]) {
-    if (message.method === 'Target.attachToTarget')
-      wire.release(message, { result: { sessionId: reply } });
+    if (message.method === 'Target.attachToTarget') wire.release(message);
   }
   wire.hold(() => false);
   await pending;
@@ -845,8 +841,7 @@ test('mutant: admitting any session while a client attach is in flight publishes
   });
   await flush();
   for (const message of [...wire.held]) {
-    if (message.method === 'Target.attachToTarget')
-      wire.release(message, { result: { sessionId: reply } });
+    if (message.method === 'Target.attachToTarget') wire.release(message);
   }
   wire.hold(() => false);
   await pending;
