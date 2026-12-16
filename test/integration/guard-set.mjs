@@ -629,7 +629,8 @@ export async function guardHost(
         publicCommand(message) {
           commands.push({ ...message, at: Date.now() });
           try {
-            return evidence?.publicCommand(message);
+            const repeated = evidence?.publicCommand(message);
+            return capture === 'all' ? message.method === 'Target.attachToTarget' : repeated;
           } catch {
             return false;
           }
@@ -855,7 +856,12 @@ export async function guardHost(
       variant,
       exclusiveLink,
     }) => {
-      const capture = vector?.id === 'C8.newtab';
+      const capture =
+        vector?.id === 'C8.newtab' ||
+        (['C3.protected-parent-sandboxed-srcdoc', 'C3.protected-parent-sandboxed-srcdoc.page'].includes(
+          vector?.id
+        ) &&
+          'all');
       count += 1;
       const row = count;
       const { events, push, waitEvent } = eventsOf();
