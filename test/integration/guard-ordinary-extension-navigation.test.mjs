@@ -29,6 +29,36 @@ async function install(encoded) {
   }
 }
 
+function decisionSnapshot(page, destination) {
+  return within(
+    page.evaluate(async (url) => {
+      const guard = await import(new URL('guard.js', location.href).href);
+      return typeof guard.ordinaryGuardReceipt === 'function'
+        ? guard.ordinaryGuardReceipt(url)
+        : { calibration: 'overlay-not-installed' };
+    }, destination),
+    5000,
+    'fixture guard calibration'
+  ).catch(() => ({ calibration: 'snapshot-unavailable' }));
+}
+
+async function calibratedGuest(guest, page, destination, t) {
+  const outcome = await guest.then(
+    (result) => ({ result }),
+    (error) => ({ error })
+  );
+  const { calibration, ...receipt } = await decisionSnapshot(page, destination);
+  t.diagnostic(`ordinary-guard-calibration ${calibration}`);
+  assert.equal(
+    calibration,
+    'fixture-navigation-at-guard',
+    `fixture setup: ${calibration}; ${outcome.result ? 'guest returned' : 'guest did not return successfully'}; no guard decision established`
+  );
+  t.diagnostic(`ordinary-guard-decision ${JSON.stringify(receipt)}`);
+  if ('error' in outcome) throw outcome.error;
+  return outcome.result;
+}
+
 async function exercise(mode, destination) {
   const client = await globalThis.sliccKernelClient();
   try {
@@ -88,8 +118,8 @@ for (const mode of ['notify', 'await', 'notify-boundary', 'notify-guard-decision
     });
     t.after(() => chrome.close());
     const url = `http://navigation.test:${site.address().port}/ordinary.html`;
-    if (decision) chrome.overrides.set('/seed/guard.js', await ordinaryGuardBuild(url));
     const page = await chrome.page(t);
+    if (decision) chrome.overrides.set('/seed/guard.js', await ordinaryGuardBuild(url));
     await page.init(() => {
       globalThis.sliccKernelDebug = true;
     });
@@ -97,6 +127,15 @@ for (const mode of ['notify', 'await', 'notify-boundary', 'notify-guard-decision
     await ready(page, undefined, { tools: false });
     await page.until(() => typeof globalThis.sliccKernelClient === 'function');
     assert.equal(await page.evaluate(() => globalThis.sliccExtension.version), extension.version);
+    if (decision) {
+      const installed = await decisionSnapshot(page, url);
+      t.diagnostic(`ordinary-guard-install ${installed.calibration}`);
+      assert.deepEqual(
+        installed,
+        { calibration: 'module-only' },
+        'fixture setup: expected bound installed module before guest; navigation not started'
+      );
+    }
     await page.evaluate(install, wasm.toString('base64'));
     let atResult = 'unknown';
     if (observe)
@@ -113,24 +152,7 @@ for (const mode of ['notify', 'await', 'notify-boundary', 'notify-guard-decision
       () =>
         `ordinary ${mode} guest did not finish setup, navigation and cleanup; fixture GET count=${requests}`
     );
-    let result;
-    try {
-      result = await guest;
-    } finally {
-      if (decision) {
-        const receipt = await within(
-          page.evaluate(async () => {
-            const guard = await import(new URL('guard.js', location.href).href);
-            return typeof guard.ordinaryGuardReceipt === 'function'
-              ? guard.ordinaryGuardReceipt()
-              : { phase: 'overlay-not-installed' };
-          }),
-          5000,
-          'fixture guard decision snapshot'
-        ).catch(() => ({ phase: 'snapshot-unavailable' }));
-        t.diagnostic(`ordinary-guard-decision ${JSON.stringify(receipt)}`);
-      }
-    }
+    const result = decision ? await calibratedGuest(guest, page, url, t) : await guest;
     t.diagnostic(
       `mode=${mode} started=${result.started} ${result.receipt} status=${result.status} firstGET=${requests !== 0} ${result.failure ?? ''}`
     );

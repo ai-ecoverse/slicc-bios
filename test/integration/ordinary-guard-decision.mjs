@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 export function ordinaryDecision(destination) {
-  let owner, entry, registration, sid, rid, id, identity, finished;
+  let navigationGuard, owner, entry, registration, sid, rid, id, identity, finished;
+  let ambiguousNavigation = false;
   let ambiguous = false;
   let sent = false;
   let adapterReply = 'unseen';
@@ -30,10 +31,10 @@ export function ordinaryDecision(destination) {
   };
   return {
     publish(guard, m, caller) {
+      if (ambiguousNavigation || guard !== navigationGuard) return;
       if (m.method === 'Fetch.requestPaused') {
         const p = m.params;
         if (
-          guard.route !== 'extension' ||
           p?.resourceType !== 'Document' ||
           p.request?.url !== destination ||
           p.responseStatusCode !== undefined ||
@@ -92,6 +93,22 @@ export function ordinaryDecision(destination) {
       }
     },
     caller(guard, m) {
+      if (ambiguousNavigation) return;
+      if (
+        guard.route === 'extension' &&
+        m.method === 'Page.navigate' &&
+        m.params?.url === destination
+      ) {
+        if (
+          navigationGuard ||
+          !Number.isSafeInteger(m.id) ||
+          typeof m.sessionId !== 'string' ||
+          !m.sessionId
+        )
+          ambiguousNavigation = true;
+        else navigationGuard = guard;
+        return;
+      }
       if (guard !== owner || m.sessionId !== sid) return;
       if (identity && m.id === id) {
         ambiguous = true;
@@ -167,11 +184,16 @@ export function ordinaryDecision(destination) {
       if (matches(guard, object) && gate === 'unclassified') gate = why;
       return original;
     },
-    read() {
-      if (ambiguous) return { phase: 'ambiguous' };
-      if (finished) return finished;
+    read(expectedDestination) {
+      if (expectedDestination !== destination) return { calibration: 'different-fixture' };
+      if (ambiguousNavigation) return { calibration: 'ambiguous-navigation' };
+      if (!navigationGuard) return { calibration: 'module-only' };
+      const calibration = 'fixture-navigation-at-guard';
+      if (ambiguous) return { calibration, phase: 'ambiguous' };
+      if (finished) return { calibration, ...finished };
       if (identity)
         return {
+          calibration,
           phase: 'no-correlated-output',
           enteredAdapterSend: sent,
           adapterReply,
@@ -179,7 +201,7 @@ export function ordinaryDecision(destination) {
           offerAtEntry,
           requestAtEntry,
         };
-      return { phase: owner ? 'no-matched-command' : 'no-matched-offer' };
+      return { calibration, phase: owner ? 'no-matched-command' : 'no-matched-offer' };
     },
   };
 }
