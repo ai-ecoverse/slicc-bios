@@ -14,17 +14,21 @@ const reveal = (selector) => {
 };
 
 const SETTLE = 10000;
+const QUIET = 300;
 
-const painted = async () => {
+const painted = async (quiet) => {
   const images = [];
-  const walk = (root) => {
+  const roots = [];
+  const walk = (root, host) => {
+    roots.push([host, root.innerHTML]);
     for (const element of root.querySelectorAll('*')) {
       if (element instanceof HTMLImageElement) images.push(element);
-      if (element.shadowRoot) walk(element.shadowRoot);
+      if (element.shadowRoot) walk(element.shadowRoot, element.localName);
     }
   };
-  walk(document);
   await document.fonts.ready;
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  walk(document, 'document');
   const loading = images
     .filter((image) => !image.complete && image.loading !== 'lazy')
     .map((image) => image.currentSrc || image.src);
@@ -44,16 +48,39 @@ const painted = async () => {
       (animation) =>
         animation.animationName ?? animation.transitionProperty ?? (animation.id || 'animation')
     );
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  window.sliccShotSeen = { fonts: document.fonts.status, loading, moving };
-  return document.fonts.status === 'loaded' && !loading.length && !moving.length;
+  const last = window.sliccShotSeen;
+  const now = performance.now();
+  const changed =
+    !last || last.roots.length !== roots.length
+      ? 'document'
+      : roots.find(([, html], i) => html !== last.roots[i][1])?.[0];
+  const since = changed ? now : last.since;
+  window.sliccShotSeen = {
+    fonts: document.fonts.status,
+    loading,
+    moving,
+    roots,
+    since,
+    changed: changed ?? last.changed,
+  };
+  return (
+    document.fonts.status === 'loaded' && !loading.length && !moving.length && now - since >= quiet
+  );
 };
 
 async function settle(page, file) {
-  await page.within(SETTLE, painted).catch(async (error) => {
-    const seen = await page.evaluate(() => window.sliccShotSeen).catch(() => null);
+  await page.evaluate(() => {
+    window.sliccShotSeen = null;
+  });
+  await page.within(SETTLE, painted, QUIET).catch(async (error) => {
+    const seen = await page
+      .evaluate(() => {
+        const { fonts, loading, moving, changed } = window.sliccShotSeen ?? {};
+        return { fonts, loading, moving, changed };
+      })
+      .catch(() => null);
     throw new Error(
-      `${file}: no settled frame to capture within ${SETTLE} ms: fonts ${seen?.fonts ?? 'unknown'}, images still loading ${JSON.stringify(seen?.loading ?? [])}, animations running ${JSON.stringify(seen?.moving ?? [])}`,
+      `${file}: no settled frame to capture within ${SETTLE} ms: fonts ${seen?.fonts ?? 'unknown'}, images still loading ${JSON.stringify(seen?.loading ?? [])}, animations running ${JSON.stringify(seen?.moving ?? [])}, the DOM last changed in ${seen?.changed ?? 'unknown'}, ${QUIET} ms without a change needed`,
       { cause: error }
     );
   });
