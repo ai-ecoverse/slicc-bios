@@ -179,9 +179,10 @@ playwright-cli open https://example.com && playwright-cli snapshot
 Every connection goes through SLICC's guard, which keeps SLICC's pages, the vault and `sliccy.ai` out of reach (no driving, reading, closing, cookies or storage) and holds sign-in popups for life so no program reads a token. The **Browser** panel shows the tabs programs drive and what they did. See [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp) for the commands and [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers) for what counts as protected.
 
 The guard fails closed: when it can't tell a tab apart from SLICC's pages, it leaves the tab out.
-- **Hidden tabs:** a tab that is on a protected page, or showed one earlier in its history, doesn't show up in target lists and can't be attached. Neither can a page that holds a protected frame.
-- **Blocked loads:** in a tab a program drives, a protected page or frame doesn't load. The navigation gets an empty answer and the tab stays where it was.
+- **Hidden tabs:** a tab that is on a protected page doesn't show up in target lists and can't be attached. Neither can a page that holds a protected frame. A step back in history onto a protected page is refused.
+- **Blocked loads:** in a tab a program drives, a protected page doesn't load: the navigation gets an empty answer and the tab stays where it was. A protected frame shows the browser's error page instead.
 - **Tabs that turn protected:** if a driven tab turns protected anyway, its sessions are detached and stay closed.
+- **No way back from a protected tab:** a tab that is currently on a protected page, including a browser error page for a blocked protected URL, stays out of reach. A `goto` there is refused with the usual `slicc: refused:` message; open a new tab instead. A tab where the guard blocked the load stays on its ordinary page, and `goto` works there as usual.
 - **Extension frames:** while a browser extension's frame (a password manager's autofill list, say) is in a tab, screenshots, screencasts and input there are refused.
 - **Refused outright:** debugger and profiler commands, scripts or settings that outlive the current document, and anything browser-wide that could reach a protected page.
 

@@ -248,7 +248,7 @@ test('real slicc-extension 7.9.16: unsupported automation refuses with an update
 
 for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', '7.9.5', '7.9.4']) {
   const extension = CURRENT_EXTENSION;
-  test(`real slicc-extension ${extension.version}: recovery scenario ${scenario}: a blocked protected hop recovers through the kernel to an ordinary tab`, {
+  test(`real slicc-extension ${extension.version}: recovery scenario ${scenario}: after a protected hop leaves the tab on the extension's error page, a goto there stays refused, and the agent opens the destination in an explicit new tab`, {
     timeout: 10 * 60 * 1000,
   }, async (t) => {
     let real, evidence, reportedCdpVersion;
@@ -335,17 +335,32 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
     const recovered = output.text;
     reportedCdpVersion = output.reportedCdpVersion;
     for (const step of ['goto', 'read', 'snapshot'])
-      assert.match(recovered, new RegExp('^recovery-' + step + '-0$', 'm'), recovered);
-    assert.ok(recovered.includes(destination + ' ' + title), recovered);
-    assert.match(recovered, /heading "Recovered ordinary tab"/, recovered);
-    assert.doesNotMatch(
-      recovered,
-      /slicc: refused|VAULT-MARK|VAULT-BODY-MARK|chrome-extension:/,
-      recovered
-    );
+      assert.doesNotMatch(recovered, new RegExp('^recovery-' + step + '-0$', 'm'), recovered);
+    assert.match(recovered, /slicc: refused/, recovered);
+    assert.doesNotMatch(recovered, /VAULT-MARK|VAULT-BODY-MARK|chrome-extension:/, recovered);
     assert.ok(
       !hits.some((hit) => hit.startsWith('vault.sliccy.ai')),
-      'recovery did not serve the protected document'
+      'the protected document was not served'
+    );
+    assert.ok(
+      !hits.some((hit) => hit.endsWith('/recovery-destination.html')),
+      'the guard did not navigate the tab away from its protected error page'
+    );
+    await run(
+      page,
+      'playwright-cli tab-new ' +
+        destination +
+        ' > /tmp/new-tab 2>&1; echo new-tab-$? >> /tmp/new-tab; playwright-cli eval "location.href + \' \' + document.title" >> /tmp/new-tab 2>&1; echo new-read-$? >> /tmp/new-tab; echo "new-tab-""finished"'
+    );
+    await shows(page, 'new-tab-finished', 180000);
+    const opened = await read(page, '/tmp/new-tab');
+    for (const step of ['tab', 'read'])
+      assert.match(opened, new RegExp('^new-' + step + '-0$', 'm'), opened);
+    assert.ok(opened.includes(destination + ' ' + title), opened);
+    assert.equal(
+      hits.filter((hit) => hit.endsWith('/recovery-destination.html')).length,
+      1,
+      `one destination GET for the new tab: ${hits.join(' ')}`
     );
     passed = true;
   });

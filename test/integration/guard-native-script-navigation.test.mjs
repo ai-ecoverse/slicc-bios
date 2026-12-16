@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { findBrowser } from '@ai-ecoverse/slicc-cdp';
+import { findBrowser, installBrowser } from '@ai-ecoverse/slicc-cdp';
 import { guest, nativeBrowser, nativeHome, nativeRoute } from './native-jerk-case.mjs';
+import { requireWatcherAgent, watcherAgent } from './native-watcher-agent.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
 async function catalog(cleanup) {
@@ -80,30 +81,69 @@ const scheduling = [
   '--disable-features=IntensiveWakeUpThrottling',
 ];
 
-test('native link 1.94.0, jerk 1.11.6: a create that redirects twice onto a page with child-frame activity then navigates its root by a trusted script lands on the ordinary destination', {
-  skip:
-    process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux' || process.arch !== 'x64',
-  timeout: 600000,
-}, async (t) => {
-  const { home, cleanup } = await nativeHome(t);
-  const site = await catalog(cleanup);
-  t.after(() => assert.equal(site.returns(), 0, 'no method reached the app-return listener'));
-  const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
-  assert.ok(executable, 'hosted Chrome for Testing is required');
-  const { page, context, options, chromeVersion } = await nativeBrowser(home, {
-    executable,
-    tools: false,
-    cleanup,
-    diagnostic: (line) => t.diagnostic(line),
-    args: [
-      ...scheduling,
-      '--host-resolver-rules=MAP directory.test 127.0.0.1, MAP library.test 127.0.0.1, MAP reading.test 127.0.0.1',
-    ],
-  });
-  t.diagnostic(
-    `Chrome ${chromeVersion}; disposable profile; options=${[...options, ...scheduling].join(',')}; three synthetic site mappings to loopback`
+const build = '159.0.8154.59';
+
+async function prepared(t, agent, cleanup) {
+  if (!agent) {
+    const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
+    assert.ok(executable, 'hosted Chrome for Testing is required');
+    return { executable };
+  }
+  const provisioned = await within(
+    installBrowser({ version: build, withDeps: false }),
+    300000,
+    `setup-inconclusive: Chrome for Testing ${build} install`
   );
-  const config = `[providers.library]
+  assert.equal(provisioned.version, build, 'setup-inconclusive: provisioned CfT version');
+  const installed = await findBrowser({ version: build });
+  assert.equal(installed?.source, 'installed', 'setup-inconclusive: exact installed CfT required');
+  assert.equal(installed.version, build);
+  t.diagnostic(
+    `CfT ${build} ${provisioned.installed ? 'downloaded and verified' : 'already installed'}`
+  );
+  return {
+    executable: installed.executable,
+    beforeAttach: async ({ page, vault, chromeVersion }) => {
+      assert.equal(chromeVersion, build, 'setup-inconclusive: running browser version');
+      await page.waitForFunction(
+        (origin) =>
+          URL.parse(document.querySelector('iframe[data-vault=core]')?.src)?.origin === origin &&
+          document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready',
+        vault.origin,
+        { timeout: 60000 }
+      );
+      await watcherAgent(page, cleanup, (line) => t.diagnostic(`before native attach: ${line}`));
+    },
+  };
+}
+
+for (const agent of [false, true])
+  test(`native link 1.94.0, jerk 1.11.6, no watchers, ${agent ? `the real agent and fixture model, CfT ${build}` : 'no agent, hosted CfT'}: a create that redirects twice onto a page with child-frame activity, then navigates its root by a trusted script, lands on the ordinary destination`, {
+    skip:
+      process.env.GITHUB_ACTIONS !== 'true' ||
+      process.platform !== 'linux' ||
+      process.arch !== 'x64',
+    timeout: 600000,
+  }, async (t) => {
+    const { home, cleanup } = await nativeHome(t);
+    const site = await catalog(cleanup);
+    t.after(() => assert.equal(site.returns(), 0, 'no method reached the app-return listener'));
+    const { executable, beforeAttach } = await prepared(t, agent, cleanup);
+    const { page, context, options, chromeVersion } = await nativeBrowser(home, {
+      executable,
+      tools: false,
+      cleanup,
+      beforeAttach,
+      diagnostic: (line) => t.diagnostic(line),
+      args: [
+        ...scheduling,
+        '--host-resolver-rules=MAP directory.test 127.0.0.1, MAP library.test 127.0.0.1, MAP reading.test 127.0.0.1',
+      ],
+    });
+    t.diagnostic(
+      `Chrome ${chromeVersion}; agent=${agent}; options=${[...options, ...scheduling].join(',')}; three synthetic site mappings to loopback`
+    );
+    const config = `[providers.library]
 name = "Library fixture"
 env = ["LIBRARY_FIXTURE"]
 cors_origins = ["${new URL(site.start).origin}"]
@@ -116,14 +156,15 @@ redirect_uri = "${site.callback}"
 capture = { at = "callback", from = "body", param = "unused" }
 timeout = "4m"
 `;
-  const run = (command) =>
-    page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
-  assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
-  assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
-  await page.evaluate(observePlacement);
-  assert.equal(await page.evaluate(nativeRoute, '1.94.0'), true, 'native route');
-  await navigate(t, page, context, site, run, () => {});
-});
+    const run = (command) =>
+      page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
+    assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
+    assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
+    if (agent) await requireWatcherAgent(page, (line) => t.diagnostic(line));
+    await page.evaluate(observePlacement);
+    assert.equal(await page.evaluate(nativeRoute, '1.94.0'), true, 'native route');
+    await navigate(t, page, context, site, run, () => {});
+  });
 
 async function navigate(t, page, context, site, run, check) {
   let guestStatus = 'running';
