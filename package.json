@@ -52,7 +52,7 @@
     "format": "biome check --write ."
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc": "1.94.5",
+    "@ai-ecoverse/slicc": "1.94.12",
     "@ai-ecoverse/slicc-browsers": "1.46.0",
     "@ai-ecoverse/slicc-browsers-engine": "npm:@ai-ecoverse/slicc-browsers@1.52.0",
     "@ai-ecoverse/slicc-cdp": "2.16.8",
@@ -70,7 +70,7 @@
     "modern-tar": "0.8.7",
     "monocart-coverage-reports": "3.3.1",
     "playwright-core": "1.65.2",
-    "puppeteer-core": "26.0.0",
+    "puppeteer-core": "26.1.0",
     "semantic-release": "26.0.2",
     "ws": "8.23.1"
   }

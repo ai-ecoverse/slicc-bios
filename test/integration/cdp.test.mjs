@@ -251,8 +251,7 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
   test(`real slicc-extension ${extension.version}: recovery scenario ${scenario}: a blocked protected hop recovers through the kernel to an ordinary tab`, {
     timeout: 10 * 60 * 1000,
   }, async (t) => {
-    const real = await realExtension({ extension, rules: ['MAP vault.sliccy.ai 127.0.0.1'] });
-    let evidence;
+    let real, evidence, reportedCdpVersion;
     let passed = false;
     t.after(async () => {
       let timer;
@@ -265,6 +264,8 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
                 timer = setTimeout(() => reject(new Error('evidence deadline')), 15000);
               }),
             ]);
+            if (typeof report.reportedCdpVersion === 'string')
+              reportedCdpVersion ??= report.reportedCdpVersion;
             console.log('recovery diagnostic', JSON.stringify(report));
             for (const row of rows)
               console.log('recovery record', JSON.stringify({ scenario, ...row }));
@@ -273,11 +274,16 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
           }
         }
       } finally {
+        console.log(
+          'recovery package',
+          JSON.stringify({ scenario, reportedCdpVersion: reportedCdpVersion || 'unmeasured' })
+        );
         clearTimeout(timer);
         evidence?.stop();
-        await real.close();
+        await real?.close();
       }
     });
+    real = await realExtension({ extension, rules: ['MAP vault.sliccy.ai 127.0.0.1'] });
     const page = await real.page(t);
     try {
       evidence = await recoveryEvidence(real, page);
@@ -325,7 +331,9 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
         ' > /tmp/blocked-recovery 2>&1; echo recovery-goto-$? >> /tmp/blocked-recovery; playwright-cli eval "location.href + \' \' + document.title" >> /tmp/blocked-recovery 2>&1; echo recovery-read-$? >> /tmp/blocked-recovery; playwright-cli snapshot >> /tmp/blocked-recovery 2>&1; echo recovery-snapshot-$? >> /tmp/blocked-recovery; echo "recovery-""finished"'
     );
     await shows(page, 'recovery-finished', 180000);
-    const recovered = await read(page, '/tmp/blocked-recovery');
+    const output = await read(page, '/tmp/blocked-recovery', true);
+    const recovered = output.text;
+    reportedCdpVersion = output.reportedCdpVersion;
     for (const step of ['goto', 'read', 'snapshot'])
       assert.match(recovered, new RegExp('^recovery-' + step + '-0$', 'm'), recovered);
     assert.ok(recovered.includes(destination + ' ' + title), recovered);
@@ -1249,14 +1257,26 @@ test('screenshots of the browser panel: a driven tab live, two driven tabs, the 
   assert.deepEqual(page.errors, []);
 });
 
-async function read(page, path) {
-  return page.evaluate(async (path) => {
-    let dir = await navigator.storage.getDirectory();
-    const names = path.split('/').filter(Boolean);
-    const name = names.pop();
-    for (const part of names) dir = await dir.getDirectoryHandle(part);
-    return (await (await dir.getFileHandle(name)).getFile()).text();
-  }, path);
+async function read(page, path, reportVersion = false) {
+  return page.evaluate(
+    async ({ path, reportVersion }) => {
+      let dir = await navigator.storage.getDirectory();
+      const names = path.split('/').filter(Boolean);
+      const name = names.pop();
+      for (const part of names) dir = await dir.getDirectoryHandle(part);
+      const file = await dir.getFileHandle(name);
+      const text = await (await file.getFile()).text();
+      if (!reportVersion) return text;
+      let reportedCdpVersion;
+      try {
+        const packages = document.querySelector('slicc-app')?.model?.updates?.packages?.();
+        const version = packages?.find((row) => row.package === '@ai-ecoverse/slicc-cdp')?.version;
+        if (typeof version === 'string' && version) reportedCdpVersion = version;
+      } catch {}
+      return { text, reportedCdpVersion };
+    },
+    { path, reportVersion }
+  );
 }
 
 test('with no host, the CDP endpoint says what to install', async (t) => {
