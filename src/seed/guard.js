@@ -12321,7 +12321,7 @@ class Guard {
 
   unattached(info, frames, treeNow) {
     if (!treeNow || treeNow.error) return undefined;
-    return this.view(info, frames, { result: { entries: [] } });
+    return { ...this.view(info, frames, { result: { entries: [] } }), unattached: true };
   }
 
   async confirmHistoryFailure(sessionId, targetId, root, revision) {
@@ -12808,7 +12808,7 @@ class Guard {
   }
 
   liveProtectedInfo(now) {
-    return !now.probed && now.live && now.info && this.privateTarget(now.info);
+    return !now.probed && !now.unattached && now.live && now.info && this.privateTarget(now.info);
   }
 
   blankFrames(now) {
