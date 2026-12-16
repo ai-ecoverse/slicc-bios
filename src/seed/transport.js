@@ -148,6 +148,29 @@ export async function pickTransport({ minimumRedirectVersion = EXTENSION_REDIREC
       credentialed: manual && { ...manual, active: () => globalThis.sliccExtension === extension },
     };
   }
+  const crest = globalThis.crestNetwork;
+  if (crest) {
+    const declared = (options) =>
+      sendsOnly(
+        redirectingTransport({
+          fetch: (input, init) => crest.fetch(input, init),
+          bodyIdleMs: BODY_IDLE_MS,
+          ...options,
+        }),
+        EXTENSION_HEADERS,
+        'Crest',
+        EXTENSION_HEADER_HINT
+      );
+    const transport = declared({});
+    return {
+      kind: 'crest',
+      transport: { ...transport, traits: { ...transport.traits, crossOrigin: 'any' } },
+      credentialed: {
+        ...declared({ redirect: 'manual' }),
+        active: () => globalThis.crestNetwork === crest,
+      },
+    };
+  }
   const page = {
     fetch: globalThis.fetch.bind(globalThis),
     hint: HINT,
