@@ -3725,6 +3725,8 @@ class Guard {
         !tree.has(child.root) &&
         this.targets.get(id)?.type === 'iframe' &&
         !this.retiredTargets.has(id) &&
+        !this.navs.has(id) &&
+        ![...this.sessions.values()].some((entry) => entry.targetId === id) &&
         child.sessionId !== undefined &&
         this.placements.get(child.sessionId) === id &&
         !this.gone.has(child.sessionId)
@@ -5237,7 +5239,7 @@ class Guard {
     if (group.full || (group.owners.size && !leased)) return true;
     let checked;
     for (const edge of group.edges.values()) {
-      if (!edge.required || (leased && edge.gone)) continue;
+      if (!edge.required || (leased && edge.gone) || this.errorEdge(edge)) continue;
       const shared = edge.placed?.shared;
       if (shared && checked?.has(shared)) continue;
       if (
@@ -5249,6 +5251,10 @@ class Guard {
       } else if (!this.privateCompositeReady(plan, edge, waiting)) return true;
     }
     return false;
+  }
+
+  errorEdge(edge) {
+    return this.provenErrorChild(edge.target) && this.placedChildren(edge.owner).has(edge.target);
   }
 
   aggregateDenied(message, waiting = false, documents) {
