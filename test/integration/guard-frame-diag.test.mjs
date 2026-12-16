@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import { errorFrame, failed, flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
 import {
+  guardProtected as stateGuard,
   failed as stateFailed,
   ordinary as stateOrdinary,
   plainFrame as statePlain,
@@ -8,11 +9,14 @@ import {
 } from './guard-state-fixture.mjs';
 
 function spy(wire, label) {
-  const g = wire.inner();
+  const g = wire.inner ? wire.inner() : wire.captured;
   const refuse = g.refuse.bind(g);
   const seen = [];
   g.refuse = (command, ...rest) => {
-    if (command?.id < 2 ** 30 && ['DOM.getDocument', 'Page.captureScreenshot'].includes(command?.method)) {
+    if (
+      command?.id < 2 ** 30 &&
+      ['DOM.getDocument', 'Page.captureScreenshot', 'Input.dispatchMouseEvent'].includes(command?.method)
+    ) {
       const names = (new Error().stack ?? '')
         .split('\n')
         .slice(2, 9)
@@ -21,11 +25,46 @@ function spy(wire, label) {
     }
     return refuse(command, ...rest);
   };
-  return () => console.log(`FRAME-DIAG-STACK ${label} ${JSON.stringify(seen)}`);
+  const hits = new Set();
+  for (const name of [
+    'aggregateDenied',
+    'pendingSurface',
+    'replyLocked',
+    'pageAnswer',
+    'endedAnswer',
+    'unplacedRemoteOwner',
+    'paintPlacementPending',
+    'aggregateBlocked',
+    'checkPendingComposite',
+    'lostShotLocation',
+    'issuedProtected',
+    'extensionGate',
+    'pageCheck',
+    'documentRefusal',
+    'unsafeContent',
+    'errorDocument',
+    'precheck',
+    'check',
+    'debuggerReplyLocked',
+    'contentStillUnsafe',
+  ]) {
+    const original = g[name];
+    if (typeof original !== 'function') continue;
+    g[name] = function (...args) {
+      const value = original.apply(this, args);
+      const note = (result) => {
+        if (result) hits.add(`${name}=${typeof result === 'string' ? result.slice(16, 40) : 'true'}`);
+        return result;
+      };
+      return value && typeof value.then === 'function' ? value.then(note) : note(value);
+    };
+  }
+  return () =>
+    console.log(`FRAME-DIAG-STACK ${label} ${JSON.stringify({ seen, hits: [...hits] })}`);
 }
 
 function facts(wire, label, parentId, childId) {
-  const g = wire.inner();
+  const g = wire.inner ? wire.inner() : wire.captured;
   const child = g.scopes.get(childId);
   const parent = g.scopes.get(parentId);
   const root = child?.root;
@@ -73,14 +112,16 @@ for (const distinct of [false, true]) {
     const done = spy(wire, `error-tree-${distinct}`);
     await wire.send('Runtime.evaluate', { expression: 'document.title' }, parentSession);
     facts(wire, `error-tree-${distinct}`, 'tree-parent', 'tree-child');
-    const mark = wire.sent.length;
-    const answer = await wire.send('DOM.getDocument', { nodeId: 1 }, parentSession);
-    console.log(
-      `FRAME-DIAG-SEND error-tree-${distinct} ${JSON.stringify({
-        refused: Boolean(answer.error),
-        forwarded: wire.clients(mark).some((m) => m.method === 'DOM.getDocument'),
-      })}`
-    );
+    for (const method of ['DOM.getDocument', 'Page.captureScreenshot', 'Input.dispatchMouseEvent']) {
+      const mark = wire.sent.length;
+      const answer = await wire.send(method, { nodeId: 1, type: 'mousePressed', x: 1, y: 1 }, parentSession);
+      console.log(
+        `FRAME-DIAG-SEND error-tree-${distinct} ${method} ${JSON.stringify({
+          refused: Boolean(answer.error),
+          forwarded: wire.clients(mark).some((m) => m.method === method),
+        })}`
+      );
+    }
     done();
   });
 }
@@ -91,7 +132,14 @@ for (const [label, original, replacement] of [
   ['swap-new', 'protected-document', 'ordinary-replacement'],
 ]) {
   test(`diag ${label}`, async (t) => {
-    const wire = stateProtocol(t);
+    let captured;
+    const wire = stateProtocol(t, (raw, own) => {
+      raw.captureGuard = (instance) => {
+        captured = instance;
+      };
+      return stateGuard(raw, own);
+    });
+    Object.defineProperty(wire, 'captured', { get: () => captured });
     wire.target('swap-boundary-owner', 'page', {
       ...statePlain('swap-boundary-root'),
       loaderId: 'owner-document',
