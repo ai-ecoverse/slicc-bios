@@ -38,6 +38,27 @@ const BRANCH = /^(?!ci\/bios-lane\/)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)[A-Za-z0-9][A-Z
 const FAMILY = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MOST = 4;
 
+const TRAILER = /^(Prompted-by|Co-authored-by|Signed-off-by|Grudgingly-Disapproved-By): \S.* <[^<>\s]+>$/m;
+const DISAPPROVED = /^Grudgingly-Disapproved-By: \S.* <[^<>\s]+>$/m;
+const SHAME = /^\u{1F916} SHAME: This commit was made by \S+ who was too lazy to fix the commit hooks properly\.$/mu;
+
+function attributed(commits, run) {
+  for (const commit of commits) {
+    const parents = git('rev-list', '--parents', '-n', '1', commit).split(' ').slice(1);
+    if (parents.length !== 1) fail(`${commit} is not a single-parent commit`);
+    const tree = git('rev-parse', `${commit}^{tree}`);
+    if (tree === git('rev-parse', `${parents[0]}^{tree}`)) continue;
+    if (run) {
+      const changed = git('diff-tree', '--no-commit-id', '--name-only', '-r', parents[0], commit);
+      if (changed !== 'lane.json') fail(`${commit} changes more than lane.json`);
+    }
+    const body = git('log', '-1', '--format=%B', commit);
+    if (!TRAILER.test(body)) fail(`${commit} carries no Git wrapper attribution trailer`);
+    if (SHAME.test(body) !== DISAPPROVED.test(body))
+      fail(`${commit} skipped hooks without both the SHAME line and the disapproval trailer`);
+  }
+}
+
 function select() {
   const ref = REF.exec(env.GITHUB_REF ?? '');
   if (!ref) fail('the ref is not ci/bios-lane/run/<thread id>/<slug>');
@@ -48,6 +69,8 @@ function select() {
     .split('\n')
     .find((commit) => git('ls-tree', '--name-only', commit) === '.github' && git('rev-parse', `${commit}:.github`) === mine);
   if (!control) fail('.github differs from every commit of ci/bios-lane/harness');
+  attributed(git('rev-list', 'HEAD', '--not', 'refs/lane/harness').split('\n').filter(Boolean), true);
+  attributed([control], false);
   let lane;
   try {
     lane = JSON.parse(readFileSync('lane.json', 'utf8'));
