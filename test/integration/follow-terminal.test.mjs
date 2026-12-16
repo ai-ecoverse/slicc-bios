@@ -15,7 +15,7 @@ const last = () => {
   return id ? dock.content(id) : null;
 };
 
-const layout = () => {
+const layout = (mark = 'size') => {
   const app = document.querySelector('slicc-app');
   const { dock } = app;
   const id = dock.api.panels.map((panel) => panel.id).findLast((id) => id.startsWith('terminal:'));
@@ -30,7 +30,7 @@ const layout = () => {
     visible: panel ? panel.api.isVisible : null,
     box: panel ? `${panel.api.width}x${panel.api.height}` : null,
     size: screen ? `${screen.rows}x${screen.cols}` : null,
-    answer: screen?.textContent.match(/size-(\d+x\d+)/)?.[1] ?? null,
+    answer: screen?.textContent.match(new RegExp(`${mark}-(\\d+x\\d+)`))?.[1] ?? null,
   };
 };
 
@@ -184,6 +184,34 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
   );
   assert.deepEqual(device, { id: device.id, state: 'connected', done: true });
   await page.until(() => document.querySelector('slicc-app').model.follow.state().access.view);
+  await page.evaluate(() => {
+    const { terminals } = document.querySelector('slicc-app').model;
+    const backend = terminals.backend.bind(terminals);
+    const requested = [];
+    window.requested = requested;
+    terminals.backend = (id) => {
+      const inner = backend(id);
+      return {
+        open: async (sink, size) => {
+          requested.push(`${id} open ${size.rows}x${size.cols}`);
+          const session = await inner.open(sink, size);
+          return {
+            write: (data) => session.write(data),
+            resize: (cols, rows) => {
+              requested.push(`${id} resize ${rows}x${cols}`);
+              session.resize(cols, rows);
+            },
+            close: () => session.close(),
+            ...(session.signal ? { signal: (name) => session.signal(name) } : {}),
+          };
+        },
+      };
+    };
+  });
+  const diagnose = async (what, seen) => {
+    const requested = await page.evaluate(() => window.requested);
+    t.diagnostic(`bios#2670 ${what}: ${JSON.stringify({ ...seen, requested })}`);
+  };
 
   const refused = await page.evaluate(async (url) => {
     const { createFollow, hubClient, certificate, hubOrigin } = await import('/os/follow.js');
@@ -284,6 +312,14 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
   await shows(owner, 'from-the-follower');
   await shoot(owner, 'owner-terminal', { show: 'terminal' });
 
+  await page.evaluate(() => document.querySelector('slicc-app').show('terminal'));
+  await sized(page, 'the terminal never came back at 1280 x 800', () => shows(page, 'remote-1'));
+  await type(page, 'echo desk-$(stty size | tr " " x)');
+  const desk = await sized(page, 'stty size never answered at 1280 x 800', () =>
+    page.until(new Function(`const seen = (${layout})('desk'); return seen.answer && seen;`))
+  );
+  await diagnose('desktop after stty', desk);
+
   await page.send('Emulation.setDeviceMetricsOverride', {
     width: 900,
     height: 600,
@@ -293,12 +329,14 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
   await sized(page, 'the follower never laid out for 900 x 600', () =>
     page.until(() => document.querySelector('slicc-app').screen === 'tablet')
   );
+  await diagnose('tablet before show', await page.evaluate(layout));
   await page.evaluate(() => document.querySelector('slicc-app').show('terminal'));
   await sized(page, 'the terminal never came back at 900 x 600', () => shows(page, 'remote-1'));
   await type(page, 'echo size-$(stty size | tr " " x)');
   const seen = await sized(page, 'stty size never answered at 900 x 600', () =>
     page.until(new Function(`const seen = (${layout})(); return seen.answer && seen;`))
   );
+  await diagnose('tablet after stty', seen);
   assert.equal(seen.answer, seen.size, `stty size against the terminal: ${JSON.stringify(seen)}`);
   await page.send('Emulation.clearDeviceMetricsOverride');
 
