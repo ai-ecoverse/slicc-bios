@@ -60,8 +60,10 @@ async function upgrade(page, chord) {
       if (!/from "@ai-ecoverse\/slicc-kernel"/.test(main ?? ''))
         throw new Error("the agent worker's main.js no longer imports @ai-ecoverse/slicc-kernel");
       const port = await window.readOpfs(`${agent}/dist/spectrum/agent-port.js`);
-      if (!/\bclass AgentAdapter\b/.test(port))
-        throw new Error('agent-port.js has no AgentAdapter');
+      if (!/^(?:class AgentAdapter extends |var AgentAdapter = class extends )/m.test(port ?? ''))
+        throw new Error(
+          'agent-port.js declares no AgentAdapter class, neither as `class AgentAdapter extends` nor as `var AgentAdapter = class extends`'
+        );
       const entries = {};
       const repoint = async (dir, key, field, marker) => {
         const manifest = JSON.parse(await window.readOpfs(`${dir}/package.json`));
