@@ -32,7 +32,7 @@ import { markerPixels } from './guard-paint-pixels.mjs';
 import { guardRoute } from './guard-route.mjs';
 import { loadFixtureRunner } from './guard-runner-inputs.mjs';
 import { connectSocket, OBSERVER_MS, observerReplies, rowBudget } from './guard-vector-bounds.mjs';
-import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
+import { CLI, CLI_OVERRIDE, linkNode } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const { run, summary } = await loadFixtureRunner('standard');
@@ -40,6 +40,7 @@ const shapes = new Map();
 const SHAPED = new Set([
   'C3.protected-parent-sandboxed-srcdoc',
   'C3.protected-parent-sandboxed-srcdoc.page',
+  'C3.protected-parent-srcdoc.page',
 ]);
 const exposure = { listed: false, sample: null };
 const bundledCli = CLI_OVERRIDE === undefined ? cli.version : undefined;
@@ -1056,7 +1057,17 @@ const failing = (row) =>
 const SHA = process.env.GUARD_SHA ?? process.env.GITHUB_SHA;
 export const SCALE = { lagging: 3 };
 
+function executedCli() {
+  let version = 'unmeasured';
+  try {
+    const out = execFileSync(CLI, ['--version'], { encoding: 'utf8', timeout: 10000 });
+    version = /\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?\b/.exec(out)?.[0] ?? 'unmeasured';
+  } catch {}
+  console.log('GUARD-CLI', JSON.stringify({ override: CLI_OVERRIDE !== undefined, version }));
+}
+
 export function shared(path, { variants, except = [], group, part }, test) {
+  if (path === 'link') executedCli();
   if (group === 'idp') secured = true;
   const grouped = group ? groupTargets(group) : ALL_TARGETS;
   const chosen = {

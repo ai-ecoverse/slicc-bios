@@ -277,26 +277,35 @@ function infos(row) {
   return [params.targetInfo, result.targetInfo, ...(result.targetInfos ?? [])].filter(Boolean);
 }
 
-const CATALOG = new Map(Object.entries(catalog.refusals).map(([key, text]) => [text, key]));
+const PREFIXES = [
+  ...Object.entries(catalog.refusals).map(([key, text]) => [text, `catalog.${key}`]),
+  ["slicc: refused: target is on seven's origin", 'legacy.sevenOrigin'],
+  ["slicc: refused: slicc can't parse this URL", 'legacy.unparseable'],
+  ['slicc: refused: this origin holds sign-in credentials', 'legacy.credentials'],
+  ['slicc: refused: this browser connection cannot address another extension', 'legacy.extension'],
+  ['slicc: refused: this profile could include an extension', 'legacy.profile'],
+  ["slicc: refused: a browser extension's frame", 'legacy.extensionShown'],
+  ["slicc: refused: this tab holds a browser extension's frame", 'legacy.extensionPresent'],
+  ['slicc: refused: a browser-side navigation to about:', 'legacy.aboutNavigation'],
+].sort((a, b) => b[0].length - a[0].length);
 const CODES = new Set([-32000, -32001, -32601, -32602]);
 
 function errorKind(value) {
   const text = value?.message;
   if (typeof text !== 'string') return 'unmeasured';
   const code = CODES.has(value.code) ? value.code : 'other';
-  const source = CATALOG.get(text)
-    ? `catalog.${CATALOG.get(text)}`
-    : known.has(text)
-      ? 'guard'
-      : native.has(text)
-        ? 'native'
-        : text.startsWith('slicc: refused:')
-          ? 'refused-other'
-          : text.startsWith('slicc')
-            ? 'slicc-other'
-            : text.startsWith('{"code"')
-              ? 'wrapped'
-              : 'other';
+  const prefix = PREFIXES.find(([start]) => text.startsWith(start));
+  const source = prefix
+    ? `${prefix[1]}${text === prefix[0] ? '' : '+suffix'}`
+    : native.has(text)
+      ? 'native'
+      : text.startsWith('slicc: refused:')
+        ? 'refused-other'
+        : text.startsWith('slicc')
+          ? 'slicc-other'
+          : text.startsWith('{"code"')
+            ? 'wrapped'
+            : 'other';
   return `${source}/${code}`;
 }
 
@@ -313,6 +322,8 @@ export function attachShape(snapshot) {
     id === undefined ? 'browser' : id === child ? 'child' : id === parent ? 'parent' : 'other';
   const sessions = new Map();
   const asked = new Map();
+  const roles = new Map();
+  const first = new Map();
   const steps = [];
   for (const row of records) {
     const method = SHAPE_METHODS.has(row.method) ? row.method : 'unmeasured';
@@ -323,7 +334,9 @@ export function attachShape(snapshot) {
         : sessions.has(row.sessionId)
           ? role(sessions.get(row.sessionId))
           : 'unmeasured';
-    const step = [row.direction === 'out' ? 'out' : 'in', method, via];
+    const replied = row.direction === 'in' && row.id !== undefined && roles.get(key);
+    const step = [row.direction === 'out' ? 'out' : 'in', method, replied || via];
+    if (row.direction === 'out') roles.set(key, via);
     if (row.direction === 'out' && method === 'Target.attachToTarget')
       asked.set(key, row.params?.targetId);
     if (row.direction === 'in' && method === 'Target.attachedToTarget') {
@@ -331,7 +344,10 @@ export function attachShape(snapshot) {
       step.push(role(row.params?.targetInfo?.targetId), kind(row.params?.targetInfo?.type));
     }
     if (row.direction === 'in' && row.id !== undefined) {
-      if (row.error) step.push(errorKind(row.error));
+      if (row.error) {
+        step.push(errorKind(row.error));
+        if (!first.has(step[2])) first.set(step[2], [method, step[3]]);
+      }
       else if (method === 'Target.attachToTarget') {
         const session = row.result?.sessionId;
         if (session) sessions.set(session, asked.get(key));
@@ -357,6 +373,7 @@ export function attachShape(snapshot) {
     answer: errorKind(snapshot.answer?.error),
     parentSeen: parent !== undefined,
     truncated: Boolean(snapshot.truncated),
+    first: Object.fromEntries(first),
     steps: steps.slice(-120),
   };
 }
