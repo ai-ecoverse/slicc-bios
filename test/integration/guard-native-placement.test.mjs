@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { browserHook, browserOpener } from '../../src/seed/cdp.js';
+import { browserControl, browserOpener } from '../../src/seed/cdp.js';
 import { answerLink, cdpConnection, device, linkExit, offerLink } from '../../src/seed/link.js';
 import { FakePeer } from './fake-peer.mjs';
 import { noticeOwner } from './guard-notice-fixture.mjs';
-import { flush, ordinary, plainFrame, protectedOrigin } from './guard-ordering-fixture.mjs';
+import { flush, ordinary, plainFrame } from './guard-ordering-fixture.mjs';
 
 const nonce = '17'.repeat(16);
 const enc = new TextEncoder();
@@ -139,7 +139,7 @@ async function row(t, options = {}) {
   const links = () => ({
     links: new Map([['fixture', { label: 'reader', mode: 'local', peer, exit }]]),
   });
-  const conn = await browserHook(undefined, links, [protectedOrigin])({ runtime: 'reader/book' });
+  const conn = await browserControl({ links }).hook({ runtime: 'reader/book' });
   t.after(() => conn.close());
   conn.onmessage = (text) => {
     const m = JSON.parse(text);

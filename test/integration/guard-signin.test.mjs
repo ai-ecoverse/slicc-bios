@@ -76,17 +76,7 @@ const DRIVABLE = {
 async function rig({ port, client, signing, drivable }) {
   const { relayUrl } = await import(new URL('adobe.js', location.href).href);
   relayUrl({ clientId: client, scopes: 'openid' }, location.origin, 'n');
-  const { guardProtected } = await import(new URL('guard.js', location.href).href);
-  const { extensionConnection } = await import(new URL('cdp.js', location.href).href);
-  const connection = guardProtected(
-    extensionConnection(globalThis.sliccExtension.cdp),
-    self.origin,
-    new Map(),
-    { kind: 'extension', version: globalThis.sliccExtension.version },
-    typeof globalThis.sliccExtension.frames === 'function'
-      ? (targetId) => globalThis.sliccExtension.frames(Number(targetId))
-      : undefined
-  );
+  const connection = await globalThis.sliccBrowserHook({ runtime: 'extension' });
   const pending = new Map();
   let next = 0;
   connection.onmessage = (text) => {
@@ -172,6 +162,9 @@ async function rig({ port, client, signing, drivable }) {
 
 async function check(t) {
   const page = await chrome.page(t);
+  await page.init(() => {
+    globalThis.sliccKernelDebug = true;
+  });
   const extension = await fakeExtension(page);
   t.after(() => extension.close());
   await page.goto('/');

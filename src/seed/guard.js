@@ -5,7 +5,6 @@ import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
 import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
 import { nativeSubscriptions } from './link-child-proof.js';
-import { showBlockedNavigation } from './notices.js';
 
 export const PROTECTED =
   'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
@@ -1278,7 +1277,8 @@ export function ordinaryFailedUrl(failed, is) {
 }
 
 class Guard {
-  constructor(connection, own, tabs, route, privateFrames, caller) {
+  constructor(connection, own, tabs, route, privateFrames, caller, onBlockedNavigation) {
+    this.onBlockedNavigation = onBlockedNavigation;
     this.device = caller?.kind === 'device';
     this.privateFrames = route?.kind === 'extension' ? privateFrames : undefined;
     this.extensionFrames = route?.kind === 'extension';
@@ -6000,6 +6000,7 @@ class Guard {
         ? { requestId: params.requestId }
         : { interceptionId: params.interceptionId };
     const answer = this.call(method, { ...identity, errorReason: 'BlockedByClient' }, sessionId);
+    if (!this.onBlockedNavigation) return answer;
     const targetId = this.scopeTarget(sessionId);
     const type = this.targets.get(targetId)?.type;
     const root = this.mainFrame(sessionId);
@@ -6017,7 +6018,7 @@ class Guard {
       void answer
         .then((reply) => {
           if (reply.id !== undefined)
-            showBlockedNavigation(
+            return this.onBlockedNavigation(
               host,
               category,
               Boolean(!reply.error && reply.result && reply.sessionId === sessionId)
@@ -10453,7 +10454,10 @@ export function guardProtected(
   route,
   privateFrames,
   caller,
-  watchPlacement
+  watchPlacement,
+  onBlockedNavigation
 ) {
-  return new Guard(connection, own, tabs, route, privateFrames, caller).start(watchPlacement);
+  return new Guard(connection, own, tabs, route, privateFrames, caller, onBlockedNavigation).start(
+    watchPlacement
+  );
 }

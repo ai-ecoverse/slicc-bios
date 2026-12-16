@@ -10,6 +10,7 @@ import {
   TAB_PREFIX,
 } from './guard.js';
 import { isHeld, LINKED, MARK } from './held.js';
+import { showBlockedNavigation } from './notices.js';
 
 const RUNTIMES = ['extension', 'devtools'];
 
@@ -718,7 +719,8 @@ export function browserHook(
     globalThis.sliccExtension?.id && `chrome-extension://${globalThis.sliccExtension.id}`,
   ].filter(Boolean),
   before = async () => {},
-  previews = () => null
+  previews = () => null,
+  onBlockedNavigation
 ) {
   const tabs = new WeakMap();
   const guarded = async (open, browser, route, privateFrames, caller) => {
@@ -738,11 +740,21 @@ export function browserHook(
       route,
       privateFrames,
       caller,
-      placementWatchers.get(connection)
+      placementWatchers.get(connection),
+      onBlockedNavigation
     );
   };
   const visitors = (bridge, caller) =>
-    guardProtected(bridge.connection(), own, new Map(), PREVIEW_ROUTE, undefined, caller);
+    guardProtected(
+      bridge.connection(),
+      own,
+      new Map(),
+      PREVIEW_ROUTE,
+      undefined,
+      caller,
+      undefined,
+      onBlockedNavigation
+    );
   return async ({ runtime, caller, stamp, here = false } = {}) => {
     const who = callerOf(caller, stamp);
     const bridge = runtime ? null : previews();
@@ -768,7 +780,7 @@ export function browserHook(
 export function browserControl({ observe, links, before, previews } = {}) {
   if (links) panelLinks = links;
   return {
-    hook: browserHook(observe, links, undefined, before, previews),
+    hook: browserHook(observe, links, undefined, before, previews, showBlockedNavigation),
     status: () => ({ via: browserVia(links) }),
   };
 }

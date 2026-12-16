@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { guardProtected } from '../../src/seed/guard.js';
+import { showBlockedNavigation } from '../../src/seed/notices.js';
 import { noticeOwner } from './guard-notice-fixture.mjs';
 import { flush, ordinary, protocol } from './guard-ordering-fixture.mjs';
 
@@ -8,9 +9,12 @@ const destination =
   'https://fixture-user:fixture-pass@vault.sliccy.ai:8443/private-path?fixture-query#fixture-fragment';
 const body = 'Seven’s guard blocked navigation to vault.sliccy.ai (protected).';
 
-async function fixture(t, route) {
+const guarded = (route, notify) => (raw, own) =>
+  guardProtected(raw, own, new Map(), route, undefined, undefined, undefined, notify);
+
+async function fixture(t, route, notify = showBlockedNavigation) {
   const ui = noticeOwner(t);
-  const p = protocol(t, (raw, own) => guardProtected(raw, own, new Map(), route));
+  const p = protocol(t, guarded(route, notify));
   p.target('tab');
   const client = await p.attach('tab');
   const pause = (sessionId, requestId, fields = {}) =>
@@ -67,7 +71,7 @@ test('a private interception before the first frame tree uses the page target’
   timeout: 5000,
 }, async (t) => {
   const { shown } = noticeOwner(t);
-  const p = protocol(t);
+  const p = protocol(t, guarded(undefined, showBlockedNavigation));
   p.target('tab');
   p.hold((m) => m.method === 'Fetch.enable');
   p.request('Target.attachToTarget', { targetId: 'tab', flatten: true });
@@ -209,6 +213,19 @@ test('a burst gets one transient card, coalesces to the last hostname and expire
   t.mock.timers.tick(6000);
   assert.deepEqual(notices.list(), []);
   assert.deepEqual(writes, []);
+});
+
+test('a headless guard blocks the document without consulting a Seven notice surface', {
+  timeout: 5000,
+}, async (t) => {
+  const { pause, raw, shown } = await fixture(t, undefined, null);
+  pause('guard-tab', 'refusal');
+  await flush();
+  assert.deepEqual(
+    raw('refusal').map((m) => m.method),
+    ['Fetch.failRequest']
+  );
+  assert.deepEqual(shown, []);
 });
 
 test('an unavailable notices panel cannot interfere with the terminal command', {
