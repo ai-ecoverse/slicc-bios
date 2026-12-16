@@ -9,42 +9,22 @@ const SEED = new URL('../../src/seed/', import.meta.url);
 const MUTANTS = {
   'drop-blanked-sticky': [
     'guard.js',
-    `    if (!found.real && ORDINARY.test(found.url) && !this.is.url(found.url)) {
-      if (found.url === BLANKED && (found.was || found.guarded)) {
-        found.was = true;
-        found.guarded = false;
-      } else {
-        found.guarded = false;
-        found.was = false;
-      }
-    }`,
-    `    if (!found.real && ORDINARY.test(found.url) && !this.is.url(found.url)) {
-      found.guarded = false;
-      found.was = false;
-    }`,
-    `    const prior = this.targets.get(info.targetId);
-    this.targets.delete(info.targetId);
-    this.learn(info);
-    if (prior?.was || prior?.guarded) {
-      const entry = this.targets.get(info.targetId);
-      if (entry) entry.was = true;
-    }`,
-    `    this.targets.delete(info.targetId);
-    this.learn(info);`,
+    '      was: (url === BLANKED || !ORDINARY.test(url)) && Boolean(known?.was || known?.guarded),',
+    '      was: false,',
   ],
   'admit-any-while-client-attach': [
     'guard.js',
-    `  suppressReplacedBlankAttach(sessionId, info, parent, message, viaBlank = false) {
+    `  suppressReplacedBlankAttach(sessionId, info, parent, message) {
     if (!this.replacedBlank(info)) return false;
     if (this.clientAttached.has(sessionId)) return false;
     if (this.clientAttachPending(info.targetId)) {
-      this.holdClientAttachEvent(info.targetId, message, parent, sessionId, viaBlank);
+      this.holdClientAttachEvent(info.targetId, message, parent, sessionId);
       return true;
     }
     this.cut(sessionId, parent, false);
     return true;
   }`,
-    `  suppressReplacedBlankAttach(sessionId, info, parent, message, viaBlank = false) {
+    `  suppressReplacedBlankAttach(sessionId, info, parent, message) {
     if (!this.replacedBlank(info)) return false;
     if (this.clientAttached.has(sessionId)) return false;
     if (this.clientAttachPending(info.targetId)) return false;
@@ -260,6 +240,45 @@ async function clientAttachOnly(wire, entry, from) {
   return reply;
 }
 
+async function intruderAfterGuardAttach(wire, entry, openerSession, intruder) {
+  const client = (message) => message.method === 'Target.attachToTarget' && message.id < 2 ** 30;
+  wire.hold(client);
+  const pending = wire.send('Target.attachToTarget', {
+    targetId: entry.info.targetId,
+    flatten: true,
+  });
+  for (let i = 0; i < 20 && !wire.held.some(client); i++) await flush();
+  assert.ok(wire.held.some(client), "the client's attach reaches the browser");
+  wire.sessions.set(intruder, entry.info.targetId);
+  wire.emit({
+    method: 'Target.attachedToTarget',
+    sessionId: openerSession,
+    params: {
+      sessionId: intruder,
+      targetInfo: { ...entry.info, attached: true },
+      waitingForDebugger: false,
+    },
+  });
+  for (let i = 0; i < 6; i++) await flush();
+  for (const message of [...wire.held]) if (client(message)) wire.release(message);
+  wire.hold(() => false);
+  const attached = await pending;
+  assert.equal(attached.error, undefined, JSON.stringify(attached));
+  const reply = attached.result.sessionId;
+  wire.sessions.set(reply, entry.info.targetId);
+  wire.emit({
+    method: 'Target.attachedToTarget',
+    params: {
+      sessionId: reply,
+      targetInfo: { ...entry.info, attached: true },
+      waitingForDebugger: false,
+    },
+  });
+  await flush();
+  await flush();
+  return reply;
+}
+
 test('blanked re-auto-attach after a cut stays private until the client attaches (reattach order)', {
   timeout: 10000,
 }, async (t) => {
@@ -359,6 +378,37 @@ test('a pending client attach does not admit a different-session auto-attach', {
     clientAttaches(wire, entry.info.targetId, from).map((message) => message.params.sessionId),
     [reply],
     "a popup the guard replaced with its blocked page is attached only through the client's own attach"
+  );
+});
+
+test('a pending client attach does not admit a different-session auto-attach once the guard answered its own attach', {
+  timeout: 10000,
+}, async (t) => {
+  const wire = protocol(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { entry, openerSession, auto } = await cutProtectedPopup(
+    wire,
+    'answered-attach-popup',
+    t.mock.timers
+  );
+  await releaseCut(wire, openerSession, auto);
+  blankInfo(entry);
+  await blankedAutoAttach(wire, entry, openerSession, 'answered-attach-popup-second', false);
+  await advance(t.mock.timers, 2000);
+  const from = wire.delivered.length;
+  const intruder = 'answered-attach-popup-intruder';
+  const reply = await intruderAfterGuardAttach(wire, entry, openerSession, intruder);
+  assert.deepEqual(
+    clientAttaches(wire, entry.info.targetId, from).map((message) => message.params.sessionId),
+    [reply],
+    "a popup the guard replaced with its blocked page is attached only through the client's own attach"
+  );
+  assert.ok(
+    wire.sent.some(
+      (message) =>
+        message.method === 'Target.detachFromTarget' && message.params?.sessionId === intruder
+    ),
+    'the other session is cut'
   );
 });
 
@@ -727,7 +777,7 @@ test('clientAttached bookkeeping is bounded and forgets destroyed holds', {
   blankInfo(entry);
   await blankedAutoAttach(wire, entry, openerSession, 'bound-client-popup-second', false);
   await advance(t.mock.timers, 2000);
-  wire.hold((message) => message.method === 'Target.attachToTarget');
+  wire.hold((message) => message.method === 'Target.attachToTarget' && message.id < 2 ** 30);
   void wire.send('Target.attachToTarget', { targetId: entry.info.targetId, flatten: true });
   await flush();
   const held = 'bound-client-popup-held';
@@ -741,7 +791,8 @@ test('clientAttached bookkeeping is bounded and forgets destroyed holds', {
       waitingForDebugger: false,
     },
   });
-  await flush();
+  for (let i = 0; i < 20 && !captured.pendingClientAttaches.has(entry.info.targetId); i++)
+    await flush();
   assert.ok(captured.pendingClientAttaches.has(entry.info.targetId));
   wire.emit({
     method: 'Target.targetDestroyed',
@@ -794,12 +845,14 @@ test('mutant: dropping blanked sticky publishes the re-auto-attach', {
     t.mock.timers
   );
   await releaseCut(wire, openerSession, auto);
-  const from = wire.delivered.length;
+  blankInfo(entry);
   await blankedAutoAttach(wire, entry, openerSession, 'mutant-reattach-second', false);
   await advance(t.mock.timers, 2000);
+  const from = wire.delivered.length;
+  await intruderAfterGuardAttach(wire, entry, openerSession, 'mutant-reattach-third');
   assert.ok(
     clientAttaches(wire, entry.info.targetId, from).some(
-      (message) => message.params.sessionId === 'mutant-reattach-second'
+      (message) => message.params.sessionId === 'mutant-reattach-third'
     ),
     'mutant must turn the blanked re-auto-attach row red'
   );
