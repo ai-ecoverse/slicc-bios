@@ -398,7 +398,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
   assert.match(await blockText(page), new RegExp(`Linked quay-studio \\(${short(fp)}\\)\\.`));
   await press(page, 'done-pairing');
   await block(page, 'idle');
-  await node.saw(new RegExp(`paired with seven on ${origin.replaceAll('.', '\\.')} \\(`));
+  await node.saw(new RegExp(`paired with (?:seven|SLICC) on ${origin.replaceAll('.', '\\.')} \\(`));
   await deviceIs(page, fp, 'connected');
   const row = (await devices(page)).find((d) => d.id === fp);
   assert.equal(row.mode, 'local');
@@ -482,7 +482,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
     fp
   );
   await confirmDialog(page, 'Unlink');
-  await node.saw(/unlinked by seven on .*; it must pair again to link/);
+  await node.saw(/unlinked by (?:seven|SLICC) on .*; it must pair again to link/);
   await page.until(
     (id) =>
       !document
@@ -498,7 +498,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
   await node.stop();
   const unpair = slicc(t, ['unpair'], { home });
   assert.equal(await unpair.exited, 0, unpair.said.join('\n'));
-  assert.deepEqual(unpair.out, ['no paired sevens']);
+  assert.match(unpair.out.join('\n'), /^no paired (?:sevens|SLICC instances)$/);
   assert.deepEqual(page.errors, []);
 });
 
@@ -664,8 +664,10 @@ test('a new tab whose seven version differs from the running tab’s says why it
   assert.equal(await fresh.evaluate(() => location.hash), '');
   assert.equal((await pairing(owner)).state, 'idle');
   assert.deepEqual(await devices(owner), []);
+  const instructions =
+    /^slicc: to link (seven|SLICC), open the pairing URL below; \1 asks to link quay-studio \(/;
   assert.deepEqual(
-    node.said.filter((line) => /pairing|paired/.test(line) && !/to link seven/.test(line)),
+    node.said.filter((line) => /pairing|paired/.test(line) && !instructions.test(line)),
     []
   );
 });
@@ -685,7 +687,10 @@ test('a slicc that forgot this seven: its offline row says so, and pairing again
   await node.stop();
   const unpair = slicc(t, ['unpair', '--all'], { home });
   assert.equal(await unpair.exited, 0, unpair.said.join('\n'));
-  assert.deepEqual(unpair.out, ['forgot 1 paired sevens']);
+  assert.match(
+    unpair.out.join('\n'),
+    /^(?:forgot 1 paired sevens|paired SLICC instances forgotten: 1)$/
+  );
   node = slicc(t, pairArgs('quay-studio'), { home });
   await node.url();
   await page.within(

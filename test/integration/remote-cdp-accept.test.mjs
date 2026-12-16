@@ -320,7 +320,10 @@ test('released slicc <join-url> cdp through the fake tray needs Browser, then a 
   const run = startCdp(t, [joinUrl, 'cdp', '--port', '0', '--json'], { env });
   const base = await waitListening(run);
   assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/);
-  assert.match(run.stderr.join(''), /serving seven's browser at http:\/\/127\.0\.0\.1:/);
+  assert.match(
+    run.stderr.join(''),
+    new RegExp(`serving (?:seven|SLICC)'s browser at ${base.replaceAll('.', '\\.')} \\(`)
+  );
 
   const { browser } = await exerciseRaw(t, base, { ...protectedTabs, sevenUrl });
   const whileOpen = dial((await httpJson(`${base}/json/version`)).body.webSocketDebuggerUrl);
