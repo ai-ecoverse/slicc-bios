@@ -2202,6 +2202,7 @@ class Guard {
     const found = await this.lookup(targetId);
     return Boolean(
       isHeld(targetId) ||
+        this.navs.get(targetId)?.taken ||
         this.ownOrigin(targetId) ||
         (found && this.heldPopup(found.info)) ||
         (found &&
@@ -9392,9 +9393,45 @@ class Guard {
       nav.taken = true;
       return this.afterAnswers(nav.targetId, go);
     }
+    if (this.unclaimedPopup(nav)) {
+      nav.taken = true;
+      this.withholdPopup(nav);
+      return this.afterAnswers(nav.targetId, go);
+    }
     const failure = this.failDocument(params, nav.session, nav.targetId);
     this.planBlockedBlank(nav, params, failure);
     this.failed(nav.targetId, params);
+  }
+
+  clientSessions(nav) {
+    return [...this.sessions].filter(
+      ([id, owned]) =>
+        owned.targetId === nav.targetId && id !== nav.session && !this.privateSessions.has(id)
+    );
+  }
+
+  unclaimedPopup(nav) {
+    const { targetId } = nav;
+    return (
+      nav.done &&
+      !nav.failed &&
+      !nav.retired &&
+      this.targets.get(targetId)?.type === 'page' &&
+      Boolean(this.targets.get(targetId)?.openerId) &&
+      !this.relatedHeld(targetId) &&
+      !this.clientAttachPending(targetId) &&
+      this.clientSessions(nav).every(
+        ([id]) =>
+          !this.published.has(id) &&
+          !this.shown.has(id) &&
+          !this.clientAttached.has(id) &&
+          !this.sessions.get(id)?.announced
+      )
+    );
+  }
+
+  withholdPopup(nav) {
+    for (const [id, owned] of this.clientSessions(nav)) this.cut(id, owned.parent);
   }
 
   lost(session) {
