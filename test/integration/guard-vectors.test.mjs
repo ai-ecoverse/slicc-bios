@@ -207,7 +207,19 @@ const served = (url, mark) => {
 };
 
 const BLANKED = 'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E';
+const ERROR_DOCUMENT = 'chrome-error://chromewebdata/';
 const stopped = (href) => String(href).startsWith('chrome-error://') || href === BLANKED;
+
+async function errorRoot(targetId) {
+  const { result } = await own.send('Target.attachToTarget', { targetId, flatten: true });
+  const tree = await own.send('Page.getFrameTree', {}, result.sessionId);
+  await own.send('Target.detachFromTarget', { sessionId: result.sessionId });
+  return tree.result?.frameTree?.frame;
+}
+
+const originOnly = ({ id, loaderId }, origin) => ({
+  frameTree: { frame: { id, loaderId, url: origin, unreachableUrl: origin, securityOrigin: '' } },
+});
 
 async function errorPage(targetId, ms) {
   const deadline = Date.now() + ms;
@@ -1852,7 +1864,12 @@ for (const [detach, lag] of DETACH) {
           await guard.go(how === 'direct' ? TRIGGERS.href(url) : TRIGGERS[302](url), page.session);
           await keptOut(id, { targetId: page.targetId, url: url.split('#')[0], mark, lag });
           const tree = await guard.send('Page.getFrameTree', {}, page.session);
-          assert.equal(tree.error?.message, PROTECTED, JSON.stringify(tree));
+          const root = await errorRoot(page.targetId);
+          const origin = new URL(base).origin;
+          assert.equal(root?.url, ERROR_DOCUMENT, `${id}: the tab holds Chrome's error document`);
+          assert.equal(new URL(root.unreachableUrl).origin, origin, id);
+          assert.equal(tree.sessionId, page.session, JSON.stringify(tree));
+          assert.deepEqual(tree.result, originOnly(root, origin), JSON.stringify(tree));
           const history = await guard.send('Page.getNavigationHistory', {}, page.session);
           assert.equal(history.error, undefined, JSON.stringify(history));
           for (const reply of [
@@ -2703,16 +2720,26 @@ for (const route of ['extension', 'link']) {
       const requested = chrome.requests.length;
       await owner.send('Runtime.evaluate', { expression: TRIGGERS.href(destination) });
       let snapshot;
+      let root;
       for (const end = Date.now() + 15000; ; ) {
-        const result = await owner.send('Page.getFrameTree');
-        if (result.result?.frameTree?.frame.url === 'chrome-error://chromewebdata/') break;
+        root = (await owner.send('Page.getFrameTree')).result?.frameTree?.frame;
+        if (root?.url === ERROR_DOCUMENT) break;
         if (Date.now() > end) assert.fail(route + ': no error document committed');
         await pause(100);
       }
       assert.equal(served(destination, requested), false);
+      const origin = new URL(SEVEN).origin;
+      assert.equal(new URL(root.unreachableUrl).origin, origin, route);
       const tree = await guard.send('Page.getFrameTree', {}, session);
-      assert.equal(tree.error?.message, PROTECTED, JSON.stringify(tree));
+      assert.equal(tree.sessionId, session, JSON.stringify(tree));
+      assert.deepEqual(tree.result, originOnly(root, origin), JSON.stringify(tree));
       assert.ok(!JSON.stringify(tree).includes('?wipe=' + route));
+      assert.equal(
+        (await guard.send('Runtime.evaluate', { expression: 'document.title' }, session)).error
+          ?.message,
+        PROTECTED,
+        `${route}: the error document's content stays refused`
+      );
       await refused();
       const after = `data:text/html,%3Ctitle%3Eafter-wipe-${route}%3C%2Ftitle%3E`;
       const navigated = await guard.send('Page.navigate', { url: after }, session);
