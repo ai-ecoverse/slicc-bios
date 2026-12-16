@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ownerUpgrades, PINNED, receipts } from './follow-version-fixture.mjs';
+import { oldOwner, PINNED, receipts } from './follow-version-fixture.mjs';
 
 const EIGHT = '8.13.0';
 
@@ -10,7 +10,7 @@ test(
     timeout: 30 * 60 * 1000,
   },
   (t) =>
-    ownerUpgrades(t, EIGHT, {
+    oldOwner(t, EIGHT, {
       before: async (owner) =>
         assert.deepEqual(await receipts(owner), {
           marker: { durableSchema: 2, agent: EIGHT },

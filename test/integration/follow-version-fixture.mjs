@@ -364,12 +364,6 @@ export async function pair(t, { owner: ownerAgent = null, follower: followerAgen
   return { hub, owner, page, device };
 }
 
-export async function oldOwner(t, version) {
-  const paired = await pair(t, { owner: fixture(version) });
-  assert.equal(await installed(paired.owner), version);
-  await refusedOwner(paired);
-}
-
 async function refusedOwner({ hub, owner, page, device }) {
   await refusedWarning(page, owner);
   assert.match(await installed(page), PINNED_MAJOR);
@@ -416,11 +410,11 @@ async function refusedOwner({ hub, owner, page, device }) {
   );
 }
 
-export async function ownerUpgrades(t, version, { before, after: upgraded }) {
+export async function oldOwner(t, version, { before = null, after: upgraded = null } = {}) {
   const paired = await pair(t, { owner: fixture(version) });
   const { owner, page } = paired;
   assert.equal(await installed(owner), version);
-  await before(owner);
+  if (before) await before(owner);
   await refusedOwner(paired);
   for (const [path, body] of Object.entries(PINNED_AGENT)) owners.overrides.set(path, body);
   await owner.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -448,7 +442,7 @@ export async function ownerUpgrades(t, version, { before, after: upgraded }) {
   });
   await agentUp(owner, { label: 'owner agent after the upgrade' });
   assert.match(await installed(owner), PINNED_MAJOR);
-  await upgraded(owner);
+  if (upgraded) await upgraded(owner);
   await followsAgain(page, 'after it upgraded', 5 * 60 * 1000);
   const log = await page.evaluate(integrityLog);
   if (log) t.diagnostic(`follower integrity log:\n${log}`);
