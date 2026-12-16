@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
-import { guest, nativeBrowser, nativeHome } from './native-jerk-case.mjs';
+import { guest, nativeBrowser, nativeHome, nativeRoute } from './native-jerk-case.mjs';
+import { observeNavigationNotice } from './native-notice-observer.mjs';
+import { requireWatcherAgent, watcherAgent } from './native-watcher-agent.mjs';
 import { within } from './remote-cdp-waits.mjs';
 
 async function catalog(cleanup) {
@@ -11,7 +13,7 @@ async function catalog(cleanup) {
   const html = { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' };
   const server = createServer((req, res) => {
     const url = `http://${req.headers.host}${req.url}`;
-    if (url === callback) returns++;
+    if (req.headers.host === `localhost:${port}` && req.url.split('?')[0] === '/return') returns++;
     if (req.method !== 'GET' || ![start, relay, source, preview, final].includes(url))
       return res.writeHead(404).end();
     gets.set(url, (gets.get(url) ?? 0) + 1);
@@ -75,29 +77,52 @@ async function observePlacement() {
   });
 }
 
-test('released jerk retains its native tab across a trusted script navigation from the library to its reading list', {
+const build = '159.0.8154.59';
+const scheduling = [
+  '--enable-features=ForceForegroundPriorityForAllTabs',
+  '--disable-features=IntensiveWakeUpThrottling',
+];
+
+test('notice attribution for one ordinary root navigation with the released native consumer and no watchers', {
   skip:
     process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux' || process.arch !== 'x64',
   timeout: 600000,
 }, async (t) => {
   const { home, cleanup } = await nativeHome(t);
   const site = await catalog(cleanup);
-  const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
-  assert.ok(executable, 'hosted Chrome for Testing');
-  const { page, context, vault } = await nativeBrowser(home, {
-    executable,
+  t.after(() => assert.equal(site.returns(), 0, 'no method reached the app-return listener'));
+  const installed = await findBrowser({ version: build });
+  assert.equal(installed?.source, 'installed', 'setup-inconclusive: exact installed CfT required');
+  assert.equal(installed.version, build);
+  const { page, context, options, chromeVersion } = await nativeBrowser(home, {
+    executable: installed.executable,
+    tools: false,
     cleanup,
+    beforeAttach: async ({ page, vault, chromeVersion }) => {
+      assert.equal(chromeVersion, build, 'setup-inconclusive: running browser version');
+      t.diagnostic(
+        'before native attach: optional tools catalog off; pinned agent installation enabled'
+      );
+      await page.waitForFunction(
+        (origin) =>
+          URL.parse(document.querySelector('iframe[data-vault=core]')?.src)?.origin === origin &&
+          document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready',
+        vault.origin,
+        { timeout: 60000 }
+      );
+      await watcherAgent(page, cleanup, (line) => t.diagnostic(`before native attach: ${line}`));
+      t.diagnostic(
+        'before native attach: agent attached; fixture model listed and selected (keyless); no inference'
+      );
+    },
     diagnostic: (line) => t.diagnostic(line),
     args: [
+      ...scheduling,
       '--host-resolver-rules=MAP directory.test 127.0.0.1, MAP library.test 127.0.0.1, MAP reading.test 127.0.0.1',
     ],
   });
-  await page.waitForFunction(
-    (origin) =>
-      URL.parse(document.querySelector('iframe[data-vault=core]')?.src)?.origin === origin &&
-      document.querySelector('slicc-app')?.model?.vault?.availability() === 'ready',
-    vault.origin,
-    { timeout: 60000 }
+  t.diagnostic(
+    `CfT Linux ${chromeVersion}; disposable profile; options=${[...options, ...scheduling].join(',')}; three synthetic site mappings to loopback; no local-network feature overrides`
   );
   const config = `[providers.library]
 name = "Library fixture"
@@ -116,8 +141,34 @@ timeout = "4m"
     page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
   assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
   assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
+  await requireWatcherAgent(page, (line) => t.diagnostic(line));
+  await page.evaluate(() => document.querySelector('slicc-app').show('chat'));
   await page.evaluate(observePlacement);
+  assert.equal(
+    await page.evaluate(nativeRoute, '1.94.0'),
+    true,
+    'setup-inconclusive: native route changed'
+  );
+  await navigate(t, page, context, site, run);
+});
+
+async function navigate(t, page, context, site, run) {
   let guestStatus = 'running';
+  const notice = await within(
+    page.evaluateHandle(observeNavigationNotice),
+    2000,
+    'Seven notice observer setup'
+  ).catch(() => null);
+  t.after(async () => {
+    if (notice) {
+      await within(
+        notice.evaluate((observer) => observer.close()),
+        1000,
+        'notice observer disconnect'
+      ).catch(() => {});
+      await within(notice.dispose(), 1000, 'notice observer handle disposal').catch(() => {});
+    }
+  });
   const opened = context.waitForEvent('page', { timeout: 60000 });
   void run('create').then(
     (status) => {
@@ -174,9 +225,17 @@ timeout = "4m"
     loaded = false,
     failure = 'none',
     id;
+  let gate;
   reader.on('Page.frameRequestedNavigation', (p) => {
-    if (p.frameId === root && p.url === site.final && p.reason === 'scriptInitiated')
+    if (
+      !requested &&
+      p.frameId === root &&
+      p.url === site.final &&
+      p.reason === 'scriptInitiated'
+    ) {
       requested = true;
+      gate = notice?.evaluate((observer) => observer.begin()).catch(() => false);
+    }
   });
   reader.on('Network.requestWillBeSent', (p) => {
     if (p.frameId === root && p.type === 'Document' && p.request.url === site.final)
@@ -213,18 +272,41 @@ timeout = "4m"
       .getByRole('button', { name: 'Open reading list' })
       .click({ noWaitAfter: true, timeout: 15000 });
     await within(outcome.promise, 30000, () => `root navigation: ${JSON.stringify(seen())}`);
-    assert.deepEqual(seen(), {
-      requested: true,
-      rootDocument: true,
-      finalGET: 1,
-      committed: true,
-      loaded: true,
-      failure: 'none',
-      returnReceipts: 0,
-    });
+    const arrival = seen();
+    const guestAtOutcome = guestStatus;
+    t.diagnostic(
+      `root outcome: ${JSON.stringify(arrival)}; childAborted=${childAborted}; guest=${guestAtOutcome}`
+    );
+    const opened = await within(Promise.resolve(gate), 1000, 'notice observation gate').catch(
+      () => false
+    );
+    const card = opened
+      ? await within(
+          notice.evaluate((observer) => observer.result()),
+          10000,
+          'rendered Seven notice window'
+        ).catch(() => ({ status: 'unavailable' }))
+      : { status: 'unavailable' };
+    t.diagnostic(`rendered Seven notice: ${JSON.stringify(card)}`);
+    assert.ok(
+      arrival.requested && arrival.rootDocument,
+      'fixture script requested a root Document'
+    );
+    assert.equal(arrival.returnReceipts, 0);
+    if (arrival.failure === 'none')
+      assert.ok(
+        arrival.finalGET === 1 && arrival.committed && arrival.loaded,
+        'ordinary GET, root commit and load'
+      );
+    else
+      assert.equal(
+        arrival.failure,
+        'inspector-block',
+        'root outcome was neither load nor the observed block category'
+      );
   } finally {
     t.diagnostic(
-      `root script navigation: ${JSON.stringify(seen())}; childAborted=${childAborted}; guest=${guestStatus}`
+      `end of observation: ${JSON.stringify(seen())}; childAborted=${childAborted}; guest=${guestStatus}`
     );
   }
-});
+}

@@ -133,7 +133,7 @@ export async function guest({ command, config, name, variable }) {
   }
 }
 
-function nativeRoute(version) {
+export function nativeRoute(version) {
   const peers = globalThis.sliccLinkedBrowsers?.();
   return (
     !globalThis.sliccExtension &&
@@ -160,6 +160,8 @@ export async function nativeBrowser(
   {
     version = '1.94.0',
     executable = process.env.CHROME_PATH,
+    tools = true,
+    beforeAttach,
     args = [],
     diagnostic = mark,
     cleanup,
@@ -208,8 +210,7 @@ export async function nativeBrowser(
     child.on('error', () => diagnostic('child-launch-error'));
     return child;
   };
-  const chrome = owned(executable, [
-    `--user-data-dir=${profile}`,
+  const options = [
     '--remote-debugging-port=0',
     '--headless=new',
     '--no-first-run',
@@ -217,6 +218,10 @@ export async function nativeBrowser(
     '--disable-extensions',
     '--no-sandbox',
     '--no-proxy-server',
+  ];
+  const chrome = owned(executable, [
+    `--user-data-dir=${profile}`,
+    ...options,
     ...args,
     'about:blank',
   ]);
@@ -233,12 +238,13 @@ export async function nativeBrowser(
   requires(page, 'chrome-page');
   await setupStep('bios-boot', async () => {
     await page.addInitScript(
-      ({ origin, vault }) => {
+      ({ origin, vault, tools }) => {
         if (location.origin !== origin) return;
         localStorage.setItem('slicc-os.vault-origin', vault);
+        if (!tools) globalThis.sliccTools = false;
         globalThis.sliccKernelDebug = true;
       },
-      { origin, vault: vault.origin }
+      { origin, vault: vault.origin, tools }
     );
     await page.goto(site.url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(
@@ -247,6 +253,7 @@ export async function nativeBrowser(
       { timeout: 180000 }
     );
   });
+  await beforeAttach?.({ page, vault, chromeVersion: browser.version() });
   const native = owned(cli, [
     'attach',
     '--cdp',
@@ -262,7 +269,7 @@ export async function nativeBrowser(
     page.waitForFunction(nativeRoute, version, { timeout: 90000 })
   );
   diagnostic('native-link');
-  return { page, context, vault, chrome, native };
+  return { page, context, vault, chrome, native, options, chromeVersion: browser.version() };
 }
 
 async function exercise(home, mode) {
