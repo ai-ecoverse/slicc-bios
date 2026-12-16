@@ -688,6 +688,9 @@ export async function guardHost(
         const raw = path === 'link' ? link.connection : await hosts[path]();
         const relay = lagged(raw, lag, paintDelay, row, link);
         const gated = gateWrap(relay, capture);
+        gated.captureGuard = (inner) => {
+          window.frameInner = inner;
+        };
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         const connection = guardProtected(
           gated,
@@ -1032,6 +1035,7 @@ export async function guardHost(
       'the DevTools guard received its selected route, without a frame reader or version'
     );
   return Object.assign(clientFactory, {
+    inspect: (fn, arg) => seven.evaluate(fn, arg),
     vault: chrome.vault.origin,
     leased: () => seven.evaluate(() => globalThis.sliccLeasedSends),
   });
