@@ -1,81 +1,135 @@
 import { test } from 'node:test';
-import { PROTECTED, UNGUARDED } from '../../src/seed/guard.js';
 import { errorFrame, failed, flush, plainFrame, protocol } from './guard-ordering-fixture.mjs';
+import {
+  failed as stateFailed,
+  ordinary as stateOrdinary,
+  plainFrame as statePlain,
+  protocol as stateProtocol,
+} from './guard-state-fixture.mjs';
 
-const name = (value) =>
-  value === null || value === undefined
-    ? 'none'
-    : value === PROTECTED
-      ? 'PROTECTED'
-      : value === UNGUARDED
-        ? 'UNGUARDED'
-        : typeof value === 'string'
-          ? value.slice(0, 60)
-          : typeof value;
+function spy(wire, label) {
+  const g = wire.inner();
+  const refuse = g.refuse.bind(g);
+  const seen = [];
+  g.refuse = (command, ...rest) => {
+    if (command?.id < 2 ** 30 && ['DOM.getDocument', 'Page.captureScreenshot'].includes(command?.method)) {
+      const names = (new Error().stack ?? '')
+        .split('\n')
+        .slice(2, 9)
+        .map((line) => line.trim().split(' ')[1] ?? '?');
+      seen.push(`${command.method}:${names.join('<')}`);
+    }
+    return refuse(command, ...rest);
+  };
+  return () => console.log(`FRAME-DIAG-STACK ${label} ${JSON.stringify(seen)}`);
+}
 
-async function probe(label, wire, parentId, parentSession, childId) {
+function facts(wire, label, parentId, childId) {
   const g = wire.inner();
   const child = g.scopes.get(childId);
-  const facts = {
-    placed: [...g.placedChildren(parentId)],
-    childParent: child?.parent === parentId,
-    childSession: child?.sessionId !== undefined,
-    placement: g.placements.get(child?.sessionId) === childId,
-    gone: g.gone.has(child?.sessionId),
-    targetType: g.targets.get(childId)?.type ?? 'none',
-    childReady: child?.ready,
-    childRoot: child?.root !== undefined,
-    provenError: g.provenErrorChild(childId),
-    parentOwners: g.scopes.get(parentId)?.ownersReady,
-    local: g.pageLocked(parentId, undefined, undefined, 'local'),
-    painted: g.pageLocked(parentId, undefined, undefined, 'painted'),
-    strict: g.pageLocked(parentId),
-    ownOrigin: g.ownOrigin(parentId),
-    mixedRoot: g.mixedRoot(parentSession) !== undefined,
-  };
-  const message = { id: 9_000_001, method: 'DOM.getDocument', params: {}, sessionId: parentSession };
-  const steps = {};
-  for (const [step, run] of [
-    ['document', () => g.documentRefusal(message)],
-    ['prelude', () => g.prelude(parentSession, 'DOM.getDocument')],
-    ['frameRefused', () => g.frameRefused(parentSession)],
-    ['admitContent', () => g.admitContent(message)],
-    ['recover', () => g.recover(message)],
-    ['pageCheck', () => g.pageCheck('DOM.getDocument', parentSession)],
-    ['check', () => g.check(message)],
-  ]) {
-    try {
-      const value = await run();
-      steps[step] = typeof value === 'boolean' ? value : name(value);
-    } catch (error) {
-      steps[step] = `threw ${error?.constructor?.name}`;
-    }
-  }
-  const mark = wire.sent.length;
-  const answer = await wire.send('DOM.getDocument', {}, parentSession);
+  const parent = g.scopes.get(parentId);
+  const root = child?.root;
   console.log(
-    `FRAME-DIAG ${label} ${JSON.stringify({
-      facts,
-      steps,
-      answer: answer.error ? name(answer.error.message) : 'answered',
-      forwarded: wire.clients(mark).some((m) => m.method === 'DOM.getDocument'),
+    `FRAME-DIAG-FACTS ${label} ${JSON.stringify({
+      placed: [...g.placedChildren(parentId)].length,
+      childParent: child?.parent === parentId,
+      placement: g.placements.get(child?.sessionId) === childId,
+      treeHasChild: Boolean(parent?.treeFrames?.has(childId) || parent?.treeFrames?.has(root)),
+      treeSize: parent?.treeFrames?.size,
+      parentFramesHasChild: Boolean(parent?.frames?.has(childId) || parent?.frames?.has(root)),
+      clientSessions: [...g.sessions].filter(([, e]) => e.targetId === childId).length,
+      hostUnderParent: Boolean(g.hostDocuments.get(parentId)?.has(root ?? childId)),
+      hostUnderChild: Boolean(g.hostDocuments.get(childId)?.has(root ?? childId)),
+      ownOriginChild: g.ownOrigin(childId),
+      ownOriginFrame: g.ownOriginsPositive?.(root) ?? g.ownOrigins.get(root ?? childId)?.positive,
+      hostLiveParent: g.hostLive(parentId, root ?? childId),
+      provenError: g.provenErrorChild(childId),
+      childReady: child?.ready,
+      local: g.pageLocked(parentId, undefined, undefined, 'local'),
+      painted: g.pageLocked(parentId, undefined, undefined, 'painted'),
+      strict: g.pageLocked(parentId),
+      mixed: g.mixedRoot(`client-${parentId}`) !== undefined,
     })}`
   );
 }
 
-test('diag error tree', async (t) => {
-  const wire = protocol(t);
-  wire.target('tree-parent', 'page', plainFrame('tree-parent'));
-  const parentSession = await wire.attach('tree-parent');
-  const child = wire.target('tree-child', 'iframe', errorFrame('tree-child', 'tree-parent'), 'tree-parent');
-  child.info.url = failed;
-  wire.sessions.set('tree-placement', 'tree-child');
-  wire.emit({
-    method: 'Target.attachedToTarget',
-    sessionId: 'guard-tree-parent',
-    params: { sessionId: 'tree-placement', targetInfo: child.info, waitingForDebugger: false },
+for (const distinct of [false, true]) {
+  test(`diag error tree ${distinct}`, async (t) => {
+    const wire = protocol(t);
+    const parentRoot = distinct ? 'physical-tree-parent' : 'tree-parent';
+    const childRoot = distinct ? 'physical-tree-child' : 'tree-child';
+    wire.target('tree-parent', 'page', plainFrame(parentRoot));
+    const parentSession = await wire.attach('tree-parent');
+    const child = wire.target('tree-child', 'iframe', errorFrame(childRoot, parentRoot), 'tree-parent');
+    child.info.url = failed;
+    wire.sessions.set('tree-placement', 'tree-child');
+    wire.emit({
+      method: 'Target.attachedToTarget',
+      sessionId: 'guard-tree-parent',
+      params: { sessionId: 'tree-placement', targetInfo: child.info, waitingForDebugger: false },
+    });
+    await flush();
+    await flush();
+    const done = spy(wire, `error-tree-${distinct}`);
+    await wire.send('Runtime.evaluate', { expression: 'document.title' }, parentSession);
+    facts(wire, `error-tree-${distinct}`, 'tree-parent', 'tree-child');
+    const mark = wire.sent.length;
+    const answer = await wire.send('DOM.getDocument', { nodeId: 1 }, parentSession);
+    console.log(
+      `FRAME-DIAG-SEND error-tree-${distinct} ${JSON.stringify({
+        refused: Boolean(answer.error),
+        forwarded: wire.clients(mark).some((m) => m.method === 'DOM.getDocument'),
+      })}`
+    );
+    done();
   });
-  await flush();
-  await flush();
-  await probe('error-tree', wire, 'tree-parent', parentSession, 'tree-child');
-});
+}
+
+for (const [label, original, replacement] of [
+  ['swap-none', null, null],
+  ['swap-old', 'protected-document', 'protected-document'],
+  ['swap-new', 'protected-document', 'ordinary-replacement'],
+]) {
+  test(`diag ${label}`, async (t) => {
+    const wire = stateProtocol(t);
+    wire.target('swap-boundary-owner', 'page', {
+      ...statePlain('swap-boundary-root'),
+      loaderId: 'owner-document',
+    });
+    const session = await wire.attach('swap-boundary-owner');
+    const frame = statePlain('swap-boundary-child', 'swap-boundary-root');
+    const child = wire.target(frame.id, 'iframe', frame);
+    await wire.attach(frame.id);
+    child.tree.frame = {
+      ...frame,
+      url: stateFailed,
+      securityOrigin: new URL(stateFailed).origin,
+      ...(original ? { loaderId: original } : {}),
+    };
+    wire.emit({
+      method: 'Page.frameNavigated',
+      sessionId: 'guard-swap-boundary-child',
+      params: { frame: child.tree.frame },
+    });
+    await flush();
+    facts(wire, `${label}-before`, 'swap-boundary-owner', 'swap-boundary-child');
+    child.tree.frame = {
+      ...frame,
+      url: `${stateOrdinary}?replacement`,
+      ...(replacement ? { loaderId: replacement } : {}),
+    };
+    wire.emit({
+      method: 'Page.frameDetached',
+      sessionId: 'guard-swap-boundary-owner',
+      params: { frameId: frame.id, reason: 'swap' },
+    });
+    await flush();
+    facts(wire, `${label}-after`, 'swap-boundary-owner', 'swap-boundary-child');
+    const done = spy(wire, label);
+    for (const method of ['Page.captureScreenshot', 'DOM.getDocument']) {
+      const answer = await wire.send(method, {}, session);
+      console.log(`FRAME-DIAG-SEND ${label} ${method} ${answer.error ? 'refused' : 'answered'}`);
+    }
+    done();
+  });
+}
