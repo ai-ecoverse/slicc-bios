@@ -10,6 +10,12 @@ const inert = `class Guard {
   recordCommand(message) {}
   recordDispatch(message) {}
   receivedEvidence(message, was) {}
+  commitFrame() {
+    return this.documentVersion++;
+  }
+  recordDocument() {
+    return { version: ++this.documentVersion };
+  }
   stopCasts(command, add) {
     if (add) return this.checkPendingComposite(command) && this.aggregateTaint.add(command);
     return this.refuse(command);
@@ -225,6 +231,10 @@ test('the before-shot recorder samples the shared-document predicates and the ba
   ])
     assert.ok(built.includes(`stockMeter.sample(this,${subject},"${name}",`), name);
   assert.equal(built.split('stockMeter.replied(this,was,message);').length, 2);
+  const updates = guard.match(/\+\+this\.documentVersion|this\.documentVersion\+\+/g).length;
+  assert.ok(updates > 0);
+  assert.equal(built.split('stockMeter.bump(this,').length - 1, updates);
+  assert.ok(built.includes('stockMeter.sample(this,frame,"notePicturePageCommit",'));
   const require = createRequire(import.meta.resolve('monocart-coverage-reports'));
   assert.doesNotThrow(() =>
     require('acorn').parse(built, { ecmaVersion: 'latest', sourceType: 'module' })
@@ -369,3 +379,34 @@ test('an unmatched before-shot adds its predicate samples and the guard-inbound 
     null
   );
 });
+
+for (const mode of ['after the pin', 'before the pin', 'none', 'overflow'])
+  test(
+    'the first taint counts the document-version moves after the pinned picture: ' + mode,
+    () => {
+      const { g, ticket, issued, message, pin } = setup();
+      g.documentVersion = 4;
+      if (mode === 'before the pin') g.commitFrame();
+      pin.picture.version = g.documentVersion;
+      const was = g.documentVersion;
+      if (mode === 'after the pin' || mode === 'before the pin') {
+        assert.equal(g.commitFrame(), was);
+        assert.equal(g.recordDocument().version, was + 2);
+      }
+      if (mode === 'overflow') for (let i = 0; i < 40; i++) g.commitFrame();
+      assert.equal(g.documentVersion - was, { none: 0, overflow: 40 }[mode] ?? 2);
+      issued.retired = true;
+      g.stopCasts(message, true);
+      const [{ versionMoves }] = plain(ticket.taint.checks).documents;
+      const commit = 'commitFrame@' + at('this.documentVersion++'),
+        record = 'recordDocument@' + at('++this.documentVersion');
+      const expected = {
+        none: { count: 0, sites: [], truncated: false },
+        overflow: { count: 40, sites: [commit], truncated: true },
+      };
+      assert.deepEqual(
+        versionMoves,
+        expected[mode] ?? { count: 2, sites: [commit, record], truncated: false }
+      );
+    }
+  );

@@ -101,21 +101,45 @@ function placementMeter(tickets, causesFor, describeEdge) {
           ticket,
           seen: new WeakMap(),
           latest: {},
+          bumps: [],
           ordinals: new WeakMap(),
           next: 0,
         });
     } catch {}
   }
-  function checks(obs, m, pins) {
+  function moves(guard, obs, picture) {
+    const from = picture?.version;
+    if (!Number.isInteger(from) || !Number.isInteger(guard.documentVersion)) return null;
+    const later = obs.bumps.filter((b) => b.to > from);
+    return {
+      count: guard.documentVersion - from,
+      sites: [...new Set(later.map((b) => b.site))].slice(0, 8),
+      truncated: later.length < guard.documentVersion - from,
+    };
+  }
+  function checks(guard, obs, m, pins) {
     const flags = (key) => ({ ...(key && obs.seen.get(key)) });
     return {
       command: flags(m),
-      documents: [...(pins ?? [])]
-        .slice(0, 2)
-        .map((pin) => ({ pin: flags(pin), picture: flags(pin.picture) })),
+      documents: [...(pins ?? [])].slice(0, 2).map((pin) => ({
+        pin: flags(pin),
+        picture: flags(pin.picture),
+        versionMoves: moves(guard, obs, pin.picture),
+      })),
       tree: obs.latest.privateTreeMatches ?? null,
       owner: obs.latest.singlePictureOwner ?? null,
+      pageCommit: obs.latest.notePicturePageCommit ?? null,
     };
+  }
+  function bump(guard, site, value) {
+    try {
+      const obs = observers.get(guard);
+      if (obs) {
+        obs.bumps.push({ site, to: guard.documentVersion });
+        if (obs.bumps.length > 32) obs.bumps.shift();
+      }
+    } catch {}
+    return value;
   }
   function replied(guard, was, message) {
     try {
@@ -165,7 +189,7 @@ function placementMeter(tickets, causesFor, describeEdge) {
       const documents = [
         ...(pending?.documents ?? guard.privateCompositeReads.get(m)?.documents?.values() ?? []),
       ];
-      record.checks = checks(obs, m, documents);
+      record.checks = checks(guard, obs, m, documents);
       for (const pin of documents) causesFor(guard, pin, causes);
       if (site.startsWith('checkPendingComposite@')) causes.add('recheck-unconfirmed');
       if (causes.size) record.causes = [...causes];
@@ -192,7 +216,7 @@ function placementMeter(tickets, causesFor, describeEdge) {
         else if (guard.placements.get(session) === pin.target) role = 'placement';
       }
       obs.failure = { stage, role, reason };
-      obs.failureChecks = checks(obs, m, [pin]);
+      obs.failureChecks = checks(guard, obs, m, [pin]);
     } catch {}
   }
   function stop(guard, m, site) {
@@ -249,7 +273,7 @@ function placementMeter(tickets, causesFor, describeEdge) {
       return false;
     }
   }
-  return { bind, claim, sent, replied, stop, newTaint, taint, terminal, sample };
+  return { bind, claim, sent, replied, bump, stop, newTaint, taint, terminal, sample };
 }
 
 const proofReturns = [
@@ -312,6 +336,7 @@ const subjects = {
   pictureCurrent: 'picture',
   pictureVersionCurrent: 'picture',
   singlePictureOwner: 'snapshot',
+  notePicturePageCommit: 'frame',
 };
 
 export function beforeEvidence(report, failed) {
@@ -384,6 +409,13 @@ export function observedPlacement(source) {
       }
     }
     simple(body, {
+      UpdateExpression(n) {
+        const a = n.argument;
+        if (a.type !== 'MemberExpression' || a.object.type !== 'ThisExpression') return;
+        if (a.property.name !== 'documentVersion' || a.computed) return;
+        insert(n.start, 'stockMeter.bump(this,"' + name + '@' + site(n) + '",(', true);
+        insert(n.end, '))');
+      },
       IfStatement(n) {
         terminalReturn(name, n, source, insert);
         condition(n.test);
