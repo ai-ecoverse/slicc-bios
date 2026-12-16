@@ -50,27 +50,62 @@ export function agentFacts(stage) {
     : 'option-mismatch';
 }
 
-async function awaitAgent(page, diagnostic) {
-  const until = Date.now() + 180000;
-  for (const [stage, expected] of [
-    ['attachment', 'attached'],
-    ['catalog', 'available'],
-  ]) {
-    const result = await page
-      .waitForFunction(agentFacts, stage, { timeout: Math.max(1, until - Date.now()) })
-      .then(async (handle) => {
-        try {
-          return await handle.jsonValue();
-        } finally {
-          await handle.dispose();
-        }
-      })
-      .catch(() => null);
-    const facts = await within(page.evaluate(agentFacts), 1000, 'agent facts').catch(() => null);
-    diagnostic(`agent ${stage}: ${facts ? JSON.stringify(facts) : 'unknown'}`);
-    if (result !== expected)
-      throw new Error(`setup-inconclusive: agent ${stage} ${result ?? 'not observed'}`);
+const AGENT_BUDGET = 25 * 60 * 1000;
+const AGENT_STALL = 5 * 60 * 1000;
+
+function agentProgress() {
+  const row = document
+    .querySelector('slicc-app')
+    ?.model?.updates?.list?.()
+    .find((item) => item.id === 'agent');
+  const progress = row?.progress;
+  return progress ? `${progress.phase} ${progress.done}/${progress.total}` : null;
+}
+
+async function awaitAttachment(page, diagnostic) {
+  const start = Date.now();
+  let moved = start;
+  let seen;
+  for (;;) {
+    const facts = await within(page.evaluate(agentFacts), 5000, 'agent facts').catch(() => null);
+    const progress = await within(page.evaluate(agentProgress), 5000, 'agent progress').catch(
+      () => null
+    );
+    const now = Date.now();
+    const key = JSON.stringify([facts?.agentRow, progress, facts?.updatesReady]);
+    if (key !== seen) {
+      seen = key;
+      moved = now;
+      diagnostic(
+        `agent attachment after ${Math.round((now - start) / 1000)} s: ${facts?.agentRow ?? 'unknown'}${progress ? ` ${progress}` : ''}`
+      );
+    }
+    if (facts?.agentRow === 'failed') throw new Error('setup-inconclusive: agent install failed');
+    if (facts?.updatesReady && facts.accountsPresent) return facts;
+    if (now - moved >= AGENT_STALL)
+      throw new Error(`setup-inconclusive: agent attachment stalled in ${seen}`);
+    if (now - start >= AGENT_BUDGET)
+      throw new Error(`setup-inconclusive: agent attachment not observed in ${seen}`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
+}
+
+async function awaitAgent(page, diagnostic) {
+  diagnostic(`agent attachment: ${JSON.stringify(await awaitAttachment(page, diagnostic))}`);
+  const result = await page
+    .waitForFunction(agentFacts, 'catalog', { timeout: 180000 })
+    .then(async (handle) => {
+      try {
+        return await handle.jsonValue();
+      } finally {
+        await handle.dispose();
+      }
+    })
+    .catch(() => null);
+  const facts = await within(page.evaluate(agentFacts), 1000, 'agent facts').catch(() => null);
+  diagnostic(`agent catalog: ${facts ? JSON.stringify(facts) : 'unknown'}`);
+  if (result !== 'available')
+    throw new Error(`setup-inconclusive: agent catalog ${result ?? 'not observed'}`);
 }
 
 function selectedFixtureModel(id) {

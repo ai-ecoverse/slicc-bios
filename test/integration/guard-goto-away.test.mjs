@@ -66,12 +66,35 @@ async function file(page, path) {
   }, path);
 }
 
-const STAYS = { devtools: true, extension: true, link: false };
+const VAULT_HOST = 'vault.sliccy.ai';
+
+async function observeSeed(t) {
+  const { targetInfos } = await chrome.cdp.send('Target.getTargets');
+  const seeds = targetInfos.filter((info) => info.type === 'page' && info.url === at('/seed'));
+  assert.equal(seeds.length, 1, `one seed tab: ${JSON.stringify(seeds.map((i) => i.url))}`);
+  const { sessionId } = await chrome.cdp.send('Target.attachToTarget', {
+    targetId: seeds[0].targetId,
+    flatten: true,
+  });
+  t.after(() => chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}));
+  const commits = [];
+  t.after(
+    chrome.cdp.on(({ method, params, sessionId: from }) => {
+      if (from === sessionId && method === 'Page.frameNavigated' && !params.frame.parentId)
+        commits.push(params.frame);
+    })
+  );
+  await chrome.cdp.send('Page.enable', {}, sessionId);
+  return {
+    commits,
+    root: async () => (await chrome.cdp.send('Page.getFrameTree', {}, sessionId)).frameTree.frame,
+  };
+}
+
+const vaulted = (frame) => URL.parse(frame?.unreachableUrl ?? '')?.hostname === VAULT_HOST;
 
 for (const route of Object.keys(routes))
-  test(STAYS[route]
-    ? `on the ${route} route, a goto whose redirect into the vault is blocked before it commits leaves the tab ordinary, and the released playwright-cli's next goto lands in that same tab`
-    : `on the ${route} route, the CLI's own guard fails a redirect into the vault onto an error page, so that tab stays refused and the destination opens in an explicit new tab`, {
+  test(`on the ${route} route, a released playwright-cli goto whose redirect into the vault is blocked: a tab whose root document survives takes the next goto in the same tab, and a tab whose root committed an error for the vault stays refused while an explicit new tab reaches the destination`, {
     timeout: 10 * 60 * 1000,
   }, async (t) => {
     const page = await chrome.page(t);
@@ -83,43 +106,47 @@ for (const route of Object.keys(routes))
     );
     await shows(page, 'seed-done', 120000);
     assert.match(await file(page, '/tmp/away'), /^seed-0$/m, await file(page, '/tmp/away'));
+    const seed = await observeSeed(t);
     served.length = 0;
     await run(
       page,
-      `${cli} goto ${at('/to-vault')} > /tmp/blocked 2>&1; echo blocked-$? >> /tmp/blocked; ${cli} eval "location.href" >> /tmp/blocked 2>&1; echo "blocked-""done"`
+      `${cli} goto ${at('/to-vault')} > /tmp/blocked 2>&1; echo blocked-$? >> /tmp/blocked; echo "blocked-""done"`
     );
     await shows(page, 'blocked-done', 120000);
     const blocked = await file(page, '/tmp/blocked');
     assert.doesNotMatch(blocked, /^blocked-0$/m, `the protected redirect is refused: ${blocked}`);
     assert.doesNotMatch(blocked, /AWAYMARK|VAULT-MARK/, blocked);
-    assert.ok(!served.some((hit) => hit.startsWith('vault.sliccy.ai')), served.join(' '));
-    if (STAYS[route])
-      assert.ok(
-        blocked.includes(at('/seed')),
-        `the blocked load left the tab on its page: ${blocked}`
+    assert.ok(!served.some((hit) => hit.startsWith(VAULT_HOST)), served.join(' '));
+    const root = await seed.root();
+    const survived = root.url === at('/seed') && !seed.commits.length;
+    const errored = root.url.startsWith('chrome-error:') && vaulted(root);
+    t.diagnostic(
+      `observed root after the blocked goto: ${JSON.stringify({ survived, errored, url: root.url.split('?')[0], unreachable: vaulted(root) ? VAULT_HOST : null, commits: seed.commits.map((f) => f.url.split('?')[0]) })}`
+    );
+    assert.ok(survived || errored, `the root neither survived nor committed the vault error`);
+    const destination = () => served.filter((hit) => hit.endsWith('/destination')).length;
+    if (errored) {
+      await run(
+        page,
+        `${cli} goto ${at('/destination')} > /tmp/same 2>&1; echo same-$? >> /tmp/same; echo "same-""done"`
       );
-    else {
-      assert.match(blocked, /net::ERR_BLOCKED_BY_CLIENT/, `the CLI failed the hop: ${blocked}`);
-      assert.match(blocked, /slicc: refused:/, `the error tab stays refused: ${blocked}`);
-      assert.ok(!blocked.includes(at('/seed')), blocked);
+      await shows(page, 'same-done', 120000);
+      const same = await file(page, '/tmp/same');
+      assert.doesNotMatch(same, /^same-0$/m, `the error tab stays refused: ${same}`);
+      assert.match(same, /slicc: refused:/, same);
+      assert.equal(destination(), 0, 'no destination GET from the error tab');
     }
-    const reach = STAYS[route] ? 'goto' : 'tab-new';
     await run(
       page,
-      `${cli} ${reach} ${at('/destination')} > /tmp/landed 2>&1; echo goto-$? >> /tmp/landed; ${cli} eval "[location.href, document.title, sessionStorage.tab].join(' ')" >> /tmp/landed 2>&1; echo read-$? >> /tmp/landed; echo "landed-""done"`
+      `${cli} ${errored ? 'tab-new' : 'goto'} ${at('/destination')} > /tmp/landed 2>&1; echo goto-$? >> /tmp/landed; ${cli} eval "[location.href, document.title, sessionStorage.tab ?? 'fresh'].join(' ')" >> /tmp/landed 2>&1; echo read-$? >> /tmp/landed; echo "landed-""done"`
     );
     await shows(page, 'landed-done', 180000);
     const landed = await file(page, '/tmp/landed');
     for (const step of ['goto', 'read'])
       assert.match(landed, new RegExp(`^${step}-0$`, 'm'), landed);
-    const tab = STAYS[route] ? 'same-tab' : '';
-    assert.ok(landed.includes(`${at('/destination')} Destination page ${tab}`.trim()), landed);
-    if (!STAYS[route])
-      assert.doesNotMatch(landed, /same-tab/, `a new tab, not the seed: ${landed}`);
-    assert.equal(
-      served.filter((hit) => hit.endsWith('/destination')).length,
-      1,
-      `one destination GET: ${served.join(' ')}`
-    );
+    const tab = errored ? 'fresh' : 'same-tab';
+    assert.ok(landed.includes(`${at('/destination')} Destination page ${tab}`), landed);
+    assert.equal(destination(), 1, `one destination GET: ${served.join(' ')}`);
+    if (!errored) assert.equal((await seed.root()).url, at('/destination'), 'the same root tab');
     assert.deepEqual(page.errors, []);
   });

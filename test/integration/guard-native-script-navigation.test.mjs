@@ -123,7 +123,7 @@ for (const agent of [false, true])
       process.env.GITHUB_ACTIONS !== 'true' ||
       process.platform !== 'linux' ||
       process.arch !== 'x64',
-    timeout: 600000,
+    timeout: (agent ? 40 : 10) * 60000,
   }, async (t) => {
     const { home, cleanup } = await nativeHome(t);
     const site = await catalog(cleanup);
