@@ -13,6 +13,8 @@ const tgzHash = 'f06121978a1e1c5fab971f8e3f691ea93e1f8a3a565a84da0f380563ebeae92
 const wasmHash = '11aea6ce612f06873ebdba743fe60f439c23b6fee3ee62e544b2c3fffe21728f';
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const exe = '/tmp/published-goto/playwright-cli';
+const profiles = new Set();
+let pairedChrome;
 
 async function published() {
   const response = await fetch(archive, { signal: AbortSignal.timeout(30000) });
@@ -58,7 +60,7 @@ async function invoke(path, args) {
 }
 
 async function ordinaryGoto(t, extension) {
-  let requested, loaded;
+  let requested, committedAt, loaded;
   const loadedSignal = Promise.withResolvers();
   const html = '<!doctype html><title>Ordinary navigation fixture</title>';
   const site = createServer((req, res) => {
@@ -84,6 +86,11 @@ async function ordinaryGoto(t, extension) {
     args: ['--no-proxy-server'],
   });
   t.after(() => chrome.close());
+  assert.ok(
+    chrome.profile && !profiles.has(chrome.profile),
+    'each row needs a fresh Chrome profile'
+  );
+  profiles.add(chrome.profile);
   const page = await chrome.page(t);
   await page.init(() => {
     globalThis.sliccKernelDebug = true;
@@ -93,9 +100,14 @@ async function ordinaryGoto(t, extension) {
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
   const { product } = await chrome.cdp.send('Browser.getVersion');
   t.diagnostic(
-    `full-bios extension=${extension.version}:${extension.sha256} cli=2.16.3:${wasmHash} chrome=${product} gotoBudget=10s`
+    `full-bios asset=${extension.url} extension=${extension.version}:${extension.sha256} cli=2.16.3:${wasmHash} chrome=${product} gotoBudget=10s`
   );
-  assert.deepEqual(await page.evaluate(setup, exe, await published()), {
+  assert.match(product, /^(?:Headless)?Chrome\/\d+(?:\.\d+){3}$/);
+  pairedChrome ??= product;
+  assert.equal(product, pairedChrome, 'both rows must run the same Chrome build');
+  const installed = await page.evaluate(setup, exe, await published());
+  t.diagnostic(`published-version exit=${installed.code} exact=${installed.exactVersion}`);
+  assert.deepEqual(installed, {
     code: 0,
     exactVersion: true,
     route: 'extension',
@@ -104,14 +116,13 @@ async function ordinaryGoto(t, extension) {
   const pages = async () =>
     (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page');
   const before = new Set((await pages()).map((t) => t.targetId));
-  assert.equal(
-    await within(
-      page.evaluate(invoke, exe, ['--runtime', 'extension', 'open', 'about:blank']),
-      30000,
-      'published CLI open about:blank'
-    ),
-    0
+  const opened = await within(
+    page.evaluate(invoke, exe, ['--runtime', 'extension', 'open', 'about:blank']),
+    30000,
+    'published CLI open about:blank'
   );
+  t.diagnostic(`published-open exit=${opened}`);
+  assert.equal(opened, 0);
   const fresh = (await pages()).filter((t) => !before.has(t.targetId));
   assert.deepEqual(
     fresh.map((t) => t.url),
@@ -124,8 +135,10 @@ async function ordinaryGoto(t, extension) {
   const committed = new Set();
   const off = chrome.cdp.on(({ method, params, sessionId }) => {
     if (method === 'Page.frameNavigated' && params.frame && !params.frame.parentId) {
-      if (params.frame.url === url && typeof sessionId === 'string') committed.add(sessionId);
-      else committed.delete(sessionId);
+      if (params.frame.url === url && typeof sessionId === 'string') {
+        committedAt ??= performance.now();
+        committed.add(sessionId);
+      } else committed.delete(sessionId);
     }
     if (method === 'Page.loadEventFired' && committed.has(sessionId)) {
       loaded ??= performance.now();
@@ -134,24 +147,27 @@ async function ordinaryGoto(t, extension) {
   });
   t.after(off);
   const start = performance.now();
+  const budget = 10000;
+  const inBudget = (at) => at >= start && at <= start + budget;
   let exit = 'not-seen';
   const command = page.evaluate(invoke, exe, ['--runtime', 'extension', 'goto', url]).then(
     (code) => {
-      exit = code === 0 ? 'success' : 'failed';
+      if (inBudget(performance.now())) exit = code === 0 ? 'success' : 'failed';
     },
     () => {
-      exit = 'failed';
+      if (inBudget(performance.now())) exit = 'failed';
     }
   );
   const seen = () => ({
     exit,
-    firstGET: requested !== undefined,
-    documentLoad: loaded !== undefined,
+    firstGET: inBudget(requested),
+    documentCommit: inBudget(committedAt),
+    documentLoad: inBudget(loaded),
   });
   try {
     await within(
       Promise.all([command, loadedSignal.promise]),
-      10000,
+      budget,
       () => `published goto: ${JSON.stringify(seen())}`
     );
   } finally {
@@ -159,8 +175,8 @@ async function ordinaryGoto(t, extension) {
   }
   assert.equal(exit, 'success');
   assert.ok(
-    requested >= start && loaded >= requested,
-    'ordinary GET then document load during goto'
+    requested >= start && committedAt >= requested && loaded >= committedAt && inBudget(loaded),
+    'ordinary GET, root document commit and subsequent load during goto'
   );
 }
 
