@@ -13,7 +13,51 @@ const reveal = (selector) => {
   deep(document)?.scrollIntoView({ block: 'start' });
 };
 
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const SETTLE = 10000;
+
+const painted = async () => {
+  const images = [];
+  const walk = (root) => {
+    for (const element of root.querySelectorAll('*')) {
+      if (element instanceof HTMLImageElement) images.push(element);
+      if (element.shadowRoot) walk(element.shadowRoot);
+    }
+  };
+  walk(document);
+  await document.fonts.ready;
+  const loading = images
+    .filter((image) => !image.complete && image.loading !== 'lazy')
+    .map((image) => image.currentSrc || image.src);
+  await Promise.all(
+    images
+      .filter((image) => image.complete && image.naturalWidth > 0)
+      .map((image) => image.decode().catch(() => {}))
+  );
+  const moving = document
+    .getAnimations()
+    .filter(
+      (animation) =>
+        animation.playState === 'running' &&
+        Number.isFinite(animation.effect?.getComputedTiming().endTime)
+    )
+    .map(
+      (animation) =>
+        animation.animationName ?? animation.transitionProperty ?? (animation.id || 'animation')
+    );
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  window.sliccShotSeen = { fonts: document.fonts.status, loading, moving };
+  return document.fonts.status === 'loaded' && !loading.length && !moving.length;
+};
+
+async function settle(page, file) {
+  await page.within(SETTLE, painted).catch(async (error) => {
+    const seen = await page.evaluate(() => window.sliccShotSeen).catch(() => null);
+    throw new Error(
+      `${file}: no settled frame to capture within ${SETTLE} ms: fonts ${seen?.fonts ?? 'unknown'}, images still loading ${JSON.stringify(seen?.loading ?? [])}, animations running ${JSON.stringify(seen?.moving ?? [])}`,
+      { cause: error }
+    );
+  });
+}
 
 const desktop = (on) => {
   const real = window.sliccRealMatchMedia ?? window.matchMedia.bind(window);
@@ -38,11 +82,11 @@ export async function shoot(page, name, { show, target, before } = {}) {
       arg
     );
   const capture = async (file, clip) => {
-    await pause(800);
+    await settle(page, file);
     if (before) await page.evaluate(before);
     if (target)
       await page.evaluate(new Function('selector', `return (${reveal})(selector)`), target);
-    await pause(before ? 800 : 300);
+    await settle(page, file);
     const { data } = await page.send('Page.captureScreenshot', {
       format: 'png',
       ...(clip ? { clip } : {}),
