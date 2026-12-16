@@ -3344,7 +3344,7 @@ class Guard {
     if (!this.fresh(proof)) return null;
     for (const frame of frames) this.noteError(frame, nav.session);
     if (frames[0].url === ERROR_PAGE && this.protectedFrame(frames[0]) && !nav.scrub) {
-      nav.scrub = this.scrubbing(nav, frames[0]);
+      if (!this.declinedBlank(nav, frames[0])) nav.scrub = this.scrubbing(nav, frames[0]);
       nav.erred = true;
     }
     this.targets.get(targetId).real = false;
@@ -5375,7 +5375,7 @@ class Guard {
       tree?.frame?.url?.startsWith('chrome-error:') &&
       this.protectedFrame(tree.frame)
     ) {
-      nav.scrub = this.scrubbing(nav, tree.frame);
+      if (!this.declinedBlank(nav, tree.frame)) nav.scrub = this.scrubbing(nav, tree.frame);
       nav.erred = true;
     }
     if (!proof && this.errorDocument(sessionId)) return false;
@@ -6027,6 +6027,8 @@ class Guard {
     return new Promise((resolve) => {
       const done = (confirmed) => {
         if (nav.scrubTicket !== ticket) return;
+        if (ticket.denial && confirmed !== true && nav.scrubDocument?.loaderId)
+          nav.declinedBlank = nav.scrubDocument.loaderId;
         clearTimeout(nav.scrubTimer);
         nav.scrubTicket = null;
         nav.closeScrub = null;
@@ -6150,6 +6152,18 @@ class Guard {
         return expire().then(() => ticket.blank && this.answered(ticket.blank));
       };
     });
+  }
+
+  declinedBlank(nav, frame) {
+    return typeof frame?.loaderId === 'string' && frame.loaderId === nav.declinedBlank;
+  }
+
+  scrubCommand({ method, sessionId, params = {} }) {
+    const close = method === 'Target.closeTarget' && sessionId === undefined;
+    if (!close && (!MOVES.has(method) || !this.shown.has(sessionId))) return;
+    const nav = this.navs.get(close ? params.targetId : this.sessions.get(sessionId)?.targetId);
+    if (!nav?.scrubTicket?.denial) return;
+    if (params.frameId === undefined || params.frameId === nav.scrubDocument?.id) nav.wiped();
   }
 
   wiping(nav, frame, sessionId) {
@@ -10208,6 +10222,7 @@ class Guard {
       }
       this.commands.set(key, message);
       this.arrivals.set(message, ++this.clock);
+      this.scrubCommand(message);
       if (
         (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
         (contentRead(message.method) && this.errorDocument(message.sessionId, message.method))
