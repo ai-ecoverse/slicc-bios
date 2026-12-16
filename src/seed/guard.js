@@ -819,7 +819,7 @@ const readReach = (method) => {
     RENDERED.has(method) ||
     aggregateEvents.has(method) ||
     method === 'Page.captureScreenshot' ||
-    /^(?:Input|LayerTree)\./.test(method)
+    /^(?:Input|LayerTree|Cast)\./.test(method)
   )
     return 'painted';
   return pageScoped(method) ? 'local' : undefined;
