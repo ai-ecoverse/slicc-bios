@@ -6099,9 +6099,10 @@ class Guard {
   blockedStart(id, blocked) {
     const open = this.opening.get(id);
     return (
-      typeof blocked?.url === 'string' &&
+      !!blocked?.root &&
       open?.commit === blocked.root &&
-      bare(open.url) === bare(blocked.url)
+      !!open.loaderId &&
+      !!blocked.load?.some(([owner, held]) => owner === id && held === open)
     );
   }
 
@@ -10092,7 +10093,10 @@ class Guard {
     if (
       !this.liveGuardian(nav, session) ||
       !nav.admitted ||
-      !this.strandable(targetId, nav, true, { root, url: request?.url }) ||
+      !this.strandable(targetId, nav, true, {
+        root,
+        load: this.loading.get(this.loadKey(targetId, params.networkId)),
+      }) ||
       target?.type !== 'page' ||
       target.parentId ||
       target.openerId ||
