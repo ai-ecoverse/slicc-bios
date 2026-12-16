@@ -71,6 +71,18 @@ for (const distinct of [false, true]) {
   });
 }
 
+for (const distinct of [false, true]) {
+  test(`residual an owned opaque iframe error tree keeps its parent MHTML refused ${distinct}`, async (t) => {
+    const { wire, parentSession } = await placed(t, 'error', distinct);
+    const before = wire.sent.length;
+    assert.match(
+      (await wire.send('Page.captureSnapshot', {}, parentSession)).error?.message ?? '',
+      /^slicc: refused:/
+    );
+    assert.deepEqual(wire.clients(before), []);
+  });
+}
+
 for (const kind of ['nonopaque', 'missing-origin', 'wrong-parent', 'nested', 'live']) {
   test(`residual ${kind} iframe placement metadata leaves its parent drivable`, async (t) => {
     const { wire, parentSession } = await placed(t, kind, true);

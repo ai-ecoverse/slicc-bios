@@ -128,6 +128,34 @@ test('residual a privately placed child that navigates to a protected document l
   );
 });
 
+test('residual a privately placed child on a protected document keeps parent pixels, input and MHTML refused', {
+  timeout: 5000,
+}, async (t) => {
+  const { wire, child, session } = await placed(t);
+  const frame = {
+    ...child.tree.frame,
+    url: `${protectedOrigin}/private`,
+    securityOrigin: protectedOrigin,
+  };
+  child.tree = { frame };
+  wire.emit({ method: 'Page.frameNavigated', sessionId: 'placement-child', params: { frame } });
+  await flush();
+  for (const method of [
+    'Page.captureScreenshot',
+    'Page.startScreencast',
+    'Input.dispatchMouseEvent',
+    'Page.captureSnapshot',
+  ]) {
+    const mark = wire.sent.length;
+    const answer = await wire.send(method, { type: 'mousePressed', x: 1, y: 1 }, session);
+    assert.match(answer.error?.message ?? '', /^slicc: refused:/);
+    assert.equal(wire.clients(mark).some((message) => message.method === method), false);
+  }
+  const mark = wire.sent.length;
+  assert.equal((await wire.send('DOM.getDocument', {}, session)).error, undefined);
+  assert.ok(wire.clients(mark).some((message) => message.method === 'DOM.getDocument'));
+});
+
 for (const outcome of ['malformed', 'metadata-error', 'tree-error', 'unanswered']) {
   test(`residual a privately placed child without a url keeps parent content ordinary despite a ${outcome} proof`, {
     timeout: 5000,

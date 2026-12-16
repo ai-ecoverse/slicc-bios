@@ -734,7 +734,8 @@ const contentRead = (method = '') =>
   RENDERED.has(method) ||
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
 const sealedAllowed = new Set(catalog.protectedOrigins.sealedAllowed);
-const sealable = (method = '') => Boolean(method) && !sealedAllowed.has(method);
+const sealable = (method = '') =>
+  Boolean(method) && !sealedAllowed.has(method) && method !== 'Page.stopScreencast';
 const subscriptionAck = (method = '') =>
   sealedAllowed.has(method) &&
   ((method.endsWith('.enable') && method !== 'Fetch.enable') ||
@@ -812,6 +813,17 @@ const pageScoped = (method = '') =>
   debuggerAdmitted(method) ||
   PAGE_PAINT.has(method) ||
   PAGE_DOMAINS.some((domain) => method.startsWith(domain));
+const readReach = (method) => {
+  if (typeof method !== 'string' || method === 'Page.captureSnapshot') return undefined;
+  if (
+    RENDERED.has(method) ||
+    aggregateEvents.has(method) ||
+    method === 'Page.captureScreenshot' ||
+    /^(?:Input|LayerTree)\./.test(method)
+  )
+    return 'painted';
+  return pageScoped(method) ? 'local' : undefined;
+};
 const FRAME_CHILDREN = [{ type: 'iframe', exclude: false }, { exclude: true }];
 export const NO_AUTO_ATTACH = refusal('session.unsupported');
 export const TRANSPORT_NO_AUTO_ATTACH =
@@ -3643,16 +3655,28 @@ class Guard {
     return nav?.holds === true && !nav.failed;
   }
 
-  pageLocked(targetId, seen = new Set(), priorRootSeal) {
+  pageLocked(targetId, seen = new Set(), priorRootSeal, reach) {
     if (seen.has(targetId)) return false;
     seen.add(targetId);
     if (this.ownOrigin(targetId) || isHeld(targetId)) return true;
     const scope = this.scopes.get(targetId);
     if (!scope) return false;
-    if (scope.privateProtected || scope.knownProtectedOwner) return true;
+    if (scope.ownersReady === false || scope.privateProtected || scope.knownProtectedOwner)
+      return true;
+    const placed = reach ? this.placedChildren(targetId) : new Set();
+    for (const id of placed) {
+      if (reach === 'local' || this.provenErrorChild(id)) continue;
+      if (
+        !this.scopes.get(id).ready ||
+        this.privateTarget({ ...this.targets.get(id), targetId: id }) ||
+        this.pageLocked(id, seen, undefined, reach)
+      )
+        return true;
+    }
     for (const [id, child] of this.targets) {
       if (
         child.type === 'iframe' &&
+        !placed.has(id) &&
         !this.retiredTargets.has(id) &&
         child.parentId === targetId &&
         !scope.extensionOwners?.has(id) &&
@@ -3660,7 +3684,7 @@ class Guard {
       )
         return true;
     }
-    for (const id of this.relatedFrames(scope.frames)) {
+    for (const id of this.localFrames(scope.frames, placed)) {
       if (scope.extensionOwners?.has(id)) continue;
       const seal = this.contentErrors.get(id);
       if (
@@ -3679,10 +3703,55 @@ class Guard {
         return true;
     }
     for (const [id, child] of this.scopes) {
-      if (child.parent === targetId && !scope.extensionOwners?.has(id) && this.pageLocked(id, seen))
+      if (
+        child.parent === targetId &&
+        !placed.has(id) &&
+        !scope.extensionOwners?.has(id) &&
+        this.pageLocked(id, seen)
+      )
         return true;
     }
     return false;
+  }
+
+  placedChildren(targetId) {
+    const placed = new Set();
+    for (const [id, child] of this.scopes)
+      if (
+        child.parent === targetId &&
+        this.targets.get(id)?.type === 'iframe' &&
+        !this.retiredTargets.has(id) &&
+        child.sessionId !== undefined &&
+        this.placements.get(child.sessionId) === id &&
+        !this.gone.has(child.sessionId)
+      )
+        placed.add(id);
+    return placed;
+  }
+
+  provenErrorChild(id) {
+    const root = this.scopes.get(id)?.root ?? this.frameRoots.get(id) ?? id;
+    return (
+      !this.ownOrigin(id) &&
+      this.frames.get(root) === ERROR_PAGE &&
+      Boolean(this.errorRecord(id) ?? this.contentErrors.get(root))
+    );
+  }
+
+  localFrames(roots, placed) {
+    if (!placed.size) return this.relatedFrames(roots);
+    const owned = new Set(placed);
+    for (const id of placed) {
+      const root = this.scopes.get(id)?.root;
+      if (root !== undefined) owned.add(root);
+    }
+    const frames = new Set([...roots].filter((id) => !owned.has(id)));
+    for (let size = 0; size !== frames.size; ) {
+      size = frames.size;
+      for (const [id, parent] of this.parents)
+        if (frames.has(parent) && !owned.has(id)) frames.add(id);
+    }
+    return frames;
   }
 
   debuggerLocked(targetId, seen = new Set()) {
@@ -3725,9 +3794,9 @@ class Guard {
     return false;
   }
 
-  locked(sessionId) {
+  locked(sessionId, method) {
     const targetId = this.scopeTarget(sessionId);
-    return !targetId || this.pageLocked(targetId);
+    return !targetId || this.pageLocked(targetId, undefined, undefined, readReach(method));
   }
 
   blankAdmission(message) {
@@ -5315,7 +5384,7 @@ class Guard {
       ) ||
       this.paintPlacementPending(sessionId) ||
       (this.unplacedRemoteOwner(sessionId) && !leased) ||
-      this.locked(sessionId) ||
+      this.locked(sessionId, 'Page.startScreencast') ||
       Boolean(targetId && this.extensionPresent(targetId))
     );
   }
@@ -5450,7 +5519,7 @@ class Guard {
             this.pendingCompositeReplies.get(message)?.check && this.pendingChildRefresh(message)
           )) ||
         (this.scopedRead(message.method, message.sessionId) &&
-          (this.locked(message.sessionId) || this.debuggerReplyLocked(message)) &&
+          (this.locked(message.sessionId, message.method) || this.debuggerReplyLocked(message)) &&
           !this.blankAdmission(message))
       ) {
         message.locked = true;
@@ -11682,7 +11751,10 @@ class Guard {
       targetId;
     if (!root || this.contentErrors.has(root) || this.failedOriginReads.has(root)) return undefined;
     const scope = this.scopes.get(targetId);
-    const frames = this.relatedFrames([root, ...(scope?.frames ?? [])]);
+    const frames = this.localFrames(
+      [root, ...(scope?.frames ?? [])],
+      this.placedChildren(targetId)
+    );
     return [...frames].some(
       (id) =>
         id !== root &&
@@ -13233,7 +13305,9 @@ class Guard {
   }
 
   lockedEvent({ sessionId, method }) {
-    return this.locked(sessionId) && (pageScoped(method) || method === 'Page.screencastFrame');
+    return (
+      (pageScoped(method) || method === 'Page.screencastFrame') && this.locked(sessionId, method)
+    );
   }
 
   reservedEvent(message) {
@@ -13392,7 +13466,7 @@ class Guard {
   pageAnswer(was) {
     if (
       !this.scopedRead(was?.method, was?.sessionId) ||
-      (!was.locked && (!this.locked(was.sessionId) || this.blankAdmission(was)))
+      (!was.locked && (!this.locked(was.sessionId, was.method) || this.blankAdmission(was)))
     )
       return false;
     if (was.method === 'Page.startScreencast')
@@ -14235,12 +14309,7 @@ class Guard {
       this.logPageLockRefusal(sessionId, method);
       return PROTECTED;
     }
-    if (method === 'Page.captureScreenshot') {
-      if (this.locked(sessionId, true)) {
-        this.logPageLockRefusal(sessionId, method);
-        return PROTECTED;
-      }
-    } else if (this.locked(sessionId)) {
+    if (this.locked(sessionId, method)) {
       this.logPageLockRefusal(sessionId, method);
       return PROTECTED;
     }
