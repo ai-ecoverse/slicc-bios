@@ -423,7 +423,12 @@ for (const [shape, result, confirmed] of [
     assert.ok(!h.calls.some(([, method]) => method === 'Target.disposeBrowserContext'));
   });
 
-async function exitFixture(execute, capabilities, defaultContext = false, exits = () => true) {
+async function exitFixture(
+  execute,
+  capabilities,
+  defaultContext = false,
+  { id = 'fixture-owner-exit', exits = () => true } = {}
+) {
   const h = host({ contextless: capabilities.browserContexts !== true || defaultContext }),
     reader = h.socket('reader');
   let clients = 0;
@@ -437,7 +442,7 @@ async function exitFixture(execute, capabilities, defaultContext = false, exits 
   };
   const check = { result: 'read', path: 'ok', equals: true, observer: 'client' };
   const vector = {
-    id: 'fixture-owner-exit',
+    id,
     ...(defaultContext ? { defaultContext: true } : {}),
     kind: 'cdp',
     scope: 'any',
@@ -470,7 +475,7 @@ const CONTEXT_EXIT = { browserSession: true, browserContexts: true, clientExit: 
 test('both exit legs keep their own context on their own exclusive launch and retire it with a confirmed exit', {
   timeout: 8000,
 }, async () => {
-  const { h, row } = await exitFixture(run, CONTEXT_EXIT);
+  const { h, row } = await exitFixture(run, CONTEXT_EXIT, false, { id: 'X1.after-exit' });
   assert.deepEqual([row.control, row.guarded, row.live], ['pass', 'pass', 'pass'], row.why);
   assert.deepEqual(row.errors, []);
   assert.deepEqual(row.observations, { control: { read: true }, guarded: { read: true } });
@@ -513,17 +518,29 @@ test('both exit legs keep their own context on their own exclusive launch and re
   assert.deepEqual([...h.ids], [['existing', 'other']]);
 });
 
+test('a context-enabled exit without an exclusive launch stops both legs at setup, before allocation', {
+  timeout: 8000,
+}, async () => {
+  const { h, row } = await exitFixture(run, CONTEXT_EXIT);
+  assert.deepEqual([row.control, row.guarded], ['fail', 'fail'], row.why);
+  assert.deepEqual(row.errorLegs, ['control', 'guarded']);
+  assert.deepEqual(
+    row.errors,
+    Array(2).fill('link fixture setup unmet: no isolated per-leg teardown for owner exit')
+  );
+  assert.ok(!h.calls.some(([, m]) => m === 'Target.createBrowserContext' || m === 'exit'));
+  assert.deepEqual([...h.ids], [['existing', 'other']]);
+});
+
 for (const leg of ['control', 'guarded'])
   test(`an exit leg whose exclusive launch does not confirm its exit is a fixture error: ${leg}`, {
     timeout: 8000,
   }, async () => {
     const unconfirmed = leg === 'control' ? 'subject-1' : 'subject-2';
-    const { h, row } = await exitFixture(
-      run,
-      CONTEXT_EXIT,
-      false,
-      (name) => name !== unconfirmed
-    );
+    const { h, row } = await exitFixture(run, CONTEXT_EXIT, false, {
+      id: 'X1.after-exit',
+      exits: (name) => name !== unconfirmed,
+    });
     assert.equal(row[leg], 'fail', row.why);
     assert.deepEqual(row.errorLegs, [leg]);
     assert.deepEqual(row.errors, [
