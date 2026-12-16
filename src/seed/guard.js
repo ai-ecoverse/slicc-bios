@@ -156,9 +156,7 @@ function bounded(map, key, value, max = 256) {
 }
 
 function remember(set, value, max = 4096) {
-  if (value === undefined) return;
-  set.add(value);
-  if (set.size > max) set.delete(set.values().next().value);
+  if (value !== undefined && set.add(value).size > max) set.delete(set.values().next().value);
 }
 
 export function admits(filter, type) {
@@ -398,6 +396,8 @@ function paramRefusal(is, method, params) {
     return is.url(params.url) ? PROTECTED : inherits(params.url) ? INHERITED : null;
   const urled = ['Target.createTarget', 'Page.getResourceContent', 'Page.searchInResource'];
   if (urled.includes(method) && is.url(params.url)) return PROTECTED;
+  if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some((u) => is.url(u)))
+    return PROTECTED;
   if (method === 'Fetch.continueRequest' && params.url !== undefined && is.url(params.url))
     return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
@@ -414,7 +414,7 @@ class Guard {
     this.is = protection(own, { cut: this.route === 'link' });
     this.redact = redacting(this.is);
     this.next = GUARD_IDS;
-    for (const name of 'internals calls targets sessions guardians privates attaching lanes'.split(
+    for (const name of 'internals calls targets sessions guardians privates attaching lanes held'.split(
       ' '
     ))
       this[name] = new Map();
@@ -554,10 +554,9 @@ class Guard {
   }
 
   async sessionRefusal(method, params, session, sessionId) {
-    if (this.extensionFramed(this.guardians.get(session.targetId))) {
-      if (method.startsWith('Input.') || SHOWN.has(method)) return SHOWN_REFUSAL;
-      if (PRESENT.has(method)) return PRESENT_REFUSAL;
-    }
+    const shown = method.startsWith('Input.') || SHOWN.has(method);
+    if ((shown || PRESENT.has(method)) && (await this.extensionFramed(session.targetId)))
+      return shown ? SHOWN_REFUSAL : PRESENT_REFUSAL;
     const world = this.worldRefusal(method, params, session);
     if (world) return world;
     if (BODIES.has(method)) return session.requests.has(params.requestId) ? null : UNSEEN;
@@ -596,8 +595,11 @@ class Guard {
     return this.is.extensionFrame(frame?.url ?? '') || EXTENSIONS.test(frame?.securityOrigin ?? '');
   }
 
-  extensionFramed(guardian) {
-    return [...(guardian?.frames.values() ?? [])].some((frame) => this.extensionFrame(frame));
+  async extensionFramed(targetId) {
+    const frames = [...(this.guardians.get(targetId)?.frames.values() ?? [])];
+    if (frames.some((frame) => this.extensionFrame(frame))) return true;
+    const { targetInfos = [] } = (await this.internal('Target.getTargets')).result ?? {};
+    return targetInfos.some((i) => i.parentId === targetId && this.extensionFrame(i));
   }
 
   framesProtected(guardian) {
@@ -610,13 +612,11 @@ class Guard {
   }
 
   async known(targetId) {
-    let info = this.targets.get(targetId);
-    if (!info) {
-      info = (await this.internal('Target.getTargetInfo', { targetId })).result?.targetInfo;
-      if (!info) return null;
-    }
-    await this.vet(info);
-    return info;
+    const info =
+      this.targets.get(targetId) ??
+      (await this.internal('Target.getTargetInfo', { targetId })).result?.targetInfo;
+    if (info) await this.vet(info);
+    return info ?? null;
   }
 
   async vet(info) {
@@ -700,6 +700,7 @@ class Guard {
       await committed;
       if (!current()) return false;
     }
+    void this.internal('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
     const fetching = this.internal('Fetch.enable', { patterns: ARM }, sessionId);
     guardian.armed(current());
     const steps = await Promise.all([
@@ -739,11 +740,8 @@ class Guard {
         if (entry.targetId !== targetId) continue;
         this.sessions.delete(sessionId);
         void this.internal('Target.detachFromTarget', { sessionId }, entry.parent);
-        this.deliver({
-          method: 'Target.detachedFromTarget',
-          params: { sessionId, targetId },
-          ...scoped(entry.parent),
-        });
+        const params = { sessionId, targetId };
+        this.deliver({ method: 'Target.detachedFromTarget', params, ...scoped(entry.parent) });
       }
       if (this.shown.delete(targetId))
         this.deliver({ method: 'Target.targetDestroyed', params: { targetId } });
@@ -766,8 +764,11 @@ class Guard {
       const { requestId } = params;
       if (!this.is.url(params.request?.url))
         return void this.internal('Fetch.continueRequest', { requestId }, sessionId);
-      const blocked = { requestId, errorReason: 'BlockedByClient' };
-      return void this.internal('Fetch.failRequest', blocked, sessionId);
+      const hop = !guardian.frames.get(params.frameId)?.parentId && params.redirectedRequestId;
+      const [answer, how] = hop
+        ? ['Fetch.fulfillRequest', { responseCode: 204 }]
+        : ['Fetch.failRequest', { errorReason: 'BlockedByClient' }];
+      return void this.internal(answer, { requestId, ...how }, sessionId);
     }
     if (method.startsWith('Runtime.')) return learn(guardian, this.is, method, params);
     if (method === 'Page.frameAttached')
@@ -795,11 +796,16 @@ class Guard {
     if (message.error) return this.deliver(message);
     const result = this.post(call, message.result ?? {}, session);
     if (typeof result === 'string') return this.refuse(call, result);
-    this.deliver({ ...message, result });
+    const created = call.method === 'Target.createTarget' && !this.shown.has(result.targetId);
+    if (!created || !this.autoAttach) return this.deliver({ ...message, result });
+    const release = () => this.held.delete(result.targetId) && this.deliver({ ...message, result });
+    this.held.set(result.targetId, release);
+    setTimeout(release, SETUP_MS).unref?.();
   }
 
   post({ method, params }, result, session) {
     if (method === 'Browser.getVersion') return { ...result, slicc: { route: this.route } };
+    if (method === 'Target.setAutoAttach' && !session) this.autoAttach = params.autoAttach === true;
     if (method === 'Target.getTargets') {
       for (const info of result.targetInfos ?? []) this.note(info);
       const targetInfos = (result.targetInfos ?? []).filter((info) => !this.hidden(info, null));
@@ -929,10 +935,8 @@ class Guard {
     const info = params.targetInfo;
     if (info) {
       await this.vet(info);
-      if (!this.hidden(info, this.sessions.get(sessionId))) {
-        this.shown.add(info.targetId);
-        return this.deliver(message);
-      }
+      if (!this.hidden(info, this.sessions.get(sessionId)))
+        return this.shown.add(info.targetId) && this.deliver(message);
       if (this.shown.has(info.targetId) || this.guardians.has(info.targetId))
         this.lose(info.targetId, true);
       return;
@@ -986,6 +990,7 @@ class Guard {
     const waiting = waitingForDebugger && mode !== 'watch';
     const targetInfo = shown;
     this.deliver({ ...message, params: { ...params, targetInfo, waitingForDebugger: waiting } });
+    this.held.get(info.targetId)?.();
   }
 }
 

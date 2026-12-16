@@ -370,3 +370,10 @@ test('a redirect whose Location names the vault hides both ids, and extra info w
     Cookie: 'sid=1',
   });
 });
+
+test('a cookie read for a protected URL is refused', async (t) => {
+  const { browser, session } = await attached(t);
+  await refused(browser, 'Network.getCookies', { urls: [ORDINARY, SEVEN] }, session, PROTECTED);
+  await refused(browser, 'Network.getCookies', { urls: ['not a url ::'] }, session, PROTECTED);
+  await passed(browser, 'Network.getCookies', { urls: [ORDINARY] }, session);
+});

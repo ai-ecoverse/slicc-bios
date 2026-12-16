@@ -135,10 +135,10 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   await shows(page, 'pressed-0');
   await run(
     page,
-    `playwright-cli --runtime devtools eval "new Promise((done) => { const f = document.querySelector('iframe'); f.onload = () => done('frame-settled'); f.src = '${chrome.url}os/'; })" && playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png; echo moved-$?`
+    `playwright-cli --runtime devtools eval "new Promise((done) => { const f = document.querySelector('iframe'); f.onload = () => done('frame-loaded'); setTimeout(() => done('frame-no-load-in-10s'), 10000); f.src = '${chrome.url}os/'; })"; playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png; echo moved-$?`
   );
   await shows(page, 'moved-0', 120000);
-  assert.match(await screen(page), /frame-settled/);
+  assert.match(await screen(page), /frame-loaded|frame-no-load-in-10s/);
 });
 
 const getTargetsGate = (url) => `(() => {

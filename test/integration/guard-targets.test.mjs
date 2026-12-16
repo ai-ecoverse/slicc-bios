@@ -5,7 +5,9 @@ import {
   FAILED,
   NO_AUTO_ATTACH,
   NO_WORKERS,
+  PRESENT_REFUSAL,
   PROTECTED,
+  SHOWN_REFUSAL,
   UNFLAT,
   UNGUARDED,
 } from '../../src/seed/guard.js';
@@ -735,4 +737,84 @@ test('a paused new page is released once the guardian is attached, before its ch
     [true]
   );
   assert.equal(browser.internal('Fetch.enable').length, 1, 'Fetch was asked before the release');
+});
+
+test('with browser auto-attach on, a created tab is answered only after its attach is announced', async (t) => {
+  const browser = fakeBrowser(t);
+  await passed(browser, 'Target.setAutoAttach', {
+    autoAttach: true,
+    flatten: true,
+    waitForDebuggerOnStart: true,
+  });
+  browser.replies.set('Target.createTarget', ({ url }) => {
+    const target = browser.page('made', url);
+    setTimeout(() =>
+      browser.emit({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: 'made-session', targetInfo: target.info, waitingForDebugger: true },
+      })
+    );
+    return { targetId: 'made' };
+  });
+  const reply = await browser.request('Target.createTarget', { url: 'about:blank' });
+  assert.equal(reply.result.targetId, 'made');
+  const order = browser.got.map((m) => m.method ?? `reply ${m.id}`);
+  assert.ok(
+    order.indexOf('Target.attachedToTarget') < order.indexOf(`reply ${reply.id}`),
+    JSON.stringify(order)
+  );
+  assert.ok(
+    browser.internal('Emulation.setFocusEmulationEnabled').some((m) => m.params.enabled),
+    'the guardian keeps a background tab focused'
+  );
+});
+
+test('a redirect hop into seven leaves the driven tab on its page; a direct load fails into an error', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  await browser.attach('ordinary');
+  const guardian = browser.guardian('ordinary');
+  const paused = (requestId, extra) =>
+    browser.emit({
+      method: 'Fetch.requestPaused',
+      sessionId: guardian,
+      params: {
+        requestId,
+        request: { url: VAULT },
+        resourceType: 'Document',
+        frameId: 'ordinary',
+        ...extra,
+      },
+    });
+  paused('hop', { redirectedRequestId: 'first' });
+  paused('direct');
+  await flush();
+  assert.deepEqual(
+    browser
+      .internal('Fetch.fulfillRequest')
+      .map((m) => [m.params.requestId, m.params.responseCode]),
+    [['hop', 204]]
+  );
+  assert.deepEqual(
+    browser.internal('Fetch.failRequest').map((m) => m.params.requestId),
+    ['direct']
+  );
+});
+
+test('an extension frame only listed as a child target still blocks screenshots and input', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  browser.page('autofill', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/menu.html', {
+    type: 'iframe',
+    parentId: 'ordinary',
+  });
+  await refused(
+    browser,
+    'Input.dispatchMouseEvent',
+    { type: 'mousePressed', x: 1, y: 1 },
+    session,
+    SHOWN_REFUSAL
+  );
+  await refused(browser, 'Page.printToPDF', {}, session, PRESENT_REFUSAL);
 });
