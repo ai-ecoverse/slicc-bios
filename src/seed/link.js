@@ -40,6 +40,7 @@ export function parse(data) {
 }
 
 export const CDP_MIN = '1.47.3';
+const PLACEMENT_MIN = '1.94.0';
 
 const semver = (version) =>
   /^(\d+)\.(\d+)\.(\d+)(?:-.*)?$/
@@ -47,11 +48,11 @@ const semver = (version) =>
     ?.slice(1)
     .map(Number);
 
-export function recentCli(version) {
+export function recentCli(version, minimum = CDP_MIN) {
   if (version === 'dev') return true;
   const have = semver(version);
   if (!have) return false;
-  const want = semver(CDP_MIN);
+  const want = semver(minimum);
   const at = have.findIndex((part, i) => part !== want[i]);
   return at < 0 || have[at] > want[at];
 }
@@ -614,7 +615,7 @@ async function linkHttp(session, mine, request) {
 
 export function linkExit(
   session,
-  { id, device = () => null, address, label, browsers = () => [], automatic = false }
+  { id, device = () => null, address, label, browsers = () => [], automatic = false, changed }
 ) {
   const name = () => `${label()}.slicc.internal`;
   const mine = (host) => {
@@ -670,7 +671,8 @@ export function linkExit(
     },
     browsers: () => (sharesBrowsers(session.peer()) ? browsers() : []),
     async cdp(browser, placement = false) {
-      if (!sharesBrowsers(session.peer()))
+      const peer = session.peer();
+      if (!sharesBrowsers(peer))
         throw failure(
           `EACCES: ${label()} runs a slicc older than ${CDP_MIN}; update it to share its browsers`
         );
@@ -679,7 +681,14 @@ export function linkExit(
         browser,
         ...(placement ? { placement: 1 } : {}),
       });
-      return cdpConnection(s, placement);
+      const connection = cdpConnection(s, placement);
+      if (placement && s.info?.placement === undefined && !recentCli(peer.version, PLACEMENT_MIN))
+        connection.unverifiedNavigation = () => {
+          if (exit.note || session.peer() !== peer) return;
+          exit.note = `Seven could not verify a page request on this browser link. Update the SLICC app, or use slicc CLI ${PLACEMENT_MIN} or later, then reconnect and try again.`;
+          changed?.();
+        };
+      return connection;
     },
     async websocket(request) {
       if (!session.caps().includes('ws'))
@@ -1139,6 +1148,7 @@ export function createLinks({
         label: () => link.label,
         browsers: () => link.browsers,
         automatic: mode === 'local',
+        changed,
       });
       links.set(key, link);
       link.offer.session.ready.then(
@@ -1613,6 +1623,7 @@ export function device(link) {
     ...(typeof peer?.policy?.summary === 'string' ? { policy: peer.policy.summary } : {}),
     exit: Boolean(peer?.routes?.exit) && caps.includes('net'),
     state: peer ? 'connected' : 'connecting',
+    ...(link.exit?.note ? { note: link.exit.note } : {}),
     ...(caps.includes('cdp') && !sharesBrowsers(peer) ? { note: CDP_UPDATE } : {}),
     ...(sharesBrowsers(peer) && link.browsers?.length
       ? {

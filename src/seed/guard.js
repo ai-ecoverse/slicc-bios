@@ -5901,6 +5901,12 @@ class Guard {
     ) {
       entry.offered?.delete(requestId);
       void this.call('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
+      if (
+        params.resourceType === 'Document' &&
+        params.frameId &&
+        params.frameId === this.mainFrame(sessionId)
+      )
+        this.connection.unverifiedNavigation?.();
       return;
     }
     const record = proof?.record ?? arrival?.native?.proof?.record;

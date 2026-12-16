@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { browserHook, browserOpener } from '../../src/seed/cdp.js';
-import { answerLink, cdpConnection, linkExit, offerLink } from '../../src/seed/link.js';
+import { answerLink, cdpConnection, device, linkExit, offerLink } from '../../src/seed/link.js';
 import { FakePeer } from './fake-peer.mjs';
 import { flush, ordinary, plainFrame, protectedOrigin } from './guard-ordering-fixture.mjs';
 
@@ -123,7 +123,7 @@ async function row(t, options = {}) {
       return reply(m, { currentIndex: 0, entries: [{ id: 1, url: ordinary }] });
     reply(m, {});
   };
-  const peer = { caps: ['cdp'], version: '2.0.0' };
+  const peer = { caps: ['cdp'], version: options.version ?? '2.0.0' };
   const exit = linkExit(
     {
       peer: () => peer,
@@ -133,7 +133,7 @@ async function row(t, options = {}) {
         return channel;
       },
     },
-    { browsers: () => [{ id: 'book', seven: true }] }
+    { browsers: () => [{ id: 'book', seven: true }], changed: options.changed }
   );
   const links = () => ({
     links: new Map([['fixture', { label: 'reader', mode: 'local', peer, exit }]]),
@@ -157,7 +157,13 @@ async function row(t, options = {}) {
   const session = attach.result.sessionId;
   assert.equal((await send('Runtime.enable', {}, session)).error, undefined);
   assert.equal(
-    (await send('Fetch.enable', { patterns: [{ urlPattern: '*style*' }] }, session)).error,
+    (
+      await send(
+        'Fetch.enable',
+        { patterns: options.patterns ?? [{ urlPattern: '*style*' }] },
+        session
+      )
+    ).error,
     undefined
   );
   post({
@@ -308,6 +314,79 @@ for (const state of [
     ]);
     assert.ok(!r.delivered.some((m) => m.method === 'Fetch.requestPaused'));
   });
+
+const callback = 'http://app-return.test/complete';
+const federated = 'http://federated.test/confirm';
+const documents = [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }];
+const returns = [{ urlPattern: `${callback}*`, requestStage: 'Request' }];
+
+for (const [version, legacy, url, patterns, advice] of [
+  ['1.92.2', true, federated, documents, true],
+  ['1.92.2', true, callback, returns, true],
+  ['1.94.0', true, federated, documents, false],
+  ['1.92.2', false, callback, returns, false],
+])
+  test(`an unverified root GET to ${url} on a modeled ${version} ${legacy ? 'plain' : 'placement'} OPEN is refused; update advice: ${advice}`, {
+    timeout: 5000,
+  }, async (t) => {
+    let changes = 0;
+    const r = await row(t, { version, legacy, patterns, changed: () => changes++ });
+    const note = () => device(r.links().links.get('fixture')).note;
+    assert.equal(note(), undefined, 'no advice on attachment');
+    r.post(
+      {
+        method: 'Fetch.requestPaused',
+        sessionId: r.session,
+        params: {
+          requestId: 'pause',
+          frameId: 'reader',
+          resourceType: 'Document',
+          request: { url, method: 'GET' },
+        },
+      },
+      { status: 2 }
+    );
+    await flush();
+    assert.deepEqual(r.terminal('pause'), ['Fetch.failRequest']);
+    assert.ok(!r.delivered.some((m) => m.method === 'Fetch.requestPaused'));
+    assert.ok((await r.send('Fetch.continueRequest', { requestId: 'pause' }, r.session)).error);
+    assert.deepEqual(r.terminal('pause'), ['Fetch.failRequest']);
+    assert.equal(changes, Number(advice));
+    if (advice) assert.match(note(), /Update the SLICC app, or use slicc CLI 1\.94\.0 or later/);
+    else assert.equal(note(), undefined);
+  });
+
+test('a modeled 1.94.0 consumer can answer its own callback after the final placement check', {
+  timeout: 5000,
+}, async (t) => {
+  const r = await row(t, { version: '1.94.0', patterns: returns });
+  const event = {
+    method: 'Fetch.requestPaused',
+    sessionId: r.session,
+    params: {
+      requestId: 'return',
+      frameId: 'reader',
+      resourceType: 'Document',
+      request: { method: 'GET', url: callback },
+    },
+  };
+  const offers = () => r.delivered.filter((m) => m.method === event.method);
+  r.post(event);
+  await flush();
+  assert.deepEqual(offers(), []);
+  assert.equal(r.finalSession, 'guard');
+  r.finish();
+  await flush();
+  assert.deepEqual(offers(), [event]);
+  assert.deepEqual(r.terminal('return'), []);
+  assert.equal(
+    (await r.send('Fetch.fulfillRequest', { requestId: 'return', responseCode: 204 }, r.session))
+      .error,
+    undefined
+  );
+  assert.deepEqual(r.terminal('return'), ['Fetch.fulfillRequest']);
+  assert.equal(device(r.links().links.get('fixture')).note, undefined);
+});
 
 test('a proved ordinary subscription still receives its ordinary pause without revalidation', {
   timeout: 5000,

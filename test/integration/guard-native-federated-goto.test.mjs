@@ -1,38 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
-import { findBrowser } from '@ai-ecoverse/slicc-cdp';
-import { nativeBrowser } from './native-jerk-case.mjs';
+import { hosted, nativeFederation } from './native-federation.mjs';
 import { exe, invoke, published, setup } from './published-playwright-goto.mjs';
 import { within } from './remote-cdp-waits.mjs';
-
-async function sites(cleanup) {
-  const gets = new Map();
-  const server = createServer((req, res) => {
-    const url = `http://${req.headers.host}${req.url}`;
-    if (req.method === 'GET') gets.set(url, (gets.get(url) ?? 0) + 1);
-    const move = redirects.get(url);
-    if (move) return res.writeHead(302, { location: move, 'cache-control': 'no-store' }).end();
-    res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
-    res.end('<!doctype html><title>Ordinary page</title>');
-  });
-  const redirects = new Map();
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  cleanup(() => {
-    server.closeAllConnections();
-    return new Promise((resolve) => server.close(resolve));
-  });
-  const start = `http://start.test:${server.address().port}`;
-  const end = `http://federated.test:${server.address().port}`;
-  for (const n of [1, 2]) redirects.set(`${start}/hop/${n}`, `${end}/confirm/${n}`);
-  return { direct: `${start}/start`, redirects, gets };
-}
 
 async function measure(t, tab, command, first, final, gets) {
   const loaded = Promise.withResolvers();
@@ -78,28 +48,14 @@ async function measure(t, tab, command, first, final, gets) {
 }
 
 for (const version of ['1.92.2', '1.94.0'])
-  test(`published playwright-cli 2.16.3: direct goto and two cross-site redirects on native link ${version}`, {
-    skip:
-      process.env.GITHUB_ACTIONS !== 'true' ||
-      process.platform !== 'linux' ||
-      process.arch !== 'x64',
-    timeout: 600000,
-  }, async (t) => {
-    const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
-    assert.ok(executable, 'hosted Chrome for Testing is required');
-    const home = await mkdtemp(join(tmpdir(), 'native-federated-'));
-    const cleanups = [() => rm(home, { recursive: true, force: true })];
-    const cleanup = (f) => cleanups.push(f);
-    try {
-      const { direct, redirects, gets } = await sites(cleanup);
-      const { page, context } = await nativeBrowser(home, {
-        version,
-        executable,
-        cleanup,
-        diagnostic: (line) => t.diagnostic(line),
-        args: ['--host-resolver-rules=MAP start.test 127.0.0.1, MAP federated.test 127.0.0.1'],
-      });
-      const runtime = await page.evaluate(() => globalThis.sliccLinkedBrowsers()[0].runtime);
+  test(
+    `published playwright-cli 2.16.3: direct goto and two cross-site redirects on native link ${version}`,
+    hosted,
+    async (t) => {
+      const { direct, redirects, gets, page, context, runtime } = await nativeFederation(
+        t,
+        version
+      );
       const installed = await page.evaluate(setup, [exe, await published()]);
       assert.deepEqual(installed, {
         code: 0,
@@ -125,8 +81,5 @@ for (const version of ['1.92.2', '1.94.0'])
           rootCommit: true,
           rootLoad: true,
         });
-    } finally {
-      for (const close of cleanups.reverse())
-        await within(close(), 10000, 'native fixture shutdown');
     }
-  });
+  );
