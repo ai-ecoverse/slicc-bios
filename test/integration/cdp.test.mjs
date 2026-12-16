@@ -342,8 +342,11 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
       !hits.some((hit) => hit.startsWith('vault.sliccy.ai')),
       'the protected document was not served'
     );
-    assert.ok(
-      !hits.some((hit) => hit.endsWith('/recovery-destination.html')),
+    const destinationGets = () =>
+      real.requests.filter((path) => path === '/recovery-destination.html').length;
+    assert.equal(
+      destinationGets(),
+      0,
       'the guard did not navigate the tab away from its protected error page'
     );
     await run(
@@ -357,11 +360,7 @@ for (const scenario of ['7.9.16', '7.5.1', '7.6.2', '7.6.3', '7.6.4', '7.9.13', 
     for (const step of ['tab', 'read'])
       assert.match(opened, new RegExp('^new-' + step + '-0$', 'm'), opened);
     assert.ok(opened.includes(destination + ' ' + title), opened);
-    assert.equal(
-      hits.filter((hit) => hit.endsWith('/recovery-destination.html')).length,
-      1,
-      `one destination GET for the new tab: ${hits.join(' ')}`
-    );
+    assert.equal(destinationGets(), 1, 'one destination GET for the new tab');
     passed = true;
   });
 }

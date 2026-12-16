@@ -66,8 +66,12 @@ async function file(page, path) {
   }, path);
 }
 
+const STAYS = { devtools: true, extension: true, link: false };
+
 for (const route of Object.keys(routes))
-  test(`on the ${route} route, a goto whose redirect into the vault is blocked before it commits leaves the tab ordinary, and the released playwright-cli's next goto lands in that same tab`, {
+  test(STAYS[route]
+    ? `on the ${route} route, a goto whose redirect into the vault is blocked before it commits leaves the tab ordinary, and the released playwright-cli's next goto lands in that same tab`
+    : `on the ${route} route, the CLI's own guard fails a redirect into the vault onto an error page, so that tab stays refused and the destination opens in an explicit new tab`, {
     timeout: 10 * 60 * 1000,
   }, async (t) => {
     const page = await chrome.page(t);
@@ -89,19 +93,29 @@ for (const route of Object.keys(routes))
     assert.doesNotMatch(blocked, /^blocked-0$/m, `the protected redirect is refused: ${blocked}`);
     assert.doesNotMatch(blocked, /AWAYMARK|VAULT-MARK/, blocked);
     assert.ok(!served.some((hit) => hit.startsWith('vault.sliccy.ai')), served.join(' '));
-    assert.ok(
-      blocked.includes(at('/seed')),
-      `the blocked load left the tab on its page: ${blocked}`
-    );
+    if (STAYS[route])
+      assert.ok(
+        blocked.includes(at('/seed')),
+        `the blocked load left the tab on its page: ${blocked}`
+      );
+    else {
+      assert.match(blocked, /net::ERR_BLOCKED_BY_CLIENT/, `the CLI failed the hop: ${blocked}`);
+      assert.match(blocked, /slicc: refused:/, `the error tab stays refused: ${blocked}`);
+      assert.ok(!blocked.includes(at('/seed')), blocked);
+    }
+    const reach = STAYS[route] ? 'goto' : 'tab-new';
     await run(
       page,
-      `${cli} goto ${at('/destination')} > /tmp/landed 2>&1; echo goto-$? >> /tmp/landed; ${cli} eval "[location.href, document.title, sessionStorage.tab].join(' ')" >> /tmp/landed 2>&1; echo read-$? >> /tmp/landed; echo "landed-""done"`
+      `${cli} ${reach} ${at('/destination')} > /tmp/landed 2>&1; echo goto-$? >> /tmp/landed; ${cli} eval "[location.href, document.title, sessionStorage.tab].join(' ')" >> /tmp/landed 2>&1; echo read-$? >> /tmp/landed; echo "landed-""done"`
     );
     await shows(page, 'landed-done', 180000);
     const landed = await file(page, '/tmp/landed');
     for (const step of ['goto', 'read'])
       assert.match(landed, new RegExp(`^${step}-0$`, 'm'), landed);
-    assert.ok(landed.includes(`${at('/destination')} Destination page same-tab`), landed);
+    const tab = STAYS[route] ? 'same-tab' : '';
+    assert.ok(landed.includes(`${at('/destination')} Destination page ${tab}`.trim()), landed);
+    if (!STAYS[route])
+      assert.doesNotMatch(landed, /same-tab/, `a new tab, not the seed: ${landed}`);
     assert.equal(
       served.filter((hit) => hit.endsWith('/destination')).length,
       1,
