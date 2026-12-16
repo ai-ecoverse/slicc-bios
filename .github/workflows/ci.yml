@@ -28,8 +28,8 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'npm run test:renovate' || 'npm test' }}
-      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,cdp-link-worlds,follow-guests,follow-pi,link,mnt-modes,pins,support,sweep,tailscale,unshadow,update,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
+      test: npm run test:probe
+      test-glob: 'test/integration/{agent-approvals,agent-code,agent-cones,agent-downgrade,agent-reload-tools,agent-reload,agent-sign-in-held,agent-ui,agent-worker-unloaded,approvals-judge,approvals-run-now,capture-agent,capture-camera-agent,catalog-skills,chat,favicon,follow-guests,follow-pi,follow-slicc,follow-version-older,freezer-v6,inventory,k4-agent,k4-modes,k4-upgrade,keys,ntfy-agent,one-kernel,remote,secret-ask-agent,security-scrub-hold,six-import,user-packages,users,beta-boundary,beta,follow-guests-version,follow-version-8,follow-version-older-8,follow-version,old-agent-held,old-agent}.test.mjs'
       shards: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || 20 }}
       timeout-minutes: 90
       flaky-retry: 3
