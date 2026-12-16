@@ -146,16 +146,30 @@ test('a history step onto a protected entry is refused', async (t) => {
   await passed(browser, 'Page.navigateToHistoryEntry', { entryId: 1 }, session);
 });
 
-test('commands need an id, a fresh id and a session the guard handed out', async (t) => {
+test('commands need a fresh id and a session the guard handed out; notices without an id are checked too', async (t) => {
   const { browser, session } = await attached(t);
   await refused(browser, 'Runtime.evaluate', {}, 'made-up', UNGUARDED);
-  browser.client.send(JSON.stringify({ method: 'Runtime.evaluate' }));
+  const before = browser.sent.length;
   browser.client.send('not json');
+  browser.client.send(JSON.stringify({ id: 7 }));
+  browser.client.send(JSON.stringify({ method: 'Slicc.action', params: {} }));
+  browser.client.send(JSON.stringify({ method: 'Browser.close' }));
+  browser.client.send(JSON.stringify({ id: -1, method: 'Slicc.action', params: {} }));
   await flush();
-  assert.equal(browser.got.filter((m) => m.error?.code === -32600).length, 2);
+  assert.deepEqual(
+    browser.sent.slice(before).map((m) => [m.id, m.method]),
+    [
+      [undefined, 'Slicc.action'],
+      [-1, 'Slicc.action'],
+    ]
+  );
+  assert.equal(
+    browser.got.filter((m) => m.error).length,
+    1,
+    'only the made-up session was answered'
+  );
   browser.replies.set('Runtime.evaluate', 'hold');
   browser.client.send(JSON.stringify({ id: 500, method: 'Runtime.evaluate', sessionId: session }));
-  const twice = browser.request('Runtime.evaluate', {}, session);
   browser.client.send(JSON.stringify({ id: 500, method: 'Runtime.evaluate', sessionId: session }));
   browser.client.send(JSON.stringify({ id: 2 ** 30, method: 'Browser.getVersion' }));
   await flush();
@@ -164,8 +178,7 @@ test('commands need an id, a fresh id and a session the guard handed out', async
     failed.sort((a, b) => a - b),
     [500, 2 ** 30]
   );
-  assert.equal(browser.forwarded('Runtime.evaluate').length, 2, 'the repeated id is not forwarded');
-  void twice;
+  assert.equal(browser.forwarded('Runtime.evaluate', before).length, 1);
 });
 
 test('a browser extension’s frames block screenshots and input, not reads', async (t) => {

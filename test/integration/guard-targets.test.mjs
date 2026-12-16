@@ -9,7 +9,7 @@ import {
   UNFLAT,
   UNGUARDED,
 } from '../../src/seed/guard.js';
-import { isHeld } from '../../src/seed/held.js';
+import { hold, isHeld } from '../../src/seed/held.js';
 import {
   fakeBrowser,
   flush,
@@ -469,4 +469,91 @@ test('a broken message or check drops only itself, and a closed browser closes t
   const before = browser.sent.length;
   browser.client.send(JSON.stringify({ id: 99, method: 'Browser.getVersion' }));
   assert.equal(browser.sent.length, before, 'nothing goes out after the browser closes');
+});
+
+test('a held tab’s tab target, its noopener children and frames of protected pages stay unlisted', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('seven', SEVEN);
+  browser.page('ordinary', ORDINARY);
+  browser.page('signin', 'https://ordinary.example/held-signin', { openerId: 'seven' });
+  browser.page('child', '', { openerId: 'signin', canAccessOpener: false });
+  browser.page('tab-signin', 'https://ordinary.example/held-signin', { type: 'tab' });
+  browser.page('tab-ordinary', ORDINARY, { type: 'tab' });
+  browser.page('tab-blank', 'about:blank', { type: 'tab' });
+  browser.page('sprinkle', 'about:srcdoc', { type: 'iframe', parentFrameId: 'seven' });
+  browser.page('framed', 'https://frame.example/', { type: 'iframe', parentFrameId: 'ordinary' });
+  browser.page('orphan', 'https://frame.example/', { type: 'iframe', parentFrameId: 'nowhere' });
+  const { result } = await browser.request('Target.getTargets');
+  assert.deepEqual(ids(result.targetInfos), ['framed', 'ordinary', 'tab-blank', 'tab-ordinary']);
+  assert.equal(isHeld('child'), true, 'a held tab’s popups are held, noopener or not');
+  await refused(browser, 'Target.getTargetInfo', { targetId: 'sprinkle' }, undefined, PROTECTED);
+});
+
+test('a paused new target is released once Fetch is armed and cut if its checks fail', async (t) => {
+  const browser = fakeBrowser(t);
+  const fresh = browser.page('fresh', 'about:blank');
+  const late = browser.page('late', 'about:blank');
+  browser.replies.set('Page.getFrameTree', 'hold');
+  for (const { info } of [fresh, late])
+    browser.emit({
+      method: 'Target.attachedToTarget',
+      params: { sessionId: `paused-${info.targetId}`, targetInfo: info, waitingForDebugger: true },
+    });
+  await flush();
+  await flush();
+  await flush();
+  const shown = browser.events('Target.attachedToTarget').map((m) => m.params.sessionId);
+  assert.deepEqual(shown, ['paused-fresh', 'paused-late']);
+  await passed(browser, 'Runtime.runIfWaitingForDebugger', {}, 'paused-fresh');
+  browser.emit({
+    method: 'Target.detachedFromTarget',
+    params: { sessionId: browser.guardian('late') },
+  });
+  await flush();
+  await flush();
+  await refused(browser, 'Runtime.evaluate', {}, 'paused-late', UNGUARDED);
+});
+
+test('a tab whose page turns out held is cut with it', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('seven', SEVEN);
+  const tab = browser.page('tab', 'about:blank', { type: 'tab' });
+  const popup = browser.page('popup', 'about:blank', { openerId: 'seven' });
+  await browser.request('Target.getTargets');
+  browser.emit({
+    method: 'Target.attachedToTarget',
+    params: { sessionId: 'tab-session', targetInfo: tab.info, waitingForDebugger: false },
+  });
+  await flush();
+  browser.emit({
+    method: 'Target.attachedToTarget',
+    sessionId: 'tab-session',
+    params: { sessionId: 'page-session', targetInfo: popup.info, waitingForDebugger: true },
+  });
+  await flush();
+  await flush();
+  assert.deepEqual(
+    browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
+    ['tab-session']
+  );
+  await refused(
+    browser,
+    'Target.setAutoAttach',
+    { autoAttach: true, flatten: true },
+    'tab-session',
+    UNGUARDED
+  );
+});
+
+test('a tab whose opener is held later is held with it', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('opener', ORDINARY);
+  browser.page('opened', OTHER, { openerId: 'opener' });
+  assert.deepEqual(ids((await browser.request('Target.getTargets')).result.targetInfos), [
+    'opened',
+    'opener',
+  ]);
+  hold('opener');
+  assert.deepEqual(ids((await browser.request('Target.getTargets')).result.targetInfos), []);
+  assert.equal(isHeld('opened'), true);
 });

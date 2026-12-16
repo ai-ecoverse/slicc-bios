@@ -122,6 +122,8 @@ test('network events about protected requests stay hidden and their bodies unrea
     redirectResponse: { url: 'https://vault.sliccy.ai/r', status: 302, headers: {} },
   });
   sent('ordinary', OTHER);
+  sent('moved', OTHER);
+  sent('moved', `${SEVEN}/after`, { redirectResponse: { url: OTHER, status: 302, headers: {} } });
   for (const requestId of ['seven', 'ordinary'])
     browser.emit({ method: 'Network.loadingFinished', sessionId: session, params: { requestId } });
   browser.emit({
@@ -136,7 +138,7 @@ test('network events about protected requests stay hidden and their bodies unrea
   });
   await flush();
   const ids = (method) => browser.events(method).map((m) => m.params.requestId);
-  assert.deepEqual(ids('Network.requestWillBeSent'), ['ordinary']);
+  assert.deepEqual(ids('Network.requestWillBeSent'), ['ordinary', 'moved']);
   assert.deepEqual(ids('Network.loadingFinished'), ['ordinary']);
   const extra = browser.events('Network.requestWillBeSentExtraInfo')[0].params;
   assert.deepEqual(extra.headers, { Accept: '*/*' });
@@ -144,6 +146,7 @@ test('network events about protected requests stay hidden and their bodies unrea
   assert.equal(extra.associatedCookies, undefined);
   await refused(browser, 'Network.getResponseBody', { requestId: 'seven' }, session, UNSEEN);
   await refused(browser, 'Network.getResponseBody', { requestId: 'guessed' }, session, UNSEEN);
+  await refused(browser, 'Network.getResponseBody', { requestId: 'moved' }, session, UNSEEN);
   await passed(browser, 'Network.getResponseBody', { requestId: 'ordinary' }, session);
 });
 

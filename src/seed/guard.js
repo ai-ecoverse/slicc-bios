@@ -470,15 +470,13 @@ class Guard {
   send(text) {
     if (this.closed) return;
     const message = parse(text);
-    if (typeof message.method !== 'string' || !Number.isInteger(message.id) || message.id < 0)
-      return this.deliver({
-        id: message.id,
-        error: { code: -32600, message: 'a command needs an id and a method' },
-      });
+    if (typeof message.method !== 'string') return;
     if (message.params === null || typeof message.params !== 'object') message.params = {};
-    if (message.id >= GUARD_IDS || this.calls.has(requestKey(message)))
-      return this.refuse(message, FAILED);
-    this.calls.set(requestKey(message), message);
+    if (message.id !== undefined) {
+      if (message.id >= GUARD_IDS || this.calls.has(requestKey(message)))
+        return this.refuse(message, FAILED);
+      this.calls.set(requestKey(message), message);
+    }
     const lane = message.sessionId ?? '';
     const next = (this.lanes.get(lane) ?? Promise.resolve())
       .then(() => this.command(message))
@@ -495,7 +493,7 @@ class Guard {
     if (this.closed) return;
     if (!refusal) return this.connection.send(JSON.stringify(message));
     this.calls.delete(requestKey(message));
-    this.refuse(message, refusal);
+    if (message.id !== undefined) this.refuse(message, refusal);
   }
 
   async check({ method, params, sessionId }) {
@@ -607,38 +605,66 @@ class Guard {
     this.targets.set(info.targetId, info);
     if (!first || info.type !== 'page' || !info.openerId) return;
     const opener = this.targets.get(info.openerId);
-    const openerProtected =
-      this.cut.has(info.openerId) || isHeld(info.openerId) || (opener && this.is.target(opener));
-    if (openerProtected && !(info.url === '' && info.canAccessOpener === false))
-      hold(info.targetId);
+    const noopener = info.url === '' && info.canAccessOpener === false;
+    if (this.heldLine(info) || (opener && this.is.target(opener) && !noopener)) hold(info.targetId);
+  }
+
+  heldLine(info, depth = 0) {
+    const id = info?.openerId;
+    if (!id || depth > 16) return depth > 16;
+    if (isHeld(id) || this.cut.has(id)) return true;
+    return this.heldLine(this.targets.get(id), depth + 1);
   }
 
   hidden(info, parent) {
     if (this.cut.has(info.targetId) || isHeld(info.targetId) || this.is.target(info)) return true;
     if (info.type === 'browser') return true;
+    if (this.heldLine(info)) {
+      hold(info.targetId);
+      return true;
+    }
+    if (info.type === 'tab') return this.twinHidden(info);
+    if (info.type === 'iframe' && !parent) {
+      const owner = this.targets.get(info.parentFrameId);
+      return !owner || owner.targetId === info.targetId || this.hidden(owner, null);
+    }
     return WORKERS.has(info.type) && !(parent && parent.type !== 'tab');
   }
 
-  guardian(targetId) {
+  twinHidden(tab) {
+    if (inherits(tab.url)) return false;
+    for (const other of this.targets.values())
+      if (other.type === 'page' && other.url === tab.url && this.hidden(other, null)) return true;
+    return false;
+  }
+
+  guardian(targetId, waiting = false) {
     let guardian = this.guardians.get(targetId);
     if (!guardian) {
       guardian = { sessionId: null, frames: new Map() };
-      guardian.ready = this.arm(targetId, guardian);
+      guardian.checked = this.arm(targetId, guardian);
+      guardian.ready = waiting ? guardian.fetching.then(Boolean) : guardian.checked;
       this.guardians.set(targetId, guardian);
     }
     return guardian.ready;
   }
 
   async arm(targetId, guardian) {
+    let fetched;
+    guardian.fetching = new Promise((resolve) => {
+      fetched = resolve;
+    });
     const attaching = this.internal('Target.attachToTarget', { targetId, flatten: true });
     this.attaching.set(targetId, attaching);
     const sessionId = (await attaching).result?.sessionId;
     if (sessionId) this.privates.set(sessionId, targetId);
     this.attaching.delete(targetId);
-    if (!sessionId) return this.lose(targetId, false);
+    if (!sessionId) return fetched(this.lose(targetId, false));
     guardian.sessionId = sessionId;
+    const fetching = this.internal('Fetch.enable', { patterns: ARM }, sessionId);
+    void fetching.then((step) => fetched(!step.error && this.guardians.get(targetId) === guardian));
     const steps = await Promise.all([
-      this.internal('Fetch.enable', { patterns: ARM }, sessionId),
+      fetching,
       this.internal('Page.enable', {}, sessionId),
       this.internal('Page.getFrameTree', {}, sessionId),
       this.internal('Page.getNavigationHistory', {}, sessionId),
@@ -825,7 +851,10 @@ class Guard {
       remember(session.paused, params.requestId);
       return this.deliver(message);
     }
-    if (hidden) return remember(session.hiddenRequests, params.requestId);
+    if (hidden) {
+      session.requests.delete(params.requestId);
+      return remember(session.hiddenRequests, params.requestId);
+    }
     remember(session.requests, params.requestId);
     const extra = method.endsWith('ExtraInfo');
     this.deliver(extra ? { ...message, params: cookieless(params) } : message);
@@ -872,7 +901,9 @@ class Guard {
     if (parentId !== undefined && !parent) return;
     await this.vet(info);
     let admitted = !this.hidden(info, parent);
-    if (admitted && GUARDED_TYPES.has(info.type)) admitted = await this.guardian(info.targetId);
+    if (admitted && GUARDED_TYPES.has(info.type))
+      admitted = await this.guardian(info.targetId, waitingForDebugger);
+    if (!admitted && parent?.type === 'tab') this.cutTarget(parent.targetId);
     if (!admitted || this.cut.has(info.targetId)) {
       if (waitingForDebugger) void this.internal('Runtime.runIfWaitingForDebugger', {}, sessionId);
       void this.internal('Target.detachFromTarget', { sessionId }, parentId);

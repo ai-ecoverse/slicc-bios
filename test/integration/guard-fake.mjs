@@ -176,7 +176,7 @@ export function fakeBrowser(t, { own = OWN, route, protect = guardProtected } = 
     guardian,
     navigate,
     forwarded: (method, since = 0) =>
-      sent.slice(since).filter((m) => m.method === method && m.id < GUARD_IDS),
+      sent.slice(since).filter((m) => m.method === method && !(m.id >= GUARD_IDS)),
     internal: (method, since = 0) =>
       sent.slice(since).filter((m) => m.method === method && m.id >= GUARD_IDS),
     events: (method, since = 0) => got.slice(since).filter((m) => m.method === method),
