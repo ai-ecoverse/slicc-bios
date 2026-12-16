@@ -3343,8 +3343,13 @@ class Guard {
     proof.view = this.errorView(targetId, frames);
     if (!this.fresh(proof)) return null;
     for (const frame of frames) this.noteError(frame, nav.session);
-    if (frames[0].url === ERROR_PAGE && this.protectedFrame(frames[0]) && !nav.scrub) {
-      if (!this.declinedBlank(nav, frames[0])) nav.scrub = this.scrubbing(nav, frames[0]);
+    if (
+      !this.declinedBlank(nav, frames[0]) &&
+      frames[0].url === ERROR_PAGE &&
+      this.protectedFrame(frames[0]) &&
+      !nav.scrub
+    ) {
+      nav.scrub = this.scrubbing(nav, frames[0]);
       nav.erred = true;
     }
     this.targets.get(targetId).real = false;
@@ -5366,6 +5371,7 @@ class Guard {
     if (!all) return this.uncertainProof(entry?.targetId);
     const nav = this.navs.get(entry?.targetId);
     if (
+      !this.declinedBlank(nav, tree?.frame) &&
       nav?.session &&
       !proof &&
       !nav.held &&
@@ -5375,7 +5381,7 @@ class Guard {
       tree?.frame?.url?.startsWith('chrome-error:') &&
       this.protectedFrame(tree.frame)
     ) {
-      if (!this.declinedBlank(nav, tree.frame)) nav.scrub = this.scrubbing(nav, tree.frame);
+      nav.scrub = this.scrubbing(nav, tree.frame);
       nav.erred = true;
     }
     if (!proof && this.errorDocument(sessionId)) return false;
@@ -6003,12 +6009,9 @@ class Guard {
     const nav = this.navs.get(targetId);
     if (!nav?.session) return;
     const denial = { url: bare(request.url) };
-    void denied?.then(
-      (ok) => {
-        denial.ok = ok;
-      },
-      () => {}
-    );
+    void denied?.then((ok) => {
+      denial.ok = ok;
+    });
     if (nav.scrubTicket?.denial) nav.scrubTicket.denial = denial;
     if (nav.scrub) return;
     nav.scrub = this.scrubbing(nav, nav.document, denial);
@@ -6156,7 +6159,7 @@ class Guard {
   }
 
   declinedBlank(nav, frame) {
-    return typeof frame?.loaderId === 'string' && frame.loaderId === nav.declinedBlank;
+    return typeof frame?.loaderId === 'string' && frame.loaderId === nav?.declinedBlank;
   }
 
   scrubCommand({ method, sessionId, params = {} }) {

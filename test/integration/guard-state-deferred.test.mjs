@@ -365,6 +365,47 @@ test('a blank commit alone does not release a read when the private navigation r
   assert.equal(wipes(wire).length, 1);
 });
 
+for (const reply of ['refused', 'error loader']) {
+  test(`a read during the private blank is refused and the blank is not retried: ${reply}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const { wire, entry, session } = await blocked(t);
+    const blank = (m) =>
+      m.method === 'Page.navigate' && m.sessionId === 'guard-deferred' && m.params.url === BLANKED;
+    if (reply === 'refused') wire.hold(blank);
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(wipes(wire).length, 1);
+    const mark = wire.sent.length;
+    const pending = wire.request('Runtime.evaluate', {}, session);
+    await flush();
+    if (reply === 'refused') {
+      wire.hold(() => false);
+      wire.release(wire.held[0], { error: { code: -32000, message: 'fixture refused the blank' } });
+    } else {
+      entry.tree = {
+        frame: {
+          id: 'deferred',
+          url: BLANKED,
+          loaderId: 'deferred-error-loader',
+          securityOrigin: 'null',
+        },
+      };
+      entry.info.url = BLANKED;
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: 'guard-deferred',
+        params: { frame: entry.tree.frame },
+      });
+    }
+    assert.equal((await pending.answer).error?.message, PROTECTED);
+    assert.ok(!wire.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
+    t.mock.timers.tick(10000);
+    await flush();
+    assert.equal(wipes(wire).length, 1);
+  });
+}
+
 const denials = (wire) => wire.sent.filter((m) => m.method === 'Fetch.failRequest');
 
 for (const denial of [
