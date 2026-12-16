@@ -62,7 +62,7 @@ async function closingProof(t, outcome) {
   return { wire, client, id, owner, release, mark, delivered };
 }
 
-for (const outcome of ['slow', 'error', 'missing']) {
+for (const outcome of ['slow', 'error', 'missing', 'changed target']) {
   test(`an admitted tab's owned proof settles across close or fails closed: ${outcome}`, {
     timeout: 5000,
   }, async (t) => {
@@ -90,6 +90,12 @@ for (const outcome of ['slow', 'error', 'missing']) {
       t.mock.timers.tick(100);
       await flush();
       earlyDetach = detached().length;
+      if (outcome === 'changed target') {
+        wire.emit({
+          method: 'Target.targetInfoChanged',
+          params: { targetInfo: { ...wire.targets.get(id).info, title: 'revised while closing' } },
+        });
+      }
       release();
       await flush();
       await flush();
