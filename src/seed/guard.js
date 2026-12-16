@@ -5322,8 +5322,8 @@ class Guard {
       nav.taken = true;
       return this.afterAnswers(nav.targetId, go);
     }
-    void this.failDocument(params, nav.session, nav.targetId);
-    this.failed(nav.targetId, params);
+    const denied = this.failDocument(params, nav.session, nav.targetId);
+    this.failed(nav.targetId, params, denied);
   }
 
   lost(session) {
@@ -5993,15 +5993,25 @@ class Guard {
       sessionId
     );
     if (!answer.error) this.settleLoad(load);
+    return denialAcknowledged(answer, sessionId);
   }
 
-  failed(targetId, { frameId, request, loaderId }) {
+  failed(targetId, { frameId, request, loaderId }, denied) {
     const root = this.frameRoots.get(targetId) ?? this.scopes.get(targetId)?.root ?? targetId;
     if (!targetId || frameId !== root) return;
     this.rememberFailedUrl(targetId, bare(request.url), frameId, loaderId);
     const nav = this.navs.get(targetId);
-    if (!nav?.session || nav.scrub) return;
-    nav.scrub = this.scrubbing(nav);
+    if (!nav?.session) return;
+    const denial = { url: bare(request.url) };
+    void denied?.then(
+      (ok) => {
+        denial.ok = ok;
+      },
+      () => {}
+    );
+    if (nav.scrubTicket?.denial) nav.scrubTicket.denial = denial;
+    if (nav.scrub) return;
+    nav.scrub = this.scrubbing(nav, nav.document, denial);
     if (nav.last?.startsWith('chrome-error:')) nav.erred = true;
   }
 
@@ -6010,8 +6020,8 @@ class Guard {
     return this.answered(this.call('Page.getFrameTree', {}, nav.session));
   }
 
-  scrubbing(nav, frame = nav.document) {
-    const ticket = {};
+  scrubbing(nav, frame = nav.document, denial) {
+    const ticket = { denial };
     nav.scrubTicket = ticket;
     nav.scrubDocument = frame?.url?.startsWith('chrome-error:') ? frame : null;
     return new Promise((resolve) => {
@@ -6039,10 +6049,17 @@ class Guard {
             this.protectedFrame(frame)
         );
       };
+      const refused = () => {
+        const failed = nav.scrubDocument?.unreachableUrl;
+        return (
+          ticket.denial.ok === true && typeof failed === 'string' && ticket.denial.url === bare(failed)
+        );
+      };
       const proved = (answer, frames) => {
         const frame = frames?.[0];
         return Boolean(
-          answer?.sessionId === nav.session &&
+          (!ticket.denial || refused()) &&
+            answer?.sessionId === nav.session &&
             frame?.url.startsWith('chrome-error:') &&
             sameDocument(frame) &&
             frame.unreachableUrl === nav.scrubDocument.unreachableUrl &&
@@ -6091,7 +6108,13 @@ class Guard {
         return true;
       };
       ticket.observe = (answer, until) => {
-        if (nav.scrubTicket !== ticket || ticket.checking || nav.retried || Date.now() >= until)
+        if (
+          nav.scrubTicket !== ticket ||
+          !ticket.denial ||
+          ticket.checking ||
+          nav.retried ||
+          Date.now() >= until
+        )
           return;
         if (!proved(answer, this.documentFrames(answer.result?.frameTree))) return;
         clearTimeout(nav.scrubTimer);
@@ -6155,8 +6178,8 @@ class Guard {
       this.is.url(params.request?.url)
     ) {
       const targetId = this.sessions.get(sessionId)?.targetId;
-      void this.failDocument(params, sessionId, targetId);
-      this.failed(targetId, params);
+      const denied = this.failDocument(params, sessionId, targetId);
+      this.failed(targetId, params, denied);
       return;
     }
     if (method === 'Fetch.authRequired') {
@@ -9720,8 +9743,8 @@ class Guard {
     if (ORDINARY.test(url ?? '') && !this.unsafeUrl(url) && !this.is.url(url)) {
       this.release(message);
     } else {
-      void this.failDocument(params, sessionId, targetId);
-      this.failed(targetId, params);
+      const denied = this.failDocument(params, sessionId, targetId);
+      this.failed(targetId, params, denied);
     }
     return true;
   }
@@ -10250,6 +10273,18 @@ class Guard {
     };
     return guarded;
   }
+}
+
+function denialAcknowledged(answer, sessionId) {
+  const result = answer?.result;
+  return Boolean(
+    !answer.error &&
+      answer.sessionId === sessionId &&
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result) &&
+      Object.keys(result).length === 0
+  );
 }
 
 function blankAcknowledged(moved, sessionId, frameId) {

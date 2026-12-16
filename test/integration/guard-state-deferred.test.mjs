@@ -11,12 +11,13 @@ import {
   protocol,
 } from './guard-state-fixture.mjs';
 
-async function blocked(t, protect) {
+async function blocked(t, protect, before) {
   const wire = protocol(t, protect);
   const entry = wire.target('deferred');
   const session = await wire.attach('deferred');
   await wire.send('Page.enable', {}, session);
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  before?.(wire);
   wire.emit({
     method: 'Fetch.requestPaused',
     sessionId: 'guard-deferred',
@@ -363,6 +364,70 @@ test('a blank commit alone does not release a read when the private navigation r
   );
   assert.equal(wipes(wire).length, 1);
 });
+
+const denials = (wire) => wire.sent.filter((m) => m.method === 'Fetch.failRequest');
+
+for (const denial of [
+  'missing',
+  'refused',
+  'late',
+  'wrong session',
+  'superseded',
+  'reacknowledged',
+]) {
+  test(`a blocked top is blanked only after its own denial is acknowledged: ${denial}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const first = !denial.startsWith('super') && denial !== 'reacknowledged';
+    const { wire, entry, session } = await blocked(t, undefined, (early) => {
+      if (first) early.hold((m) => m.method === 'Fetch.failRequest');
+    });
+    if (!first) {
+      assert.equal(wire.held.length, 0);
+      wire.hold((m) => m.method === 'Fetch.failRequest');
+      wire.emit({
+        method: 'Fetch.requestPaused',
+        sessionId: 'guard-deferred',
+        params: {
+          requestId: 'blocked-again',
+          frameId: 'deferred',
+          resourceType: 'Document',
+          request: { url: failed },
+        },
+      });
+      await flush();
+    }
+    assert.equal(wire.held.length, 1);
+    assert.equal(denials(wire).length, first ? 1 : 2);
+    const [ack] = wire.held;
+    wire.hold(() => false);
+    if (denial === 'refused' || denial === 'superseded')
+      wire.release(ack, { error: { code: -32000, message: 'fixture refused the denial' } });
+    if (denial === 'wrong session') wire.release(ack, { sessionId: session, result: {} });
+    if (denial === 'reacknowledged') wire.release(ack, { result: {} });
+    await flush();
+    if (denial !== 'reacknowledged') {
+      entry.info.url = failed;
+      await wire.send('Target.getTargetInfo', { targetId: 'deferred' });
+      await flush();
+    }
+    t.mock.timers.tick(4999);
+    await flush();
+    assert.equal(wipes(wire).length, 0);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(wipes(wire).length, denial === 'reacknowledged' ? 1 : 0);
+    if (denial === 'late') wire.release(ack, { result: {} });
+    await flush();
+    t.mock.timers.tick(10000);
+    await flush();
+    assert.equal(wipes(wire).length, denial === 'reacknowledged' ? 1 : 0);
+    if (denial === 'reacknowledged') return;
+    const mark = wire.sent.length;
+    assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
+    assert.ok(!wire.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
+  });
+}
 
 test('stopping an active navigation does not wipe or unseal the top-level error', async (t) => {
   const { wire, session } = await blocked(t);
