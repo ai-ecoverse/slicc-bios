@@ -130,6 +130,21 @@ test('with reduced motion the scene never loads, and the boot still reports and 
   assert.deepEqual(page.errors, []);
 });
 
+test('without requestIdleCallback, as WKWebView on iOS lacks it, the card still starts the scene', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(parallelCompile);
+  await page.init(() => {
+    delete window.requestIdleCallback;
+  });
+  chrome.cdn.status = 404;
+  t.after(() => {
+    chrome.cdn.status = 0;
+  });
+  await page.goto('/');
+  assert.equal(await page.evaluate(() => 'requestIdleCallback' in window), false);
+  await running(page);
+});
+
 test('a failing boot opens the diagnostics, copies them without the join link, and Try again boots', async (t) => {
   const page = await chrome.page(t);
   await page.init(fakeClipboard);
