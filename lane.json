@@ -1,0 +1,1 @@
+{"candidate":"889a20b65b7dc598f365b27c54f9120670313338","branch":"bb/b2020-frame-callback-refusals-thr_wc93jimifg","family":"frame-callback","files":["test/integration/guard-extension-auto-attach.test.mjs","test/integration/guard-private-frames.test.mjs","test/integration/guard-extension-retired-child.test.mjs","test/integration/guard-extension-frame.test.mjs"]}
