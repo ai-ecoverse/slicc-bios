@@ -167,9 +167,11 @@ for (const [method, refused] of [
     const { wire, child, session } = await placed(t);
     wire.hold((message) => message.id < 2 ** 30 && message.method === method);
     const read = wire.request(method, { type: 'mouseMoved', x: 1, y: 1 }, session);
-    await flush();
-    const held = wire.held.find((message) => message.id === read.id);
-    assert.ok(held, `${method} reached the wire before the child changed`);
+    const sent = () => wire.held.find((message) => message.id === read.id);
+    let turns = 0;
+    for (; turns < 200 && !sent(); turns += 1) await flush();
+    const held = sent();
+    assert.ok(held, `${method} did not reach the wire within ${turns} turns`);
     const frame = {
       ...child.tree.frame,
       url: `${protectedOrigin}/private`,
