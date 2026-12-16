@@ -873,7 +873,9 @@ test('the preview route: a visitor claiming a protected origin and URL changes n
     own
   );
   assert.ok(
-    read.error || read.result.result.value.startsWith(`${protectedOrigin}/`),
+    read.error ||
+      read.result.result.value === protectedOrigin ||
+      read.result.result.value.startsWith(`${protectedOrigin}/`),
     "the preview session is cut or answers only with the visitor's own page"
   );
   assert.ok(

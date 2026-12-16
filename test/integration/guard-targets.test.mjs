@@ -746,8 +746,10 @@ test('with browser auto-attach on, a created tab is answered only after its atta
     flatten: true,
     waitForDebuggerOnStart: true,
   });
+  await passed(browser, 'Target.setDiscoverTargets', { discover: true });
   browser.replies.set('Target.createTarget', ({ url }) => {
     const target = browser.page('made', url);
+    browser.emit({ method: 'Target.targetCreated', params: { targetInfo: target.info } });
     setTimeout(() =>
       browser.emit({
         method: 'Target.attachedToTarget',
@@ -817,4 +819,28 @@ test('an extension frame only listed as a child target still blocks screenshots 
     SHOWN_REFUSAL
   );
   await refused(browser, 'Page.printToPDF', {}, session, PRESENT_REFUSAL);
+});
+
+test('on the link route an extension frame found only in the pierced DOM blocks input; a page without one takes it', async (t) => {
+  const browser = fakeBrowser(t, { route: { kind: 'link' } });
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  const menu = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/menu.html';
+  const frame = { nodeName: 'IFRAME', attributes: ['src', menu] };
+  const host = {
+    nodeName: 'DIV',
+    shadowRoots: [{ nodeName: '#document-fragment', children: [frame] }],
+  };
+  const page = (inner) => ({
+    root: {
+      nodeName: '#document',
+      children: [{ nodeName: 'IFRAME', contentDocument: { children: inner } }],
+    },
+  });
+  const click = { type: 'mousePressed', x: 1, y: 1 };
+  browser.replies.set('DOM.getDocument', () => page([host]));
+  await refused(browser, 'Input.dispatchMouseEvent', click, session, SHOWN_REFUSAL);
+  browser.replies.set('DOM.getDocument', () => page([]));
+  await passed(browser, 'Input.dispatchMouseEvent', click, session);
+  assert.ok(browser.internal('DOM.getDocument').every((m) => m.params.pierce === true));
 });

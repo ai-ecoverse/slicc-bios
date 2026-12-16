@@ -78,6 +78,9 @@ const BODIES = words(`
 const PAUSED = words(`
   Fetch.continueRequest Fetch.continueResponse Fetch.continueWithAuth Fetch.fulfillRequest
   Fetch.failRequest Fetch.getResponseBody`);
+const URLED = words(
+  'Target.createTarget Page.getResourceContent Page.searchInResource Fetch.continueRequest'
+);
 const COOKIE_READS = words(
   'Network.getCookies Network.getAllCookies Storage.getCookies Page.getCookies'
 );
@@ -249,7 +252,7 @@ export function redacting(is) {
   };
   const origin = (url) => {
     const parsed = URL.parse(url);
-    if (parsed && parsed.origin !== 'null') return `${parsed.origin}/`;
+    if (parsed && parsed.origin !== 'null') return parsed.origin;
     const start = url.indexOf('://') + 3;
     const end = url.slice(start).search(/[/?#\\]/);
     return end < 0 ? url : url.slice(0, start + end);
@@ -334,37 +337,42 @@ function setsProtectedCookie(is, { responseHeaders, binaryResponseHeaders }) {
   if (typeof binaryResponseHeaders === 'string')
     for (const line of decoded(binaryResponseHeaders).split(LINES))
       if (COOKIE_LINE.test(line)) lines.push(line.slice(line.indexOf(':') + 1));
-  return lines.some((line) =>
-    [...line.matchAll(COOKIE_DOMAIN)].some(([, domain]) => is.cookieDomain(domain.trim()))
-  );
+  return lines.some((line) => setsProtected(is, line));
 }
 
 function cookieless(params, is, safe) {
   const clean = { ...params };
-  const keep = (name, value) => {
-    if (!COOKIE_HEADER.test(name ?? '')) return true;
-    const domains = [...String(value).matchAll(COOKIE_DOMAIN)].map(([, d]) => d);
-    return safe && !domains.some((d) => is.cookieDomain(d));
-  };
-  for (const key of ['headers', 'requestHeaders', 'responseHeaders']) {
-    const headers = clean[key];
-    if (Array.isArray(headers)) clean[key] = headers.filter((h) => keep(h?.name, h?.value));
-    else if (headers && typeof headers === 'object')
-      clean[key] = Object.fromEntries(Object.entries(headers).filter(([n, v]) => keep(n, v)));
-  }
-  for (const key of ['headersText', 'requestHeadersText'])
-    if (typeof clean[key] === 'string')
-      clean[key] = clean[key]
-        .split('\n')
-        .filter((line) => !COOKIE_LINE.test(line.trimStart()) || keep('cookie', line))
-        .join('\n');
+  const hidden = new Set();
   for (const key of ['associatedCookies', 'blockedCookies', 'exemptedCookies'])
-    if (safe && Array.isArray(clean[key]))
-      clean[key] = clean[key].filter((e) => !is.cookieDomain(e?.cookie?.domain ?? ''));
+    if (Array.isArray(clean[key]))
+      clean[key] = clean[key].filter(({ cookie, cookieLine } = {}) => {
+        const line = !cookie && (typeof cookieLine !== 'string' || setsProtected(is, cookieLine));
+        if (line || is.cookieDomain(cookie?.domain ?? '')) return !hidden.add(cookie?.name);
+        return true;
+      });
     else delete clean[key];
+  const named = safe || Array.isArray(params.associatedCookies);
+  const scrub = (name, value) => {
+    if (!COOKIE_HEADER.test(name)) return value;
+    const sent = /^cookie2?$/i.test(name);
+    const parts = `${value}`.trim().split(sent ? /;\s*/ : LINES);
+    const kept = sent
+      ? named && parts.filter((pair) => !hidden.has(pair.split('=')[0].trim())).join('; ')
+      : parts.filter((line) => !setsProtected(is, line)).join('\n');
+    return kept || undefined;
+  };
+  if (clean.headers && typeof clean.headers === 'object') {
+    const entries = Object.entries(clean.headers).map(([n, v]) => [n, scrub(n, v)]);
+    clean.headers = Object.fromEntries(entries.filter(([, v]) => v !== undefined));
+  }
+  const lines = typeof params.headersText === 'string' && params.headersText.split('\n');
+  if (lines) clean.headersText = safe ? lines.filter((l) => !setsProtected(is, l)).join('\n') : '';
   if (!safe) delete clean.cookiePartitionKey;
   return clean;
 }
+
+const setsProtected = (is, line) =>
+  [...line.matchAll(COOKIE_DOMAIN)].some(([, domain]) => is.cookieDomain(domain.trim()));
 
 function unsafeCookie(is, cookie) {
   if (!cookie || typeof cookie !== 'object') return true;
@@ -394,16 +402,12 @@ function domainRefusal(method, params, root) {
 function paramRefusal(is, method, params) {
   if (method === 'Page.navigate')
     return is.url(params.url) ? PROTECTED : inherits(params.url) ? INHERITED : null;
-  const urled = ['Target.createTarget', 'Page.getResourceContent', 'Page.searchInResource'];
-  if (urled.includes(method) && is.url(params.url)) return PROTECTED;
-  if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some((u) => is.url(u)))
-    return PROTECTED;
-  if (method === 'Fetch.continueRequest' && params.url !== undefined && is.url(params.url))
-    return PROTECTED;
+  if (URLED.has(method) && is.url(params.url)) return PROTECTED;
+  const urls = COOKIE_READS.has(method) ? [params.urls ?? []].flat() : [];
+  if (urls.some((u) => typeof u === 'string' && !URL.parse(u))) return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
-  if (method !== 'Network.setCookies' && method !== 'Storage.setCookies')
-    return unsafeCookie(is, params) ? PROTECTED : null;
-  const cookies = Array.isArray(params.cookies) ? params.cookies : [null];
+  const batch = method === 'Network.setCookies' || method === 'Storage.setCookies';
+  const cookies = !batch ? [params] : Array.isArray(params.cookies) ? params.cookies : [null];
   return cookies.some((cookie) => unsafeCookie(is, cookie)) ? PROTECTED : null;
 }
 
@@ -414,11 +418,9 @@ class Guard {
     this.is = protection(own, { cut: this.route === 'link' });
     this.redact = redacting(this.is);
     this.next = GUARD_IDS;
-    for (const name of 'internals calls targets sessions guardians privates attaching lanes held'.split(
-      ' '
-    ))
-      this[name] = new Map();
-    for (const name of ['shown', 'cut', 'contexts']) this[name] = new Set();
+    const maps = 'internals calls targets sessions guardians privates attaching lanes held';
+    for (const name of maps.split(' ')) this[name] = new Map();
+    for (const name of ['shown', 'cut', 'contexts', 'moving']) this[name] = new Set();
     this.events = Promise.resolve();
     this.closed = false;
     this.guarded = { onmessage: null, onclose: null };
@@ -504,10 +506,8 @@ class Guard {
   async command(message) {
     const { method, params } = message;
     if (method === 'Target.createTarget') params.background ??= true;
-    if (method === 'Page.createIsolatedWorld') {
-      delete params.grantUniveralAccess;
-      delete params.contentSecurityPolicy;
-    }
+    if (method === 'Page.createIsolatedWorld')
+      for (const key of ['grantUniveralAccess', 'contentSecurityPolicy']) delete params[key];
     const refusal = await this.check(message);
     if (this.closed) return;
     if (!refusal) return this.connection.send(JSON.stringify(message));
@@ -521,7 +521,8 @@ class Guard {
     if (session && this.cut.has(session.targetId)) return PROTECTED;
     if (session?.type === 'tab' && !TAB_COMMANDS.has(method)) return TAB_ONLY;
     const plain = domainRefusal(method, params, !session) ?? paramRefusal(this.is, method, params);
-    if (plain) return plain;
+    if (plain || (method === 'Fetch.continueRequest' && this.moving.has(params.url)))
+      return plain ?? PROTECTED;
     if (TARGETED.has(method)) return this.targetRefusal(method, params, session);
     if (STORAGE.test(method) || PERMISSIONS.has(method)) return this.storageRefusal(method, params);
     if (method === 'Target.disposeBrowserContext')
@@ -559,7 +560,8 @@ class Guard {
       return shown ? SHOWN_REFUSAL : PRESENT_REFUSAL;
     const world = this.worldRefusal(method, params, session);
     if (world) return world;
-    if (BODIES.has(method)) return session.requests.has(params.requestId) ? null : UNSEEN;
+    const seen = session.requests.has(params.requestId) ? null : UNSEEN;
+    if (BODIES.has(method)) return session.unread.has(params.requestId) ? PROTECTED : seen;
     if (PAUSED.has(method)) return this.pauseRefusal(method, params, session);
     if (method === 'IO.read' || method === 'IO.close')
       return session.streams.has(params.handle) ? null : STREAM;
@@ -570,7 +572,8 @@ class Guard {
   }
 
   pauseRefusal(method, params, session) {
-    if (!session.paused.has(params.requestId)) return UNSEEN;
+    const unread = method === 'Fetch.getResponseBody' && session.unread.has(params.requestId);
+    if (unread || !session.paused.has(params.requestId)) return unread ? PROTECTED : UNSEEN;
     const write = method === 'Fetch.fulfillRequest' || method === 'Fetch.continueResponse';
     if (write && setsProtectedCookie(this.is, params)) return PROTECTED;
     if (method !== 'Fetch.getResponseBody') session.paused.delete(params.requestId);
@@ -596,10 +599,16 @@ class Guard {
   }
 
   async extensionFramed(targetId) {
-    const frames = [...(this.guardians.get(targetId)?.frames.values() ?? [])];
-    if (frames.some((frame) => this.extensionFrame(frame))) return true;
+    const guardian = this.guardians.get(targetId);
+    if ([...(guardian?.frames.values() ?? [])].some((f) => this.extensionFrame(f))) return true;
     const { targetInfos = [] } = (await this.internal('Target.getTargets')).result ?? {};
-    return targetInfos.some((i) => i.parentId === targetId && this.extensionFrame(i));
+    if (targetInfos.some((i) => i.parentId === targetId && this.extensionFrame(i))) return true;
+    if (this.route !== 'link' || !guardian) return false;
+    const pierced = { depth: -1, pierce: true };
+    const tree = await this.internal('DOM.getDocument', pierced, guardian.sessionId);
+    const kids = (n) => [n.children ?? [], n.shadowRoots ?? [], n.contentDocument ?? []].flat();
+    const walk = (n) => n.attributes?.some((v) => this.is.extensionFrame(v)) || kids(n).some(walk);
+    return !tree.result?.root || walk(tree.result.root);
   }
 
   framesProtected(guardian) {
@@ -796,7 +805,8 @@ class Guard {
     if (message.error) return this.deliver(message);
     const result = this.post(call, message.result ?? {}, session);
     if (typeof result === 'string') return this.refuse(call, result);
-    const created = call.method === 'Target.createTarget' && !this.shown.has(result.targetId);
+    const attached = [...this.sessions.values()].some((e) => e.targetId === result.targetId);
+    const created = call.method === 'Target.createTarget' && !attached;
     if (!created || !this.autoAttach) return this.deliver({ ...message, result });
     const release = () => this.held.delete(result.targetId) && this.deliver({ ...message, result });
     this.held.set(result.targetId, release);
@@ -824,28 +834,18 @@ class Guard {
         remember(session.w[set], result.executionContextId);
     if (typeof result.stream === 'string' && session) remember(session.streams, result.stream);
     if (!COOKIE_READS.has(method) || !Array.isArray(result.cookies)) return result;
-    const cookies = result.cookies.filter(
-      (cookie) =>
-        !this.is.cookieDomain(cookie?.domain ?? '') &&
-        !this.is.url(cookie?.url) &&
-        !this.is.site(cookie?.partitionKey?.topLevelSite ?? cookie?.partitionKey)
-    );
-    return { ...result, cookies };
+    const kept = (c) =>
+      !this.is.cookieDomain(c?.domain ?? '') &&
+      !this.is.url(c?.url) &&
+      !this.is.site(c?.partitionKey?.topLevelSite ?? c?.partitionKey);
+    return { ...result, cookies: result.cookies.filter(kept) };
   }
 
-  adopt(sessionId, targetId, parent = undefined, type = undefined) {
+  adopt(sessionId, targetId, parent = undefined, type = this.targets.get(targetId)?.type) {
     if (this.sessions.has(sessionId)) return;
-    this.sessions.set(sessionId, {
-      targetId,
-      parent,
-      type: type ?? this.targets.get(targetId)?.type,
-      requests: new Map(),
-      hiddenRequests: new Set(),
-      extras: new Map(),
-      paused: new Set(),
-      streams: new Set(),
-      ...worlds(),
-    });
+    const entry = { targetId, parent, type, requests: new Map(), extras: new Map(), ...worlds() };
+    for (const name of ['hiddenRequests', 'unread', 'paused', 'streams']) entry[name] = new Set();
+    this.sessions.set(sessionId, entry);
   }
 
   async event(message) {
@@ -872,25 +872,23 @@ class Guard {
       params.responseHeaders ?? params.headers ?? params.response?.headers,
       'location'
     );
-    const hops = [
-      url,
-      params.documentURL,
-      params.redirectResponse?.url,
-      URL.parse(moved, url)?.href,
-    ];
+    const hops = [url, params.documentURL, params.redirectResponse?.url];
     const ids = [requestId, networkId].filter((id) => id !== undefined);
     if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id)))
       return this.hideRequest(session, message, ids);
+    if (this.is.url(URL.parse(moved, url)?.href)) {
+      remember(this.moving, url);
+      for (const id of ids) remember(session.unread, id);
+    }
     if (/^Fetch\.(?:requestPaused|authRequired)$/.test(method)) {
       remember(session.paused, requestId);
       return this.deliver(message);
     }
     const extra = method.endsWith('ExtraInfo');
-    if (extra && url === undefined)
-      return bounded(session.extras, requestId, [
-        ...(session.extras.get(requestId) ?? []),
-        message,
-      ]);
+    if (extra && url === undefined) {
+      const early = session.extras.get(requestId) ?? [];
+      return bounded(session.extras, requestId, [...early, message]);
+    }
     if (direct !== undefined) bounded(session.requests, requestId, direct, 4096);
     const safe = extra && this.cookieSafe(url);
     this.deliver(extra ? { ...message, params: cookieless(params, this.is, safe) } : message);
