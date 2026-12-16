@@ -177,15 +177,32 @@ async function check(t) {
   await page.goto('/');
   await ready(page);
   hits.length = 0;
+  await page.evaluate(() => document.querySelector('slicc-app').show('chat'));
   const out = await page.evaluate(rig, {
     port,
     client: CLIENT,
     signing: SIGNING_IN,
     drivable: DRIVABLE,
   });
-  for (const [key, name] of Object.keys(SIGNING_IN).entries()) {
-    out.indirect = await page.evaluate(([n, k]) => window.indirectly(n, k), [name, key]);
-  }
+  await Promise.all([
+    (async () => {
+      for (const [key, name] of Object.keys(SIGNING_IN).entries())
+        out.indirect = await page.evaluate(([n, k]) => window.indirectly(n, k), [name, key]);
+    })(),
+    page.within(60000, () => {
+      const shown = (root) => {
+        const notice = root.querySelector('[data-notice="guard-navigation"]');
+        return (
+          (notice?.checkVisibility() &&
+            notice.textContent.includes(
+              'Seven’s guard blocked navigation to idp.test (protected).'
+            )) ||
+          [...root.querySelectorAll('*')].some((el) => el.shadowRoot && shown(el.shadowRoot))
+        );
+      };
+      return shown(document);
+    }),
+  ]);
   for (const [name, row] of Object.entries(out.signing)) {
     assert.match(row.created, /^slicc: refused:/, `${name}: createTarget ${JSON.stringify(row)}`);
     assert.match(

@@ -67,6 +67,57 @@ export function createNotices({ storage = localStorage } = {}) {
   };
 }
 
+const blocked = new WeakMap();
+const BLOCK_NOTICE = 'guard-navigation';
+const BLOCK_REASONS = new Set([
+  'failed-proof',
+  'legacy-link',
+  'protected',
+  'callback',
+  'unknown-destination',
+]);
+
+export function showBlockedNavigation(host, reason, confirmed) {
+  const notices = globalThis.document?.querySelector('slicc-app')?.model?.notices;
+  if (!notices || !BLOCK_REASONS.has(reason)) return;
+  const named =
+    typeof host === 'string' && /^(?:[a-z\d.-]{1,253}|\[[\da-f:.]{2,45}\])$/i.test(host);
+  const where = named ? `to ${host}` : 'to an unknown destination';
+  const advice =
+    reason === 'legacy-link'
+      ? ' Update the SLICC app, or use slicc CLI 1.94.0 or later, then reconnect and retry.'
+      : '';
+  const body = confirmed
+    ? `Seven’s guard blocked navigation ${where} (${reason}).${advice}`
+    : `Seven’s guard asked to block navigation ${where} (${reason}), but the browser did not confirm it.${advice}`;
+  const current = blocked.get(notices);
+  if (current) {
+    current.next = body;
+    return;
+  }
+  const burst = {};
+  blocked.set(notices, burst);
+  const show = (text) => {
+    burst.next = null;
+    setTimeout(() => {
+      try {
+        if (burst.next && burst.next !== text) return show(burst.next);
+        blocked.delete(notices);
+        notices.remove(BLOCK_NOTICE);
+      } catch {}
+    }, 6000).unref?.();
+    notices.show({
+      id: BLOCK_NOTICE,
+      title: 'Browser navigation',
+      body: text,
+      tone: 'warning',
+      session: true,
+      actions: [],
+    });
+  };
+  show(body);
+}
+
 export function agentInstalling(from, to) {
   return {
     id: `agent:installing:${to}`,

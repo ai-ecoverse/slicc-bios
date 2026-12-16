@@ -5,6 +5,7 @@ import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { DEBUGGER_ROUTE_UPDATE, debuggerAdmitted, debuggerRouteSupported } from './debugger.js';
 import { crossOriginPage, emptyNoAccess, hold, inFlight, isHeld } from './held.js';
 import { nativeSubscriptions } from './link-child-proof.js';
+import { showBlockedNavigation } from './notices.js';
 
 export const PROTECTED =
   'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
@@ -5900,7 +5901,11 @@ class Guard {
       this.pauseRegistration(message) === arrival.registration
     ) {
       entry.offered?.delete(requestId);
-      void this.call('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
+      const reason =
+        this.route === 'link' && this.connection.unverifiedNavigation
+          ? 'legacy-link'
+          : 'failed-proof';
+      void this.blockRequest(params, sessionId, reason);
       if (
         params.resourceType === 'Document' &&
         params.frameId &&
@@ -5933,8 +5938,9 @@ class Guard {
     let answer = {};
     if (params.authChallenge) answer = { authChallengeResponse: { response: 'Default' } };
     else if (params.resourceType === 'Document' && this.is.url(params.request?.url)) {
-      answer = { errorReason: 'BlockedByClient' };
       this.failed(this.sessions.get(sessionId)?.targetId, params);
+      void this.blockRequest(params, sessionId, 'protected', 'Network.continueInterceptedRequest');
+      return true;
     }
     void this.call('Network.continueInterceptedRequest', { interceptionId, ...answer }, sessionId);
     return true;
@@ -5988,13 +5994,43 @@ class Guard {
     if (this.loading.size > REMEMBERED) this.loading.delete(this.loading.keys().next().value);
   }
 
+  blockRequest(params, sessionId, reason, method = 'Fetch.failRequest') {
+    const identity =
+      method === 'Fetch.failRequest'
+        ? { requestId: params.requestId }
+        : { interceptionId: params.interceptionId };
+    const answer = this.call(method, { ...identity, errorReason: 'BlockedByClient' }, sessionId);
+    const targetId = this.scopeTarget(sessionId);
+    const type = this.targets.get(targetId)?.type;
+    const root = this.mainFrame(sessionId);
+    if (
+      params.resourceType === 'Document' &&
+      params.isNavigationRequest !== false &&
+      ['page', 'webview', 'background_page'].includes(type) &&
+      params.frameId &&
+      !this.parents.has(params.frameId) &&
+      (root ? params.frameId === root : this.topFrame(targetId, { id: params.frameId }))
+    ) {
+      const url = typeof params.request?.url === 'string' ? URL.parse(params.request.url) : null;
+      const host = ['http:', 'https:'].includes(url?.protocol) ? url.hostname : '';
+      const category = reason === 'protected' && !url ? 'unknown-destination' : reason;
+      void answer
+        .then((reply) => {
+          if (reply.id !== undefined)
+            showBlockedNavigation(
+              host,
+              category,
+              Boolean(!reply.error && reply.result && reply.sessionId === sessionId)
+            );
+        })
+        .catch(() => {});
+    }
+    return answer;
+  }
+
   async failDocument(params, sessionId, targetId) {
     const load = this.loading.get(this.loadKey(targetId, params.networkId));
-    const answer = await this.call(
-      'Fetch.failRequest',
-      { requestId: params.requestId, errorReason: 'BlockedByClient' },
-      sessionId
-    );
+    const answer = await this.blockRequest(params, sessionId, 'protected');
     if (!answer.error) this.settleLoad(load);
   }
 

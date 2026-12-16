@@ -178,7 +178,7 @@ playwright-cli open https://example.com && playwright-cli snapshot
 
 Every connection goes through SLICC's guard, which keeps SLICC's pages, the vault and `sliccy.ai` out of reach (no driving, reading, closing, cookies or storage) and holds sign-in popups for life so no program reads a token. The **Browser** panel shows the tabs programs drive and what they did. See [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp) for the commands and [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers) for what counts as protected.
 
-If Seven can't verify a page request on an older browser link, it stops the request. Look in **Network** for the note on the linked computer. Update the SLICC app, or use **slicc CLI 1.94.0 or later**, then reconnect and retry.
+When Seven’s guard stops a main-page navigation, Seven shows a brief notice naming only the destination hostname and the reason. If the browser doesn’t confirm the block, the notice says so. A block page without this notice is not proof that Seven caused it. On an older browser link the notice and the linked computer in **Network** give update advice: update the SLICC app, or use **slicc CLI 1.94.0 or later**, then reconnect and retry.
 
 On a native CLI link that supports placement records, the guard uses records from its own connection only. Same-origin code with a raw link session can open a separate stream and observe the order and timing of placement changes, including changes whose details are hidden. Those records cannot authorize a request on the guard’s stream. Ordinary CDP clients receive no placement records.
 

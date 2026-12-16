@@ -3,6 +3,7 @@ import test from 'node:test';
 import { browserHook, browserOpener } from '../../src/seed/cdp.js';
 import { answerLink, cdpConnection, device, linkExit, offerLink } from '../../src/seed/link.js';
 import { FakePeer } from './fake-peer.mjs';
+import { noticeOwner } from './guard-notice-fixture.mjs';
 import { flush, ordinary, plainFrame, protectedOrigin } from './guard-ordering-fixture.mjs';
 
 const nonce = '17'.repeat(16);
@@ -329,6 +330,7 @@ for (const [version, legacy, url, patterns, advice] of [
   test(`an unverified root GET to ${url} on a modeled ${version} ${legacy ? 'plain' : 'placement'} OPEN is refused; update advice: ${advice}`, {
     timeout: 5000,
   }, async (t) => {
+    const { notices } = noticeOwner(t);
     let changes = 0;
     const r = await row(t, { version, legacy, patterns, changed: () => changes++ });
     const note = () => device(r.links().links.get('fixture')).note;
@@ -352,6 +354,11 @@ for (const [version, legacy, url, patterns, advice] of [
     assert.ok((await r.send('Fetch.continueRequest', { requestId: 'pause' }, r.session)).error);
     assert.deepEqual(r.terminal('pause'), ['Fetch.failRequest']);
     assert.equal(changes, Number(advice));
+    const reason = advice ? 'legacy-link' : 'failed-proof';
+    assert.equal(
+      notices.list()[0]?.body,
+      `Seven’s guard blocked navigation to ${new URL(url).hostname} (${reason}).${advice ? ' Update the SLICC app, or use slicc CLI 1.94.0 or later, then reconnect and retry.' : ''}`
+    );
     if (advice) assert.match(note(), /Update the SLICC app, or use slicc CLI 1\.94\.0 or later/);
     else assert.equal(note(), undefined);
   });
