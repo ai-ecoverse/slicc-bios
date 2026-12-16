@@ -1,0 +1,1 @@
+{"candidate":"da9d674599f97146776fae9d534cd7d6dd57a96c","branch":"bb/b2020-frame-callback-refusals-thr_wc93jimifg","family":"frame-callback","files":["test/integration/guard-extension-error-frame.test.mjs","test/integration/guard-error-protected-real.test.mjs","test/integration/guard-frame-error-protected.test.mjs"]}
