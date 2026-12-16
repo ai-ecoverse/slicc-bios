@@ -1,0 +1,1 @@
+{"candidate":"3de578a9e00ca74f31e8f1406ca48328cfffb965","branch":"bb/b2020-restore-red-family-document-restore-and-qu-thr_dgugmvtxir","family":"restore","files":["test/integration/guard-restored-quarantine.test.mjs","test/integration/guard-state-error-seal.test.mjs","test/integration/guard-engine-2c.test.mjs","test/integration/guard-state-rendering.test.mjs"]}
