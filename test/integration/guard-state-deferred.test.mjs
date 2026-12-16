@@ -11,7 +11,7 @@ import {
   protocol,
 } from './guard-state-fixture.mjs';
 
-async function blocked(t, protect, before) {
+async function blocked(t, protect, before, loaderId = 'deferred-error-loader') {
   const wire = protocol(t, protect);
   const entry = wire.target('deferred');
   const session = await wire.attach('deferred');
@@ -29,7 +29,7 @@ async function blocked(t, protect, before) {
     },
   });
   await flush();
-  entry.tree.frame = { ...errorFrame('deferred'), loaderId: 'deferred-error-loader' };
+  entry.tree.frame = { ...errorFrame('deferred'), ...(loaderId === null ? {} : { loaderId }) };
   entry.info.url = entry.tree.frame.url;
   wire.emit({
     method: 'Page.frameNavigated',
@@ -282,27 +282,6 @@ for (const outcome of ['refused', 'missing', 'wrong session', 'changed loader'])
   });
 }
 
-test('an earlier fresh guardian tree consumes the blocked-root wake exactly once', {
-  timeout: 5000,
-}, async (t) => {
-  const { wire, entry } = await blocked(t);
-  const mark = wire.sent.length;
-  entry.info.url = failed;
-  await wire.send('Target.getTargetInfo', { targetId: 'deferred' });
-  await flush();
-  const proofs = () =>
-    wire.sent
-      .slice(mark)
-      .filter((m) => m.method === 'Page.getFrameTree' && m.sessionId === 'guard-deferred');
-  const checked = proofs().length;
-  assert.ok(checked > 0);
-  assert.equal(wipes(wire).length, 1);
-  t.mock.timers.tick(10000);
-  await flush();
-  assert.equal(proofs().length, checked);
-  assert.equal(wipes(wire).length, 1);
-});
-
 for (const exit of ['navigation', 'close']) {
   test(`a fresh blank proof cannot act after ${exit} supersedes the wake`, {
     timeout: 5000,
@@ -364,6 +343,27 @@ test('a blank commit alone does not release a read when the private navigation r
   );
   assert.equal(wipes(wire).length, 1);
 });
+
+for (const loader of ['missing', 'empty']) {
+  test(`a sealed top committed without a loader is never blanked: ${loader}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const loaderId = loader === 'empty' ? '' : null;
+    const { wire, session } = await blocked(t, undefined, undefined, loaderId);
+    t.mock.timers.tick(4999);
+    await flush();
+    assert.equal(wipes(wire).length, 0);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(wipes(wire).length, 0);
+    const mark = wire.sent.length;
+    assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
+    assert.ok(!wire.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
+    t.mock.timers.tick(10000);
+    await flush();
+    assert.equal(wipes(wire).length, 0);
+  });
+}
 
 const denials = (wire) => wire.sent.filter((m) => m.method === 'Fetch.failRequest');
 

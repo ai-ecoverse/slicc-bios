@@ -1638,8 +1638,6 @@ class Guard {
     const placementRevision = this.revisions.get(placement);
     const nav = this.navSessions.get(sessionId);
     const revision = this.revisions.get(nav?.targetId);
-    const scrub = observe && method === 'Page.getFrameTree' ? nav?.scrubTicket : null;
-    const until = Date.now() + ANSWER_MS;
     const work = new Promise((resolve) => {
       const id = ++this.next;
       let timer;
@@ -1651,7 +1649,6 @@ class Guard {
           if (nav?.session === sessionId) this.recordDocument(nav.targetId, tree?.frame);
           this.rememberTreeError(tree, sessionId, nav, revision);
           if (!nav) await this.rememberExistingNavError(message.result?.frameTree, sessionId);
-          if (scrub) scrub.observe(message, until);
         }
         const owner = this.scopes.get(placement)?.sessionId;
         if (
@@ -6109,20 +6106,6 @@ class Guard {
           done(ticket.ack.loaderId === undefined || ticket.ack.loaderId === frame.loaderId);
         return true;
       };
-      ticket.observe = (answer, until) => {
-        if (
-          nav.scrubTicket !== ticket ||
-          !ticket.denial ||
-          ticket.moved ||
-          ticket.checking ||
-          nav.retried ||
-          Date.now() >= until
-        )
-          return;
-        if (!proved(answer, this.documentFrames(answer.result?.frameTree))) return;
-        clearTimeout(nav.scrubTimer);
-        void blank();
-      };
       const probe = async () => {
         const answer = await this.scrubTree(nav);
         if (nav.scrubTicket !== ticket) return;
@@ -6157,15 +6140,6 @@ class Guard {
 
   declinedBlank(nav, frame) {
     return typeof frame?.loaderId === 'string' && frame.loaderId === nav.declinedBlank;
-  }
-
-  scrubCommand({ method, sessionId, params = {} }) {
-    const close = method === 'Target.closeTarget' && sessionId === undefined;
-    if (!close && (!MOVES.has(method) || !this.shown.has(sessionId))) return;
-    const nav = this.navs.get(close ? params.targetId : this.sessions.get(sessionId)?.targetId);
-    if (!nav?.scrubTicket?.denial) return;
-    if (params.frameId === undefined || params.frameId === nav.scrubDocument?.id)
-      nav.scrubTicket.moved = true;
   }
 
   wiping(nav, frame, sessionId) {
@@ -10224,7 +10198,6 @@ class Guard {
       }
       this.commands.set(key, message);
       this.arrivals.set(message, ++this.clock);
-      this.scrubCommand(message);
       if (
         (this.quarantined.has(message.sessionId) && !RECOVERS.has(message.method)) ||
         (contentRead(message.method) && this.errorDocument(message.sessionId, message.method))

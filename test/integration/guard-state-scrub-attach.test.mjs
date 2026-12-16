@@ -35,7 +35,7 @@ for (const metadata of ['failed URL', 'chrome-error']) {
     assert.equal((await creating.answer).result.targetId, 'created-scrub');
     wire.hold(() => false);
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    entry.tree.frame = errorFrame('created-scrub');
+    entry.tree.frame = { ...errorFrame('created-scrub'), loaderId: 'created-scrub-error-loader' };
     entry.info.url =
       metadata === 'failed URL' ? `${failed}?private-query#private-fragment` : errorPage;
     entry.info.title = 'private-title';

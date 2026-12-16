@@ -110,7 +110,7 @@ function catalogProtocol(t) {
     targetId,
     block(held = false) {
       wipeHeld = held;
-      frame = errorFrame('physical-catalog-root');
+      frame = { ...errorFrame('physical-catalog-root'), loaderId: 'catalog-error-loader' };
       info = { ...info, url: frame.url, title: '' };
       emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
     },
