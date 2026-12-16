@@ -248,6 +248,27 @@ export function attachReport(snapshot, details) {
 }
 
 const SRCDOC_URL = /^about:srcdoc(?:[?#]|$)/i;
+const SHAPE_METHODS = new Set([
+  'Target.getTargetInfo',
+  'Target.getTargets',
+  'Target.attachToTarget',
+  'Target.detachFromTarget',
+  'Target.setAutoAttach',
+  'Target.attachedToTarget',
+  'Target.detachedFromTarget',
+  'Target.targetInfoChanged',
+  'Target.targetDestroyed',
+  'Page.getFrameTree',
+  'Page.enable',
+  'Page.frameAttached',
+  'Page.frameDetached',
+  'Page.frameNavigated',
+  'DOM.getDocument',
+  'DOM.disable',
+  'Runtime.executionContextCreated',
+  'Runtime.runIfWaitingForDebugger',
+]);
+const SHAPE_TYPES = new Set(['page', 'iframe']);
 
 function infos(row) {
   const params = row.params ?? {};
@@ -257,15 +278,17 @@ function infos(row) {
 
 function errorKind(value) {
   const text = value?.message;
-  if (typeof text !== 'string') return 'error';
-  if (text.startsWith('slicc: refused:')) return 'refused';
-  return native.has(text) ? 'native' : 'error';
+  if (typeof text !== 'string') return 'unmeasured';
+  if (known.has(text)) return 'refused';
+  return native.has(text) ? 'native' : 'unmeasured';
 }
 
+const kind = (type) => (SHAPE_TYPES.has(type) ? type : 'unmeasured');
+
 export function attachShape(snapshot) {
-  if (!snapshot) return { unmeasured: true };
+  if (!snapshot?.records) return { unmeasured: true };
   const child = snapshot.command?.params?.targetId;
-  const records = snapshot.records ?? [];
+  const records = snapshot.records;
   const parent = records
     .flatMap(infos)
     .find((info) => info.targetId === child && typeof info.parentId === 'string')?.parentId;
@@ -275,27 +298,28 @@ export function attachShape(snapshot) {
   const asked = new Map();
   const steps = [];
   for (const row of records) {
+    const method = SHAPE_METHODS.has(row.method) ? row.method : 'unmeasured';
     const key = JSON.stringify([row.sessionId ?? null, row.id]);
     const via =
       row.sessionId === undefined
         ? role(row.params?.targetId)
         : sessions.has(row.sessionId)
           ? role(sessions.get(row.sessionId))
-          : 'session';
-    const step = [row.direction, row.method, via];
-    if (row.direction === 'out' && row.method === 'Target.attachToTarget')
+          : 'unmeasured';
+    const step = [row.direction === 'out' ? 'out' : 'in', method, via];
+    if (row.direction === 'out' && method === 'Target.attachToTarget')
       asked.set(key, row.params?.targetId);
-    if (row.direction === 'in' && row.method === 'Target.attachedToTarget') {
+    if (row.direction === 'in' && method === 'Target.attachedToTarget') {
       sessions.set(row.params?.sessionId, row.params?.targetInfo?.targetId);
-      step.push(role(row.params?.targetInfo?.targetId), row.params?.targetInfo?.type ?? null);
+      step.push(role(row.params?.targetInfo?.targetId), kind(row.params?.targetInfo?.type));
     }
     if (row.direction === 'in' && row.id !== undefined) {
       if (row.error) step.push(errorKind(row.error));
-      else if (row.method === 'Target.attachToTarget') {
+      else if (method === 'Target.attachToTarget') {
         const session = row.result?.sessionId;
         if (session) sessions.set(session, asked.get(key));
         step.push(session ? 'session' : 'none');
-      } else if (row.method === 'Page.getFrameTree') {
+      } else if (method === 'Page.getFrameTree') {
         const root = row.result?.frameTree?.frame;
         step.push({
           srcdoc: SRCDOC_URL.test(root?.url ?? ''),
@@ -303,12 +327,12 @@ export function attachShape(snapshot) {
           parented: typeof root?.parentId === 'string',
           loader: typeof root?.loaderId === 'string' && root.loaderId.length > 0,
           unreachable: root?.unreachableUrl !== undefined,
-          children: Math.min(row.result?.frameTree?.childFrames?.length ?? 0, 9),
+          children: (row.result?.frameTree?.childFrames?.length ?? 0) > 0,
         });
-      } else if (row.method === 'Target.getTargetInfo') {
+      } else if (method === 'Target.getTargetInfo') {
         const info = row.result?.targetInfo;
-        step.push(role(info?.targetId), info?.type ?? null, role(info?.parentId));
-      } else step.push('ok');
+        step.push(role(info?.targetId), kind(info?.type), role(info?.parentId));
+      } else step.push(method === 'unmeasured' ? 'unmeasured' : 'ok');
     }
     steps.push(step);
   }

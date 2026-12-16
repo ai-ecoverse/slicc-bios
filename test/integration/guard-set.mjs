@@ -36,6 +36,7 @@ import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const { run, summary } = await loadFixtureRunner('standard');
+const shapes = new Map();
 const SHAPED = new Set([
   'C3.protected-parent-sandboxed-srcdoc',
   'C3.protected-parent-sandboxed-srcdoc.page',
@@ -967,12 +968,12 @@ export async function guardHost(
                     timer = setTimeout(() => reject(new Error('diagnostic deadline')), 15000);
                   }),
                 ]);
-                if (capture === 'all')
-                  console.log(
-                    'GUARD-ATTACH-SHAPE',
-                    JSON.stringify({ id: vector.id, variant, path, ...attachShape(snapshot) })
-                  );
-                else if (snapshot) {
+                if (capture === 'all') {
+                  const key = `${path} ${vector.id} ${variant}`;
+                  const kept = shapes.get(key) ?? [];
+                  if (kept.length < 4) kept.push(attachShape(snapshot));
+                  shapes.set(key, kept);
+                } else if (snapshot) {
                   const { records, ...report } = attachReport(snapshot, {
                     id: vector.id,
                     target,
@@ -1244,6 +1245,18 @@ export function shared(path, { variants, except = [], group, part }, test) {
             process.stdout.write(
               `GUARD-FRAMES ${path} ${row.id} ${target} ${variant} ${JSON.stringify({ ...evidence.get(row.id), observations: row.observations })}\n`
             );
+        }
+        for (const row of execution.results) {
+          const key = `${path} ${row.id} ${variant}`;
+          if (failing(row) && shapes.has(key))
+            console.log(
+              'GUARD-ATTACH-SHAPE',
+              path,
+              row.id,
+              variant,
+              JSON.stringify(shapes.get(key))
+            );
+          shapes.delete(key);
         }
       }
       const failed = results.filter((row) => row.variant === variant && failing(row));
