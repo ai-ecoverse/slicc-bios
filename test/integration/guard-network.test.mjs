@@ -369,7 +369,7 @@ test('a cookie read naming an unparseable URL is refused; one naming seven is fi
   await refused(
     browser,
     'Network.getCookies',
-    { urls: ['http://exa%20mple.sliccy.ai/'] },
+    { urls: ['http://exa%20mple.sliccy.ai:8080/doc'] },
     session,
     PROTECTED
   );
@@ -411,4 +411,24 @@ test('sign-in cookies on a host under a protected cookie domain pass; protected 
     [back.blockedCookies, back.headersText, back.cookiePartitionKey],
     [[], '', undefined]
   );
+});
+
+test('the redirect extra info that arrives after its hop into seven is shown once; the protected response after it is not', async (t) => {
+  const { browser, session } = await attached(t);
+  const emit = (method, params) => browser.emit({ method, sessionId: session, params });
+  emit('Network.requestWillBeSent', { requestId: 'r', request: { url: `${OTHER}/go` } });
+  emit('Network.requestWillBeSent', {
+    requestId: 'r',
+    request: { url: `${SEVEN}/next` },
+    redirectResponse: { url: `${OTHER}/go`, status: 302 },
+  });
+  const extra = (statusCode, headers) =>
+    emit('Network.responseReceivedExtraInfo', { requestId: 'r', statusCode, headers });
+  extra(302, { Location: '/elsewhere' });
+  extra(302, { Location: `${SEVEN}/next#part`, 'Set-Cookie': 'a=1; Domain=.sliccy.ai' });
+  extra(302, { Location: `${SEVEN}/next` });
+  extra(200, { 'Content-Type': 'text/html' });
+  await flush();
+  const shown = browser.events('Network.responseReceivedExtraInfo').map((m) => m.params.headers);
+  assert.deepEqual(shown, [{ Location: 'https://seven.sliccy.ai' }]);
 });

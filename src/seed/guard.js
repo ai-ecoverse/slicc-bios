@@ -285,17 +285,15 @@ function mentions(value, is, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 4) return found;
   for (const [key, item] of Object.entries(value)) {
     const values = [item].flat();
-    if (key === 'storageKey' && typeof item === 'string') {
-      found.named = true;
-      found.protected ||= is.storageKey(item);
-    } else if (ORIGIN_KEYS.has(key) && values.every((entry) => typeof entry === 'string')) {
-      found.named = true;
-      found.protected ||= values.some((entry) => is.site(entry));
-    } else if (item && typeof item === 'object') {
-      const inner = mentions(item, is, depth + 1);
-      found.named ||= inner.named;
-      found.protected ||= inner.protected;
-    }
+    const urls = ORIGIN_KEYS.has(key) && values.every((entry) => typeof entry === 'string');
+    const inner =
+      key === 'storageKey' && typeof item === 'string'
+        ? { named: true, protected: is.storageKey(item) }
+        : urls
+          ? { named: true, protected: values.some((entry) => is.site(entry)) }
+          : mentions(item, is, depth + 1);
+    found.named ||= inner.named;
+    found.protected ||= inner.protected;
   }
   return found;
 }
@@ -404,7 +402,7 @@ function paramRefusal(is, method, params) {
     return is.url(params.url) ? PROTECTED : inherits(params.url) ? INHERITED : null;
   if (URLED.has(method) && is.url(params.url)) return PROTECTED;
   const urls = COOKIE_READS.has(method) ? [params.urls ?? []].flat() : [];
-  if (urls.some((u) => typeof u === 'string' && !URL.parse(u))) return PROTECTED;
+  if (urls.some((u) => typeof u === 'string' && is.unparseable(u))) return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
   const batch = method === 'Network.setCookies' || method === 'Storage.setCookies';
   const cookies = !batch ? [params] : Array.isArray(params.cookies) ? params.cookies : [null];
@@ -455,17 +453,16 @@ class Guard {
   internal(method, params = {}, sessionId = undefined, ms = SETUP_MS) {
     if (this.closed) return Promise.resolve(answerOf('closed'));
     const id = this.next++;
-    return new Promise((resolve) => {
-      const done = (answer) => {
-        clearTimeout(timer);
-        this.internals.delete(id);
-        resolve(answer);
-      };
-      const timer = setTimeout(() => done(answerOf('timeout')), ms);
-      timer.unref?.();
-      this.internals.set(id, done);
-      this.connection.send(JSON.stringify({ id, method, params, ...scoped(sessionId) }));
+    const { promise, resolve } = Promise.withResolvers();
+    const timer = setTimeout(() => this.internals.get(id)?.(answerOf('timeout')), ms);
+    timer.unref?.();
+    this.internals.set(id, (answer) => {
+      clearTimeout(timer);
+      this.internals.delete(id);
+      resolve(answer);
     });
+    this.connection.send(JSON.stringify({ id, method, params, ...scoped(sessionId) }));
+    return promise;
   }
 
   deliver(message) {
@@ -656,12 +653,9 @@ class Guard {
   }
 
   hidden(info, parent) {
+    if (this.heldLine(info)) hold(info.targetId);
     if (this.cut.has(info.targetId) || isHeld(info.targetId) || this.is.target(info)) return true;
     if (info.type === 'browser') return true;
-    if (this.heldLine(info)) {
-      hold(info.targetId);
-      return true;
-    }
     if (info.type === 'tab') return this.twinHidden(info);
     if (info.type === 'iframe' && !parent) {
       const owner = this.targets.get(info.parentFrameId);
@@ -681,9 +675,7 @@ class Guard {
     let guardian = this.guardians.get(targetId);
     if (!guardian) {
       guardian = { sessionId: null, frames: new Map(), ...worlds() };
-      guardian.attached = new Promise((resolve) => {
-        guardian.armed = resolve;
-      });
+      ({ promise: guardian.attached, resolve: guardian.armed } = Promise.withResolvers());
       guardian.checked = this.arm(targetId, guardian, mode);
       guardian.ready = mode === 'paused' ? guardian.attached : guardian.checked;
       this.guardians.set(targetId, guardian);
@@ -701,10 +693,9 @@ class Guard {
     guardian.sessionId = sessionId;
     const current = () => this.guardians.get(targetId) === guardian;
     if (mode === 'watch') {
-      const committed = new Promise((resolve) => {
-        guardian.committed = resolve;
-        setTimeout(resolve, WATCH_MS).unref?.();
-      });
+      const { promise: committed, resolve } = Promise.withResolvers();
+      guardian.committed = resolve;
+      setTimeout(resolve, WATCH_MS).unref?.();
       await this.internal('Page.enable', {}, sessionId);
       await committed;
       if (!current()) return false;
@@ -843,7 +834,8 @@ class Guard {
 
   adopt(sessionId, targetId, parent = undefined, type = this.targets.get(targetId)?.type) {
     if (this.sessions.has(sessionId)) return;
-    const entry = { targetId, parent, type, requests: new Map(), extras: new Map(), ...worlds() };
+    const entry = { targetId, parent, type, ...worlds() };
+    for (const name of ['requests', 'extras', 'hops']) entry[name] = new Map();
     for (const name of ['hiddenRequests', 'unread', 'paused', 'streams']) entry[name] = new Set();
     this.sessions.set(sessionId, entry);
   }
@@ -874,8 +866,19 @@ class Guard {
     );
     const hops = [url, params.documentURL, params.redirectResponse?.url];
     const ids = [requestId, networkId].filter((id) => id !== undefined);
-    if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id)))
+    const hop = method === 'Network.responseReceivedExtraInfo' && session.hops.get(requestId);
+    const to = (href) => URL.parse(href ?? '', hop?.from)?.href.split('#')[0];
+    if (hop && to(moved) === to(hop.to)) {
+      session.hops.delete(requestId);
+      const clean = cookieless(params, this.is, this.cookieSafe(hop.from));
+      return this.deliver({ ...message, params: clean });
+    }
+    if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id))) {
+      const from = params.redirectResponse?.url;
+      if (direct && from && !this.is.url(from))
+        bounded(session.hops, requestId, { from, to: direct });
       return this.hideRequest(session, message, ids);
+    }
     if (this.is.url(URL.parse(moved, url)?.href)) {
       remember(this.moving, url);
       for (const id of ids) remember(session.unread, id);
@@ -967,15 +970,15 @@ class Guard {
   async admit(message, parent, mode) {
     const { params, sessionId: parentId } = message;
     const { sessionId, targetInfo: info, waitingForDebugger } = params;
-    let shown = info;
+    let targetInfo = info;
     let admitted = !this.hidden(info, parent);
     if (admitted && GUARDED_TYPES.has(info.type))
       admitted = await this.guardian(info.targetId, mode);
     if (admitted && mode === 'watch') {
       const { targetId } = info;
-      shown = (await this.internal('Target.getTargetInfo', { targetId })).result?.targetInfo;
-      this.note(shown);
-      admitted = Boolean(shown) && !this.hidden(shown, parent);
+      targetInfo = (await this.internal('Target.getTargetInfo', { targetId })).result?.targetInfo;
+      this.note(targetInfo);
+      admitted = Boolean(targetInfo) && !this.hidden(targetInfo, parent);
     }
     if (!admitted && parent?.type === 'tab') this.cutTarget(parent.targetId);
     if (!admitted || this.cut.has(info.targetId)) {
@@ -986,7 +989,6 @@ class Guard {
     this.adopt(sessionId, info.targetId, parentId, info.type);
     this.shown.add(info.targetId);
     const waiting = waitingForDebugger && mode !== 'watch';
-    const targetInfo = shown;
     this.deliver({ ...message, params: { ...params, targetInfo, waitingForDebugger: waiting } });
     this.held.get(info.targetId)?.();
   }
