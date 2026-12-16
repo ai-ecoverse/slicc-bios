@@ -31,9 +31,158 @@ function fixture() {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+const METHODS = new Set([
+  'Target.getTargets',
+  'Target.getTargetInfo',
+  'Target.attachToTarget',
+  'Target.detachFromTarget',
+  'Target.setAutoAttach',
+  'Target.activateTarget',
+  'Page.enable',
+  'Page.getFrameTree',
+  'Page.getNavigationHistory',
+  'Page.createIsolatedWorld',
+  'Page.captureScreenshot',
+  'Runtime.enable',
+  'Runtime.disable',
+  'Runtime.evaluate',
+  'Runtime.getProperties',
+  'Runtime.releaseObjectGroup',
+  'Runtime.runIfWaitingForDebugger',
+  'DOM.enable',
+  'DOM.disable',
+  'DOM.describeNode',
+  'DOM.getDocument',
+  'DOMSnapshot.captureSnapshot',
+  'Fetch.enable',
+  'Network.enable',
+  'Network.setBypassServiceWorker',
+  'Overlay.setShowHinge',
+]);
+const PATHS = new Set(['/json/version', '/json/list', '/json']);
+
+function covered(spans) {
+  let total = 0;
+  let end = -Infinity;
+  for (const [s, e] of [...spans].sort((a, b) => a[0] - b[0])) {
+    if (s > end) {
+      total += e - s;
+      end = e;
+    } else if (e > end) {
+      total += e - end;
+      end = e;
+    }
+  }
+  return total;
+}
+
+function profiler() {
+  let open = null;
+  const ops = {};
+  const shape = (n) => Number(n.toFixed(1));
+  return {
+    begin() {
+      open = { at: performance.now(), spans: [], pending: new Map(), events: 0 };
+    },
+    send(conn, text) {
+      if (!open) return;
+      let message;
+      try {
+        message = JSON.parse(text);
+      } catch {
+        return;
+      }
+      if (!Number.isInteger(message.id)) return;
+      open.pending.set(`${conn}:${message.id}`, {
+        at: performance.now(),
+        method: METHODS.has(message.method) ? message.method : 'other',
+        kind: message.id >= 2 ** 30 ? 'internal' : 'forwarded',
+      });
+    },
+    reply(conn, text) {
+      if (!open) return;
+      const id = /^\{"id":(\d+)/.exec(text)?.[1];
+      if (id === undefined) {
+        open.events += 1;
+        return;
+      }
+      const call = open.pending.get(`${conn}:${id}`);
+      if (!call) return;
+      open.pending.delete(`${conn}:${id}`);
+      open.spans.push({ ...call, end: performance.now() });
+    },
+    http(path, at) {
+      if (open && at >= open.at)
+        open.spans.push({
+          at,
+          end: performance.now(),
+          method: PATHS.has(path) ? `GET ${path}` : 'GET other',
+          kind: 'http',
+        });
+    },
+    end(name, timed, ms) {
+      const done = open;
+      open = null;
+      if (!timed || !done) return;
+      const stop = performance.now();
+      const spans = done.spans;
+      const of = (pick) => spans.filter(pick).map((s) => [s.at, s.end]);
+      const sum = (pick) => spans.filter(pick).reduce((n, s) => n + (s.end - s.at), 0);
+      const row = {
+        benchMs: ms,
+        windowMs: shape(stop - done.at),
+        upstreamCovered: shape(covered(of(() => true))),
+        internalCovered: shape(covered(of((s) => s.kind === 'internal'))),
+        forwardedCovered: shape(covered(of((s) => s.kind === 'forwarded'))),
+        httpCovered: shape(covered(of((s) => s.kind === 'http'))),
+        internalSum: shape(sum((s) => s.kind === 'internal')),
+        forwardedSum: shape(sum((s) => s.kind === 'forwarded')),
+        firstSend: shape(spans.length ? Math.min(...spans.map((s) => s.at)) - done.at : 0),
+        afterLast: shape(spans.length ? stop - Math.max(...spans.map((s) => s.end)) : 0),
+        unanswered: done.pending.size,
+        events: done.events,
+        calls: {},
+      };
+      row.notUpstream = shape(row.windowMs - row.upstreamCovered);
+      for (const s of spans) {
+        const key = `${s.kind} ${s.method}`;
+        const c = (row.calls[key] ??= { count: 0, sumMs: 0, spans: [] });
+        c.count += 1;
+        c.sumMs += s.end - s.at;
+        c.spans.push([s.at, s.end]);
+      }
+      for (const c of Object.values(row.calls)) {
+        c.coveredMs = shape(covered(c.spans));
+        c.sumMs = shape(c.sumMs);
+        delete c.spans;
+      }
+      (ops[name] ??= []).push(row);
+    },
+    summary() {
+      const out = {};
+      for (const [name, rows] of Object.entries(ops)) {
+        const fields = Object.keys(rows[0]).filter((k) => k !== 'calls');
+        const entry = { rounds: rows.length };
+        for (const k of fields) entry[k] = median(rows.map((r) => r[k]));
+        const keys = new Set(rows.flatMap((r) => Object.keys(r.calls)));
+        entry.calls = {};
+        for (const key of [...keys].sort()) {
+          const pick = (f) => median(rows.map((r) => r.calls[key]?.[f] ?? 0));
+          entry.calls[key] = { count: pick('count'), sumMs: pick('sumMs'), coveredMs: pick('coveredMs') };
+        }
+        out[name] = entry;
+      }
+      return out;
+    },
+  };
+}
+
 function recording(port) {
   const seen = { snapshot: null };
+  const profile = profiler();
+  let connections = 0;
   const server = createServer(async (req, res) => {
+    const at = performance.now();
     try {
       const answer = await fetch(`http://127.0.0.1:${port}${req.url}`);
       const body = (await answer.text()).replaceAll(
@@ -42,6 +191,7 @@ function recording(port) {
       );
       res.writeHead(answer.status, { 'content-type': 'application/json' });
       res.end(body);
+      profile.http(new URL(req.url, 'http://x').pathname, at);
     } catch {
       res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'the benchmark browser is unavailable' }));
@@ -53,6 +203,7 @@ function recording(port) {
     });
     const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
     wss.handleUpgrade(req, socket, head, (client) => {
+      const conn = ++connections;
       const early = [];
       upstream.on('open', () => {
         for (const text of early.splice(0)) upstream.send(text);
@@ -65,9 +216,12 @@ function recording(port) {
         }
         if (upstream.readyState === WebSocket.OPEN) upstream.send(text);
         else early.push(text);
+        profile.send(conn, text);
       });
       upstream.on('message', (data) => {
-        if (client.readyState === WebSocket.OPEN) client.send(data.toString());
+        const text = data.toString();
+        if (client.readyState === WebSocket.OPEN) client.send(text);
+        profile.reply(conn, text);
       });
       client.on('close', () => upstream.close());
       upstream.on('close', () => client.close());
@@ -78,6 +232,7 @@ function recording(port) {
       resolve({
         port: server.address().port,
         seen,
+        profile,
         close: () =>
           new Promise((done) => {
             server.close(done);
@@ -345,11 +500,13 @@ test('guard overhead: snapshot and screenshot through seven, the link and the CL
     screenshot: `${pw} screenshot --tab ${target} --filename /tmp/bench.png`,
   };
   const bench = await shell(page);
-  const throughSeven = async (name, cmd) => {
+  const throughSeven = async (name, cmd, timed = false) => {
+    proxy.profile.begin();
     const out = await bench.run(
       `a=\${EPOCHREALTIME/./}; ${cmd} > /tmp/bench.out 2>&1; r=$?; b=\${EPOCHREALTIME/./}; [ $r = 0 ] || { head -c 600 /tmp/bench.out; echo; }; echo "BENCH $r $((b - a))"`
     );
     const [, code, us] = /^BENCH (\d+) (\d+)\r?$/m.exec(out);
+    proxy.profile.end(name, timed, tenth(Number(us) / 1000));
     assert.equal(code, '0', `${name} failed:\n${out.slice(-3000)}`);
     return Number(us) / 1000;
   };
@@ -362,12 +519,13 @@ test('guard overhead: snapshot and screenshot through seven, the link and the CL
   for (const name of Object.keys(ops)) samples[name] = { guarded: [], unguarded: [] };
   for (let round = 0; round < WARMUP + ROUNDS; round += 1) {
     const timed = round >= WARMUP;
-    const start = await throughSeven('start', 'playwright-cli --version');
+    const start = await throughSeven('start', 'playwright-cli --version', timed);
     if (timed) samples.start.guarded.push(tenth(start));
     for (const [name, cmd] of Object.entries(ops)) {
       const sides = round % 2 ? ['unguarded', 'guarded'] : ['guarded', 'unguarded'];
       for (const side of sides) {
-        const ms = side === 'guarded' ? await throughSeven(name, cmd) : await inChrome(name);
+        const ms =
+          side === 'guarded' ? await throughSeven(name, cmd, timed) : await inChrome(name);
         if (timed) samples[name][side].push(tenth(ms));
       }
     }
@@ -384,5 +542,6 @@ test('guard overhead: snapshot and screenshot through seven, the link and the CL
   }
   console.table(report);
   console.log(`guard overhead samples: ${JSON.stringify(samples)}`);
+  console.log(`guard overhead profile: ${JSON.stringify(proxy.profile.summary())}`);
   for (const name of ['snapshot', 'screenshot']) bounded(name, samples[name], WARMUP);
 });
