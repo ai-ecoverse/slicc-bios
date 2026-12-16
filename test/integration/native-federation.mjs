@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { findBrowser } from '@ai-ecoverse/slicc-cdp';
-import { nativeBrowser } from './native-jerk-case.mjs';
-import { within } from './remote-cdp-waits.mjs';
+import { nativeBrowser, nativeHome } from './native-jerk-case.mjs';
 
 export const hosted = {
   skip:
@@ -51,12 +47,7 @@ async function sites(cleanup) {
 export async function nativeFederation(t, version) {
   const executable = process.env.CHROME_PATH ?? (await findBrowser())?.executable;
   assert.ok(executable, 'hosted Chrome for Testing is required');
-  const home = await mkdtemp(join(tmpdir(), 'native-federated-'));
-  const cleanups = [() => rm(home, { recursive: true, force: true })];
-  const cleanup = (f) => cleanups.push(f);
-  t.after(async () => {
-    for (const close of cleanups.reverse()) await within(close(), 10000, 'native fixture shutdown');
-  });
+  const { home, cleanup } = await nativeHome(t);
   const site = await sites(cleanup);
   const { page, context } = await nativeBrowser(home, {
     version,

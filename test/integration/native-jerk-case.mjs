@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@ai-ecoverse/slicc-shared-web/harness';
@@ -11,6 +12,7 @@ import { devtools } from './chrome.mjs';
 import { fetchReleaseBytes } from './extension-download.mjs';
 import { provider } from './native-jerk-provider.mjs';
 import { realVault } from './real-vault.mjs';
+import { within } from './remote-cdp-waits.mjs';
 
 export const driver = fileURLToPath(import.meta.url);
 const releases = {
@@ -77,7 +79,7 @@ async function timed(work, ms) {
   }
 }
 
-async function guest({ command, config, name, variable }) {
+export async function guest({ command, config, name, variable }) {
   const client = await globalThis.sliccKernelClient();
   try {
     const run = (argv) => client.run(argv, { cwd: '/home' });
@@ -143,6 +145,16 @@ function nativeRoute(version) {
   );
 }
 
+export async function nativeHome(t) {
+  const home = await mkdtemp(join(tmpdir(), 'native-browser-'));
+  const resources = new AsyncDisposableStack();
+  const cleanup = (close) =>
+    resources.defer(() => within(close(), 15000, 'native fixture shutdown'));
+  cleanup(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => resources.disposeAsync());
+  return { home, cleanup };
+}
+
 export async function nativeBrowser(
   home,
   {
@@ -150,20 +162,20 @@ export async function nativeBrowser(
     executable = process.env.CHROME_PATH,
     args = [],
     diagnostic = mark,
-    cleanup = () => {},
+    cleanup,
   } = {}
 ) {
   const cli = await nativeCli(home, version);
   diagnostic('cli-verified');
   const site = await setupStep('bios-site', () => serve({ aliases: [['/os/', 'src/seed/']] }));
-  cleanup(site.close);
+  cleanup?.(site.close);
   const origin = new URL(site.url).origin;
   const vault = await setupStep('vault-site', () =>
     realVault(origin, {
       version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
     })
   );
-  cleanup(vault.close);
+  cleanup?.(vault.close);
   const profile = join(home, 'profile');
   await setupStep('chrome-profile', () => mkdir(profile));
   const env = {
@@ -177,11 +189,21 @@ export async function nativeBrowser(
     SLICC_NO_TELEMETRY: '1',
   };
   const owned = (exe, args) => {
-    const child = spawn(exe, args, { env, stdio: 'ignore' });
+    const child = spawn(exe, args, { env, stdio: 'ignore', detached: Boolean(cleanup) });
     const exited = new Promise((resolve) => child.once('close', resolve));
-    cleanup(async () => {
-      child.kill('SIGKILL');
-      await exited;
+    cleanup?.(async () => {
+      if (!child.pid) return;
+      await using group = new AsyncDisposableStack();
+      group.defer(async () => {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error;
+        }
+        await within(exited, 3000, 'owned process exit after group shutdown');
+      });
+      child.kill('SIGTERM');
+      await within(exited, 6000, 'owned process exit after SIGTERM');
     });
     child.on('error', () => diagnostic('child-launch-error'));
     return child;
