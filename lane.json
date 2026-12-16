@@ -1,0 +1,1 @@
+{"candidate":"ebbf0875a486cb90c56e39fc678db59a023f8c44","branch":"bb/b2020-frame-red-family-c4-mixed-frame-placement-thr_wc93jimifg","family":"frame-negatives","files":["test/integration/guard-placement-document.test.mjs","test/integration/guard-paint-pending-placement.test.mjs","test/integration/guard-lazy-iframes.test.mjs","test/integration/guard-iframe-ancestry.test.mjs"]}
