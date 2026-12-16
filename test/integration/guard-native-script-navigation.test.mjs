@@ -103,6 +103,7 @@ for (const watched of [false, true])
     assert.equal(installed.version, build);
     const { page, context, vault, watch, options, chromeVersion } = await nativeBrowser(home, {
       executable: installed.executable,
+      tools: false,
       cleanup,
       diagnostic: (line) => t.diagnostic(line),
       args: [
@@ -138,7 +139,8 @@ timeout = "4m"
       page.evaluate(guest, { command, name: 'library', variable: 'LIBRARY_FIXTURE', config });
     assert.equal(await within(run('setup'), 180000, 'installed guest'), 'installed');
     assert.equal(await within(run('version'), 30000, 'guest image and version'), '1.11.6');
-    await watcherAgent(page, cleanup);
+    t.diagnostic('optional tools catalog off; pinned agent installation enabled');
+    await watcherAgent(page, cleanup, (line) => t.diagnostic(line));
     t.diagnostic('agent attached; fixture model listed and selected (keyless); no inference');
     await page.evaluate(observePlacement);
     const watchers = watched ? watch() : [];

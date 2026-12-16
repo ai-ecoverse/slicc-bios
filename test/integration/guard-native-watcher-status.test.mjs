@@ -4,6 +4,49 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import modelList from './fixtures/watcher-model-list.mjs';
 import { watcherState, whileReady } from './native-watcher.mjs';
+import { agentFacts } from './native-watcher-agent.mjs';
+
+test('agent installation, attachment and the keyless local option are independent public observations', (t) => {
+  const row = { id: 'agent', state: 'starting', from: null, log: 'fixture-private-log' };
+  const accounts = [],
+    providers = [];
+  let ready = false;
+  const model = {
+    updates: { list: () => [row], ready: () => ready },
+    settings: { accounts: () => accounts, providers: () => providers },
+  };
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { querySelector: () => ({ model }) },
+  });
+  t.after(() => {
+    if (saved) Object.defineProperty(globalThis, 'document', saved);
+    else delete globalThis.document;
+  });
+  ready = true;
+  assert.equal(agentFacts('attachment'), false);
+  accounts.push({ name: 'fixture-private-account' });
+  assert.equal(agentFacts('attachment'), 'attached');
+  assert.equal(agentFacts('catalog'), false);
+  providers.push({ id: 'fixture-private-provider' });
+  assert.equal(agentFacts('catalog'), 'option-mismatch');
+  providers.push({ id: 'local', auth: 'fields', keyOptional: true });
+  assert.equal(agentFacts('catalog'), 'available');
+  row.state = 'failed';
+  assert.equal(agentFacts('attachment'), 'install-failed');
+  row.state = 'fixture-private-state';
+  assert.deepEqual(agentFacts(), {
+    agentRow: 'unknown',
+    rowFromPinned: false,
+    updatesReady: true,
+    accountsPresent: true,
+    registryNonempty: true,
+    localOffered: true,
+    localFields: true,
+    localKeyOptional: true,
+  });
+});
 
 for (const [request, status] of [
   ['GET /v1/models', '200 OK'],

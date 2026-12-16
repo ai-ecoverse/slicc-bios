@@ -13,27 +13,72 @@ async function step(label, run, ms) {
   }
 }
 
-export async function watcherAgent(page, cleanup) {
+export function agentFacts(stage) {
+  const model = document.querySelector('slicc-app')?.model;
+  const row = model?.updates?.list?.().find((item) => item.id === 'agent');
+  const states = [
+    'queued',
+    'checking',
+    'downloading',
+    'linking',
+    'starting',
+    'installed',
+    'current',
+    'ready',
+    'failed',
+  ];
+  const accounts = model?.settings?.accounts?.();
+  const offered = model?.settings?.providers?.();
+  const local = Array.isArray(offered) && offered.find((p) => p.id === 'local');
+  const facts = {
+    agentRow: row ? (states.includes(row.state) ? row.state : 'unknown') : 'no-row',
+    rowFromPinned: row?.from === '10.1.2',
+    updatesReady: model?.updates?.ready?.() === true,
+    accountsPresent: Array.isArray(accounts) && accounts.length > 0,
+    registryNonempty: Array.isArray(offered) && offered.length > 0,
+    localOffered: Boolean(local),
+    localFields: local?.auth === 'fields',
+    localKeyOptional: local?.keyOptional === true,
+  };
+  if (!stage) return facts;
+  if (facts.agentRow === 'failed') return 'install-failed';
+  if (!facts.updatesReady || !facts.accountsPresent) return false;
+  if (stage === 'attachment') return 'attached';
+  if (!facts.registryNonempty) return false;
+  return facts.localOffered && facts.localFields && facts.localKeyOptional
+    ? 'available'
+    : 'option-mismatch';
+}
+
+async function awaitAgent(page, diagnostic) {
+  const until = Date.now() + 180000;
+  for (const [stage, expected] of [
+    ['attachment', 'attached'],
+    ['catalog', 'available'],
+  ]) {
+    const result = await page
+      .waitForFunction(agentFacts, stage, { timeout: Math.max(1, until - Date.now()) })
+      .then(async (handle) => {
+        try {
+          return await handle.jsonValue();
+        } finally {
+          await handle.dispose();
+        }
+      })
+      .catch(() => null);
+    const facts = await within(page.evaluate(agentFacts), 1000, 'agent facts').catch(() => null);
+    diagnostic(`agent ${stage}: ${facts ? JSON.stringify(facts) : 'unknown'}`);
+    if (result !== expected)
+      throw new Error(`setup-inconclusive: agent ${stage} ${result ?? 'not observed'}`);
+  }
+}
+
+export async function watcherAgent(page, cleanup, diagnostic) {
   const source = await readFile(
     new URL('./fixtures/watcher-model-list.mjs', import.meta.url),
     'utf8'
   );
-  await step(
-    'real agent model did not attach',
-    () =>
-      page.waitForFunction(
-        () => {
-          const model = document.querySelector('slicc-app')?.model;
-          return (
-            model?.updates?.ready?.() &&
-            model.settings?.providers?.().some((p) => p.id === 'local' && p.keyOptional)
-          );
-        },
-        null,
-        { timeout: 180000 }
-      ),
-    181000
-  );
+  await awaitAgent(page, diagnostic);
   await step(
     'model-list fixture registration',
     () =>

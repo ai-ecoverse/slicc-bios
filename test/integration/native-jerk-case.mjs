@@ -161,6 +161,7 @@ export async function nativeBrowser(
   {
     version = '1.94.0',
     executable = process.env.CHROME_PATH,
+    tools = true,
     args = [],
     diagnostic = mark,
     cleanup,
@@ -256,12 +257,13 @@ export async function nativeBrowser(
   requires(page, 'chrome-page');
   await setupStep('bios-boot', async () => {
     await page.addInitScript(
-      ({ origin, vault }) => {
+      ({ origin, vault, tools }) => {
         if (location.origin !== origin) return;
         localStorage.setItem('slicc-os.vault-origin', vault);
+        if (!tools) globalThis.sliccTools = false;
         globalThis.sliccKernelDebug = true;
       },
-      { origin, vault: vault.origin }
+      { origin, vault: vault.origin, tools }
     );
     await page.goto(site.url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(
