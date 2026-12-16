@@ -4664,19 +4664,29 @@ class Guard {
   pictureVersionCurrent(picture, first) {
     const version = picture.version;
     if (version === this.documentVersion) return true;
-    return [this.picturePageCommit, this.pictureWorkerEnd].some(
-      (moved) =>
-        moved?.from === version &&
-        moved.to === this.documentVersion &&
-        moved.target !== first.owner &&
-        moved.target !== first.frame &&
-        moved.target !== first.target
+    const unrelated = (id) => id !== first.owner && id !== first.frame && id !== first.target;
+    const commit = this.picturePageCommit,
+      ends = this.pictureWorkerEnds;
+    return (
+      (commit?.from === version &&
+        commit.to === this.documentVersion &&
+        unrelated(commit.target)) ||
+      (ends?.to === this.documentVersion &&
+        ends.from <= version &&
+        version < ends.to &&
+        [...ends.targets].every(unrelated))
     );
   }
 
   notePictureWorkerEnd(target, info, from) {
     if (!this.aggregateBranches.size || info?.type !== 'worker' || info.targetId !== target) return;
-    this.pictureWorkerEnd = { target, from, to: this.documentVersion };
+    const ends = this.pictureWorkerEnds;
+    if (ends?.to === from && ends.targets.size < REMEMBERED) {
+      ends.targets.add(target);
+      ends.to = this.documentVersion;
+      return;
+    }
+    this.pictureWorkerEnds = { from, to: this.documentVersion, targets: new Set([target]) };
   }
 
   sharedDocumentCurrent(pin, checking = false) {
