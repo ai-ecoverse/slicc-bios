@@ -734,7 +734,8 @@ const contentRead = (method = '') =>
   RENDERED.has(method) ||
   /^(?:Runtime|DOM|DOMSnapshot|Accessibility|CSS|LayerTree)\.|^Page\.capture/.test(method);
 const sealedAllowed = new Set(catalog.protectedOrigins.sealedAllowed);
-const sealable = (method = '') => Boolean(method) && !sealedAllowed.has(method);
+const sealable = (method = '') =>
+  Boolean(method) && !sealedAllowed.has(method) && method !== 'Page.stopScreencast';
 const subscriptionAck = (method = '') =>
   sealedAllowed.has(method) &&
   ((method.endsWith('.enable') && method !== 'Fetch.enable') ||
@@ -10463,11 +10464,21 @@ class Guard {
       !NAV_TYPES.has(this.targets.get(entry.targetId)?.type)
     )
       return this.cut(sessionId);
-    const answer = await this.answered(this.call('Page.getFrameTree', {}, sessionId));
+    const answer = await this.answered(
+      this.call('Page.getFrameTree', {}, sessionId, undefined, undefined, {
+        current: () => this.quarantined.get(sessionId) === ticket,
+      })
+    );
     if (this.quarantined.get(sessionId) !== ticket) return;
     const tree = answer && !answer.error ? answer.result?.frameTree : undefined;
     const frames = tree ? this.documentFrames(tree) : null;
-    if (!frames || this.rootLive(frames) || isHeld(entry.targetId)) return this.cut(sessionId);
+    if (
+      !frames ||
+      this.rootLive(frames) ||
+      this.restoredProofRefused(ticket, frames) ||
+      isHeld(entry.targetId)
+    )
+      return this.cut(sessionId);
     for (const frame of frames) this.noteError(frame, sessionId);
     ticket.verified = true;
     if (this.pendingTarget(entry.targetId)) return;
@@ -10498,6 +10509,14 @@ class Guard {
     this.refresh(entry.targetId);
     if (recovery?.verified && !recovery.done) this.endReadiness(recovery, true);
     return this.confirmsReplacementRead(ticket, frames[0], answer.sessionId, sessionId);
+  }
+
+  restoredProofRefused(ticket, frames) {
+    const partial = (frame) =>
+      typeof frame.url !== 'string' || typeof frame.securityOrigin !== 'string';
+    if (frames.some(partial)) return true;
+    if (ticket.commit || !this.is.url(ticket.hint.params?.targetInfo?.url)) return false;
+    return frames.some((frame) => this.frameLive(frame));
   }
 
   confirmsReplacementRead(ticket, root, replySession, sessionId) {
@@ -10573,6 +10592,9 @@ class Guard {
     const info = message.params?.targetInfo;
     this.learnTargetHint(info);
     const targetId = info?.targetId;
+    if (this.is.url(info?.url))
+      for (const [id, ticket] of this.quarantined)
+        if (ticket.hint === message && this.shown.has(id)) this.startHint(id, ticket);
     const guarded = await this.hintCurrent(info, message);
     if (this.hints.get(targetId) !== message) return;
     if (guarded === false && !this.privateTarget(info)) {
