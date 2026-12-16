@@ -179,6 +179,8 @@ Every connection goes through SLICC's guard, which keeps SLICC's pages, the vaul
 
 A frame or worker is judged by its own origin. An ordinary cross-site frame, a sandboxed `srcdoc` with an opaque origin, or a worker with a `data:` URL stays ordinary even when SLICC or the vault creates it. Don't put private data in those children: a program that can reach the child can read what it was given. A frame that inherits a protected origin, a blob from that origin, and a worker with an empty or missing URL attached from a protected document stay protected. Access to a child never grants a session on its protected parent.
 
+If a tab you already drive is blocked while loading a protected page, SLICC can replace the failed top-level document with a private blank on the same tab. It checks that the failed document is still current; five seconds without proof never makes it readable. A read during the replacement needs proof that the blank actually loaded.
+
 If a popup fails to load a protected page, SLICC does not hand out an unsolicited session on its error document. An explicitly granted session can still navigate away. An unrelated attachment is announced only after SLICC verifies a new ordinary document in the popup.
 
 A screenshot can include a child that a read of the parent document does not. SLICC can refuse a screenshot until it can verify all the frames that would appear in it.

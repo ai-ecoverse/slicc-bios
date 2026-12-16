@@ -49,7 +49,7 @@ const wipes = (wire) =>
     (message) => message.method === 'Page.navigate' && message.params.url === BLANKED
   );
 
-test('a sealed top stays in place after five seconds and only a fresh command can read its ordinary replacement', async (t) => {
+test('a failed top stays sealed until its private blank is proved on the same session', async (t) => {
   const { wire, entry, session } = await blocked(t);
   assert.equal(wipes(wire).length, 0);
   for (const method of ['Runtime.evaluate', 'DOM.getDocument', 'Page.captureScreenshot'])
@@ -79,29 +79,60 @@ test('a sealed top stays in place after five seconds and only a fresh command ca
   assert.equal(wipes(wire).length, 0);
   t.mock.timers.tick(1);
   await flush();
-  assert.equal(wipes(wire).length, 0);
-  const markRead = wire.sent.length;
+  assert.equal(wipes(wire).length, 1);
+  const wipeMark = wire.sent.length;
+  const pending = wire.request('Runtime.evaluate', {}, session);
+  let answered = false;
+  pending.answer.then(() => {
+    answered = true;
+  });
+  await flush();
+  assert.equal(answered, false);
   assert.equal(
-    (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error?.message,
-    PROTECTED
+    wire.clients(wipeMark).some((message) => message.method === 'Runtime.evaluate'),
+    false
   );
-  assert.ok(!wire.clients(markRead).some((m) => m.method === 'Runtime.evaluate'));
+  entry.tree.frame = {
+    ...plainFrame('deferred'),
+    url: BLANKED,
+    securityOrigin: 'null',
+    loaderId: 'deferred-blank-loader',
+  };
+  entry.info.url = BLANKED;
+  entry.info.title = 'blocked';
+  wire.emit({
+    method: 'Page.frameNavigated',
+    sessionId: 'guard-deferred',
+    params: { frame: entry.tree.frame },
+  });
+  await flush();
+  for (let left = 500; left > 0; left -= 100) {
+    t.mock.timers.tick(Math.min(100, left));
+    await flush();
+  }
+  const answer = await pending.answer;
+  assert.equal(answer.error, undefined);
+  assert.equal(answered, true);
+  assert.equal(
+    wire.clients(wipeMark).some((message) => message.method === 'Runtime.evaluate'),
+    true
+  );
+  assert.equal(entry.info.title, 'blocked');
+  assert.equal(entry.tree.frame.securityOrigin, 'null');
+  assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].url, BLANKED);
+  assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].title, 'blocked');
   const destination = ordinary + '?explicit-recovery';
   const frame = { ...plainFrame('deferred'), url: destination, loaderId: 'ordinary-loader' };
   assert.equal((await wire.navigate(session, frame, 'recovered')).error, undefined);
   assert.equal(entry.tree.frame.loaderId, frame.loaderId);
-  await flush();
+  const markRead = wire.sent.length;
   assert.equal(
     (await wire.send('Runtime.evaluate', { expression: 'document.title' }, session)).error,
     undefined
   );
-  assert.equal(
-    wire.clients(markRead).filter((m) => m.method === 'Runtime.evaluate').length,
-    1,
-    'only the new ordinary read forwards'
-  );
+  assert.equal(wire.clients(markRead).filter((m) => m.method === 'Runtime.evaluate').length, 1);
   assert.equal((await wire.send('Target.getTargets')).result.targetInfos[0].url, destination);
-  assert.equal(wipes(wire).length, 0);
+  assert.equal(wipes(wire).length, 1);
 });
 
 for (const cancel of [
@@ -161,7 +192,7 @@ for (const action of [
   'Target.attachToTarget',
   'Target.activateTarget',
 ]) {
-  test(`the seal survives ${action} without a private wipe while the main error document remains`, async (t) => {
+  test(`the private blank still needs a confirmed replacement after ${action}`, async (t) => {
     const { wire, entry, session } = await blocked(t);
     if (action.includes('duplicate') || action === 'child commit') {
       const frame =
@@ -188,12 +219,150 @@ for (const action of [
     await flush();
     t.mock.timers.tick(5000);
     await flush();
+    assert.equal(wipes(wire).length, 1);
+    const mark = wire.sent.length;
+    const pending = wire.request('Runtime.evaluate', {}, session);
+    await flush();
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal((await pending.answer).error?.message, PROTECTED);
+    assert.ok(!wire.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
+    assert.equal(wipes(wire).length, 1);
+  });
+}
+
+for (const outcome of ['refused', 'missing', 'wrong session', 'changed loader']) {
+  test(`a blocked top remains sealed after one unsuccessful private blank proof: ${outcome}`, {
+    timeout: 5000,
+  }, async (t) => {
+    const { wire, entry, session } = await blocked(t);
+    const guardian = 'guard-deferred';
+    const checks = [];
+    wire.hold((message) => {
+      if (message.method !== 'Page.getFrameTree' || message.sessionId !== guardian) return false;
+      checks.push(message);
+      return true;
+    });
+    t.mock.timers.tick(4999);
+    await flush();
+    assert.equal(checks.length, 0);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(checks.length, 1);
+    assert.equal(wipes(wire).length, 0);
+    const [check] = checks;
+    if (outcome === 'missing') {
+      t.mock.timers.tick(5000);
+      await flush();
+      wire.release(check, { result: { frameTree: entry.tree } });
+    } else if (outcome === 'refused') {
+      wire.release(check, { error: { code: -32000, message: 'fixture refused the tree' } });
+    } else {
+      wire.release(check, {
+        sessionId: outcome === 'wrong session' ? session : guardian,
+        result: {
+          frameTree: {
+            frame: {
+              ...entry.tree.frame,
+              loaderId: outcome === 'changed loader' ? 'replaced' : entry.tree.frame.loaderId,
+            },
+          },
+        },
+      });
+    }
+    await flush();
+    t.mock.timers.tick(10000);
+    await flush();
+    assert.equal(checks.length, 1);
     assert.equal(wipes(wire).length, 0);
     const mark = wire.sent.length;
     assert.equal((await wire.send('Runtime.evaluate', {}, session)).error?.message, PROTECTED);
     assert.ok(!wire.clients(mark).some((m) => m.method === 'Runtime.evaluate'));
   });
 }
+
+test('an earlier fresh guardian tree consumes the blocked-root wake exactly once', {
+  timeout: 5000,
+}, async (t) => {
+  const { wire, entry } = await blocked(t);
+  const mark = wire.sent.length;
+  entry.info.url = failed;
+  await wire.send('Target.getTargetInfo', { targetId: 'deferred' });
+  await flush();
+  const proofs = () =>
+    wire.sent
+      .slice(mark)
+      .filter((m) => m.method === 'Page.getFrameTree' && m.sessionId === 'guard-deferred');
+  const checked = proofs().length;
+  assert.ok(checked > 0);
+  assert.equal(wipes(wire).length, 1);
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(proofs().length, checked);
+  assert.equal(wipes(wire).length, 1);
+});
+
+for (const exit of ['navigation', 'close']) {
+  test(`a fresh blank proof cannot act after ${exit} supersedes the wake`, {
+    timeout: 5000,
+  }, async (t) => {
+    let connection;
+    const { wire, entry, session } = await blocked(t, (raw, own) => {
+      connection = guardProtected(raw, own);
+      return connection;
+    });
+    const guardian = 'guard-deferred';
+    wire.hold((m) => m.method === 'Page.getFrameTree' && m.sessionId === guardian);
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(wire.held.length, 1);
+    const [pending] = wire.held;
+    const previous = { frame: { ...entry.tree.frame } };
+    wire.hold(() => false);
+    if (exit === 'close') connection.close();
+    else {
+      const destination = { ...plainFrame('deferred'), loaderId: 'replacement' };
+      assert.equal((await wire.navigate(session, destination)).error, undefined);
+    }
+    wire.release(pending, { result: { frameTree: previous } });
+    t.mock.timers.tick(10000);
+    await flush();
+    assert.equal(wipes(wire).length, 0);
+  });
+}
+
+test('a blank commit alone does not release a read when the private navigation reply has another loader', {
+  timeout: 5000,
+}, async (t) => {
+  const { wire, entry, session } = await blocked(t);
+  wire.hold(
+    (m) =>
+      m.method === 'Page.navigate' && m.sessionId === 'guard-deferred' && m.params.url === BLANKED
+  );
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(wire.held.length, 1);
+  const [move] = wire.held;
+  const mark = wire.sent.length;
+  const pending = wire.request('Runtime.evaluate', {}, session);
+  await flush();
+  entry.tree = {
+    frame: { id: 'deferred', url: BLANKED, loaderId: 'committed-blank', securityOrigin: 'null' },
+  };
+  entry.info.url = BLANKED;
+  wire.emit({
+    method: 'Page.frameNavigated',
+    sessionId: 'guard-deferred',
+    params: { frame: entry.tree.frame },
+  });
+  wire.release(move, { result: { frameId: 'deferred', loaderId: 'another-loader' } });
+  assert.equal((await pending.answer).error?.message, PROTECTED);
+  assert.deepEqual(
+    wire.clients(mark).filter((m) => m.method === 'Runtime.evaluate'),
+    []
+  );
+  assert.equal(wipes(wire).length, 1);
+});
 
 test('stopping an active navigation does not wipe or unseal the top-level error', async (t) => {
   const { wire, session } = await blocked(t);

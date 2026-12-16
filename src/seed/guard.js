@@ -1390,6 +1390,7 @@ class Guard {
   readinessReplies = new WeakMap();
   readinessEvents = new WeakMap();
   replacementReads = new WeakMap();
+  blockedBlankReads = new WeakMap();
   documentVersion = 0;
   bindingEvents = new WeakMap();
   bindingProofs = new WeakMap();
@@ -2037,6 +2038,8 @@ class Guard {
     const placementRevision = this.revisions.get(placement);
     const nav = this.navSessions.get(sessionId);
     if (method === 'Page.disable') this.forgetPageSubscription(nav);
+    const blankProof =
+      observe && method === 'Page.getFrameTree' && this.blockedBlankProof(nav, deadline);
     const documentVersion = this.documentVersion;
     const work = new Promise((resolve) => {
       const id = ++this.next;
@@ -2051,6 +2054,7 @@ class Guard {
             return resolve({ error: { code: -32000, message: PROTECTED } });
           }
           if (nav?.session === sessionId) this.recordDocument(nav.targetId, tree?.frame);
+          this.observeBlockedBlankProof(blankProof, message);
         }
         const owner = this.scopes.get(placement)?.sessionId;
         if (
@@ -6273,6 +6277,7 @@ class Guard {
   }
 
   retireRoute(sessionId) {
+    this.cancelBlockedBlankSession(sessionId);
     this.sessions.get(sessionId)?.popupNotice?.wake?.(false);
     this.blocked.add(sessionId);
     this.revokeWorkerOwner(sessionId);
@@ -8511,6 +8516,7 @@ class Guard {
 
   async retireGuardian(nav) {
     const { targetId } = nav;
+    nav.wiped?.();
     nav.releasing = nav.retired = true;
     nav.settle(true);
     if (KEPT_CAUSES.has(nav.cause) && !this.retiredTargets.has(targetId))
@@ -9112,12 +9118,14 @@ class Guard {
       nav.taken = true;
       return this.afterAnswers(nav.targetId, go);
     }
-    void this.failDocument(params, nav.session, nav.targetId);
+    const failure = this.failDocument(params, nav.session, nav.targetId);
+    this.planBlockedBlank(nav, params, failure);
     this.failed(nav.targetId, params);
   }
 
   lost(session) {
     const nav = this.navSessions.get(session);
+    nav.wiped?.();
     this.navSessions.delete(session);
     nav.detached = true;
     nav.session = null;
@@ -9782,6 +9790,251 @@ class Guard {
       sessionId
     );
     if (!answer.error) this.settleLoad(load);
+    return answer.sessionId === sessionId && !answer.error && !invalidAck(answer.result);
+  }
+
+  planBlockedBlank(nav, params, failure) {
+    const { targetId, session } = nav;
+    const { frameId: root, request } = params;
+    const target = this.targets.get(targetId);
+    if (nav.blockedBlank) return nav.wiped();
+    if (
+      !this.liveGuardian(nav, session) ||
+      !nav.admitted ||
+      !this.strandable(targetId, nav) ||
+      target?.type !== 'page' ||
+      target.parentId ||
+      target.openerId ||
+      target.guarded ||
+      root !== this.frameRoots.get(targetId) ||
+      !root ||
+      this.errorRecord(targetId) ||
+      typeof params.requestId !== 'string' ||
+      !params.requestId ||
+      !httpLocation(request?.url) ||
+      !this.is.url(request.url) ||
+      params.responseStatusCode !== undefined ||
+      params.responseErrorReason !== undefined
+    )
+      return;
+    const owner = [...this.sessions].find(
+      ([id, entry]) =>
+        entry.targetId === targetId &&
+        entry.published &&
+        !this.quarantined.has(id) &&
+        this.shown.has(id) &&
+        this.publishing(id, targetId, entry) &&
+        this.currentDocumentOrdinary(id)
+    );
+    if (!owner) return;
+    const ticket = { nav, session, owner, root, url: request.url, done: Promise.withResolvers() };
+    nav.blockedBlank = ticket;
+    ticket.finish = (confirmed) => {
+      if (nav.blockedBlank !== ticket) return;
+      clearTimeout(ticket.wake);
+      delete nav.blockedBlank;
+      delete nav.wiped;
+      ticket.done.resolve(confirmed === true);
+    };
+    nav.wiped = ticket.finish;
+    void failure.then((ok) => {
+      if (ok) ticket.failed = true;
+      else ticket.finish();
+    }, ticket.finish);
+    ticket.wake = setTimeout(
+      () => void this.proveBlockedBlank(ticket).catch(ticket.finish),
+      SCRUB_MS
+    );
+    ticket.wake.unref?.();
+  }
+
+  blockedBlankCurrent(ticket) {
+    const {
+      nav,
+      session,
+      root,
+      loader,
+      url,
+      owner: [caller, entry],
+    } = ticket;
+    const { targetId } = nav;
+    const seal = this.errorRecord(targetId);
+    const target = this.targets.get(targetId);
+    return (
+      nav.blockedBlank === ticket &&
+      ticket.failed &&
+      !!loader &&
+      this.navs.get(targetId) === nav &&
+      this.liveGuardian(nav, session) &&
+      this.strandable(targetId, nav) &&
+      !this.retiredTargets.has(targetId) &&
+      !this.opening.has(session) &&
+      !this.placementsPending.has(targetId) &&
+      !target.guarded &&
+      !target.parentId &&
+      !target.openerId &&
+      !this.ownOrigin(targetId) &&
+      this.publishing(caller, targetId, entry) &&
+      entry.published &&
+      this.shown.has(caller) &&
+      this.documentRoots.get(targetId) === root &&
+      this.frameRoots.get(targetId) === root &&
+      this.frameLoaders.get(root) === loader &&
+      seal?.loaderId === loader &&
+      seal.unreachableUrl === url
+    );
+  }
+
+  blockedBlankProof(nav, deadline = Infinity) {
+    const ticket = nav?.blockedBlank;
+    if (!ticket || ticket.checking || ticket.sent || !this.blockedBlankCurrent(ticket)) return;
+    return {
+      ticket,
+      deadline: Math.min(deadline, Date.now() + ANSWER_MS),
+      revision: this.revisions.get(nav.targetId),
+    };
+  }
+
+  observeBlockedBlankProof(proof, reply) {
+    if (!proof || proof.ticket.checking) return;
+    const { ticket } = proof;
+    if (ticket.sent || ticket.nav.blockedBlank !== ticket) return;
+    if (this.acceptBlockedBlankProof(proof, reply)) return;
+    const frame = reply.result?.frameTree?.frame;
+    if (
+      reply.sessionId === ticket.session &&
+      frame?.id === ticket.root &&
+      !frame.parentId &&
+      frame.loaderId &&
+      frame.loaderId !== ticket.loader
+    )
+      ticket.nav.wiped();
+  }
+
+  async proveBlockedBlank(ticket) {
+    const proof = this.blockedBlankProof(ticket.nav);
+    if (!proof || proof.ticket !== ticket) return ticket.finish();
+    ticket.checking = true;
+    const reply = await this.call(
+      'Page.getFrameTree',
+      {},
+      ticket.session,
+      proof.deadline,
+      undefined,
+      { observe: false }
+    );
+    if (!this.acceptBlockedBlankProof(proof, reply)) ticket.finish();
+  }
+
+  acceptBlockedBlankProof({ ticket, deadline, revision }, answer) {
+    const { nav, session, root, loader, url } = ticket;
+    if (
+      ticket.sent ||
+      answer.error ||
+      answer.sessionId !== session ||
+      Date.now() >= deadline ||
+      this.revisions.get(nav.targetId) !== revision ||
+      !this.blockedBlankCurrent(ticket)
+    )
+      return false;
+    const frames = this.documentFrames(answer.result?.frameTree);
+    const frame = frames?.[0];
+    if (
+      frames?.length !== 1 ||
+      frame.id !== root ||
+      frame.parentId ||
+      frame.loaderId !== loader ||
+      frame.url !== ERROR_PAGE ||
+      frame.unreachableUrl !== url ||
+      !this.is.url(url) ||
+      (frame.unreachableURL !== undefined && frame.unreachableURL !== url) ||
+      !['null', '://', ''].includes(frame.securityOrigin) ||
+      this.frameLive(frame)
+    )
+      return false;
+    clearTimeout(ticket.wake);
+    ticket.sent = true;
+    void this.sendBlockedBlank(ticket).catch(ticket.finish);
+    return true;
+  }
+
+  async sendBlockedBlank(ticket) {
+    const { nav, session, root } = ticket;
+    const moved = await this.call('Page.navigate', { url: BLANKED }, session);
+    if (nav.blockedBlank !== ticket) return;
+    if (
+      moved.error ||
+      moved.sessionId !== session ||
+      !moved.result ||
+      typeof moved.result !== 'object' ||
+      Array.isArray(moved.result) ||
+      moved.result.errorText ||
+      moved.result.isDownload ||
+      (moved.result.frameId !== undefined && moved.result.frameId !== root)
+    )
+      return nav.wiped();
+    ticket.ack = moved.result;
+    if (ticket.blankLoader)
+      nav.wiped(ticket.ack.loaderId === undefined || ticket.ack.loaderId === ticket.blankLoader);
+  }
+
+  blockedBlankMove(sessionId, method, params) {
+    if (method !== 'Page.frameStartedNavigating' && method !== 'Page.navigatedWithinDocument')
+      return;
+    const nav = this.navs.get(this.scopeTarget(sessionId));
+    const ticket = nav?.blockedBlank;
+    if (!ticket || params.frameId !== ticket.root) return;
+    if (method === 'Page.frameStartedNavigating' && params.url === BLANKED && ticket.sent) return;
+    nav.wiped();
+  }
+
+  cancelBlockedBlankSession(sessionId) {
+    const nav = this.navs.get(this.scopeTarget(sessionId));
+    if (nav?.blockedBlank && (nav.session === sessionId || nav.blockedBlank.owner[0] === sessionId))
+      nav.wiped();
+  }
+
+  cancelBlockedBlankCommand({ method, sessionId, params = {} }) {
+    const close = method === 'Target.closeTarget' && sessionId === undefined;
+    if (!close && !MOVES.has(method)) return;
+    const entry = this.sessions.get(sessionId);
+    const nav = this.navs.get(close ? params.targetId : entry?.targetId);
+    if (!nav?.blockedBlank || (!close && (!entry?.published || !this.shown.has(sessionId)))) return;
+    if (params.frameId === undefined || params.frameId === nav.blockedBlank.root) nav.wiped();
+  }
+
+  blockedBlankFrame(nav, frame, session) {
+    const ticket = nav.blockedBlank;
+    if (!ticket || frame.parentId) return;
+    if (
+      frame.id === ticket.root &&
+      frame.url === ERROR_PAGE &&
+      frame.unreachableUrl === ticket.url &&
+      (!ticket.loader || frame.loaderId === undefined || frame.loaderId === ticket.loader)
+    ) {
+      if (session === ticket.session && typeof frame.loaderId === 'string' && frame.loaderId)
+        ticket.loader = frame.loaderId;
+      return;
+    }
+    if (
+      ticket.sent &&
+      session === ticket.session &&
+      frame.id === ticket.root &&
+      frame.url === BLANKED &&
+      !frame.unreachableUrl &&
+      !frame.unreachableURL &&
+      ['null', '://'].includes(frame.securityOrigin) &&
+      typeof frame.loaderId === 'string' &&
+      frame.loaderId &&
+      frame.loaderId !== ticket.loader &&
+      this.liveGuardian(nav, session)
+    ) {
+      ticket.blankLoader = frame.loaderId;
+      if (ticket.ack)
+        nav.wiped(ticket.ack.loaderId === undefined || ticket.ack.loaderId === frame.loaderId);
+      return;
+    }
+    nav.wiped();
   }
 
   failed(targetId, { frameId, request, loaderId }) {
@@ -12057,6 +12310,7 @@ class Guard {
       )
         accepted.add(id);
     }
+    this.blockedBlankMove(sessionId, method, params);
     if (started)
       for (const command of this.callerIds.values())
         if (this.pendingRecovery(command)) this.unsafe.add(command);
@@ -14573,8 +14827,15 @@ class Guard {
 
   unsafeAtReceipt(message) {
     const { method, sessionId } = message;
-    if (sealable(method) && this.errorDocument(sessionId, method))
+    if (sealable(method) && this.errorDocument(sessionId, method)) {
+      const blank = this.navs.get(this.scopeTarget(sessionId))?.blockedBlank;
+      if (blank && contentRead(method))
+        this.blockedBlankReads.set(
+          message,
+          blank.sent && blank.owner[0] === sessionId ? blank : false
+        );
       return !this.deferChildRead(message);
+    }
     if (RECOVERS.has(method)) return false;
     const state = this.readiness.size && this.readiness.get(this.scopeTarget(sessionId));
     if (state && !state.done && state.sessionId === sessionId) return true;
@@ -15253,6 +15514,7 @@ class Guard {
     const { frame } = message.params;
     const nav = this.navs.get(targetId);
     if (nav && !frame.parentId) {
+      this.blockedBlankFrame(nav, frame, message.sessionId);
       if (this.navSessions.get(message.sessionId) === nav)
         this.acceptContextCommit(nav, frame, committed?.has(message.sessionId));
       nav.document = frame;
@@ -15349,6 +15611,7 @@ class Guard {
   }
 
   detachReceived(sessionId) {
+    this.cancelBlockedBlankSession(sessionId);
     this.sessions.get(sessionId)?.popupNotice?.wake?.(false);
     const state = this.readiness.get(this.scopeTarget(sessionId));
     if (state && (state.sessionId === sessionId || state.nav?.session === sessionId)) {
@@ -16255,17 +16518,8 @@ class Guard {
 
   blanking(sessionId) {
     const nav = this.navs.get(this.sessions.get(sessionId)?.targetId);
-    return Boolean(nav?.scrub && nav.retried && nav.scrubTicket);
-  }
-
-  async awaitOwnedBlank(sessionId) {
-    if (this.ownedBlank(sessionId) || !this.blanking(sessionId)) return this.ownedBlank(sessionId);
-    const deadline = Date.now() + SCRUB_MS;
-    while (Date.now() < deadline) {
-      if (this.ownedBlank(sessionId) || !this.blanking(sessionId)) break;
-      await pause(POLL_MS);
-    }
-    return this.ownedBlank(sessionId);
+    const ticket = nav?.blockedBlank;
+    return ticket?.sent && ticket.owner[0] === sessionId ? ticket : undefined;
   }
 
   contentStillUnsafe(message) {
@@ -16276,17 +16530,22 @@ class Guard {
   }
 
   async refuseUnsafeContent(message) {
-    if (!this.contentStillUnsafe(message)) return false;
-    if (
-      contentRead(message.method) &&
-      this.errorDocument(message.sessionId, message.method) &&
-      !this.ownedBlank(message.sessionId) &&
-      this.blanking(message.sessionId)
-    ) {
-      await this.awaitOwnedBlank(message.sessionId);
+    const ticket = this.blockedBlankReads.get(message);
+    if (ticket !== undefined) {
+      const confirmed = ticket && (await this.within(ticket.done.promise, SCRUB_MS));
       if (this.finished.has(message) || !this.owns(message)) return true;
-      if (!this.contentStillUnsafe(message)) return false;
+      const commit = ticket && this.proofCommits.get(ticket.nav.targetId);
+      if (
+        !confirmed ||
+        commit?.guardian !== ticket.nav ||
+        commit.loader !== ticket.blankLoader ||
+        !this.publishing(message.sessionId, ticket.nav.targetId, ticket.owner[1])
+      ) {
+        this.refuse(message);
+        return true;
+      }
     }
+    if (!this.contentStillUnsafe(message)) return false;
     this.refuse(message);
     return true;
   }
@@ -16416,6 +16675,7 @@ class Guard {
       const message = parse(text);
       const key = requestKey(message);
       if (!this.recordCommand(message, key)) return;
+      this.cancelBlockedBlankCommand(message);
       const held = this.heldCommand(message);
       const flight = this.commandFlight(message);
       if (held && !flight) return this.refuseHeld(message);
@@ -16442,6 +16702,7 @@ class Guard {
     guarded.close = () => {
       if (this.closing || this.closed) return;
       this.closing = true;
+      for (const nav of this.navs.values()) nav.wiped?.();
       this.blankReads.clear();
       for (const entry of this.debuggerLeases.values()) clearTimeout(entry.timer);
       guarded.send = () => {};
