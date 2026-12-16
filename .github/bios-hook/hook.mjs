@@ -24,14 +24,14 @@ const blob = (buffer) =>
 
 const REF = /^refs\/heads\/ci\/bios-hook\/run\/(thr_[a-z0-9]{6,20})\/([a-z0-9][a-z0-9.-]{0,60})$/;
 const SHA = /^[0-9a-f]{40}$/;
-const PATH = /^test\/integration\/[a-z0-9][a-z0-9-]*\.test\.mjs$/;
+const PATH = /^(README\.md|src\/[a-z0-9][a-z0-9/_-]*\.m?js|test\/integration\/[a-z0-9][a-z0-9-]*(\.test)?\.mjs)$/;
 const TITLE = /^(test|fix|feat|perf|refactor|chore|ci|docs|build|style|revert)(\([a-z0-9-]+\))?: [\x20-\x7e]{1,100}$/;
 const TRAILERISH = /^\s*[A-Za-z][A-Za-z0-9-]*:\s.*<[^<>]*@[^<>]*>\s*$/m;
 const PI = 'Pi <pi@earendil.works>';
 const human = `${allow.prompter.name} <${allow.prompter.email}>`;
 const KEYS = ['body', 'lock', 'owner', 'parent', 'paths', 'pr', 'source', 'title', 'tree'];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const sorted = (paths) => Object.fromEntries(Object.entries(paths).sort(([a], [b]) => a.localeCompare(b)));
+const sorted = (paths) => Object.fromEntries(Object.entries(paths).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
 function trailers(commit) {
   return git('log', '-1', '--format=%(trailers:unfold,only)', commit)
@@ -67,8 +67,8 @@ function request() {
   const parents = git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ').slice(1);
   if (parents.length !== 1) fail('the request is not a single-parent commit');
   const [control] = parents;
-  if (!git('rev-list', 'refs/hook/control').split('\n').includes(control))
-    fail('the request commit does not sit directly on a ci/bios-hook/workbench commit');
+  if (control !== git('rev-parse', 'refs/hook/control'))
+    fail('the request commit does not sit directly on the tip of ci/bios-hook/workbench');
   if (git('ls-tree', '--name-only', control) !== '.github') fail('the parent is not a control commit');
   if (git('diff-tree', '--no-commit-id', '--name-only', '-r', control, 'HEAD') !== 'request.json')
     fail('the request commit changes more than request.json');
@@ -92,7 +92,9 @@ function request() {
   if (!req.paths || typeof req.paths !== 'object' || !same(sorted(req.paths), sorted(fixed.paths)))
     fail('paths differ from the authorized request');
   for (const key of ['parent', 'source', 'lock', 'tree']) if (!SHA.test(req[key])) fail(`${key} is not a full SHA`);
-  for (const [path, id] of Object.entries(req.paths)) if (!PATH.test(path) || !SHA.test(id)) fail('a path or blob is malformed');
+  for (const [path, id] of Object.entries(req.paths))
+    if (!PATH.test(path) || path.includes('..') || path.includes('//') || !SHA.test(id)) fail('a path or blob is malformed');
+  if (req.pr !== null && !Number.isInteger(req.pr)) fail('pr is not a number or null');
   if (!TITLE.test(req.title)) fail('the title is not a conventional commit title');
   if (typeof req.body !== 'string' || req.body.length > 4000 || /[^\x20-\x7e\n]/.test(req.body))
     fail('body is not printable ASCII text of at most 4000 characters');
@@ -109,12 +111,13 @@ function request() {
   put('human_name', allow.prompter.name);
   put('human_email', allow.prompter.email);
   put('wrapper_url', allow.wrapper.url);
+  put('coverage', fixed.coverage === true ? 'required' : 'none');
   writeFileSync(join(WB, 'message'), message);
   writeFileSync(
     join(WB, 'request.json'),
     `${JSON.stringify({ ref: env.GITHUB_REF, request: head, control, signature, ...req, message: sha256(Buffer.from(message)) }, null, 2)}\n`
   );
-  console.log(`request ${head} by ${owner} for #${req.pr}: parent ${req.parent}, tree ${req.tree}, control ${control}`);
+  console.log(`request ${head} by ${owner} for ${req.pr ? `#${req.pr}` : 'a new pull request'}: parent ${req.parent}, tree ${req.tree}, control ${control}`);
 }
 
 function wrapper() {
@@ -142,6 +145,12 @@ function hooks(log) {
   const failed = lines.filter((line) => line.startsWith('\u2717'));
   const summary = lines.find((line) => /^(\u2713 \d+ passed|\u2717 \d+ failed)/u.test(line)) ?? null;
   return { summary, jobs: Object.fromEntries(allow.hooks.map((name) => [name, passed(name)])), failed };
+}
+
+function coverage(log, wanted) {
+  const linked = /^\s*browser-free: linked (\d+) changed browser-free test files/m.exec(log);
+  const unit = log.split('\n').map((line) => line.trim()).find((line) => line.startsWith('slicc-unit-cover: ')) ?? null;
+  return { wanted, linked: linked ? Number(linked[1]) : null, unit };
 }
 
 function verify() {
@@ -182,6 +191,14 @@ function verify() {
   if (!seen.summary) fail('the hook output has no lefthook summary');
   const missing = Object.entries(seen.jobs).filter(([, ok]) => !ok).map(([name]) => name);
   if (missing.length > 0 || seen.failed.length > 0) fail(`hook jobs did not all pass: ${missing.join(', ') || seen.failed.join(', ')}`);
+  result.coverage = coverage(log, p('coverage'));
+  done();
+  if (result.coverage.wanted === 'required') {
+    if (!(result.coverage.linked > 0)) fail('the coverage hook linked no changed browser-free test');
+    const unit = result.coverage.unit ?? '';
+    if (!/^slicc-unit-cover: PASS .*diff coverage 100%$/.test(unit) || /no code staged/.test(unit))
+      fail('the coverage hook did not run the unit tests and reach 100% diff coverage');
+  }
   result.ok = true;
   done();
   console.log(`commit ${head} tree ${result.tree} on ${parents[0]}, hooks ${allow.hooks.join(', ')} passed`);
@@ -219,7 +236,7 @@ function receipt() {
   appendFileSync(
     env.GITHUB_STEP_SUMMARY,
     [
-      `### BIOS hook workbench #${body.request?.pr ?? '?'}: ${ok ? 'commit bundled' : 'refused'}`,
+      `### BIOS hook workbench ${body.request?.owner ?? '?'}${body.request?.pr ? ` #${body.request.pr}` : ''}: ${ok ? 'commit bundled' : 'refused'}`,
       '',
       `request \`${body.request?.request ?? '-'}\` by ${body.request?.owner ?? '-'}, stage ${body.stage ?? '-'}`,
       `commit \`${body.commit?.commit ?? '-'}\` tree \`${body.commit?.tree ?? '-'}\` parent \`${body.commit?.parents?.[0] ?? '-'}\``,

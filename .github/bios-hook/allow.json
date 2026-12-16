@@ -1,5 +1,8 @@
 {
-  "prompter": { "name": "Lars Trieloff", "email": "lars@trieloff.net" },
+  "prompter": {
+    "name": "Lars Trieloff",
+    "email": "lars@trieloff.net"
+  },
   "wrapper": {
     "url": "https://raw.githubusercontent.com/ai-ecoverse/ai-aligned-git/2f0ca4302e823ae36bd1dba621bba58ad854e2ab/executable_git",
     "sha256": "d0fcab40d95a7d62b6533e38e28c50f491e1552c879f57993a113e0c28fd1ef1",
@@ -13,25 +16,22 @@
     "diff coverage with the changed browser-free integration tests"
   ],
   "requests": {
-    "thr_hsw4g2pgfa": {
-      "pr": 2615,
+    "thr_wm29yrky4s": {
+      "pr": null,
       "parent": "a42e8507172e1ece4ff71ba59c37e669d2ccfaef",
-      "source": "479006de6869a243c4ed0459b931c291dd7bc8a2",
+      "source": "651dab7955e780798961a22182155b234a369563",
       "lock": "c843d55604bef164c3873ed9f4a68801b3b5f6c2",
-      "paths": { "test/integration/cdp.test.mjs": "33f077d98b5d6139a56949a163e76ac7a62876b3" },
-      "tree": "9fae3f0352c9c6fe585432cf098ec0fee0d726a4",
-      "title": "test: report the installed CDP package for each recovery result"
-    },
-    "thr_8kmg9e6v5v": {
-      "pr": 2629,
-      "parent": "ef6bcf57339f7f8cb6aa29484d513848ccba15f2",
-      "source": "93681c363cb5e8687a9a8e97d718d4e78aa6bd8b",
-      "lock": "dd6d4199e8507dc2aac621f47ec1d8bdb43d09c0",
       "paths": {
-        "test/integration/guard-ordering-close-evidence.test.mjs": "c632cae72038764d1a07077d29793bade89c7f4c"
+        "README.md": "fb1a8d2f0376a547b21fd0c2863e4d20038ae891",
+        "src/seed/guard.js": "66d847f66c2e894d882902dd66b711f1d02dd0ff",
+        "test/integration/guard-state-deferred.test.mjs": "7b254840303c2df15f8f8e12f64a4aaa4cf2d1ee",
+        "test/integration/guard-state-fixture.mjs": "a2657e658e3b4e03f4749fc58d34f3867de05e61",
+        "test/integration/guard-state-reconnect.test.mjs": "97456a8a976d2f6d96780911d6e86eb732a07274",
+        "test/integration/guard-state-scrub-attach.test.mjs": "bf41ba1d990d7d1b7eb81c630890f1ea74957e0d"
       },
-      "tree": "c02f922acfb474e45f8dd3c0876695f257e4b74d",
-      "title": "test(guard): refuse owned close evidence after its target changes"
+      "tree": "801fec9b98e1e2df9b2a5da524fb8cc0636d663a",
+      "title": "fix(guard): prove the sealed error and its acknowledged denial before the five-second private blank",
+      "coverage": true
     }
   }
 }

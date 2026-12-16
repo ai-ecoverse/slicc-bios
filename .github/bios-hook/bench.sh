@@ -25,7 +25,7 @@ run() {
 }
 parent=$(p parent)
 source=$(p source)
-pr=$(p pr)
+name=$(p owner)
 stage clone
 run git clone --quiet --no-tags --single-branch --branch main https://github.com/ai-ecoverse/slicc-bios.git "$BENCH/bios"
 cd "$BENCH/bios"
@@ -33,7 +33,7 @@ run git remote set-url --push origin "file://$BENCH/no-push"
 run git fetch --quiet --no-tags origin "$parent" "$source"
 test "$(run git rev-parse --verify "$parent^{commit}")" = "$parent"
 test "$(run git rev-parse --verify "$source^{commit}")" = "$source"
-run git switch --quiet -c "workbench/pr-$pr" "$parent"
+run git switch --quiet -c "workbench/$name" "$parent"
 test "$(run git rev-parse HEAD)" = "$parent"
 test "$(run git rev-parse HEAD:package-lock.json)" = "$(p lock)"
 test -z "$(run git config --global --list 2>/dev/null || true)"
@@ -72,11 +72,11 @@ cat "$WB/commit.raw"
 stage verify
 run env WB="$WB" BENCH="$BENCH" RUNNER_TEMP="$RUNNER_TEMP" node "$control/hook.mjs" verify
 stage bundle
-run git bundle create --quiet "$BENCH/pr-$pr.bundle" "workbench/pr-$pr" "^$parent"
-run git bundle verify --quiet "$BENCH/pr-$pr.bundle"
-heads=$(run git bundle list-heads "$BENCH/pr-$pr.bundle")
-test "$heads" = "$(run git rev-parse HEAD) refs/heads/workbench/pr-$pr"
-cp "$BENCH/pr-$pr.bundle" "$WB/out/"
+run git bundle create --quiet "$BENCH/$name.bundle" "workbench/$name" "^$parent"
+run git bundle verify --quiet "$BENCH/$name.bundle"
+heads=$(run git bundle list-heads "$BENCH/$name.bundle")
+test "$heads" = "$(run git rev-parse HEAD) refs/heads/workbench/$name"
+cp "$BENCH/$name.bundle" "$WB/out/"
 node -e 'const fs=require("fs"),c=require("crypto");const [,b,o,h,p]=process.argv;const x=fs.readFileSync(b);fs.writeFileSync(o,JSON.stringify({file:require("path").basename(b),size:x.length,sha256:c.createHash("sha256").update(x).digest("hex"),heads:h,prerequisite:p,verified:true},null,2)+"\n")' \
-  "$WB/out/pr-$pr.bundle" "$WB/bundle.json" "$heads" "$parent"
+  "$WB/out/$name.bundle" "$WB/bundle.json" "$heads" "$parent"
 stage done
