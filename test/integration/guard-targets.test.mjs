@@ -262,6 +262,9 @@ test('a tab that turns protected is cut from the client, in flight too', async (
   );
   assert.equal(browser.events('Target.targetDestroyed').at(-1)?.params.targetId, 'ordinary');
   await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+  const world = { frameId: 'ordinary', worldName: 'foreign', grantUniveralAccess: true };
+  await refused(browser, 'Page.createIsolatedWorld', world, session, UNGUARDED);
+  assert.deepEqual(browser.forwarded('Page.createIsolatedWorld', before), []);
   await refused(
     browser,
     'Target.attachToTarget',
