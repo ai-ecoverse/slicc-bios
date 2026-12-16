@@ -22,11 +22,9 @@ export const errorFrame = (id, parentId) => ({
 export const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 export function rejectingTree(frame) {
-  let reads = 0;
   return {
     get frameTree() {
-      reads += 1;
-      if (reads <= 2) return { frame };
+      if (!(new Error().stack ?? '').includes('stranded')) return { frame };
       throw new Error('stranded rejected');
     },
   };
