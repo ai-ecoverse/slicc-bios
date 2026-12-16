@@ -1,0 +1,1 @@
+{"candidate":"7fc57bd866222394e6e2fed5eb2357583932257c","branch":"bb/b2020-five-second-acknowledged-blank-thr_wm29yrky4s","family":"five-second-ack","files":["test/integration/guard-state-deferred.test.mjs","test/integration/guard-state-close-races.test.mjs","test/integration/guard-state-close-scrub.test.mjs","test/integration/guard-ordering-blank-wipe.test.mjs"]}
