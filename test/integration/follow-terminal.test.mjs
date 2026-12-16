@@ -210,8 +210,55 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
   });
   const diagnose = async (what, seen) => {
     const requested = await page.evaluate(() => window.requested);
-    t.diagnostic(`bios#2670 ${what}: ${JSON.stringify({ ...seen, requested })}`);
+    const around = await page.evaluate(() => {
+      const app = document.querySelector('slicc-app');
+      const shell = app.renderRoot.querySelector('.shell');
+      const deep = (root) => {
+        const active = root.activeElement;
+        return active?.shadowRoot ? (deep(active.shadowRoot) ?? active) : active;
+      };
+      const focus = deep(document);
+      const header = shell?.querySelector('header');
+      const { dock } = app;
+      const id = dock.api.panels
+        .map((panel) => panel.id)
+        .findLast((id) => id.startsWith('terminal:'));
+      const term = id && dock.content(id)?.screen;
+      const box = (element) => {
+        if (!element) return null;
+        const { width, height, top } = element.getBoundingClientRect();
+        return `${Math.round(width)}x${Math.round(height)}@${Math.round(top)}`;
+      };
+      const visual = globalThis.visualViewport;
+      return {
+        viewport: `${innerWidth}x${innerHeight}`,
+        client: document.documentElement.clientHeight,
+        visual: visual
+          ? `${visual.width}x${visual.height}@${visual.offsetTop} scale ${visual.scale}`
+          : null,
+        coarse: matchMedia('(pointer: coarse)').matches,
+        focus: focus
+          ? {
+              tag: focus.localName,
+              role: focus.getAttribute('role'),
+              type: focus.getAttribute('type'),
+              inTerminal: !!term?.contains(focus),
+            }
+          : null,
+        cramped: shell ? shell.hasAttribute('data-cramped') : null,
+        shellStyle: shell?.getAttribute('style') ?? null,
+        header: header ? getComputedStyle(header).display : null,
+        app: box(app),
+        term: box(term),
+      };
+    });
+    t.diagnostic(`bios#2670 ${what}: ${JSON.stringify({ ...seen, ...around, requested })}`);
   };
+  const logged = (what, wait) =>
+    wait().catch(async (error) => {
+      await diagnose(`${what} failed`, await page.evaluate(layout));
+      throw error;
+    });
 
   const refused = await page.evaluate(async (url) => {
     const { createFollow, hubClient, certificate, hubOrigin } = await import('/os/follow.js');
@@ -331,10 +378,15 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
   );
   await diagnose('tablet before show', await page.evaluate(layout));
   await page.evaluate(() => document.querySelector('slicc-app').show('terminal'));
-  await sized(page, 'the terminal never came back at 900 x 600', () => shows(page, 'remote-1'));
+  await sized(page, 'the terminal never came back at 900 x 600', () =>
+    logged('tablet show', () => shows(page, 'remote-1'))
+  );
+  await diagnose('tablet shown', await page.evaluate(layout));
   await type(page, 'echo size-$(stty size | tr " " x)');
   const seen = await sized(page, 'stty size never answered at 900 x 600', () =>
-    page.until(new Function(`const seen = (${layout})(); return seen.answer && seen;`))
+    logged('tablet stty', () =>
+      page.until(new Function(`const seen = (${layout})(); return seen.answer && seen;`))
+    )
   );
   await diagnose('tablet after stty', seen);
   assert.equal(seen.answer, seen.size, `stty size against the terminal: ${JSON.stringify(seen)}`);
