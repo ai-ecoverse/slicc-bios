@@ -1,0 +1,18 @@
+{
+  "owner": "thr_wm29yrky4s",
+  "pr": null,
+  "parent": "a42e8507172e1ece4ff71ba59c37e669d2ccfaef",
+  "source": "651dab7955e780798961a22182155b234a369563",
+  "lock": "c843d55604bef164c3873ed9f4a68801b3b5f6c2",
+  "paths": {
+    "README.md": "fb1a8d2f0376a547b21fd0c2863e4d20038ae891",
+    "src/seed/guard.js": "66d847f66c2e894d882902dd66b711f1d02dd0ff",
+    "test/integration/guard-state-deferred.test.mjs": "7b254840303c2df15f8f8e12f64a4aaa4cf2d1ee",
+    "test/integration/guard-state-fixture.mjs": "a2657e658e3b4e03f4749fc58d34f3867de05e61",
+    "test/integration/guard-state-reconnect.test.mjs": "97456a8a976d2f6d96780911d6e86eb732a07274",
+    "test/integration/guard-state-scrub-attach.test.mjs": "bf41ba1d990d7d1b7eb81c630890f1ea74957e0d"
+  },
+  "tree": "801fec9b98e1e2df9b2a5da524fb8cc0636d663a",
+  "title": "fix(guard): prove the sealed error and its acknowledged denial before the five-second private blank",
+  "body": "A blocked top-level document is replaced with the private blank only at the\nfive-second wake, and only after the guardian's own fresh tree shows the\nexact sealed error document (same root, loader, error URL and failed URL,\nno parent). For a handled blocked request the browser must also have\nacknowledged its denial: a successful empty Fetch.failRequest reply on the\nsession it was sent on. A later blocked request on the same tab needs its\nown acknowledgement. Wrong-session, changed-loader, missing-loader,\nrefused, missing or late replies leave the page sealed and never retry.\n\nAfter the blank is sent there is no second probe. A read waiting for it is\nreleased only by the blank's own acknowledgement and a matching new\nguardian commit, and is refused otherwise. A root navigation that starts\nwhile the blank is pending cancels it. Once a request's blank is cancelled\nor declined, the same sealed document is not blanked again. Error\ndocuments found without a request of their own keep their existing\ndeferred check, and the close-time proved blank is unchanged.\n\nguard-state-deferred.test.mjs takes 28 of the B state-deferred cases plus\nmain's existing close case, and adds missing, refused, late, wrong-session\nand superseded denial cases, a reacknowledged control, and missing- and\nempty-loader cases that stay sealed. The state fixture gains a navigate\nhelper. The committed error documents in guard-state-scrub-attach and\nguard-state-reconnect now carry the loader that Page.Frame always has;\ntheir assertions are unchanged."
+}
