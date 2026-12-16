@@ -15,6 +15,34 @@ const last = () => {
   return id ? dock.content(id) : null;
 };
 
+const layout = () => {
+  const app = document.querySelector('slicc-app');
+  const { dock } = app;
+  const id = dock.api.panels.map((panel) => panel.id).findLast((id) => id.startsWith('terminal:'));
+  const panel = id && dock.api.getPanel(id);
+  const screen = id && dock.content(id)?.screen;
+  return {
+    screen: app.screen,
+    keyboard: app.hasAttribute('keyboard'),
+    groups: dock.api.groups.map((group) =>
+      group.panels.map((each) => (each === group.activePanel ? `*${each.id}` : each.id))
+    ),
+    visible: panel ? panel.api.isVisible : null,
+    box: panel ? `${panel.api.width}x${panel.api.height}` : null,
+    size: screen ? `${screen.rows}x${screen.cols}` : null,
+    answer: screen?.textContent.match(/size-(\d+x\d+)/)?.[1] ?? null,
+  };
+};
+
+async function sized(page, what, wait) {
+  try {
+    return await wait();
+  } catch (error) {
+    const seen = JSON.stringify(await page.evaluate(layout));
+    throw new Error(`${what}; the follower showed ${seen}`, { cause: error });
+  }
+}
+
 const dialog = () => {
   const deep = (root) => {
     const found = root.querySelector('slicc-confirm');
@@ -262,13 +290,16 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  const size = await page.evaluate((last) => {
-    const term = new Function(`return (${last})()`)();
-    return `${term.screen.rows} ${term.screen.cols}`;
-  }, last.toString());
+  await sized(page, 'the follower never laid out for 900 x 600', () =>
+    page.until(() => document.querySelector('slicc-app').screen === 'tablet')
+  );
+  await page.evaluate(() => document.querySelector('slicc-app').show('terminal'));
+  await sized(page, 'the terminal never came back at 900 x 600', () => shows(page, 'remote-1'));
   await type(page, 'echo size-$(stty size | tr " " x)');
-  await shows(page, `size-${size.replace(' ', 'x')}`);
+  const seen = await sized(page, 'stty size never answered at 900 x 600', () =>
+    page.until(new Function(`const seen = (${layout})(); return seen.answer && seen;`))
+  );
+  assert.equal(seen.answer, seen.size, `stty size against the terminal: ${JSON.stringify(seen)}`);
   await page.send('Emulation.clearDeviceMetricsOverride');
 
   assert.deepEqual(await openPort(page), { error: null, open: true });
