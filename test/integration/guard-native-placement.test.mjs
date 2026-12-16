@@ -355,12 +355,16 @@ for (const [version, legacy, url, patterns, advice] of [
     assert.deepEqual(r.terminal('pause'), ['Fetch.failRequest']);
     assert.equal(changes, Number(advice));
     const reason = advice ? 'legacy-link' : 'failed-proof';
+    const update =
+      'Update the SLICC app, or use slicc CLI 1.94.0 or later, then reconnect and retry.';
     assert.equal(
       notices.list()[0]?.body,
-      `Seven’s guard blocked navigation to ${new URL(url).hostname} (${reason}).${advice ? ' Update the SLICC app, or use slicc CLI 1.94.0 or later, then reconnect and retry.' : ''}`
+      `Seven’s guard blocked navigation to ${new URL(url).hostname} (${reason}).${advice ? ` ${update}` : ''}`
     );
-    if (advice) assert.match(note(), /Update the SLICC app, or use slicc CLI 1\.94\.0 or later/);
-    else assert.equal(note(), undefined);
+    assert.equal(
+      note(),
+      advice ? `Seven could not verify a page request on this browser link. ${update}` : undefined
+    );
   });
 
 test('a modeled 1.94.0 consumer can answer its own callback after the final placement check', {

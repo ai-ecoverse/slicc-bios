@@ -1,5 +1,5 @@
 import { bareHost, loopback } from './exits.js';
-import { placementReceiver } from './link-placement.js';
+import { PLACEMENT_MIN, PLACEMENT_UPDATE, placementReceiver } from './link-placement.js';
 import { linkUdp } from './link-udp.js';
 import { linkWebSocket } from './link-ws.js';
 import { checkRedirect, redirectMode } from './redirects.js';
@@ -40,7 +40,6 @@ export function parse(data) {
 }
 
 export const CDP_MIN = '1.47.3';
-const PLACEMENT_MIN = '1.94.0';
 
 const semver = (version) =>
   /^(\d+)\.(\d+)\.(\d+)(?:-.*)?$/
@@ -685,7 +684,7 @@ export function linkExit(
       if (placement && s.info?.placement === undefined && !recentCli(peer.version, PLACEMENT_MIN))
         connection.unverifiedNavigation = () => {
           if (exit.note || session.peer() !== peer) return;
-          exit.note = `Seven could not verify a page request on this browser link. Update the SLICC app, or use slicc CLI ${PLACEMENT_MIN} or later, then reconnect and try again.`;
+          exit.note = `Seven could not verify a page request on this browser link. ${PLACEMENT_UPDATE}`;
           changed?.();
         };
       return connection;

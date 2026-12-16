@@ -1,4 +1,5 @@
 import { nudge } from './activate.js';
+import { PLACEMENT_UPDATE } from './link-placement.js';
 import { told } from './tabs.js';
 
 const DISMISSED = 'slicc-os.notices.dismissed';
@@ -83,10 +84,7 @@ export function showBlockedNavigation(host, reason, confirmed) {
   const named =
     typeof host === 'string' && /^(?:[a-z\d.-]{1,253}|\[[\da-f:.]{2,45}\])$/i.test(host);
   const where = named ? `to ${host}` : 'to an unknown destination';
-  const advice =
-    reason === 'legacy-link'
-      ? ' Update the SLICC app, or use slicc CLI 1.94.0 or later, then reconnect and retry.'
-      : '';
+  const advice = reason === 'legacy-link' ? ` ${PLACEMENT_UPDATE}` : '';
   const body = confirmed
     ? `Seven’s guard blocked navigation ${where} (${reason}).${advice}`
     : `Seven’s guard asked to block navigation ${where} (${reason}), but the browser did not confirm it.${advice}`;

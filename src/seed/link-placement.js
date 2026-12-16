@@ -1,3 +1,6 @@
+export const PLACEMENT_MIN = '1.94.0';
+export const PLACEMENT_UPDATE = `Update the SLICC app, or use slicc CLI ${PLACEMENT_MIN} or later, then reconnect and retry.`;
+
 const connections = new WeakMap();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const invalid = () => new Error('EPROTO: invalid CDP placement stream');
