@@ -1,0 +1,6 @@
+{
+  "candidate": "a2c57a4a321a38a6aeb2d79577c507061817bcf0",
+  "branch": "bb/b2020-walker-base-measure-thr_a8f3sdtuw2",
+  "family": "walker",
+  "files": ["test/integration/guard-state-blocked-start.test.mjs"]
+}
