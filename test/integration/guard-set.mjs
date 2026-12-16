@@ -574,6 +574,7 @@ export async function guardHost(
       let sink = null;
       let hold = null;
       let captured = null;
+      const pausedLog = [];
       raw.onmessage = (text) => {
         try {
           const message = JSON.parse(text);
@@ -674,6 +675,29 @@ export async function guardHost(
         },
         captureGuard(instance) {
           captured = instance;
+          const paused = instance.pausedDocument.bind(instance);
+          instance.pausedDocument = (params, nav) => {
+            if (params.resourceType === 'Document' && instance.is.url(params.request?.url, { readOnly: true })) {
+              const targetId = nav.targetId;
+              const sessions = [...instance.sessions].filter(([, owned]) => owned.targetId === targetId);
+              const flag = (set) => sessions.filter(([id]) => set.has(id)).length;
+              pausedLog.push({
+                held: nav.held === true,
+                admitted: nav.admitted === true,
+                popup: Boolean(instance.targets.get(targetId)?.openerId),
+                sessions: sessions.length,
+                published: flag(instance.published),
+                shown: flag(instance.shown),
+                watching: flag(instance.watching),
+                blocked: flag(instance.blocked),
+                paused: flag(instance.pausedSessions),
+                clientAttached: flag(instance.clientAttached),
+                clientPending: Boolean(instance.clientAttachPending(targetId)),
+                guardian: sessions.filter(([id]) => id === nav.session).length,
+              });
+            }
+            return paused(params, nav);
+          };
         },
         popupProbe() {
           const methods = {};
@@ -727,7 +751,15 @@ export async function guardHost(
                 published: sessions.filter(([id]) => guard.published.has(id)).length,
               });
             }
-          return { methods, blankNavigations, failReasons, autoAttach, captured: Boolean(guard), popups };
+          return {
+            methods,
+            blankNavigations,
+            failReasons,
+            autoAttach,
+            captured: Boolean(guard),
+            popups,
+            paused: pausedLog,
+          };
         },
       };
     };
