@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { boot, ready, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { shorter } from './limits.mjs';
 
 const chrome = await launch({ tools: false });
 after(() => chrome.close());
 
 const PAKO = 'node_modules/pako';
+const STUCK = 15000;
 
 async function holdPage(page) {
   chrome.overrides.set('/hold.html', '<!doctype html><title>hold</title>');
@@ -90,7 +92,7 @@ test('a BIOS whose packages wait for another tab says who holds them, says how l
   assert.match(bios.texts('packages').at(-1), /^\d+\/\d+ downloaded from npm/);
 });
 
-test('a BIOS that finds the installer stuck in a packages run for two minutes starts a new installer, which finishes the run, and the stuck run and the tab waiting behind it are told why they stopped', async (t) => {
+test('a BIOS that finds the installer stuck in a packages run for its stuck limit starts a new installer, which finishes the run, and the stuck run and the tab waiting behind it are told why they stopped', async (t) => {
   const page = await chrome.page(t);
   await boot(page, undefined, { tools: false });
   const holder = await holdPage(page);
@@ -153,26 +155,28 @@ test('a BIOS that finds the installer stuck in a packages run for two minutes st
     );
   });
 
-  const deadline = Date.now() + 4 * 60 * 1000;
+  const deadline = Date.now() + 60 * 1000;
   let busy = [];
   for (;;) {
     busy = await installer('busy(0)');
     if (
-      busy.some(
-        (work) => work.op === 'packages' && work.phase === 'running' && work.quiet >= 120000
-      )
+      busy.some((work) => work.op === 'packages' && work.phase === 'running' && work.quiet >= STUCK)
     )
       break;
-    assert.ok(Date.now() < deadline, `the run never went quiet for 120 s: ${JSON.stringify(busy)}`);
+    assert.ok(
+      Date.now() < deadline,
+      `the run never went quiet for ${STUCK / 1000} s: ${JSON.stringify(busy)}`
+    );
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 
   await installer.detach();
+  await shorter(chrome, { STUCK_MS: STUCK });
   const next = await page.tab();
   const bios = await watch(next);
   await next.goto('/');
   await ready(next, undefined, { tools: false });
-  const why = /its packages run made no progress for 1\d\d s at node_modules\/pako/;
+  const why = /its packages run made no progress for (?:1[5-9]|[2-5]\d) s at node_modules\/pako/;
   const texts = bios.texts('installer').filter((text) => !/, nothing new for \d+ s$/.test(text));
   assert.equal(texts.length, 2, JSON.stringify(texts));
   assert.match(texts[0], new RegExp(`^connection #\\d+: ${why.source}, starting a new installer$`));
