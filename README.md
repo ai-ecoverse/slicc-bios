@@ -182,7 +182,7 @@ A frame or worker is judged by its own origin. An ordinary cross-site frame, a s
 
 If a tab you already drive is blocked while loading a protected page, SLICC can replace the failed top-level document with a private blank on the same tab. It checks that the failed document is still current; five seconds without proof never makes it readable. A read during the replacement needs proof that the blank actually loaded.
 
-If a popup fails to load a protected page, SLICC does not hand out an unsolicited session on its error document. An explicitly granted session can still navigate away. An unrelated attachment is announced only after SLICC verifies a new ordinary document in the popup.
+If a popup fails to load a protected page, SLICC does not hand out an unsolicited session on its error document. The same holds for a second session on a page a program already drives when it didn't ask for one. An explicitly granted session can still navigate away. An unrelated attachment is announced only after SLICC verifies a new ordinary document.
 
 A screenshot can include a child that a read of the parent document does not. SLICC can refuse a screenshot until it can verify all the frames that would appear in it.
 

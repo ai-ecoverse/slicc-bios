@@ -10838,16 +10838,38 @@ class Guard {
     return read.url;
   }
 
-  unpublishedPopup(entry) {
+  unpublishedPopup(entry, sessionId) {
     return (
       entry &&
       !entry.published &&
-      (entry.popupNotice || this.sealedPopup(this.targets.get(entry.targetId)?.info, entry))
+      (entry.popupNotice ||
+        this.sealedPopup(this.targets.get(entry.targetId)?.info, entry, sessionId))
     );
   }
 
-  sealedPopup(info, entry) {
-    if (info?.type !== 'page' || !(info.openerId || this.targets.get(info.targetId)?.openerId))
+  unsolicitedPage(sessionId, entry) {
+    return (
+      sessionId !== undefined &&
+      entry?.parent === undefined &&
+      !this.pageAutoAttach &&
+      !this.clientAttached.has(sessionId) &&
+      !this.clientAttachPending(entry?.targetId) &&
+      [...this.sessions].some(
+        ([peer, owned]) =>
+          peer !== sessionId && owned.targetId === entry.targetId && this.published.has(peer)
+      )
+    );
+  }
+
+  sealedPopup(info, entry, sessionId) {
+    if (
+      info?.type !== 'page' ||
+      !(
+        info.openerId ||
+        this.targets.get(info.targetId)?.openerId ||
+        this.unsolicitedPage(sessionId, entry)
+      )
+    )
       return;
     const root = entry?.frameId;
     const record = this.errorRecord(info.targetId);
@@ -10909,7 +10931,7 @@ class Guard {
       !this.surfaceHeld(info);
     try {
       while (current()) {
-        const stillSealed = this.sealedPopup(info, entry);
+        const stillSealed = this.sealedPopup(info, entry, sessionId);
         if (stillSealed && stillSealed.loader !== loader) break;
         if (stillSealed && entry.published) {
           this.shownTarget(message, info);
@@ -10962,7 +10984,7 @@ class Guard {
     const entry = this.sessions.get(sessionId);
     if (entry?.announced) return;
     if (entry) entry.announced = true;
-    const sealedAtWatch = !entry?.published && this.sealedPopup(info, entry);
+    const sealedAtWatch = !entry?.published && this.sealedPopup(info, entry, sessionId);
     this.touch(info.targetId);
     const proof = this.is.url(info.url) ? await this.stranded(info.targetId) : null;
     const outer = message.sessionId;
@@ -10990,7 +11012,8 @@ class Guard {
       this.undoAdmission(sessionId, info.targetId, entry);
       return;
     }
-    const sealed = !entry.published && (sealedAtWatch || this.sealedPopup(info, entry));
+    const sealed =
+      !entry.published && (sealedAtWatch || this.sealedPopup(info, entry, sessionId));
     await this.announceAttachment(message, info, proof, notice, entry, sealed);
   }
 
@@ -16942,7 +16965,7 @@ class Guard {
     if (message.method === 'Page.captureScreenshot')
       for (const proof of this.pendingLocations)
         if (this.currentContextLocation(proof)) this.bindLocationShot(message, proof);
-    if (this.unpublishedPopup(this.sessions.get(message.sessionId))) {
+    if (this.unpublishedPopup(this.sessions.get(message.sessionId), message.sessionId)) {
       this.refuse(message);
       return false;
     }
