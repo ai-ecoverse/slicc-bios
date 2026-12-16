@@ -3661,7 +3661,11 @@ class Guard {
     if (this.ownOrigin(targetId) || isHeld(targetId)) return true;
     const scope = this.scopes.get(targetId);
     if (!scope) return false;
-    if (scope.ownersReady === false || scope.privateProtected || scope.knownProtectedOwner)
+    if (
+      (scope.ownersReady === false && !scope.treeFrames) ||
+      scope.privateProtected ||
+      scope.knownProtectedOwner
+    )
       return true;
     const placed = reach ? this.placedChildren(targetId) : new Set();
     for (const id of placed) {
