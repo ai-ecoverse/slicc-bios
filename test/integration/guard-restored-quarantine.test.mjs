@@ -25,9 +25,14 @@ const body = (sessionId) => ({
   sessionId,
   params: { parentNodeId: 1, node: { nodeId: 2, nodeValue: 'synthetic-pending-document' } },
 });
-const blank = (entry) => {
+const blank = (entry, loaderId) => {
   entry.info.url = BLANKED;
-  entry.tree.frame = { id: entry.info.targetId, url: BLANKED, securityOrigin: '://' };
+  entry.tree.frame = {
+    id: entry.info.targetId,
+    url: BLANKED,
+    securityOrigin: '://',
+    ...(loaderId ? { loaderId } : {}),
+  };
   entry.history = { currentIndex: 0, entries: [{ id: 1, url: BLANKED }] };
 };
 function cleanup(t, wire) {
@@ -43,7 +48,8 @@ for (const kind of ['ordinary', 'error']) {
     cleanup(t, wire);
     const entry = wire.target(`keep-${kind}`);
     const session = await wire.attach(entry.info.targetId);
-    if (kind === 'error') entry.tree.frame = errorFrame(entry.info.targetId);
+    if (kind === 'error')
+      entry.tree.frame = { ...errorFrame(entry.info.targetId), loaderId: 'restored-loader' };
     wire.hold((message) => message.method === 'Page.getFrameTree');
     const mark = wire.sent.length;
     hint(wire, entry);
@@ -83,7 +89,7 @@ for (const kind of ['ordinary', 'error']) {
         ?.message,
       PROTECTED
     );
-    blank(entry);
+    blank(entry, 'fresh-blank-loader');
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: session,
@@ -100,6 +106,33 @@ for (const kind of ['ordinary', 'error']) {
     const shot = await wire.send('Page.captureScreenshot', {}, session);
     assert.equal(shot.error, undefined);
     assert.equal(shot.result.data, 'c3ludGhldGlj');
+  });
+}
+
+for (const loader of ['missing', 'unchanged']) {
+  test(`restored quarantine an error proof keeps a blank commit with a ${loader} loader sealed`, async (t) => {
+    const wire = protocol(t);
+    cleanup(t, wire);
+    const entry = wire.target(`sealed-${loader}`);
+    const session = await wire.attach(entry.info.targetId);
+    entry.tree.frame = { ...errorFrame(entry.info.targetId), loaderId: 'restored-loader' };
+    hint(wire, entry);
+    await flush();
+    assert.equal(detached(wire, session), false);
+    blank(entry, loader === 'unchanged' ? 'restored-loader' : undefined);
+    for (const owner of [session, `guard-${entry.info.targetId}`])
+      wire.emit({
+        method: 'Page.frameNavigated',
+        sessionId: owner,
+        params: { frame: entry.tree.frame },
+      });
+    await flush();
+    hint(wire, entry, BLANKED);
+    await flush();
+    assert.equal(
+      (await wire.send('Page.captureScreenshot', {}, session)).error?.message,
+      PROTECTED
+    );
   });
 }
 
