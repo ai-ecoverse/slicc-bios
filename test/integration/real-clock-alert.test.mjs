@@ -35,7 +35,7 @@ async function verdict(name, xml) {
   return { code: ran.code, ...JSON.parse(readFileSync(out, 'utf8')) };
 }
 
-test('the real-clock job selects four named cases, each with its file, its test count and a time bound', () => {
+test('the real-clock job selects exactly these named cases, each with its file, its test count and a time bound', () => {
   assert.deepEqual(
     cases.map(({ case: name, file, tests }) => [name, file, tests]),
     [
@@ -163,7 +163,7 @@ async function alert(api, results) {
   );
 }
 
-const passing = { capture: 'passed', pnpm: 'passed', body: 'passed', installer: 'passed' };
+const passing = Object.fromEntries(cases.map((entry) => [entry.case, 'passed']));
 const writes = (state) =>
   state.calls.filter(([method]) => method !== 'GET').map(([method, path]) => `${method} ${path}`);
 
