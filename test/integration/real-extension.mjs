@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { createHash, X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -49,9 +50,15 @@ export const EXTENSIONS = [CURRENT_EXTENSION];
 export const EXTENSION = CURRENT_EXTENSION;
 export const SEVEN = 'https://seven.sliccy.ai/';
 
+export function stableExtension(version, sha256) {
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[0-9a-f]{64}$/.test(sha256))
+    throw new Error('expected an exact stable extension version and ZIP digest');
+  return release(version, sha256);
+}
+
 const verified = new Map();
 
-async function unpacked(extension, dir) {
+export async function unpacked(extension, dir) {
   const root = join(dir, 'unpacked');
   const zip = verified.get(extension.sha256) ?? (await fetchExtension(extension));
   verified.set(extension.sha256, zip);
@@ -61,7 +68,7 @@ async function unpacked(extension, dir) {
   return root;
 }
 
-export async function certificate() {
+export async function certificate(hostname = 'seven.sliccy.ai') {
   const dir = await mkdtemp(join(tmpdir(), 'seven-front-'));
   const key = join(dir, 'key.pem');
   const cert = join(dir, 'cert.pem');
@@ -74,7 +81,8 @@ export async function certificate() {
     '-days',
     '2',
     '-subj',
-    '/CN=seven.sliccy.ai',
+    `/CN=${hostname}`,
+    ...(hostname === 'seven.sliccy.ai' ? [] : ['-addext', `subjectAltName=DNS:${hostname}`]),
     '-keyout',
     key,
     '-out',
@@ -85,12 +93,19 @@ export async function certificate() {
   return pair;
 }
 
-async function front(upstream) {
+export async function front(upstream, { onlyHost, record = true } = {}) {
   const requests = [];
-  const server = createServer(await certificate(), (req, res) => {
+  const pair = await certificate(onlyHost);
+  const spki = createHash('sha256')
+    .update(new X509Certificate(pair.cert).publicKey.export({ type: 'spki', format: 'der' }))
+    .digest('base64');
+  const server = createServer(pair, (req, res) => {
     const host = (req.headers.host ?? '').split(':')[0];
-    const path = new URL(req.url ?? '/', 'https://seven.sliccy.ai').pathname;
-    requests.push(`https://${host}${path}`);
+    if (onlyHost && onlyHost !== host) return res.writeHead(404).end();
+    if (record)
+      requests.push(
+        `https://${host}${new URL(req.url ?? '/', 'https://seven.sliccy.ai').pathname}`
+      );
     const up = request(
       {
         host: upstream.url.hostname,
@@ -110,6 +125,7 @@ async function front(upstream) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     port: server.address().port,
+    spki,
     requests,
     close: () => {
       server.closeAllConnections();
