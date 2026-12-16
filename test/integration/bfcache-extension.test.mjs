@@ -169,7 +169,9 @@ test("over the guarded extension route, an agent's Back from an ordinary page to
         `JSON.stringify({ href: location.href, ready: document.readyState, kept: window.sliccKept ?? null, type: performance.getEntriesByType('navigation')[0]?.type ?? null })`
       )
     );
-    return (at.href === BLANKED || at.href === seven) && at.ready === 'complete'
+    return refused.length > 0 &&
+      [BLANKED, seven, elsewhere].includes(at.href) &&
+      at.ready === 'complete'
       ? { done: true, ...at }
       : at;
   });
@@ -190,7 +192,7 @@ test("over the guarded extension route, an agent's Back from an ordinary page to
     LOST
   );
   assert.ok(
-    landed.href === BLANKED || landed.href === seven,
+    [BLANKED, seven, elsewhere].includes(landed.href),
     `the Back went somewhere unexpected: ${landed.href}`
   );
 
@@ -216,7 +218,13 @@ test("over the guarded extension route, an agent's Back from an ordinary page to
       LOST
     );
   }
-  if (landed.href === BLANKED) {
+  if (landed.href === elsewhere) {
+    assert.match(
+      after.read.result?.result?.value ?? '',
+      /id="elsewhere"/,
+      `the blocked Back left the agent on the ordinary page: ${JSON.stringify(after.read).slice(0, 300)}`
+    );
+  } else if (landed.href === BLANKED) {
     assert.equal(
       after.read.result?.result?.value,
       '<html><head><title>blocked</title></head><body></body></html>',

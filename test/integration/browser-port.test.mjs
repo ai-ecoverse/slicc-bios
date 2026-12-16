@@ -112,7 +112,7 @@ const holding = (url) => `(() => {
   };
 })();`;
 
-test('a browser that attests holdsDocuments paints past a listed frame, takes input, and refuses once the frame moves to seven', async (t) => {
+test('a browser that attests holdsDocuments paints past a listed frame, takes input, and keeps painting once the guard blocks the frame from loading seven', async (t) => {
   const page = await chrome.page(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: define(browser) });
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: holding(browser) });
@@ -135,11 +135,10 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   await shows(page, 'pressed-0');
   await run(
     page,
-    `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${chrome.url}os/'; 1"; i=0; code=0; while [ "$code" -eq 0 ] && [ "$i" -lt 30 ]; do last=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png 2>&1); code=$?; i=$((i + 1)); done; clear; echo "exit $code after $i"; echo "$last" | grep -o 'slicc: refused.*' | head -1; echo "tried $((6 * 7))"`
+    `playwright-cli --runtime devtools eval "new Promise((done) => { const f = document.querySelector('iframe'); f.onload = () => done('frame-settled'); f.src = '${chrome.url}os/'; })" && playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png; echo moved-$?`
   );
-  await shows(page, 'tried 42', 300000);
-  const seen = await screen(page);
-  assert.match(seen, /exit 1 after \d+\s+slicc: refused/, seen);
+  await shows(page, 'moved-0', 120000);
+  assert.match(await screen(page), /frame-settled/);
 });
 
 const getTargetsGate = (url) => `(() => {

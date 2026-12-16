@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@ai-ecoverse/slicc-shared-web/harness';
@@ -10,16 +11,20 @@ import manifest from '../../package.json' with { type: 'json' };
 import { devtools } from './chrome.mjs';
 import { fetchReleaseBytes } from './extension-download.mjs';
 import { provider } from './native-jerk-provider.mjs';
+import { watcherState } from './native-watcher.mjs';
 import { realVault } from './real-vault.mjs';
+import { within } from './remote-cdp-waits.mjs';
 
 export const driver = fileURLToPath(import.meta.url);
-const cliSha = '45ce6fe504e27112d2bc58e2f6b474df87c44f56eb64f3c911506cd518e4ee29';
-const release = 'https://github.com/ai-ecoverse/slicc-cli/releases/download/v1.94.0';
+const releases = {
+  '1.92.2': [27529376, '4b010a7918611c0842924b8168568e6b81d88c11f5c437bba82e54adf527f55f'],
+  '1.94.0': [27672736, '45ce6fe504e27112d2bc58e2f6b474df87c44f56eb64f3c911506cd518e4ee29'],
+};
 const mark = (stage) => process.send(stage);
 
 class SetupFailure extends Error {
   constructor(stage) {
-    super();
+    super(stage);
     this.stage = stage;
   }
 }
@@ -36,7 +41,9 @@ async function setupStep(stage, work) {
   }
 }
 
-async function nativeCli(home) {
+async function nativeCli(home, version) {
+  const [size, cliSha] = releases[version];
+  const release = `https://github.com/ai-ecoverse/slicc-cli/releases/download/v${version}`;
   const name = 'slicc-linux-amd64';
   const asset = (file) =>
     fetchReleaseBytes(`${release}/${file}`, { init: { signal: AbortSignal.timeout(60000) } });
@@ -50,7 +57,10 @@ async function nativeCli(home) {
       .some((line) => line.trim().split(/\s+/).join(' ') === `${cliSha} ${name}`),
     'cli-checksum-entry'
   );
-  requires(createHash('sha256').update(bin).digest('hex') === cliSha, 'cli-image-digest');
+  requires(
+    bin.length === size && createHash('sha256').update(bin).digest('hex') === cliSha,
+    'cli-image-digest'
+  );
   const path = join(home, name);
   await setupStep('cli-install', () => writeFile(path, bin, { mode: 0o700, flag: 'wx' }));
   return path;
@@ -70,7 +80,7 @@ async function timed(work, ms) {
   }
 }
 
-async function guest({ command, config, name, variable }) {
+export async function guest({ command, config, name, variable }) {
   const client = await globalThis.sliccKernelClient();
   try {
     const run = (argv) => client.run(argv, { cwd: '/home' });
@@ -124,7 +134,7 @@ async function guest({ command, config, name, variable }) {
   }
 }
 
-function nativeRoute() {
+export function nativeRoute(version) {
   const peers = globalThis.sliccLinkedBrowsers?.();
   return (
     !globalThis.sliccExtension &&
@@ -132,21 +142,43 @@ function nativeRoute() {
     peers?.length === 1 &&
     peers[0].seven &&
     peers[0].local &&
-    peers[0].route.version === '1.94.0'
+    peers[0].route.version === version
   );
 }
 
-async function exercise(home, mode) {
-  const cli = await nativeCli(home);
-  mark('cli-verified');
+export async function nativeHome(t) {
+  const home = await mkdtemp(join(tmpdir(), 'native-browser-'));
+  const resources = new AsyncDisposableStack();
+  const cleanup = (close) =>
+    resources.defer(() => within(close(), 15000, 'native fixture shutdown'));
+  cleanup(() => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => resources.disposeAsync());
+  return { home, cleanup };
+}
+
+export async function nativeBrowser(
+  home,
+  {
+    version = '1.94.0',
+    executable = process.env.CHROME_PATH,
+    tools = true,
+    beforeAttach,
+    args = [],
+    diagnostic = mark,
+    cleanup,
+  } = {}
+) {
+  const cli = await nativeCli(home, version);
+  diagnostic('cli-verified');
   const site = await setupStep('bios-site', () => serve({ aliases: [['/os/', 'src/seed/']] }));
+  cleanup?.(site.close);
   const origin = new URL(site.url).origin;
   const vault = await setupStep('vault-site', () =>
     realVault(origin, {
       version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
     })
   );
-  const fixture = await setupStep('provider-site', () => provider(mode, mark));
+  cleanup?.(vault.close);
   const profile = join(home, 'profile');
   await setupStep('chrome-profile', () => mkdir(profile));
   const env = {
@@ -159,13 +191,46 @@ async function exercise(home, mode) {
     SLICC_NO_UPDATE_CHECK: '1',
     SLICC_NO_TELEMETRY: '1',
   };
-  const owned = (exe, args) => {
-    const child = spawn(exe, args, { env, stdio: 'ignore' });
-    child.on('error', () => mark('child-launch-error'));
-    return child;
+  const owned = (exe, args, event) => {
+    const child = spawn(exe, args, {
+      env,
+      stdio: event ? ['ignore', 'pipe', 'ignore'] : 'ignore',
+      detached: Boolean(cleanup),
+    });
+    const watcher = event && watcherState(child, event);
+    const exited = new Promise((resolve) =>
+      child.once('close', (code, signal) => resolve({ code, signal }))
+    );
+    cleanup?.(async () => {
+      if (!child.pid) return;
+      await using group = new AsyncDisposableStack();
+      group.defer(async () => {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error;
+        }
+        await within(exited, 3000, 'owned process exit after group shutdown');
+      });
+      watcher?.stop();
+      child.kill(watcher ? 'SIGINT' : 'SIGTERM');
+      const { code, signal } = await within(
+        exited,
+        6000,
+        watcher ? `teardown: ${event} watcher exit` : 'owned process exit after SIGTERM'
+      );
+      if (watcher) {
+        const normal = code === 0 || code === 130 || signal === 'SIGINT';
+        diagnostic(
+          `${event} watcher teardown=${normal ? 'stopped' : 'unexpected-exit'} last=${watcher.state()}`
+        );
+        assert.ok(normal, `teardown: ${event} watcher did not stop normally`);
+      }
+    });
+    child.on('error', () => diagnostic('child-launch-error'));
+    return watcher ?? child;
   };
-  const chrome = owned(process.env.CHROME_PATH, [
-    `--user-data-dir=${profile}`,
+  const options = [
     '--remote-debugging-port=0',
     '--headless=new',
     '--no-first-run',
@@ -173,6 +238,11 @@ async function exercise(home, mode) {
     '--disable-extensions',
     '--no-sandbox',
     '--no-proxy-server',
+  ];
+  const chrome = owned(executable, [
+    `--user-data-dir=${profile}`,
+    ...options,
+    ...args,
     'about:blank',
   ]);
   const { port } = await setupStep('devtools-endpoint', () => devtools({ profile }));
@@ -182,18 +252,19 @@ async function exercise(home, mode) {
     chromium.connectOverCDP(endpoint, { timeout: 30000 })
   );
   requires(/^\d+(\.\d+){3}$/.test(browser.version()), 'chrome-version');
-  mark(`chrome=${browser.version()}`);
+  diagnostic(`chrome=${browser.version()}`);
   const [context] = browser.contexts();
   const [page] = context?.pages() ?? [];
   requires(page, 'chrome-page');
   await setupStep('bios-boot', async () => {
     await page.addInitScript(
-      ({ origin, vault }) => {
+      ({ origin, vault, tools }) => {
         if (location.origin !== origin) return;
         localStorage.setItem('slicc-os.vault-origin', vault);
+        if (!tools) globalThis.sliccTools = false;
         globalThis.sliccKernelDebug = true;
       },
-      { origin, vault: vault.origin }
+      { origin, vault: vault.origin, tools }
     );
     await page.goto(site.url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(
@@ -202,6 +273,7 @@ async function exercise(home, mode) {
       { timeout: 180000 }
     );
   });
+  await beforeAttach?.({ page, vault, chromeVersion: browser.version() });
   const native = owned(cli, [
     'attach',
     '--cdp',
@@ -213,8 +285,23 @@ async function exercise(home, mode) {
     '--name',
     'native-receipt',
   ]);
-  await setupStep('native-link', () => page.waitForFunction(nativeRoute, null, { timeout: 90000 }));
-  mark('native-link');
+  await setupStep('native-link', () =>
+    page.waitForFunction(nativeRoute, version, { timeout: 90000 })
+  );
+  diagnostic('native-link');
+  const watch = () =>
+    [
+      ['agents', 'inventory'],
+      ['approvals', 'approvals'],
+    ].map(([verb, event]) =>
+      owned(cli, [verb, '--cdp', endpoint, '--origin', origin, '--watch', '--json'], event)
+    );
+  return { page, context, vault, chrome, native, watch, options, chromeVersion: browser.version() };
+}
+
+async function exercise(home, mode) {
+  const { page, context, vault, chrome, native } = await nativeBrowser(home);
+  const fixture = await setupStep('provider-site', () => provider(mode, mark));
   await setupStep('vault-ready', () =>
     page.waitForFunction(
       (expected) =>
@@ -266,7 +353,7 @@ async function exercise(home, mode) {
     });
   });
   await setupStep('route-recheck', async () =>
-    assert.equal(await page.evaluate(nativeRoute), true)
+    assert.equal(await page.evaluate(nativeRoute, '1.94.0'), true)
   );
   mark('create-submitted');
   const exit = await command('create', fixture.timeoutMs + 60000);
@@ -279,7 +366,7 @@ async function exercise(home, mode) {
   );
 }
 
-if (process.send && process.argv[1] === driver) {
+if (typeof process.send === 'function' && process.argv[1] === driver) {
   exercise(process.argv[2], process.argv[3]).then(
     () => mark('done'),
     (error) => mark(error instanceof SetupFailure ? `failed-${error.stage}` : 'failed')

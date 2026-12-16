@@ -133,17 +133,48 @@ test('network events about protected requests stay hidden and their bodies unrea
       requestId: 'ordinary',
       headers: { Cookie: 'sid=1', Accept: '*/*' },
       headersText: 'GET / HTTP/1.1\nCookie: sid=1\nAccept: */*',
-      associatedCookies: [{ blockedReasons: [], cookie: cookie('apex', '.sliccy.ai') }],
+      associatedCookies: [
+        { blockedReasons: [], cookie: cookie('apex', '.sliccy.ai') },
+        { blockedReasons: [], cookie: cookie('sid', 'other.example') },
+      ],
     },
   });
+  sent('get', 'https://get.sliccy.ai/x');
+  for (const [requestId, headers] of [
+    ['get', { Cookie: 'apex=1' }],
+    ['unknown', { Cookie: 'sid=1' }],
+    ['ordinary', { X: '1' }],
+  ])
+    browser.emit({
+      method: 'Network.responseReceivedExtraInfo',
+      sessionId: session,
+      params: { requestId, headers: { ...headers, 'Set-Cookie': 'a=b; Domain=.sliccy.ai' } },
+    });
   await flush();
   const ids = (method) => browser.events(method).map((m) => m.params.requestId);
-  assert.deepEqual(ids('Network.requestWillBeSent'), ['ordinary', 'moved']);
+  assert.deepEqual(ids('Network.requestWillBeSent'), ['ordinary', 'moved', 'get']);
   assert.deepEqual(ids('Network.loadingFinished'), ['ordinary']);
+  assert.deepEqual(ids('Network.loadingFailed'), ['moved'], 'a hop into seven ends its request');
   const extra = browser.events('Network.requestWillBeSentExtraInfo')[0].params;
-  assert.deepEqual(extra.headers, { Accept: '*/*' });
-  assert.equal(extra.headersText, 'GET / HTTP/1.1\nAccept: */*');
-  assert.equal(extra.associatedCookies, undefined);
+  assert.deepEqual(extra.headers, { Cookie: 'sid=1', Accept: '*/*' });
+  assert.equal(extra.headersText, 'GET / HTTP/1.1\nCookie: sid=1\nAccept: */*');
+  assert.deepEqual(
+    extra.associatedCookies.map((e) => e.cookie.name),
+    ['sid']
+  );
+  const responses = browser
+    .events('Network.responseReceivedExtraInfo')
+    .map((m) => m.params.headers);
+  assert.deepEqual(responses, [{}, {}, { X: '1' }]);
+  browser.emit({
+    method: 'Network.responseReceivedExtraInfo',
+    sessionId: session,
+    params: { requestId: 'ordinary', headers: { 'Set-Cookie': 'a=b\nc=d; Domain=other.example' } },
+  });
+  await flush();
+  assert.deepEqual(browser.events('Network.responseReceivedExtraInfo').at(-1).params.headers, {
+    'Set-Cookie': 'a=b\nc=d; Domain=other.example',
+  });
   await refused(browser, 'Network.getResponseBody', { requestId: 'seven' }, session, UNSEEN);
   await refused(browser, 'Network.getResponseBody', { requestId: 'guessed' }, session, UNSEEN);
   await refused(browser, 'Network.getResponseBody', { requestId: 'moved' }, session, UNSEEN);

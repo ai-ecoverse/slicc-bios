@@ -96,7 +96,7 @@ test('an attach needs a flat session', async (t) => {
   await passed(browser, 'Target.setAutoAttach', { autoAttach: false });
 });
 
-test('a tab that showed seven earlier, or holds a seven frame, cannot be attached', async (t) => {
+test('a tab that holds a seven frame cannot be attached; one that showed seven earlier can', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('history', ORDINARY, { history: [SEVEN, ORDINARY] });
   browser.page('framed', 'https://get.sliccy.ai/', {
@@ -116,7 +116,8 @@ test('a tab that showed seven earlier, or holds a seven frame, cannot be attache
       },
     ],
   });
-  for (const targetId of ['history', 'framed', 'inherited'])
+  await browser.attach('history');
+  for (const targetId of ['framed', 'inherited'])
     await refused(
       browser,
       'Target.attachToTarget',
@@ -125,7 +126,7 @@ test('a tab that showed seven earlier, or holds a seven frame, cannot be attache
       PROTECTED
     );
   const { result } = await browser.request('Target.getTargets');
-  assert.deepEqual(ids(result.targetInfos), []);
+  assert.deepEqual(ids(result.targetInfos), ['history']);
 });
 
 test('a guardian that cannot arm keeps the client out', async (t) => {
@@ -556,4 +557,76 @@ test('a tab whose opener is held later is held with it', async (t) => {
   hold('opener');
   assert.deepEqual(ids((await browser.request('Target.getTargets')).result.targetInfos), []);
   assert.equal(isHeld('opened'), true);
+});
+
+test('a frame that loads seven is failed into an error page, and the tab stays driven', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY, {
+    frames: [
+      { id: 'ordinary', url: ORDINARY, securityOrigin: 'https://ordinary.example' },
+      {
+        id: 'child',
+        parentId: 'ordinary',
+        url: 'about:blank',
+        securityOrigin: 'https://ordinary.example',
+      },
+    ],
+  });
+  const session = await browser.attach('ordinary');
+  const guardian = browser.guardian('ordinary');
+  browser.emit({
+    method: 'Fetch.requestPaused',
+    sessionId: guardian,
+    params: {
+      requestId: 'framed',
+      request: { url: SEVEN },
+      resourceType: 'Document',
+      frameId: 'child',
+    },
+  });
+  const error = {
+    id: 'child',
+    parentId: 'ordinary',
+    url: 'chrome-error://chromewebdata/',
+    securityOrigin: '://',
+    unreachableUrl: `${SEVEN}?secret`,
+  };
+  for (const sessionId of [guardian, session])
+    browser.emit({
+      method: 'Page.frameNavigated',
+      sessionId,
+      params: { frame: error, type: 'Navigation' },
+    });
+  browser.emit({
+    method: 'Page.frameRequestedNavigation',
+    sessionId: session,
+    params: { frameId: 'child', url: SEVEN, reason: 'scriptInitiated' },
+  });
+  await flush();
+  assert.deepEqual(
+    browser.internal('Fetch.failRequest').map((m) => [m.params.requestId, m.params.errorReason]),
+    [['framed', 'BlockedByClient']]
+  );
+  assert.deepEqual(browser.events('Page.frameRequestedNavigation'), []);
+  const [navigated] = browser.events('Page.frameNavigated');
+  assert.equal(navigated.params.frame.url, 'chrome-error://chromewebdata/');
+  assert.equal('unreachableUrl' in navigated.params.frame, false);
+  await passed(browser, 'Runtime.evaluate', { expression: '1' }, session);
+});
+
+test('a new tab opens in the background, and closing the client releases the guardians', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  await browser.attach('ordinary');
+  const before = browser.sent.length;
+  await passed(browser, 'Target.createTarget', { url: OTHER });
+  assert.equal(browser.forwarded('Target.createTarget', before)[0].params.background, true);
+  await passed(browser, 'Target.createTarget', { url: OTHER, background: false });
+  const guardian = browser.guardian('ordinary');
+  browser.client.close();
+  const detached = browser.sent.filter((m) => m.method === 'Target.detachFromTarget');
+  assert.deepEqual(
+    detached.map((m) => m.params.sessionId),
+    [guardian]
+  );
 });

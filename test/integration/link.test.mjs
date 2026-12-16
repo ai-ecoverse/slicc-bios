@@ -1104,14 +1104,14 @@ test('the real slicc CLI shares another browser over cdp: the 9222 facade reache
   assert.doesNotMatch(opened.out, /open 0$/, opened.out);
   const walked = await shell(
     page,
-    `{ playwright-cli --runtime ${runtime} open 'data:text/html,<title>start</title>' > /dev/null; playwright-cli --runtime ${runtime} eval 'location.href = ${JSON.stringify(`${own}/`)}' > /dev/null 2>&1; for i in $(seq 1 50); do s=$(playwright-cli --runtime ${runtime} eval 'location.href' 2>&1); case "$s" in *'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E'*|*"seven's origin"*) break ;; esac; sleep 0.2; done; echo "$s"; }`,
+    `{ playwright-cli --runtime ${runtime} open 'data:text/html,<title>start</title>' > /dev/null; playwright-cli --runtime ${runtime} eval 'location.href = ${JSON.stringify(`${own}/`)}' > /dev/null 2>&1; for i in $(seq 1 15); do s=$(playwright-cli --runtime ${runtime} eval 'location.href' 2>&1); case "$s" in *'<title>start</title>'*) ;; *) break ;; esac; done; echo "$s"; }`,
     'cdp-own-walk'
   );
   assert.ok(!walked.out.includes(own), walked.out);
   assert.match(
     walked.out,
-    /data:text\/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E|slicc: refused: target is on seven's origin/,
-    `the walk to seven’s origin was failed in the other browser, and a guarded read of the walked tab is blanked or refused: ${walked.out}`
+    /data:text\/html,<title>start<\/title>/,
+    `the walk to seven’s origin was blocked in the other browser, and the walked tab stays on its page: ${walked.out}`
   );
   const frames = async () => {
     const seen = [];

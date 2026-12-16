@@ -257,9 +257,85 @@ test('a browser extension’s isolated world stays hidden', async (t) => {
   await refused(browser, 'Runtime.getProperties', { objectId: '-1.7.3' }, session, WORLD);
   await passed(browser, 'Runtime.evaluate', { expression: 'x', contextId: 8 }, session);
   await passed(browser, 'Runtime.getProperties', { objectId: '-1.8.3' }, session);
+  await refused(browser, 'Runtime.evaluate', { expression: 'x', contextId: 99 }, session, WORLD);
+  await refused(
+    browser,
+    'Runtime.evaluate',
+    { expression: 'x', uniqueContextId: 'u99' },
+    session,
+    WORLD
+  );
   browser.emit({ method: 'Runtime.executionContextsCleared', sessionId: session, params: {} });
   await flush();
-  await passed(browser, 'Runtime.evaluate', { expression: 'x', contextId: 7 }, session);
+  await refused(browser, 'Runtime.evaluate', { expression: 'x', contextId: 8 }, session, WORLD);
+});
+
+test('worlds: a binding needs an isolated world, a foreign world’s name is refused, and universal access is stripped', async (t) => {
+  const { browser, session } = await attached(t);
+  browser.emit({
+    method: 'Runtime.executionContextCreated',
+    sessionId: session,
+    params: {
+      context: { id: 3, uniqueId: 'u3', origin: ORDINARY, name: '', auxData: { isDefault: true } },
+    },
+  });
+  browser.emit({
+    method: 'Runtime.executionContextCreated',
+    sessionId: session,
+    params: {
+      context: {
+        id: 4,
+        uniqueId: 'u4',
+        origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
+        name: 'Password Manager',
+        auxData: { type: 'isolated', isDefault: false },
+      },
+    },
+  });
+  browser.replies.set('Page.createIsolatedWorld', () => ({ executionContextId: 5 }));
+  await flush();
+  await refused(
+    browser,
+    'Runtime.addBinding',
+    { name: 'b', executionContextId: 3 },
+    session,
+    SCRIPTS
+  );
+  await refused(
+    browser,
+    'Runtime.addBinding',
+    { name: 'b', executionContextName: 'Password Manager' },
+    session,
+    WORLD
+  );
+  await refused(
+    browser,
+    'Page.createIsolatedWorld',
+    { frameId: 'ordinary', worldName: 'Password Manager' },
+    session,
+    WORLD
+  );
+  const before = browser.sent.length;
+  const made = await passed(
+    browser,
+    'Page.createIsolatedWorld',
+    {
+      frameId: 'ordinary',
+      worldName: 'mine',
+      grantUniveralAccess: true,
+      contentSecurityPolicy: "default-src 'none'",
+    },
+    session
+  );
+  const forwarded = browser.forwarded('Page.createIsolatedWorld', before)[0].params;
+  assert.deepEqual(forwarded, { frameId: 'ordinary', worldName: 'mine' });
+  await passed(
+    browser,
+    'Runtime.addBinding',
+    { name: 'b', executionContextId: made.result.executionContextId },
+    session
+  );
+  await passed(browser, 'Runtime.evaluate', { expression: '1', contextId: 5 }, session);
 });
 
 test('browser contexts the client made are its own to clear and dispose', async (t) => {

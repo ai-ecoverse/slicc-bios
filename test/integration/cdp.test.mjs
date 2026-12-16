@@ -1500,24 +1500,22 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
     { expression: `location.href = ${JSON.stringify(`${VAULT}?walked`)}` },
     walking
   );
-  assert.equal(
-    await errorPage(walking),
-    'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E',
-    'the walk into the vault ends on a blank page, and the client keeps its session'
-  );
   await new Promise((resolve) => setTimeout(resolve, 3000));
   assert.ok(
     !heard.some((hit) => hit.path === '/vault?walked'),
     `the walk into the vault is failed at the request: ${JSON.stringify(heard)}`
   );
+  const walkerUrl = `http://localhost:${standPort}/walker`;
   assert.equal(
-    (await devtools('/json/list')).find((tab) => tab.id === walker)?.url,
-    'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E'
+    (await send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, walking))
+      .result?.result?.value,
+    walkerUrl,
+    'the walk into the vault is blocked, the tab stays on its page, and the client keeps its session'
   );
+  assert.equal((await devtools('/json/list')).find((tab) => tab.id === walker)?.url, walkerUrl);
   assert.equal(
     (await send('Target.getTargetInfo', { targetId: walker })).result?.targetInfo.url,
-    'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E',
-    'the client sees the blank page, not the vault URL it failed'
+    walkerUrl
   );
   assert.equal((await send('Target.activateTarget', { targetId: walker })).error, undefined);
   assert.equal(await listed(walker), true);
