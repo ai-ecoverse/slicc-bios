@@ -148,7 +148,24 @@ test('the polyglot pipeline: a Linux, a Windows and a macOS curl in one pipe, in
 
   const install = async (id) =>
     assert.equal(await actPackage(page, id, 'install', { budget: 20 * 60 * 1000 }), 'ok', id);
-  for (const id of ['linux', 'windows', 'macos']) await install(id);
+  await install('macos');
+  await page.evaluate(
+    async (script, cwd) => {
+      globalThis.sliccTestClient ??= await globalThis.sliccKernelClient();
+      globalThis.sliccColdDarwin = null;
+      globalThis.sliccTestClient.run(['bash', '-c', script], { cwd }).then(
+        (result) => {
+          globalThis.sliccColdDarwin = result;
+        },
+        (error) => {
+          globalThis.sliccColdDarwin = { status: null, stdout: '', stderr: error.message };
+        }
+      );
+    },
+    './curl-macos --version',
+    DEMO
+  );
+  for (const id of ['linux', 'windows']) await install(id);
   if (WIN64) {
     const needs = await sh(page, './curl64.exe --version', DEMO);
     assert.equal(needs.status, 126, needs.stderr);
@@ -168,8 +185,12 @@ test('the polyglot pipeline: a Linux, a Windows and a macOS curl in one pipe, in
     '@ai-ecoverse/slicc-windows',
   ]);
 
+  const versions = {};
+  for (const name of ['curl-linux', 'curl.exe'])
+    versions[name] = await sh(page, `./${name} --version`, DEMO);
+  versions['curl-macos'] = await page.within(20 * 60 * 1000, () => globalThis.sliccColdDarwin);
   for (const name of Object.keys(MISSING)) {
-    const version = await sh(page, `./${name} --version`, DEMO);
+    const version = versions[name];
     assert.equal(version.status, 0, `${name}: ${version.stderr}`);
     assert.match(version.stdout, /^curl 8\./, name);
   }
