@@ -31,8 +31,13 @@ const helpers = () => {
     await writable.write(text);
     await writable.close();
   };
+  window.sevenDependency = null;
+  new BroadcastChannel('seven-agent-code').onmessage = ({ data }) => {
+    window.sevenDependency = data;
+  };
   window.agentBuild = () => ({
     adapter: document.querySelector('slicc-app')?.model?.agent?.sevenBuild ?? null,
+    dependency: window.sevenDependency,
     chord: globalThis.sevenChord ?? null,
   });
 };
@@ -45,46 +50,61 @@ const transformed = (page) =>
     })
   );
 
-async function upgrade(page) {
-  return page.evaluate(async (agent) => {
-    const candidates = [
-      `${agent}/node_modules/@earendil-works/chord`,
-      '/opt/agent/node_modules/@earendil-works/chord',
-    ];
-    let chord = null;
-    for (const dir of candidates) {
-      if ((await window.readOpfs(`${dir}/package.json`)) !== null) {
-        chord = dir;
-        break;
+const CHORD = '/opt/agent/node_modules/@earendil-works/chord';
+
+async function upgrade(page, chord) {
+  return page.evaluate(
+    async (agent, chord) => {
+      const kernel = '/opt/agent/node_modules/@ai-ecoverse/slicc-kernel';
+      const main = await window.readOpfs(`${agent}/dist/main.js`);
+      if (!/from "@ai-ecoverse\/slicc-kernel"/.test(main ?? ''))
+        throw new Error("the agent worker's main.js no longer imports @ai-ecoverse/slicc-kernel");
+      const port = await window.readOpfs(`${agent}/dist/spectrum/agent-port.js`);
+      if (!/\bclass AgentAdapter\b/.test(port))
+        throw new Error('agent-port.js has no AgentAdapter');
+      const entries = {};
+      const repoint = async (dir, key, field, marker) => {
+        const manifest = JSON.parse(await window.readOpfs(`${dir}/package.json`));
+        const entry = manifest.exports[key][field];
+        const next = `${entry.slice(0, entry.lastIndexOf('/'))}/next.js`;
+        await window.writeOpfs(
+          `${dir}/${next.slice(2)}`,
+          `export * from "./${entry.split('/').pop()}";\n${marker}\n`
+        );
+        manifest.exports[key] = { ...manifest.exports[key], [field]: next };
+        await window.writeOpfs(`${dir}/package.json`, JSON.stringify(manifest));
+        return entry;
+      };
+      entries.kernel = await repoint(
+        kernel,
+        '.',
+        'default',
+        'new BroadcastChannel("seven-agent-code").postMessage("next");'
+      );
+      if (chord) {
+        if (!/from "@earendil-works\/chord\/context"/.test(port))
+          throw new Error('agent-port.js no longer imports @earendil-works/chord/context');
+        entries.chord = await repoint(
+          chord,
+          './context',
+          'import',
+          'globalThis.sevenChord = "next";'
+        );
       }
-    }
-    if (!chord) throw new Error(`no @earendil-works/chord in ${candidates.join(' or ')}`);
-    const port = await window.readOpfs(`${agent}/dist/spectrum/agent-port.js`);
-    if (!/from "@earendil-works\/chord\/context"/.test(port))
-      throw new Error('agent-port.js no longer imports @earendil-works/chord/context');
-    if (!/\bclass AgentAdapter\b/.test(port)) throw new Error('agent-port.js has no AgentAdapter');
-    const manifest = JSON.parse(await window.readOpfs(`${chord}/package.json`));
-    const entry = manifest.exports['./context'].import;
-    await window.writeOpfs(
-      `${chord}/dist/context/next.js`,
-      `export * from "./${entry.split('/').pop()}";\nglobalThis.sevenChord = "next";\n`
-    );
-    manifest.exports['./context'] = {
-      ...manifest.exports['./context'],
-      import: './dist/context/next.js',
-    };
-    await window.writeOpfs(`${chord}/package.json`, JSON.stringify(manifest));
-    await window.writeOpfs(
-      `${agent}/dist/spectrum/agent-port.js`,
-      `${port}\nAgentAdapter.prototype.sevenBuild = 'next';\n`
-    );
-    const modules = '/opt/agent/node_modules/.modules.yaml';
-    await window.writeOpfs(modules, (await window.readOpfs(modules)) ?? '');
-    return entry;
-  }, AGENT);
+      await window.writeOpfs(
+        `${agent}/dist/spectrum/agent-port.js`,
+        `${port}\nAgentAdapter.prototype.sevenBuild = 'next';\n`
+      );
+      const modules = '/opt/agent/node_modules/.modules.yaml';
+      await window.writeOpfs(modules, (await window.readOpfs(modules)) ?? '');
+      return entries;
+    },
+    AGENT,
+    chord
+  );
 }
 
-test("after an agent update that changes a module and a dependency's entry, Restart agent re-transforms the agent's modules, and Restart and the next load both run the new agent code while seven's own transforms stay cached", {
+test("after an agent update that changes a module and a dependency's entry (the worker's slicc-kernel, and Chord's on the page while the page loads packages from /opt/agent), Restart agent re-transforms the agent's modules, and Restart and the next load both run the new agent code while seven's own transforms stay cached", {
   timeout: 35 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
@@ -93,7 +113,11 @@ test("after an agent update that changes a module and a dependency's entry, Rest
   await page.goto('/');
   await ready(page);
   await agentUp(page);
-  assert.deepEqual(await page.evaluate(() => window.agentBuild()), { adapter: null, chord: null });
+  assert.deepEqual(await page.evaluate(() => window.agentBuild()), {
+    adapter: null,
+    dependency: null,
+    chord: null,
+  });
 
   const before = await transformed(page);
   const served = new Set(
@@ -102,8 +126,29 @@ test("after an agent update that changes a module and a dependency's entry, Rest
       .map(({ url }) => url)
   );
   assert.ok(served.size > 0, 'the agent served no transformed module before the update');
-  const entry = await upgrade(page);
-  assert.match(entry, /^\.\/dist\/context\/.+\.js$/);
+  const packages = [
+    ...new Set(
+      [...served]
+        .map((url) => new URL(url).pathname)
+        .filter((path) => !path.startsWith(`${AGENT}/`))
+        .map(
+          (path) => /^\/opt\/agent\/node_modules\/(@[^/]+\/[^/]+|[^/]+)\//.exec(path)?.[1] ?? path
+        )
+    ),
+  ].sort();
+  const chord = packages.length ? CHORD : null;
+  assert.ok(
+    !packages.length || packages.includes('@earendil-works/chord'),
+    `the page loads ${packages.join(', ')} from /opt/agent but not @earendil-works/chord, whose entry this test moves`
+  );
+  t.diagnostic(
+    packages.length
+      ? `the page loads ${packages.length} packages from /opt/agent besides the agent, so the update also moves @earendil-works/chord's entry`
+      : 'the page loads no package from /opt/agent besides the agent (a bundled agent), so the moved entry is the worker-side slicc-kernel only'
+  );
+  const entries = await upgrade(page, chord);
+  assert.match(entries.kernel, /^\.\/dist\/.+\.js$/);
+  if (chord) assert.match(entries.chord, /^\.\/dist\/context\/.+\.js$/);
   await page.evaluate(() => {
     window.restarted = undefined;
     document
@@ -118,10 +163,13 @@ test("after an agent update that changes a module and a dependency's entry, Rest
       });
   });
   assert.equal(await page.within(AGENT_BUDGET, () => window.restarted), 'ok');
-  await page.until(() => {
-    const build = window.agentBuild();
-    return build.adapter === 'next' && build.chord === 'next';
-  });
+  await page.until(
+    (wanted) => {
+      const build = window.agentBuild();
+      return build.adapter === 'next' && build.dependency === 'next' && build.chord === wanted;
+    },
+    chord ? 'next' : null
+  );
   const again = (await transformed(page)).slice(before.length).filter(({ url }) => served.has(url));
   assert.ok(again.length > 0, 'Restart agent fetched none of the modules the agent had served');
   assert.deepEqual(
@@ -140,9 +188,12 @@ test("after an agent update that changes a module and a dependency's entry, Rest
     [],
     'the agent update dropped transforms of modules outside /opt/agent/'
   );
-  await page.until(() => {
-    const build = window.agentBuild();
-    return build.adapter === 'next' && build.chord === 'next';
-  });
+  await page.until(
+    (wanted) => {
+      const build = window.agentBuild();
+      return build.adapter === 'next' && build.dependency === 'next' && build.chord === wanted;
+    },
+    chord ? 'next' : null
+  );
   assert.deepEqual(page.errors, []);
 });
