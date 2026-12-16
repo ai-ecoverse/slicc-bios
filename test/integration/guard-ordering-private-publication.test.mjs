@@ -64,7 +64,7 @@ for (const failure of ['error', 'malformed', 'protected-error-tree']) {
     wire.privateFailure(false);
     wire.hold(() => false);
     entry.info = { ...entry.info, url: ordinary };
-    entry.tree = { frame: plainFrame('live') };
+    entry.tree = { frame: { ...plainFrame('live'), loaderId: 'fresh-ordinary-loader' } };
     wire.emit({
       method: 'Page.frameNavigated',
       sessionId: 'guard-live',
