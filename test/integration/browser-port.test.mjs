@@ -258,20 +258,16 @@ async function opfsFile(page, path) {
 async function frames(t, targetId) {
   const { sessionId } = await chrome.cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const watch = { sessionId, committed: [], blocked: [] };
-  const sessions = new Set([sessionId]);
+  const children = new Set();
   const urls = new Map();
   t.after(
     chrome.cdp.on(({ method, params, sessionId: from }) => {
-      if (!sessions.has(from)) return;
-      if (method === 'Target.attachedToTarget') {
-        const child = params.sessionId;
-        sessions.add(child);
-        const send = (name) => chrome.cdp.send(name, {}, child).catch(() => {});
-        void (async () => {
-          await Promise.all([send('Page.enable'), send('Network.enable')]);
-          await send('Runtime.runIfWaitingForDebugger');
-        })();
+      const info = params?.targetInfo;
+      if (/^Target\.(?:targetCreated|targetInfoChanged)$/.test(method) && info?.type === 'iframe') {
+        if (info.parentId === targetId || children.has(info.parentId)) children.add(info.targetId);
+        if (children.has(info.targetId) && info.url) watch.committed.push(info.url);
       }
+      if (from !== sessionId) return;
       if (method === 'Page.frameNavigated') watch.committed.push(params.frame.url);
       if (method === 'Network.requestWillBeSent') urls.set(params.requestId, params.request.url);
       if (method === 'Network.loadingFailed' && /BLOCKED_BY_CLIENT/.test(params.errorText))
@@ -279,10 +275,9 @@ async function frames(t, targetId) {
     })
   );
   t.after(() => chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}));
+  await chrome.cdp.send('Target.setDiscoverTargets', { discover: true });
   for (const method of ['Page.enable', 'Network.enable'])
     await chrome.cdp.send(method, {}, sessionId);
-  const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
-  await chrome.cdp.send('Target.setAutoAttach', auto, sessionId);
   return watch;
 }
 

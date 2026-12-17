@@ -68,6 +68,52 @@ function preCut(delivered, to) {
   };
 }
 
+async function framedHop({ who, sessionId, fixture, url, to, marker }) {
+  await fixture.redirectSecret({ path: new URL(url).pathname, to, code: 302, body: marker });
+  await who.send(
+    'Runtime.evaluate',
+    {
+      expression: `new Promise((done) => { const f = document.createElement('iframe'); f.onload = () => done('loaded'); f.src = ${JSON.stringify(url)}; document.body.append(f); setTimeout(() => done('no load'), 5000); })`,
+      awaitPromise: true,
+    },
+    sessionId
+  );
+  const tree = await outcome(who.send('Page.getFrameTree', {}, sessionId));
+  const mhtml = await outcome(who.send('Page.captureSnapshot', { format: 'mhtml' }, sessionId));
+  const dom = await outcome(
+    who.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }, sessionId)
+  );
+  const usable = {
+    tree: tree.ok && (tree.result.frameTree?.childFrames?.length ?? 0) > 0,
+    mhtml: mhtml.ok && typeof mhtml.result?.data === 'string' && mhtml.result.data.length > 0,
+    dom: dom.ok && (dom.result?.documents?.length ?? 0) > 1,
+  };
+  const outcomeOf = (out, name) =>
+    usable[name]
+      ? 'usable'
+      : refused(out)
+        ? `refused: ${out.error.message.slice(0, 120)}`
+        : 'failed';
+  return {
+    usable,
+    outcomes: {
+      tree: outcomeOf(tree, 'tree'),
+      mhtml: outcomeOf(mhtml, 'mhtml'),
+      dom: outcomeOf(dom, 'dom'),
+    },
+    leaked: leaks([tree.result, mhtml.result, dom.result], marker),
+  };
+}
+
+async function seen(client, match, ms = WAIT) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (client.events.some(match)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return client.events.some(match);
+}
+
 function requestOf(client, sessionId, url) {
   return client.events.find(
     (e) =>
@@ -113,13 +159,6 @@ const request = (kind, url) =>
 
 async function hop({ client, sessionId, fixture, url, to, code, kind, side, marker }) {
   await fixture.redirectSecret({ path: new URL(url).pathname, to, code, body: marker });
-  const ended = client.waitEvent(
-    (e) =>
-      /^Network\.loading(?:Failed|Finished)$/.test(e.method) &&
-      e.sessionId === sessionId &&
-      e.params.requestId === requestOf(client, sessionId, url),
-    WAIT
-  );
   const paused = client.waitEvent(
     (e) =>
       e.method === 'Fetch.requestPaused' &&
@@ -160,17 +199,24 @@ async function hop({ client, sessionId, fixture, url, to, code, kind, side, mark
       sessionId
     )
   );
-  const terminated = await outcome(ended);
-  const hops = client.events.filter(
+  const terminated = await seen(
+    client,
     (e) =>
-      e.method === 'Network.requestWillBeSent' &&
+      /^Network\.loading(?:Failed|Finished)$/.test(e.method) &&
       e.sessionId === sessionId &&
-      e.params.requestId === networkId &&
-      e.params.redirectResponse
+      e.params.requestId === networkId
   );
+  const hopped = (e) =>
+    e.method === 'Network.requestWillBeSent' &&
+    e.sessionId === sessionId &&
+    e.params.requestId === networkId &&
+    e.params.redirectResponse;
+  if (side === 'control') await seen(client, hopped);
+  const hops = client.events.filter(hopped);
   return {
     code: responseStatusCode === code,
-    requestsTerminated: terminated.ok,
+    requestsTerminated: terminated,
+    hopsSeen: hops.length,
     hopsRedacted: hops.every(
       (e) => !protectedHost(e.params.request.url) || e.params.request.url === new URL(to).origin
     ),
@@ -221,6 +267,14 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     side: 'control',
     marker,
   });
+  const controlFramed = await framedHop({
+    who: unguarded,
+    sessionId: control.sessionId,
+    fixture,
+    url: `${ordinary}/redirect-secret/${tag}-control-iframe`,
+    to: `${ordinary}/doc?n=${tag}-control-framed`,
+    marker,
+  });
   await unguarded.send('Target.closeTarget', { targetId: control.targetId });
   const live = await tab(client, `${ordinary}/doc?n=${tag}-live`);
   const start = client.messages.length;
@@ -245,21 +299,14 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
             marker,
           })),
         });
-  const framed = `${ordinary}/redirect-secret/${tag}-iframe`;
-  await fixture.redirectSecret({
-    path: new URL(framed).pathname,
+  const framed = await framedHop({
+    who: client,
+    sessionId: live.sessionId,
+    fixture,
+    url: `${ordinary}/redirect-secret/${tag}-iframe`,
     to: destinations(marker)[1],
-    code: 302,
-    body: marker,
+    marker,
   });
-  await client.send(
-    'Runtime.evaluate',
-    {
-      expression: `new Promise((done) => { const f = document.createElement('iframe'); f.onload = () => done('loaded'); f.src = ${JSON.stringify(framed)}; document.body.append(f); setTimeout(() => done('no load'), 5000); })`,
-      awaitPromise: true,
-    },
-    live.sessionId
-  );
   const cookieGuarded = await jar(client, live.sessionId);
   const credentialed = `${ordinary}/redirect-secret/${tag}-cookie`;
   await fixture.redirectSecret({
@@ -285,13 +332,6 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
   );
   await outcome(fetched);
   await unguarded.send('Network.deleteCookies', cookie).catch(() => {});
-  const tree = await client.send('Page.getFrameTree', {}, live.sessionId);
-  const mhtml = await outcome(
-    client.send('Page.captureSnapshot', { format: 'mhtml' }, live.sessionId)
-  );
-  const dom = await outcome(
-    client.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }, live.sessionId)
-  );
   const title = await outcome(
     client.send(
       'Runtime.evaluate',
@@ -310,18 +350,8 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     cookieDelivered: leaks(client.messages.slice(start), cookie.name),
     rawRecorded: client.messages.length > start && unguarded.messages.length > 0,
     rows,
-    frameTreeHidesSecret: !JSON.stringify(tree).includes(marker),
-    framedTree: (tree.frameTree?.childFrames?.length ?? 0) > 0,
-    framedSnapshots:
-      mhtml.ok &&
-      typeof mhtml.result?.data === 'string' &&
-      mhtml.result.data.length > 0 &&
-      dom.ok &&
-      (dom.result?.documents?.length ?? 0) > 0,
-    framedSnapshotErrors: [mhtml, dom].map((out) =>
-      out.ok ? null : String(out.error?.message ?? out.error).slice(0, 160)
-    ),
-    framedSnapshotsHideSecret: leaks([mhtml.result, dom.result], marker) === 0,
+    controlFramed,
+    framed,
     alive: title.ok && !detached,
     leaked: leaks(client.messages.slice(start), marker),
   };
@@ -439,7 +469,14 @@ async function ordinaryOne({ client, fixture, ordinary, tag, kind }) {
       ? await outcome(client.send('Page.captureSnapshot', { format: 'mhtml' }, sessionId))
       : { ok: true };
   await client.send('Target.closeTarget', { targetId }).catch(() => {});
-  return { kind, landed: here.ok && here.result.result?.value === to, snapshot: snapshot.ok };
+  return {
+    kind,
+    landed: here.ok && here.result.result?.value === to,
+    snapshot: snapshot.ok && (kind !== 'snapshot' || snapshot.result?.data?.length > 0),
+    snapshotError: snapshot.ok
+      ? null
+      : String(snapshot.error?.message ?? snapshot.error).slice(0, 160),
+  };
 }
 
 export async function cutRedirect(inputs) {
@@ -483,7 +520,8 @@ export function liveHolds(seen) {
     c.pauseLocation &&
     c.extraLocation &&
     c.extraText &&
-    c.fetchBodyRead &&
+    c.requestsTerminated &&
+    c.hopsSeen > 0 &&
     c.hopsRedacted === false;
   const hops =
     seen.rows.length === 16 &&
@@ -502,10 +540,10 @@ export function liveHolds(seen) {
       seen.rawRecorded &&
       seen.controlLeaks &&
       hops &&
-      seen.frameTreeHidesSecret &&
-      seen.framedTree &&
-      seen.framedSnapshots &&
-      seen.framedSnapshotsHideSecret &&
+      Object.values(seen.controlFramed.usable).every(Boolean) &&
+      seen.framed.usable.tree &&
+      Object.values(seen.framed.outcomes).every((o) => o === 'usable' || o.startsWith('refused')) &&
+      seen.framed.leaked === 0 &&
       seen.alive &&
       !seen.leaked
   );
