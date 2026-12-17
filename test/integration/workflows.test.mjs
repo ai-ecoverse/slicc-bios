@@ -437,7 +437,7 @@ test('a Renovate pin bump the fast lane would send to the full suite runs on its
   for (const name of Object.keys(LANE)) assert.equal(lane(name), LANE[name], name);
 });
 
-test('the fast lane reads only the pull request or merge group diff, on a hosted runner with read-only contents and no secret, and only a merge group takes its glob', () => {
+test("the fast lane reads only the pull request or merge group diff with main's copy of the lane, on a hosted runner with read-only contents and no secret, and only a merge group takes its glob", () => {
   const job = ci.split('\njobs:\n')[1].split('\n  ci:\n')[0];
   assert.match(
     job,
@@ -445,12 +445,12 @@ test('the fast lane reads only the pull request or merge group diff, on a hosted
   );
   assert.match(
     job,
-    /\n {6}- uses: actions\/checkout@[0-9a-f]{40}\n {8}with:\n {10}fetch-depth: 2\n {10}persist-credentials: false\n/
+    /\n {6}- uses: actions\/checkout@[0-9a-f]{40}\n {8}with:\n {10}fetch-depth: 2\n {10}persist-credentials: false\n\n {6}- run: git checkout --quiet --detach HEAD\^1\n\n {6}- uses: actions\/setup-node@/
   );
   assert.match(job, /\n {6}- run: npm ci --ignore-scripts\n/);
   assert.match(
     job,
-    /\n {6}- id: lane\n {8}env:\n {10}BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}\n {10}HEAD: \$\{\{ github\.sha \}\}\n {10}EVENT: \$\{\{ github\.event_name \}\}\n {10}REF: \$\{\{ github\.event\.merge_group\.head_ref \}\}\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node test\/integration\/fast-lane\/lane\.mjs\n/
+    /\n {6}- id: lane\n {8}env:\n {10}HEAD: \$\{\{ github\.sha \}\}\n {10}EVENT: \$\{\{ github\.event_name \}\}\n {10}REF: \$\{\{ github\.event\.merge_group\.head_ref \}\}\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node test\/integration\/fast-lane\/lane\.mjs \|\| echo lane=full >> "\$GITHUB_OUTPUT"\n/
   );
   for (const [name, prefix] of Object.entries(LANE))
     assert.ok(

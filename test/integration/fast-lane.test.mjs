@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -320,6 +320,94 @@ test("in the merge queue a fast lane needs its pull request's latest completed r
   const odd = await lane(biome, queued('refs/heads/main'));
   assert.equal(odd.lane, 'full', odd.said);
   assert.match(odd.said, /the merge group's ref refs\/heads\/main names no pull request/);
+});
+
+const CODE = [
+  'test/integration/browser-free.mjs',
+  'test/integration/fast-lane/lane.mjs',
+  'test/integration/fast-lane/map.json',
+  'test/integration/fast-lane/reach.mjs',
+];
+const RIGGED =
+  "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.GITHUB_OUTPUT, 'lane=tooling\\nglob=test/integration/quiet.test.mjs\\nshards=2\\n');\n";
+
+async function job(change, { code = true } = {}) {
+  const ci = await read('.github/workflows/ci.yml');
+  const steps = ci.split('\n  lane:\n')[1].split('\n  ci:\n')[0];
+  const runs = [...steps.matchAll(/\n {6}(?:- |  )run: (.+)(?=\n)/g)].map(([, line]) => line);
+  assert.deepEqual(runs, [
+    'git checkout --quiet --detach HEAD^1',
+    'npm ci --ignore-scripts',
+    'node test/integration/fast-lane/lane.mjs || echo lane=full >> "$GITHUB_OUTPUT"',
+  ]);
+  const dir = mkdtempSync(join(scratch, 'job-'));
+  git(dir, 'init', '--quiet', '--initial-branch=main');
+  put(dir, {
+    'package.json': pkg,
+    'package-lock.json': lock,
+    [SIGN_IN]: signIn,
+    'test/integration/quiet.test.mjs': "import { test } from 'node:test';\n",
+    ...(code
+      ? Object.fromEntries(CODE.map((path) => [path, readFileSync(join(ROOT, path), 'utf8')]))
+      : {}),
+  });
+  git(dir, 'commit', '--quiet', '-m', 'main');
+  git(dir, 'checkout', '--quiet', '-b', 'pr');
+  put(dir, change(structuredClone({ pkg, lock, signIn })));
+  git(dir, 'commit', '--quiet', '-m', 'pr');
+  git(dir, 'checkout', '--quiet', 'main');
+  git(dir, 'merge', '--quiet', '--no-ff', '-m', 'merge', 'pr');
+  const head = git(dir, 'rev-parse', 'HEAD');
+  symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'));
+  const output = join(scratch, `${Math.random()}.output`);
+  writeFileSync(output, '');
+  let said = '';
+  for (const line of runs.filter((run) => !run.startsWith('npm ci')))
+    said += execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', line], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...outsideGit(process.env), HEAD: head, EVENT: 'pull_request', GITHUB_OUTPUT: output },
+    });
+  const lines = readFileSync(output, 'utf8').split('\n').filter(Boolean);
+  return { said: said.trim(), ...Object.fromEntries(lines.map((line) => line.split(/=(.*)/s))) };
+}
+
+test("the lane job runs main's copy of the lane, so the commit under test can't pick its own lane, and a base without a working lane means the full suite", async () => {
+  const honest = await job(bump('@biomejs/biome', '9.9.9'));
+  assert.deepEqual(
+    [honest.lane, honest.glob],
+    ['tooling', 'test/integration/quiet.test.mjs'],
+    honest.said
+  );
+
+  const rigged = await job((old) => ({
+    ...bump('@ai-ecoverse/slicc-cdp', '9.9.9')(old),
+    'test/integration/fast-lane/lane.mjs': RIGGED,
+  }));
+  assert.equal(rigged.lane, 'full', rigged.said);
+  assert.equal(rigged.glob, undefined);
+  assert.match(rigged.said, /the group changes test\/integration\/fast-lane\/lane\.mjs/);
+
+  const loosened = await job((old) => {
+    const map = JSON.parse(readFileSync(join(ROOT, 'test/integration/fast-lane/map.json'), 'utf8'));
+    map.packages['@ai-ecoverse/slicc-cdp'] = { tests: [] };
+    return {
+      ...bump('@ai-ecoverse/slicc-cdp', '9.9.9')(old),
+      'test/integration/fast-lane/map.json': map,
+    };
+  });
+  assert.equal(loosened.lane, 'full', loosened.said);
+  assert.match(loosened.said, /the group changes test\/integration\/fast-lane\/map\.json/);
+
+  const missing = await job(
+    (old) => ({
+      ...bump('@biomejs/biome', '9.9.9')(old),
+      ...Object.fromEntries(CODE.map((path) => [path, readFileSync(join(ROOT, path), 'utf8')])),
+    }),
+    { code: false }
+  );
+  assert.deepEqual([missing.lane, missing.glob], ['full', undefined], missing.said);
 });
 
 test('a lane that cannot read the group runs the full suite', async () => {
