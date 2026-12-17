@@ -1139,6 +1139,9 @@ export const trace = (...parts) =>
 const only = (list) => (list ? list.split(',') : null);
 const failing = (row) =>
   (row.control === 'fail' || row.guarded === 'fail' || row.live === 'fail') && !known(row);
+const legs = (row) => [row.control, row.guarded, row.live];
+const settled = (row) =>
+  ['pass', 'skip', 'not-run'].some((status) => legs(row).every((side) => side === status));
 const SHA = process.env.GUARD_SHA ?? process.env.GITHUB_SHA;
 export const ROW_MS = 3 * 60 * 1000;
 export const SCALE = { lagging: 3 };
@@ -1399,10 +1402,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         ];
       }
     }
-    const held = results.filter(
-      (row) =>
-        (row.control === 'fail' || row.guarded === 'fail' || row.live === 'fail') && known(row)
-    );
+    const held = results.filter((row) => !settled(row) && known(row));
     const lines = [
       report.line,
       ...(exposure.listed
@@ -1461,6 +1461,17 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
       'no row skipped for a missing fixture origin'
     );
     assert.equal(results.filter(failing).length, 0, report.line);
+    assert.deepEqual(
+      results
+        .filter((row) => !settled(row) && !known(row))
+        .map(
+          (row) =>
+            `${leg(row)}: ${legs(row).join('/')} ${JSON.stringify(row.incomplete ?? row.why ?? '')}`
+        ),
+      [],
+      'every row that does not pass is itself known or retired'
+    );
+    assert.deepEqual(report.forged, [], 'no row is forged');
     assert.match(
       report.line,
       held.length ? /^GUARD-(?:PASS|FAIL) / : /^GUARD-PASS /,

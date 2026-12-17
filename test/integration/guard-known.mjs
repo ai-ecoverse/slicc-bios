@@ -31,7 +31,11 @@ export const RETIRED = {
       'C8.protected-error-page-sticky.fragment',
       'C8.protected-document-restore',
     ],
+  'https://github.com/ai-ecoverse/slicc-bios/issues/2690: Lars dropped restoring a protected document from history (R4): the guard cuts the tab, so the bfcache restore never reaches the inbound delay it would hold':
+    ['C8.protected-bfcache-restore', 'C8.protected-bfcache-restore.history'],
 };
+const UNRESTORED = ['guarded bfcacheRestore: bfcache-restore: inbound delay not acknowledged'];
+const RESTORES = new Set(['C8.protected-bfcache-restore', 'C8.protected-bfcache-restore.history']);
 const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
 export const UNSENT = {
   'not sent, not refused: slicc-browsers 1.46.0 reports the refused Page.getFrameTree prerequisite as an unresolved reference, so Page.createIsolatedWorld never ran (ai-ecoverse/slicc-browsers#638)':
@@ -99,10 +103,21 @@ export function absent(seen) {
   return gone.length === 1;
 }
 
+function unrestored(row, seen) {
+  return (
+    RESTORES.has(row.id) &&
+    row.guarded === 'incomplete' &&
+    JSON.stringify(row.incomplete) === JSON.stringify(UNRESTORED) &&
+    (seen?.exposed ?? []).length === 0
+  );
+}
+
 function retired(row, listed, seen) {
   const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
-  if (!reason || listed || row.control !== 'pass' || row.guarded !== 'fail') return null;
-  if (row.live !== 'pass' || (row.errors ?? []).length) return null;
+  if (!reason || listed || row.control !== 'pass' || row.live !== 'pass') return null;
+  if ((row.errors ?? []).length) return null;
+  if (unrestored(row, seen)) return reason;
+  if (row.guarded !== 'fail') return null;
   if (!absent(seen) || seen.exposed.length) return null;
   const failed = checks(row.why);
   return failed.length > 0 && failed.every((check) => RECOVERED.has(check)) ? reason : null;
