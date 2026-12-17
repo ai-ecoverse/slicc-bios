@@ -32,7 +32,7 @@ SLICC tabs on the same origin share one kernel and agent.
 
 ### The shell
 
-The base system has `bash`, coreutils, findutils, `grep`, `sed`, `gawk`, `diff`, `patch`, `rg`, `jq`, `less`, `tree`, `tar` with `gzip`, `xz` and `bzip2`, `curl`, `mount`, `man`, `pnpm` (with `npm` and `npx`), `playwright-cli` and `curlwright`. Commands for serial ports, USB, HID, Bluetooth and MIDI come with it too. Most tools arrive in the background right after the first boot; until one is there, its command says it's still installing.
+The base system has `bash`, coreutils, findutils, `grep`, `sed`, `gawk`, `diff`, `patch`, `rg`, `jq`, `less`, `tree`, `tar` with `gzip`, `xz` and `bzip2`, `curl`, `mount`, `man`, `pnpm` (with `npm` and `npx`), `playwright-cli` and `curlwright`. Commands for serial ports, USB, HID, Bluetooth and MIDI come with it too. Most tools arrive in the background right after the first boot; until one is there, its command says it's still installing. The agent's start waits, for at most two minutes, until the first seven tools are installed: `grep`, `sed`, `curl`, `tar`, `gzip`, `jq` and `rg`. The others keep installing while it starts, and until each one lands, its command answers the agent and you alike that SLICC is still installing it.
 
 ```sh
 # whoami
