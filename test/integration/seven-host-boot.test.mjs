@@ -6,6 +6,7 @@ import { createServer } from 'node:https';
 import { after, test } from 'node:test';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { createTarDecoder, packTar, unpackTar } from 'modern-tar';
+import { OS_RELEASE } from '../../edge/release.mjs';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { IMS_ORIGINS } from '../../src/seed/adobe.js';
 import { LOADER } from '../../src/seed/entry.js';
@@ -104,6 +105,7 @@ const INSTALLER = new Set([
   '/sw/seven-rule.js',
   ...files('packages/'),
   ...files('seed/'),
+  `/${OS_RELEASE}`,
 ]);
 const OS_MODULES = ['/os/seven-host.js', '/os/handoff.js', '/os/seven-rule.js', CATALOG_JSON];
 const ENTRY = {

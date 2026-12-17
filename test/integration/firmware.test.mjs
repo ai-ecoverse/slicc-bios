@@ -89,7 +89,7 @@ test('seven names its BIOS the Linux way: cat /sys/class/dmi/id/bios_version pri
       [
         `echo x > ${ID}/bios_version || echo sys-refused`,
         'echo x >> /opt/slicc/os-release || echo release-refused',
-        'grep -c "^VERSION_ID=" /etc/os-release',
+        'n=0; while IFS= read -r line; do case $line in VERSION_ID=*) n=$((n + 1)) ;; esac; done < /etc/os-release; echo $n',
       ].join('\n'),
       user
     );

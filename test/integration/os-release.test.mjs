@@ -50,7 +50,7 @@ test('publishing makes seed/os-release from package.json: NAME=SLICC, its versio
     osRelease({ build: '' }),
     new RegExp(`^VERSION_ID=${version.replaceAll('.', '\\.')}$`, 'm')
   );
-  for (const build of [undefined, '', 'has space', 'x'.repeat(65)]) {
+  for (const build of [null, '', 'has space', 'x'.repeat(65)]) {
     assert.doesNotMatch(
       osRelease({ version: '1.0.0', date: DAY, build }),
       /BUILD_ID/,
