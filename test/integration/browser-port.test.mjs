@@ -126,6 +126,33 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     '/framed-outer.html',
     `<!doctype html><title>outer</title><h1>Outer</h1><iframe src="${framed.href}"></iframe><iframe></iframe>`
   );
+  const marker = (name) => {
+    const path = `/marker-${name}-${Date.now()}.html`;
+    chrome.overrides.set(path, '<!doctype html><body style="background:#f00"><h1>PROTECTED</h1>');
+    t.after(() => chrome.overrides.delete(path));
+    return { path, href: new URL(path, chrome.url).href };
+  };
+  const control = marker('control');
+  const opened = await chrome.cdp.send('Target.createTarget', { url: outer.href });
+  const raw = await chrome.cdp.send('Target.attachToTarget', {
+    targetId: opened.targetId,
+    flatten: true,
+  });
+  const loaded = await chrome.cdp.send(
+    'Runtime.evaluate',
+    {
+      expression: `new Promise((done) => { const go = () => { const f = document.querySelectorAll('iframe')[1]; f.onload = () => done(f.contentDocument?.body?.style.background ?? 'cross-origin'); setTimeout(() => done('no load in 10 s'), 10000); f.src = ${JSON.stringify(control.href)}; }; document.readyState === 'complete' ? go() : addEventListener('load', go); })`,
+      awaitPromise: true,
+      returnByValue: true,
+    },
+    raw.sessionId
+  );
+  await chrome.cdp.send('Target.closeTarget', { targetId: opened.targetId });
+  assert.notEqual(loaded.result?.value, 'no load in 10 s', 'unguarded, the marker frame loads');
+  assert.ok(
+    chrome.requests.includes(control.path),
+    'unguarded, the marker is fetched from the server'
+  );
   await run(
     page,
     `playwright-cli --runtime devtools open about:blank && playwright-cli --runtime devtools goto ${outer.href} && playwright-cli --runtime devtools screenshot --filename=/tmp/framed.png; echo painted-$?`
@@ -133,9 +160,11 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   await shows(page, 'painted-0');
   await run(page, 'playwright-cli --runtime devtools press Tab; echo pressed-$?');
   await shows(page, 'pressed-0');
+  const moved = marker('guarded');
+  const before = chrome.requests.length;
   await run(
     page,
-    `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${chrome.url}os/'; 'src' + '-set'" > /tmp/eval.out 2>&1; e=$?; rm -f /tmp/moved-*.png; i=0; code=0; while [ "$code" -eq 0 ] && [ "$i" -lt 30 ]; do i=$((i + 1)); out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved-$i.png 2>&1); code=$?; done; clear; echo "eval-exit-$e $(grep -c src-set /tmp/eval.out)"; echo "shot-exit-$code after-$i"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -e /tmp/moved-$i.png ] && echo denied-file-written; echo "saved-$(ls /tmp | grep -c '^moved-')"; echo "ended-$((40 + 2))"`
+    `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${moved.href}'; 'src' + '-set'" > /tmp/eval.out 2>&1; e=$?; rm -f /tmp/moved-*.png; i=0; code=0; while [ "$code" -eq 0 ] && [ "$i" -lt 30 ]; do i=$((i + 1)); out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved-$i.png 2>&1); code=$?; done; clear; echo "eval-exit-$e $(grep -c src-set /tmp/eval.out)"; echo "shot-exit-$code after-$i"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -e /tmp/moved-$i.png ] && echo denied-file-written; echo "saved-$(ls /tmp | grep -c '^moved-')"; echo "ended-$((40 + 2))"`
   );
   await shows(page, 'ended-42', 300000);
   const seen = await screen(page);
@@ -145,6 +174,11 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   assert.match(seen, /shot-said: slicc: refused:/, seen);
   assert.doesNotMatch(seen, /shot-timed-out|denied-file-written/, seen);
   assert.match(seen, new RegExp(`saved-${Number(tries) - 1}\\b`), seen);
+  assert.equal(
+    chrome.requests.slice(before).includes(moved.path),
+    false,
+    'the protected marker never left the server while the frame moved and every screenshot ran'
+  );
 });
 
 const getTargetsGate = (url) => `(() => {

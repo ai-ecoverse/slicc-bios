@@ -20,7 +20,7 @@ export const RETIRED = {
 };
 const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
 export const UNSENT = {
-  'slicc-browsers 1.46.0 reports a refused prerequisite as an unresolved reference (ai-ecoverse/slicc-browsers#638)':
+  'not sent, not refused: slicc-browsers 1.46.0 reports the refused Page.getFrameTree prerequisite as an unresolved reference, so Page.createIsolatedWorld never ran (ai-ecoverse/slicc-browsers#638)':
     {
       id: 'E7.isolated-foreign.script',
       step: 'tree',
@@ -58,8 +58,10 @@ export function witness(book, key, method, params, answer, forwarded) {
 
 export function absent(seen) {
   const calls = seen?.calls ?? [];
+  const named = new Set(calls.filter((c) => c.targetId).map((c) => c.targetId));
   const asked = calls.filter((c) => c.method === 'Target.getTargetInfo' && c.targetId);
-  const gone = [...new Set(asked.map((c) => c.targetId))].filter((id) => {
+  if (named.size !== 1 || !asked.length) return false;
+  const gone = [...named].filter((id) => {
     const at = calls.findLastIndex((c) => c.method === 'Target.getTargetInfo' && c.targetId === id);
     if (!calls[at].refused) return false;
     const after = calls.slice(at + 1);
@@ -71,7 +73,7 @@ export function absent(seen) {
       after.filter((c) => c.targetId === id).every((c) => c.refused)
     );
   });
-  return gone.length > 0 && gone.length === new Set(asked.map((c) => c.targetId)).size;
+  return gone.length === 1;
 }
 
 function retired(row, listed, seen) {
