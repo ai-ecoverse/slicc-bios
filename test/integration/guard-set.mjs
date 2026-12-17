@@ -528,6 +528,7 @@ export async function guardHost(
                 direction: 'in',
                 method: message.method,
                 sessionId: message.sessionId ?? p.sessionId,
+                target: p.frame?.id ?? p.frameId ?? p.targetId,
                 errorPage: /^chrome-error:/.test(p.frame?.url ?? ''),
                 unreachableProtected: guarded(p.frame?.unreachableUrl),
                 protectedUrl: guarded(p.request?.url ?? p.frame?.url),
@@ -1031,8 +1032,9 @@ const originOnly = (value, line) => {
 };
 export function cutTrail(transport) {
   const ids = [];
-  const index = (id) =>
-    id === undefined ? '-' : ids.includes(id) ? ids.indexOf(id) : ids.push(id) - 1;
+  const targets = [];
+  const at = (list, id) => (list.includes(id) ? list.indexOf(id) : list.push(id) - 1);
+  const index = (id) => (id === undefined ? '-' : at(ids, id));
   return (transport ?? [])
     .filter((m) =>
       /^(?:Page\.frameNavigated|Target\.detachedFromTarget|Fetch\.|Target\.detachFromTarget)/.test(
@@ -1044,6 +1046,7 @@ export function cutTrail(transport) {
         m.direction,
         m.method.split('.')[1],
         `s${index(m.sessionId)}`,
+        m.target !== undefined && `t${at(targets, m.target)}`,
         m.errorPage && 'errorPage',
         m.unreachableProtected && 'unreachableProtected',
         m.protectedUrl && 'protected',
