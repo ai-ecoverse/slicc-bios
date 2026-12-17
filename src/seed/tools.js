@@ -275,6 +275,22 @@ const failure = (entry, error) => ({
   log: [error.log, error.message].filter(Boolean).join('\n'),
 });
 
+function signal() {
+  let done;
+  const promise = new Promise((resolve) => {
+    done = resolve;
+  });
+  return { promise, done };
+}
+
+function capped(pending, ms) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('late'), ms);
+  });
+  return Promise.race([pending.then(() => 'settled'), late]).finally(() => clearTimeout(timer));
+}
+
 export function createTools({
   root,
   kernel,
@@ -292,7 +308,7 @@ export function createTools({
   const primed = new Map();
   let found = new Map();
   let running = null;
-  let first = null;
+  let essentials = null;
 
   const rows = () =>
     entries.map((entry) => {
@@ -416,34 +432,34 @@ export function createTools({
   }
 
   function settle() {
-    const opening = first === null;
-    running ??= locks
+    if (running) return running;
+    const opening = essentials === null;
+    const half = signal();
+    running = locks
       .request('slicc-tools', async () => {
         if (opening) await linkZones(kernel).catch(warn);
         const shimmed = opening && (await shims().catch(warn));
         try {
           await round(entries.filter((entry) => entry.first));
           if (shimmed) await narrowed(root, shimmed).catch(warn);
+          half.done();
           await round(entries.filter((entry) => !entry.first));
         } finally {
           if (opening) await remove(root, PENDING).catch(() => {});
         }
       })
       .finally(() => {
+        half.done();
         running = null;
       });
-    first ??= running;
+    if (opening) essentials = half.promise;
     return running;
   }
 
   async function settled(ms = cap) {
-    const pending = first ?? settle();
+    if (essentials === null) settle().catch(warn);
     if (!(await missing(root, entries))) return 'present';
-    let timer;
-    const late = new Promise((resolve) => {
-      timer = setTimeout(() => resolve('late'), ms);
-    });
-    return Promise.race([pending.then(() => 'settled'), late]).finally(() => clearTimeout(timer));
+    return capped(essentials, ms);
   }
 
   async function act(id, action) {
