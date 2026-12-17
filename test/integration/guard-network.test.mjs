@@ -367,8 +367,29 @@ test('a redirect whose Location names seven is shown, its bodies and a replay of
 
 test('a cookie read naming an unparseable URL is refused; one naming seven is filtered', async (t) => {
   const { browser, session } = await attached(t);
-  const punycode = { urls: ['http://xn--bcher-kva.sliccy.ai:8080/doc'] };
-  await refused(browser, 'Network.getCookies', punycode, session, PROTECTED);
+  const malformed = { urls: [ORDINARY, 'http://xn--a.sliccy.ai:8080/doc'] };
+  await refused(browser, 'Network.getCookies', malformed, session, PROTECTED);
+  await refused(
+    browser,
+    'Network.getCookies',
+    { urls: ['http://xn--a_b.sliccy.ai/'] },
+    session,
+    PROTECTED
+  );
+  await refused(
+    browser,
+    'Network.getCookies',
+    { urls: ['http://xn--zz.sliccy.ai/', 'http://xn--a_b.sliccy.ai/'] },
+    session,
+    PROTECTED
+  );
+  await passed(
+    browser,
+    'Network.getCookies',
+    { urls: [ORDINARY, 'https://xn--bcher-kva.sliccy.ai/'] },
+    session
+  );
+  await passed(browser, 'Network.getCookies', { urls: ['https://xn--a.example/'] }, session);
   await refused(browser, 'Network.getCookies', { urls: [7] }, session, PROTECTED);
   await passed(
     browser,

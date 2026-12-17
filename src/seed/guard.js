@@ -2,6 +2,7 @@ import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'jso
 import { protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { hold, isHeld } from './held.js';
+import { wellFormedHost } from './idna.js';
 
 export const PROTECTED =
   'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
@@ -399,7 +400,8 @@ function paramRefusal(is, method, params) {
   if (method === 'Page.navigate')
     return is.url(params.url) ? PROTECTED : inherits(params.url) ? INHERITED : null;
   if (URLED.has(method) && is.url(params.url)) return PROTECTED;
-  const odd = (u, h = URL.parse(u)?.hostname) => !h || (/%|(?:^|\.)xn--/i.test(h) && is.site(u));
+  const odd = (u, h = URL.parse(u)?.hostname) =>
+    !h || ((/%/.test(h) || !wellFormedHost(h)) && is.site(u));
   if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some((u) => odd(u))) return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
   const batch = method === 'Network.setCookies' || method === 'Storage.setCookies';
@@ -616,9 +618,8 @@ class Guard {
   }
 
   async known(targetId) {
-    const info =
-      this.targets.get(targetId) ??
-      (await this.internal('Target.getTargetInfo', { targetId })).result?.targetInfo;
+    const asked = () => this.internal('Target.getTargetInfo', { targetId });
+    const info = this.targets.get(targetId) ?? (await asked()).result?.targetInfo;
     if (info) await this.vet(info);
     return info ?? null;
   }

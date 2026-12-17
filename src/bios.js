@@ -257,6 +257,7 @@ await step('seed', async () => {
     'handoff.js',
     'held.js',
     'hid.js',
+    'idna.js',
     'index.html',
     'inventory.js',
     'jerk.js',

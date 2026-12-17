@@ -23,7 +23,7 @@ const adjacency = {
   tray: 'bridge-cdp lease-peer link',
   link: 'exits link-placement link-udp link-ws redirects',
   exits: 'link-udp placeholders redirects',
-  guard: 'C P adobe held',
+  guard: 'C P adobe held idna',
   adobe: 'held seven-host vault',
   held: 'C P',
   'seven-host': 'C handoff seven-rule',
