@@ -718,7 +718,10 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     const manifest = JSON.parse(await window.readFile(`${dist}/package.json`));
     const owner = await window.readFile(`${dist}/dist/owner.js`);
     const port = await window.readFile(`${dist}/dist/spectrum/agent-port.js`);
-    if (!/\bclass AgentAdapter\b/.test(port)) throw new Error('agent-port.js has no AgentAdapter');
+    if (!/^(?:class AgentAdapter extends |var AgentAdapter = class extends )/m.test(port))
+      throw new Error(
+        'agent-port.js declares no AgentAdapter class, neither as `class AgentAdapter extends` nor as `var AgentAdapter = class extends`'
+      );
     await window.writeFile(
       `${dist}/dist/owner.js`,
       `${owner}\nglobalThis.sevenAdapters = [...(globalThis.sevenAdapters ?? []), 'next'];\n`

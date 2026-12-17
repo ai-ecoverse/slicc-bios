@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { boot, run, shows } from './bios.mjs';
-import { offered } from './catalog.mjs';
+import { fetcher, offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
+import { fakeCatalog } from './fake-catalog.mjs';
+import { atOffers, snapshot } from './sweep-offers.mjs';
 
-const chrome = await launch();
+const chrome = await launch({ intercept: [] });
+const registry = await fakeCatalog(chrome.cdp);
 after(() => chrome.close());
 
 const lock = JSON.parse(
@@ -23,11 +26,11 @@ const shipped = Object.entries(lock.packages)
     at: 'node_modules',
   }));
 
-async function offeredBase() {
+async function offeredBase(fetch) {
   const found = await Promise.all(
     Object.keys(tools).map(async (name) => ({
       name,
-      version: await offered(name).catch(() => null),
+      version: await offered(name, fetch).catch(() => null),
       at: TOOLS,
     }))
   );
@@ -207,12 +210,18 @@ async function get(page, path) {
 
 test('every base-set and tool command answers --version or a trivial call, each tool at the version seven offers, and grep, sed, xz, jq, find, diff and patch do real work', async (t) => {
   const page = await chrome.page(t);
+  const looked = snapshot(fetcher);
+  const base = await offeredBase(looked.fetch);
+  const unavailable = await looked.serve(registry);
+  if (unavailable.length)
+    t.diagnostic(
+      `npm answered 404 for ${unavailable.join(', ')} when the sweep looked up seven's offers, so the install gets 404 there too`
+    );
   await boot(page);
-  const base = await offeredBase();
   const found = await installed(page, base);
+  atOffers(base, found);
   const commands = [];
-  for (const { name, version } of base) {
-    assert.equal(found[name]?.version, version, `${name} in OPFS: ${JSON.stringify(found[name])}`);
+  for (const { name } of base) {
     const pkg = name.split('/').at(-1);
     for (const command of found[name].commands) commands.push({ pkg, command });
   }

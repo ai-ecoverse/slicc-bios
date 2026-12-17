@@ -21,7 +21,7 @@ function metadataOf(url, names) {
   return [...names].some((name) => path === `/${name}` || path.startsWith(`/${name}/`));
 }
 
-export async function fakeCatalog(cdp) {
+export async function fakeCatalog(cdp, upstream = download) {
   const state = {
     latest: new Map(),
     docs: new Map(),
@@ -54,8 +54,8 @@ export async function fakeCatalog(cdp) {
     const path = decodeURIComponent(new URL(url).pathname);
     for (const [name, version] of state.latest)
       if (path === `/${name}/latest`)
-        return (await download(`${REGISTRY}${name}/${encodeURIComponent(version)}`)).toString();
-    return download(url);
+        return (await upstream(`${REGISTRY}${name}/${encodeURIComponent(version)}`)).toString();
+    return upstream(url);
   }
 
   cdp.on(async ({ method, params }) => {

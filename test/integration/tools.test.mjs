@@ -6,6 +6,7 @@ import { boot, toolsSettled } from './bios.mjs';
 import { emptyAgent, launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
 import { fakeRelease } from './fake-npm.mjs';
+import { shorter } from './limits.mjs';
 import { shoot } from './shots.mjs';
 
 const JQ = '@ai-ecoverse/wasm-jq';
@@ -66,6 +67,8 @@ const rows = (page) =>
         notes,
       }))
   );
+
+const IDLE = 10;
 
 const SHOWN = 8;
 const CAP = 15 * 60 * 1000;
@@ -427,6 +430,7 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
   const page = await chrome.page(t);
   prepare();
   registry.hold = /\/@ai-ecoverse\/wasm-jq\/-\/wasm-jq-[^/]+\.tgz$/;
+  await shorter(chrome, { PNPM_IDLE: IDLE });
   await page.goto('/');
   await toolsSettled(page, 12 * 60 * 1000);
   const jq = await jqRow(page);
@@ -438,7 +442,7 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
         .model.updates.packages()
         .find((row) => row.id === 'tools:jq')?.log ?? ''
   );
-  assert.match(log, /pnpm wrote nothing for \d+ s/, log);
+  assert.match(log, new RegExp(`pnpm wrote nothing for ${IDLE} s`), log);
   const later = (await rows(page)).filter((row) => !listed[row.name]?.first);
   assert.ok(
     later.every((row) => row.state === 'installed'),
@@ -472,6 +476,7 @@ test('while the first tools round runs, a tool’s command says seven is still i
   t.after(() => {
     registry.hold = null;
   });
+  await shorter(chrome, { PNPM_IDLE: IDLE });
   await page.init('() => { globalThis.sliccKernelDebug = true; }');
   await page.goto('/');
   const pending = await page.within(5 * 60 * 1000, async () => {

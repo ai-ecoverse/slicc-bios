@@ -106,7 +106,7 @@ async function upgrade(page, chord) {
   );
 }
 
-test("after an agent update that changes a module and a dependency's entry (the worker's slicc-kernel, and Chord's on the page while the page loads packages from /opt/agent), Restart agent re-transforms the agent's modules, and Restart and the next load both run the new agent code while seven's own transforms stay cached", {
+test("after an agent update that changes a module and a dependency's entry (slicc-kernel's, and Chord's while /opt/agent installs Chord as its own package), Restart agent re-transforms the agent's modules, and Restart and the next load both run the new agent code while seven's own transforms stay cached", {
   timeout: 35 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
@@ -138,15 +138,21 @@ test("after an agent update that changes a module and a dependency's entry (the 
         )
     ),
   ].sort();
-  const chord = packages.length ? CHORD : null;
   assert.ok(
-    !packages.length || packages.includes('@earendil-works/chord'),
-    `the page loads ${packages.join(', ')} from /opt/agent but not @earendil-works/chord, whose entry this test moves`
+    packages.includes('@ai-ecoverse/slicc-kernel'),
+    `seven loaded no module of @ai-ecoverse/slicc-kernel from /opt/agent, whose entry this test moves; it loaded ${packages.join(', ') || 'only the agent'}`
   );
+  const chord = packages.includes('@earendil-works/chord') ? CHORD : null;
+  if (!chord)
+    assert.equal(
+      await page.evaluate((dir) => window.readOpfs(`${dir}/package.json`), CHORD),
+      null,
+      `/opt/agent has @earendil-works/chord installed, but seven loaded none of its modules; it loaded ${packages.join(', ')}`
+    );
   t.diagnostic(
-    packages.length
-      ? `the page loads ${packages.length} packages from /opt/agent besides the agent, so the update also moves @earendil-works/chord's entry: ${packages.join(', ')}`
-      : 'the page loads no package from /opt/agent besides the agent (a bundled agent), so the moved entry is the worker-side slicc-kernel only'
+    chord
+      ? `seven loads @earendil-works/chord from /opt/agent, so the update also moves its entry; it loaded ${packages.join(', ')}`
+      : `/opt/agent has no @earendil-works/chord (the agent bundles it), so the moved dependency entry is slicc-kernel's only; seven loaded ${packages.join(', ')}`
   );
   const entries = await upgrade(page, chord);
   assert.match(entries.kernel, /^\.\/dist\/.+\.js$/);
