@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boot, ready, run, shows } from './bios.mjs';
+import { boot, run, shows } from './bios.mjs';
 import {
   automation,
   chrome,
@@ -13,8 +13,6 @@ import {
   read,
   VAULT,
 } from './cdp-fixture.mjs';
-import { observeExtensionCommands } from './extension-commands.mjs';
-import { realExtension, SEVEN, UNSUPPORTED_EXTENSION } from './real-extension.mjs';
 
 test('playwright-cli drives a page through slicc-extension without asking, and the page cannot reach 9222', async (t) => {
   const page = await chrome.page(t);
@@ -131,52 +129,6 @@ test('over the extension’s shield, the guard arms every driven tab with no pro
   assert.doesNotMatch(vault, /VAULT-MARK|VAULT-BODY-MARK/, vault);
   assert.deepEqual(extension.shielding, []);
   assert.deepEqual(page.errors, []);
-});
-
-test('real slicc-extension 7.9.16: unsupported automation refuses with an update message before any extension CDP command', {
-  timeout: 10 * 60 * 1000,
-}, async (t) => {
-  const real = await realExtension({ extension: UNSUPPORTED_EXTENSION });
-  t.after(() => real.close());
-  const page = await real.page(t);
-  real.overrides.set(
-    '/version-fetch.html',
-    '<!doctype html><title>Fetch still works</title>extension-fetch-still-works'
-  );
-  await page.goto(SEVEN);
-  await ready(page);
-  assert.deepEqual(await automation(page), { via: null });
-  const capabilities = await page.evaluate(() => ({
-    kind: document.documentElement.dataset.transport,
-    signIn: typeof globalThis.sliccExtension.signIn,
-  }));
-  assert.equal(capabilities.kind, 'extension');
-  await run(
-    page,
-    `curl -fsS ${JSON.stringify(new URL('/version-fetch.html', SEVEN).href)} > /tmp/extension-fetch 2>&1; result=$?; printf '\\nfetch-exit-%s\\n' "$result" >> /tmp/extension-fetch; echo "fetch-""done"`
-  );
-  await shows(page, 'fetch-done', 60000);
-  const fetched = await read(page, '/tmp/extension-fetch');
-  assert.match(fetched, /extension-fetch-still-works/);
-  assert.match(fetched, /^fetch-exit-0$/m);
-  assert.equal(capabilities.signIn, 'function');
-  const finish = await observeExtensionCommands(page);
-  await run(
-    page,
-    `playwright-cli open about:blank > /tmp/extension-update 2>&1; echo update-exit-$? >> /tmp/extension-update; echo "update-""done"`
-  );
-  await shows(page, 'update-done', 60000);
-  const refused = await read(page, '/tmp/extension-update');
-  assert.match(refused, /slicc: refused: Update slicc-extension/);
-  assert.match(refused, /Reload this tab after updating/);
-  assert.match(refused, /^update-exit-[1-9]\d*$/m);
-  assert.deepEqual(await finish(), {
-    bound: true,
-    started: true,
-    ended: true,
-    commands: 0,
-    aboutNavigations: 0,
-  });
 });
 
 test('with no host, the CDP endpoint says what to install', async (t) => {

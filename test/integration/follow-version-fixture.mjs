@@ -11,7 +11,7 @@ import { shoot } from './shots.mjs';
 const KEY = 'dummy-bedrock-key-0000';
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
 const AGENT = '@ai-ecoverse/slicc-agent';
-export const NOTICE = 'follow:other-agent-version';
+const NOTICE = 'follow:other-agent-version';
 export const SENTENCE =
   /^That SLICC runs another version of the agent, so this tab can't follow it\. Update both SLICCs, then reload this page\.$/;
 
@@ -29,7 +29,7 @@ export function fixture(version) {
   assert.equal(versionOf(files), version);
   return files;
 }
-export const PINNED_AGENT = agentFiles(new URL('../../src/packages/agent/', import.meta.url));
+const PINNED_AGENT = agentFiles(new URL('../../src/packages/agent/', import.meta.url));
 export const PINNED = versionOf(PINNED_AGENT);
 const PINNED_MAJOR = new RegExp(`^${PINNED.split('.')[0]}\\.`);
 
@@ -130,8 +130,7 @@ const confirmDialog = () => {
   return deep(document)?.shadowRoot?.querySelector('dialog[open]') ?? null;
 };
 
-export const attempts = (page) =>
-  page.console.filter((line) => line.includes('following the agent:'));
+const attempts = (page) => page.console.filter((line) => line.includes('following the agent:'));
 
 const integrityLog = async () => {
   try {
@@ -302,7 +301,7 @@ async function sameSessionStaysRefused(page, owner, hub, device) {
   );
 }
 
-export async function followsAgain(page, why, ms) {
+async function followsAgain(page, why, ms) {
   const following = await page
     .within(
       ms,
@@ -345,7 +344,7 @@ export const boots = (page, who) =>
     await ready(page);
   });
 
-export async function pair(t, { owner: ownerAgent = null, follower: followerAgent = null }) {
+async function pair(t, { owner: ownerAgent = null, follower: followerAgent = null }) {
   const hub = await startHub();
   t.after(() => hub.close());
   const page = await followers.page(t);

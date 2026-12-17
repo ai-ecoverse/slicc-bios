@@ -13,16 +13,6 @@ export const INSTALL = { budget: 14 * 60 * 1000, stall: 8 * 60 * 1000 };
 
 export const PROBE = 5 * 60 * 1000;
 
-export const PACKAGES = [
-  'py-python-dateutil',
-  'py-tzdata',
-  'py-six',
-  'py-numpy',
-  'py-pandas',
-  'py-pillow',
-  'py-scipy',
-];
-
 const repo = new URL('../../', import.meta.url);
 
 export const read = (path) => readFile(new URL(path, repo), 'utf8');
