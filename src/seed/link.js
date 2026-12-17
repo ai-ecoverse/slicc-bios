@@ -1,5 +1,4 @@
 import { bareHost, loopback } from './exits.js';
-import { FORWARD_BODY_MAX } from './forward.js';
 import { placementReceiver } from './link-placement.js';
 import { linkUdp } from './link-udp.js';
 import { linkWebSocket } from './link-ws.js';
@@ -613,6 +612,8 @@ async function linkHttp(session, mine, request) {
   return checkRedirect({ ...request, redirect: mode }, response);
 }
 
+const CREDENTIALED_BODY_MAX = 64 * 1024 * 1024;
+
 const linkRefusal = (message) =>
   Object.assign(new TypeError(message), { status: 502, code: 'EACCES' });
 
@@ -626,7 +627,7 @@ function credentialedSender(session, mine) {
     traits: {
       manualRedirects: true,
       encodedBodies: false,
-      maxRequestBody: FORWARD_BODY_MAX,
+      maxRequestBody: CREDENTIALED_BODY_MAX,
       streamingBodies: true,
     },
     fetch: async (request) => {
