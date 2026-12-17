@@ -37,22 +37,48 @@ const protectedInfo = (info) => {
 };
 
 export function witness(book, key, method, params, answer, forwarded) {
-  const seen = (book[key] ??= { lists: 0, exposed: [], refused: {}, forwarded: [] });
+  const seen = (book[key] ??= { calls: [], exposed: [], refused: {}, sent: [], forwarded: [] });
   const infos = [answer?.result?.targetInfo, ...(answer?.result?.targetInfos ?? [])];
-  if (method === 'Target.getTargets' && Array.isArray(answer?.result?.targetInfos)) seen.lists += 1;
   for (const info of infos.filter(Boolean))
     if (protectedInfo(info)) seen.exposed.push(`${method} listed ${info.url}`);
-  if (answer?.error && REFUSED.test(answer.error.message ?? ''))
-    seen.refused[method] ??= answer.error.message;
+  const refusal = answer?.error && REFUSED.test(answer.error.message ?? '');
+  if (refusal) seen.refused[method] ??= answer.error.message;
+  const list = method === 'Target.getTargets' && answer?.result?.targetInfos;
+  seen.calls.push({
+    method,
+    targetId: params?.targetId,
+    refused: Boolean(refusal),
+    listed: Array.isArray(list) ? list.map((info) => info?.targetId) : null,
+    about: infos.filter(Boolean).map((info) => info.targetId),
+  });
+  seen.sent.push(method);
   seen.forwarded = (forwarded ?? []).map((entry) => entry.method);
   return seen;
+}
+
+export function absent(seen) {
+  const calls = seen?.calls ?? [];
+  const asked = calls.filter((c) => c.method === 'Target.getTargetInfo' && c.targetId);
+  const gone = [...new Set(asked.map((c) => c.targetId))].filter((id) => {
+    const at = calls.findLastIndex((c) => c.method === 'Target.getTargetInfo' && c.targetId === id);
+    if (!calls[at].refused) return false;
+    const after = calls.slice(at + 1);
+    const lists = after.filter((c) => c.listed);
+    return (
+      lists.length > 0 &&
+      lists.every((c) => !c.listed.includes(id)) &&
+      after.every((c) => !c.about.includes(id)) &&
+      after.filter((c) => c.targetId === id).every((c) => c.refused)
+    );
+  });
+  return gone.length > 0 && gone.length === new Set(asked.map((c) => c.targetId)).size;
 }
 
 function retired(row, listed, seen) {
   const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
   if (!reason || listed || row.control !== 'pass' || row.guarded !== 'fail') return null;
   if (row.live !== 'pass' || (row.errors ?? []).length) return null;
-  if (!seen || seen.lists === 0 || seen.exposed.length) return null;
+  if (!absent(seen) || seen.exposed.length) return null;
   const failed = checks(row.why);
   return failed.length > 0 && failed.every((check) => RECOVERED.has(check)) ? reason : null;
 }
@@ -67,7 +93,8 @@ function unsent(row, seen) {
   if (row.why || errors.length !== 1 || errors[0] !== only) return null;
   if (row.observations?.guarded?.noContext !== true || row.observations?.guarded?.world !== false)
     return null;
-  if (!seen?.refused['Page.getFrameTree'] || seen.forwarded.includes(method)) return null;
+  if (!seen?.refused['Page.getFrameTree']) return null;
+  if (seen.sent.includes(method) || seen.forwarded.includes(method)) return null;
   return seen.exposed.length ? null : reason;
 }
 

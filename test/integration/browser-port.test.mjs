@@ -112,7 +112,7 @@ const holding = (url) => `(() => {
   };
 })();`;
 
-test('a browser that attests holdsDocuments paints past a listed frame, takes input, and refuses once the guard blocks the frame from loading seven', async (t) => {
+test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot is refused once the guard blocks the frame from loading seven', async (t) => {
   const page = await chrome.page(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: define(browser) });
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: holding(browser) });
@@ -135,12 +135,16 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   await shows(page, 'pressed-0');
   await run(
     page,
-    `playwright-cli --runtime devtools eval "new Promise((done) => { const f = document.querySelector('iframe'); f.onload = () => done('frame-loaded'); setTimeout(() => done('frame-no-load-in-10s'), 10000); f.src = '${chrome.url}os/'; })"; playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png; echo "moved-$? ended-$((40 + 2))"`
+    `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${chrome.url}os/'; 'src' + '-set'" > /tmp/eval.out 2>&1; e=$?; rm -f /tmp/moved-*.png; i=0; code=0; while [ "$code" -eq 0 ] && [ "$i" -lt 30 ]; do i=$((i + 1)); out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved-$i.png 2>&1); code=$?; done; clear; echo "eval-exit-$e $(grep -c src-set /tmp/eval.out)"; echo "shot-exit-$code after-$i"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -e /tmp/moved-$i.png ] && echo denied-file-written; echo "saved-$(ls /tmp | grep -c '^moved-')"; echo "ended-$((40 + 2))"`
   );
-  await shows(page, 'ended-42', 120000);
+  await shows(page, 'ended-42', 300000);
   const seen = await screen(page);
-  assert.match(seen, /moved-[1-9]\d* ended-42/, seen);
-  assert.match(seen, /slicc: refused/, seen);
+  assert.match(seen, /eval-exit-0 1\b/, seen);
+  const [, code, tries] = seen.match(/shot-exit-(\d+) after-(\d+)/) ?? [];
+  assert.ok(Number(code) > 0, `the screenshot after the block is refused: ${seen}`);
+  assert.match(seen, /shot-said: slicc: refused:/, seen);
+  assert.doesNotMatch(seen, /shot-timed-out|denied-file-written/, seen);
+  assert.match(seen, new RegExp(`saved-${Number(tries) - 1}\\b`), seen);
 });
 
 const getTargetsGate = (url) => `(() => {
