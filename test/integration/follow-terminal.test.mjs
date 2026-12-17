@@ -21,6 +21,7 @@ const layout = () => {
   const id = dock.api.panels.map((panel) => panel.id).findLast((id) => id.startsWith('terminal:'));
   const panel = id && dock.api.getPanel(id);
   const screen = id && dock.content(id)?.screen;
+  const rect = screen?.getBoundingClientRect();
   return {
     screen: app.screen,
     keyboard: app.hasAttribute('keyboard'),
@@ -30,8 +31,20 @@ const layout = () => {
     visible: panel ? panel.api.isVisible : null,
     box: panel ? `${panel.api.width}x${panel.api.height}` : null,
     size: screen ? `${screen.rows}x${screen.cols}` : null,
+    term: rect ? `${Math.round(rect.width)}x${Math.round(rect.height)}` : null,
     answer: screen?.textContent.match(/size-(\d+x\d+)/)?.[1] ?? null,
   };
+};
+
+const steady = async () => {
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  const before = layout();
+  await frame();
+  await frame();
+  const after = layout();
+  const [width, height] = (after.term ?? '0x0').split('x').map(Number);
+  const held = after.term === before.term && after.size === before.size;
+  return after.visible && width > 0 && height > 0 && held && after;
 };
 
 async function sized(page, what, wait) {
@@ -294,7 +307,9 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
     page.until(() => document.querySelector('slicc-app').screen === 'tablet')
   );
   await page.evaluate(() => document.querySelector('slicc-app').show('terminal'));
-  await sized(page, 'the terminal never came back at 900 x 600', () => shows(page, 'remote-1'));
+  await sized(page, 'the terminal never showed at 900 x 600', () =>
+    page.until(new Function(`const layout = ${layout}; return (${steady})();`))
+  );
   await type(page, 'echo size-$(stty size | tr " " x)');
   const seen = await sized(page, 'stty size never answered at 900 x 600', () =>
     page.until(new Function(`const seen = (${layout})(); return seen.answer && seen;`))
