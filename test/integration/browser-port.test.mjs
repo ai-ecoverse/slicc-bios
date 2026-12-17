@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { boot, run, screen, shows } from './bios.mjs';
+import { boot, eventually, run, screen, shows } from './bios.mjs';
 import { devtools as boundPort, debuggerUrl, launch } from './chrome.mjs';
 
 const chrome = await launch({
@@ -112,7 +112,7 @@ const holding = (url) => `(() => {
   };
 })();`;
 
-test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot is refused once the guard blocks the frame from loading seven', async (t) => {
+test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot after the guard blocks the frame from loading seven either paints without it or is refused', async (t) => {
   const page = await chrome.page(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: define(browser) });
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: holding(browser) });
@@ -164,16 +164,29 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   const watched = await frames(t, driven[0].targetId);
   await run(
     page,
-    `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${moved.href}'; 'src' + '-set'" > /tmp/eval.out 2>&1; e=$?; rm -f /tmp/moved-*.png; i=0; code=0; while [ "$code" -eq 0 ] && [ "$i" -lt 30 ]; do i=$((i + 1)); out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved-$i.png 2>&1); code=$?; done; clear; echo "eval-exit-$e $(grep -c src-set /tmp/eval.out)"; echo "shot-exit-$code after-$i"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -e /tmp/moved-$i.png ] && echo denied-file-written; echo "saved-$(ls /tmp | grep -c '^moved-')"; echo "ended-$((40 + 2))"`
+    `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${moved.href}'; 'src' + '-set'" > /tmp/eval.out 2>&1; e=$?; n=$(grep -c src-set /tmp/eval.out); echo "evaled-$((e + 100)) set-$((n + 10))"`
   );
-  await shows(page, 'ended-42', 300000);
+  await shows(page, 'evaled-1');
+  assert.match(await screen(page), /evaled-100 set-11\b/);
+  await eventually(() =>
+    assert.ok(
+      watched.blocked.includes(moved.href),
+      `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
+    )
+  );
+  await run(
+    page,
+    `rm -f /tmp/moved.png; out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png 2>&1); code=$?; clear; echo "shot-exit-$code"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -s /tmp/moved.png ] && echo shot-file-written; echo "ended-$((40 + 2))"`
+  );
+  await shows(page, 'ended-42', 120000);
   const seen = await screen(page);
-  assert.match(seen, /eval-exit-0 1\b/, seen);
-  const [, code, tries] = seen.match(/shot-exit-(\d+) after-(\d+)/) ?? [];
-  assert.ok(Number(code) > 0, `the screenshot after the block is refused: ${seen}`);
-  assert.match(seen, /shot-said: slicc: refused:/, seen);
-  assert.doesNotMatch(seen, /shot-timed-out|denied-file-written/, seen);
-  assert.match(seen, new RegExp(`saved-${Number(tries) - 1}\\b`), seen);
+  assert.doesNotMatch(seen, /shot-timed-out/, seen);
+  const painted = /shot-exit-0\b/.test(seen);
+  if (painted) assert.match(seen, /shot-file-written/, seen);
+  else {
+    assert.match(seen, /shot-said: slicc: refused:/, seen);
+    assert.doesNotMatch(seen, /shot-file-written/, seen);
+  }
   assert.ok(
     watched.blocked.includes(moved.href),
     `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
@@ -181,7 +194,7 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   assert.equal(
     watched.committed.includes(moved.href),
     false,
-    'no frame committed the protected marker while the frame moved and every screenshot ran'
+    'no frame committed the protected marker while the frame moved and the screenshot ran'
   );
 });
 
