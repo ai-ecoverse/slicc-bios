@@ -1,98 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createServer as createHttps } from 'node:https';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
+import {
+  agentLogin,
+  chrome,
+  debug,
+  fakeExtension,
+  MARK,
+  port,
+} from './agent-sign-in-held-fixture.mjs';
 import { agentUp, boot } from './bios.mjs';
-import { devtools as boundPort, debuggerUrl, launch } from './chrome.mjs';
-import { extensionOver } from './fake-extension.mjs';
 
-const MARK = 'AGENT-MCP-MARK';
-const UNHELD = "SLICC couldn't protect the sign-in window. Try again.";
-const certs = mkdtempSync(join(tmpdir(), 'slicc-agent-held-'));
-execFileSync(
-  'openssl',
-  [
-    'req',
-    '-x509',
-    '-newkey',
-    'rsa:2048',
-    '-nodes',
-    '-days',
-    '1',
-    '-subj',
-    '/CN=ims-na1.adobelogin.com',
-    '-keyout',
-    join(certs, 'key.pem'),
-    '-out',
-    join(certs, 'cert.pem'),
-  ],
-  { stdio: 'ignore' }
-);
-const authorized = [];
-const idp = createHttps(
-  { key: readFileSync(join(certs, 'key.pem')), cert: readFileSync(join(certs, 'cert.pem')) },
-  (req, res) => {
-    authorized.push(req.url);
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end('<!doctype html><title>Authorize the MCP server</title><h1>Authorize</h1>');
-  }
-);
-await new Promise((resolve) => idp.listen(0, '127.0.0.1', resolve));
-const chrome = await launch({
-  tools: false,
-  agent: true,
-  timeout: 120000,
-  args: [
-    `--host-resolver-rules=MAP ims-na1.adobelogin.com:443 127.0.0.1:${idp.address().port}`,
-    '--ignore-certificate-errors',
-    '--disable-popup-blocking',
-  ],
-});
-const { port } = await boundPort(chrome);
-after(() => {
-  chrome.close();
-  idp.close();
-  rmSync(certs, { recursive: true, force: true });
-});
-const fakeExtension = extensionOver(await debuggerUrl(port));
 const devtools = (path) => fetch(`http://127.0.0.1:${port}${path}`).then((r) => r.json());
-
-function debug() {
-  globalThis.sliccKernelDebug = true;
-}
-
-async function agentLogin(page, path) {
-  await page.evaluate(
-    async ([path, MARK]) => {
-      const at = new URL(
-        '/opt/agent/node_modules/@ai-ecoverse/slicc-agent/dist/spectrum/mcp-login.js',
-        location.href
-      );
-      const { mcpLogin } = await import(at.href);
-      window.mcpAbort = new AbortController();
-      window.mcpAnswer = null;
-      void mcpLogin()(
-        'mcp:tracker',
-        async () => ({
-          url: `https://ims-na1.adobelogin.com/${path}?client_id=mcp#access_token=${MARK}-${path}`,
-          state: `state-${path}`,
-        }),
-        { signal: window.mcpAbort.signal }
-      ).then(
-        () => {
-          window.mcpAnswer = 'resolved';
-        },
-        (error) => {
-          window.mcpAnswer = error.message ?? String(error);
-        }
-      );
-    },
-    [path, MARK]
-  );
-}
 
 async function client(page, via) {
   await page.evaluate(async (via) => {
@@ -190,29 +108,5 @@ test('the agent’s real MCP sign-in popup is held through the marker on slicc-e
   await boot(page, undefined, { tools: false });
   await agentUp(page);
   await heldThroughout(t, page, 'extension');
-  assert.deepEqual(page.errors, []);
-});
-
-test('with no bios holder answering, the agent’s MCP sign-in fails and never opens the authorization page', {
-  timeout: 10 * 60 * 1000,
-}, async (t) => {
-  const page = await chrome.page(t);
-  const extension = await fakeExtension(page);
-  t.after(extension.close);
-  await page.init(debug);
-  await boot(page, undefined, { tools: false });
-  await agentUp(page);
-  await page.evaluate(() => {
-    const post = BroadcastChannel.prototype.postMessage;
-    BroadcastChannel.prototype.postMessage = function (data) {
-      if (data?.type === 'hold') return;
-      return post.call(this, data);
-    };
-  });
-  const asked = authorized.length;
-  await agentLogin(page, 'authorize-unheld');
-  await page.within(60000, () => window.mcpAnswer !== null);
-  assert.equal(await page.evaluate(() => window.mcpAnswer), UNHELD);
-  assert.equal(authorized.length, asked, 'the authorization page was requested');
   assert.deepEqual(page.errors, []);
 });

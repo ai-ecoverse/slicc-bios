@@ -1,23 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { ready, run } from './bios.mjs';
-import { launch } from './chrome.mjs';
-import { startTailnet, tailnetAvailable, tailnetWanted } from './tailnet.mjs';
-
-const dist = process.env.TAILSCALE_DIST;
-const usable = dist && existsSync(`${dist}/main.wasm`);
-const online = tailnetWanted;
-
-const chrome =
-  usable || online
-    ? await launch({
-        roots: [...(usable ? [['/tailscale-dist/', dist]] : []), ['/', 'src/']],
-        timeout: 300000,
-      })
-    : null;
-after(() => chrome?.close());
+import { tailnetAvailable } from './tailnet.mjs';
+import { authKey, chrome, curled, joinLocal, online, shots, usable } from './tailscale-fixture.mjs';
 
 const tailnet = (page) =>
   page.evaluate(() => document.querySelector('slicc-app').model.network.status().tailnet ?? null);
@@ -56,6 +42,19 @@ const install = (page) =>
       await writable.write(body);
       await writable.close();
     }
+  });
+
+const knockFrom = (cli, addr, port) =>
+  new Promise((resolve) => {
+    const [bin, ...base] = cli.split(' ');
+    const child = execFile(
+      bin,
+      [...base, 'nc', addr, String(port)],
+      { timeout: 15000 },
+      (error, out) => resolve({ answered: out.length > 0, connected: !error })
+    );
+    child.stdin.write('GET / HTTP/1.0\r\n\r\n');
+    setTimeout(() => child.stdin.end(), 5000);
   });
 
 test('turning Tailscale on installs the package with pnpm and asks to sign in', {
@@ -123,25 +122,6 @@ test('turning Tailscale on installs the package with pnpm and asks to sign in', 
     () => document.querySelector('slicc-app').model.network.status().tailnet.loginUrl
   );
 });
-
-const curled = async (page, url, name, command = `curl -s -o /home/${name}.txt ${url}`) => {
-  await run(page, `${command}; echo $? > /home/${name}.done`);
-  await page.until(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return home.getFileHandle(`${name}.done`).then(
-      async (handle) => (await handle.getFile()).size > 0,
-      () => false
-    );
-  }, name);
-  return page.evaluate(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    const read = async (file) => (await (await home.getFileHandle(file)).getFile()).text();
-    const body = await read(`${name}.txt`).catch(() => '');
-    return { code: (await read(`${name}.done`)).trim(), body: body.trim() };
-  }, name);
-};
-
-const authKey = process.env.TS_AUTHKEY;
 
 test('joins the tailnet with an auth key and reaches the web through it', {
   skip: !usable || !authKey,
@@ -315,96 +295,6 @@ test('joins the tailnet with an auth key and reaches the web through it', {
   console.log(`panel: ${JSON.stringify(await tailnet(page))}`);
 });
 
-const shots = process.env.TS_SHOTS;
-
-const knockFrom = (cli, addr, port) =>
-  new Promise((resolve) => {
-    const [bin, ...base] = cli.split(' ');
-    const child = execFile(
-      bin,
-      [...base, 'nc', addr, String(port)],
-      { timeout: 15000 },
-      (error, out) => resolve({ answered: out.length > 0, connected: !error })
-    );
-    child.stdin.write('GET / HTTP/1.0\r\n\r\n');
-    setTimeout(() => child.stdin.end(), 5000);
-  });
-
-const model = () => document.querySelector('slicc-app').model.network.status().tailnet;
-
-async function joinLocal(t, extra = {}) {
-  const tailnet = await startTailnet();
-  t.after(() => tailnet.close());
-  const page = await chrome.page(t);
-  await page.init(
-    `() => { globalThis.sliccTailscaleDebug = true; globalThis.sliccTailscaleAuthKey = ${JSON.stringify(tailnet.key)}; }`
-  );
-  await page.goto('/');
-  await ready(page);
-  await page.evaluate(
-    async (controlURL, dev, extra) => {
-      if (dev) {
-        const root = await navigator.storage.getDirectory();
-        const opt = await root.getDirectoryHandle('opt', { create: true });
-        const dir = await opt.getDirectoryHandle('tailscale-dev', { create: true });
-        for (const name of ['main.wasm', 'wasm_exec.js']) {
-          const body = await (await fetch(`/tailscale-dist/${name}`)).arrayBuffer();
-          const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
-          await writable.write(body);
-          await writable.close();
-        }
-      }
-      await new Promise((resolve, reject) => {
-        const open = indexedDB.open('slicc-os', 1);
-        open.onupgradeneeded = () => open.result.createObjectStore('transport');
-        open.onerror = () => reject(open.error);
-        open.onsuccess = () => {
-          const tx = open.result.transaction('transport', 'readwrite');
-          tx.objectStore('transport').put(
-            {
-              enabled: true,
-              controlURL,
-              ephemeral: true,
-              derpOverHttp: true,
-              ...(dev ? { from: '/opt/tailscale-dev' } : {}),
-              ...extra,
-            },
-            'tailscale'
-          );
-          tx.oncomplete = () => {
-            open.result.close();
-            resolve();
-          };
-        };
-      });
-    },
-    tailnet.controlURL,
-    usable,
-    extra
-  );
-  await page.reload();
-  await ready(page);
-  await page.until(() => {
-    const tailnet = document.querySelector('slicc-app').model.network.status().tailnet;
-    return (
-      tailnet?.state === 'failed' ||
-      (tailnet?.state === 'running' && tailnet.node?.addresses?.length)
-    );
-  });
-  const running = await page.evaluate(model);
-  console.log(
-    JSON.stringify({
-      node: running.node,
-      exitNodes: running.exitNodes,
-      shieldsUp: running.shieldsUp,
-    })
-  );
-  assert.equal(running.state, 'running', running.detail);
-  assert.equal(running.shieldsUp, true);
-  assert.equal(await page.evaluate(() => 'sliccTailscaleAuthKey' in globalThis), false);
-  return { tailnet, page, running };
-}
-
 test('stage B on a tailnet of its own: raw TCP to a peer and through an exit node, nothing inbound', {
   skip: !(tailnetAvailable && (usable || online)),
 }, async (t) => {
@@ -564,134 +454,4 @@ test('stage B on a tailnet of its own: raw TCP to a peer and through an exit nod
     });
     await page.screenshot(`${shots}/install-update.png`);
   }
-});
-
-const WS_SCRIPT = [
-  'exec 3<>/dev/tcp/127.0.0.1/3128',
-  `printf "GET http://$1/$2 HTTP/1.1\\r\\nHost: $1\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\nSec-WebSocket-Version: 13\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\nSec-WebSocket-Protocol: echo\\r\\n$3\\r\\n" >&3`,
-  'sleep 1',
-  'printf "$4" >&3',
-  'sleep 1',
-  'printf "$5" >&3',
-  'timeout "$6" cat <&3 | od -An -tx1 -v | tr -d " \\n"',
-].join('\n');
-
-const hex = (text) => Buffer.from(text).toString('hex');
-const PLACEHOLDER = 'fnox_proxy_0123456789abcdef01234567';
-
-async function joinForWebSockets(t) {
-  const joined = await joinLocal(t, { handshakeMs: 5000 });
-  const { tailnet, page } = joined;
-  const began = Date.now();
-  const reached = await curled(
-    page,
-    `--noproxy '*' --max-time 30 ${tailnet.peer.web}`,
-    'ts-ws-peer'
-  );
-  console.log(JSON.stringify({ peerReached: reached.code, ms: Date.now() - began }));
-  assert.equal(
-    reached.code,
-    '0',
-    `the peer's web page over the tailnet, before any program WebSocket: curl exited ${reached.code}`
-  );
-  assert.match(reached.body, /hello from the local tailnet/);
-  await page.evaluate(async (script) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    const writable = await (await home.getFileHandle('ws.sh', { create: true })).createWritable();
-    await writable.write(script);
-    await writable.close();
-  }, WS_SCRIPT);
-  return joined;
-}
-
-test('a program WebSocket goes through the Tailscale exit to a tailnet peer, a silent one times out, and a vault placeholder never leaves', {
-  skip: !(tailnetAvailable && (usable || online)),
-}, async (t) => {
-  const { tailnet, page } = await joinForWebSockets(t);
-  const ws = (name, ...args) =>
-    curled(
-      page,
-      '',
-      name,
-      `bash /home/ws.sh ${args.map((arg) => `'${arg}'`).join(' ')} > /home/${name}.txt`
-    );
-  const echoed = await ws(
-    'ts-ws-echo',
-    tailnet.peer.ws,
-    '',
-    '',
-    String.raw`\x81\x82\x00\x00\x00\x00hi\x82\x83\x00\x00\x00\x00\x01\x02\x03`,
-    String.raw`\x88\x82\x00\x00\x00\x00\x03\xe8`,
-    20
-  );
-  console.log(
-    JSON.stringify({ wsEcho: Buffer.from(echoed.body, 'hex').toString('latin1').slice(0, 200) })
-  );
-  assert.ok(echoed.body.startsWith(hex('HTTP/1.1 101 Switching Protocols')), echoed.body);
-  assert.ok(
-    echoed.body.includes(hex('Sec-WebSocket-Protocol: echo')) ||
-      echoed.body.includes(hex('sec-websocket-protocol: echo')),
-    echoed.body
-  );
-  assert.ok(echoed.body.includes(`8102${hex('hi')}`), echoed.body);
-  assert.ok(echoed.body.includes('8203010203'), echoed.body);
-  assert.ok(echoed.body.includes('880203e8'), echoed.body);
-  assert.equal(tailnet.peer.wsSeen.length, 1);
-
-  const far = await ws(
-    'ts-ws-far',
-    tailnet.peer.ws,
-    '',
-    '',
-    String.raw`\x81\x83\x00\x00\x00\x00bye`,
-    '',
-    20
-  );
-  assert.ok(far.body.includes(`880e0fa1${hex('far end done')}`), far.body);
-
-  const began = Date.now();
-  const silent = await ws('ts-ws-silent', tailnet.peer.silent, '', '', '', '', 25);
-  const waited = Date.now() - began;
-  const said = Buffer.from(silent.body, 'hex').toString('latin1');
-  console.log(JSON.stringify({ wsSilent: said.split('\r\n')[0], waited }));
-  assert.ok(said.startsWith('HTTP/1.1 502'), said);
-  assert.match(said, /the WebSocket handshake got no answer in 5 s/);
-  assert.ok(tailnet.peer.silentAccepted() >= 1, 'the handshake reached the silent peer');
-  assert.ok(waited < 25000, `answered in ${waited} ms, before the 30 s default`);
-
-  const before = tailnet.peer.wsSeen.length;
-  for (const [name, path, header] of [
-    ['ts-ws-sealed-url', `?key=${PLACEHOLDER}`, ''],
-    ['ts-ws-sealed-header', '', `Authorization: Bearer ${PLACEHOLDER}\\r\\n`],
-  ]) {
-    const sealed = await ws(name, tailnet.peer.ws, path, header, '', '', 10);
-    const answer = Buffer.from(sealed.body, 'hex').toString('latin1');
-    console.log(JSON.stringify({ [name]: answer.split('\r\n')[0] }));
-    assert.ok(answer.startsWith('HTTP/1.1 403'), answer);
-    assert.match(answer, /sealed placeholder.*so it was not sent/);
-  }
-  assert.equal(tailnet.peer.wsSeen.length, before, 'no sealed handshake reached the peer');
-  assert.equal(
-    tailnet.peer.wsSeen.some((seen) => JSON.stringify(seen).includes('fnox_proxy_')),
-    false
-  );
-});
-
-test('after a program closes its WebSocket to a tailnet peer, the peer’s last message and its own close code still arrive (wasm-tailscale#18)', {
-  skip: !(tailnetAvailable && (usable || online)),
-}, async (t) => {
-  const { tailnet, page } = await joinForWebSockets(t);
-  const closed = await curled(
-    page,
-    '',
-    'ts-ws-linger',
-    `bash /home/ws.sh '${tailnet.peer.linger}' '' '' '${String.raw`\x88\x82\x00\x00\x00\x00\x03\xe8`}' '' 15 > /home/ts-ws-linger.txt`
-  );
-  const said = Buffer.from(closed.body, 'hex').toString('latin1');
-  console.log(JSON.stringify({ wsLinger: closed.body.slice(-120) }));
-  assert.ok(said.startsWith('HTTP/1.1 101 Switching Protocols'), said.slice(0, 200));
-  assert.ok(closed.body.includes(`8110${hex('after your close')}`), closed.body);
-  assert.ok(closed.body.includes(`880b0fa2${hex('peer done')}`), closed.body);
-  assert.ok(!closed.body.includes('880203ee'), `a 1006 close: ${closed.body}`);
-  assert.deepEqual(page.errors, []);
 });

@@ -229,6 +229,7 @@ Repository rules:
 - **Unit tests stay out of git:** write them in the gitignored `test/unit/` and run `npm run test:unit`.
 - **Changed code must be covered:** the pre-commit hook runs the browser-free integration tests you changed with coverage and requires every staged line of `src/` or `edge/` to run; [uv](https://docs.astral.sh/uv/) provides `diff-cover`.
 - **No Markdown** other than README.md and AGENTS.md.
+- **A test file has at most 500 lines** (`slicc-lint-suites`, `slicc.suiteLines` in `package.json`), because CI's shards run whole files. Split a long one along its themes, with shared fixtures in a `<name>-fixture.mjs`. The files listed under `exceptions` aren't split yet: each may shrink but not grow, and its entry goes once it fits.
 - **The guard stays small:** `src/seed/guard.js` is capped at 1,000 lines (Biome's `noExcessiveLinesPerFile`).
 - **Conventional commits:** `fix`, `feat` and `perf` release; the rest don't.
 

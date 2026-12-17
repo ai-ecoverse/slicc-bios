@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { compare } from '../../src/seed/packages.js';
-import { actPackage, boot, run, shows } from './bios.mjs';
-import { launch } from './chrome.mjs';
-import { fakeCatalog } from './fake-catalog.mjs';
-
-const chrome = await launch({ timeout: 120000, intercept: [] });
-const registry = await fakeCatalog(chrome.cdp);
-after(() => chrome.close());
-
-const XXD = '@ai-ecoverse/wasm-xxd';
-const RSYNC = '@ai-ecoverse/wasm-rsync';
-const REGISTRY = 'https://registry.npmjs.org/';
-const doc = async (name, version) =>
-  JSON.parse(await download(`${REGISTRY}${name}/${encodeURIComponent(version)}`));
+import { boot, run, shows } from './bios.mjs';
+import {
+  act,
+  chrome,
+  doc,
+  items,
+  LATEST,
+  offer,
+  packageItems,
+  REGISTRY,
+  RSYNC,
+  read,
+  registry,
+  settled,
+  state,
+  XXD,
+} from './packages-fixture.mjs';
 
 const attested = async (version) => {
   const url = version?.dist?.attestations?.url;
@@ -52,49 +56,6 @@ async function pinCatalog() {
     }
   }
 }
-
-function offer(latest) {
-  const catalog = {
-    [XXD]: { id: 'xxd', label: 'xxd', notes: ['Hex dumps of any file.'] },
-    [RSYNC]: { id: 'rsync', label: 'rsync', requires: ['xxd'] },
-  };
-  registry.reset();
-  for (const [name, version] of Object.entries(latest)) registry.latest.set(name, version);
-  chrome.overrides.set(
-    '/packages/optional/catalog.json',
-    JSON.stringify(Object.fromEntries(Object.keys(latest).map((name) => [name, catalog[name]])))
-  );
-}
-
-const items = (page) =>
-  page.evaluate(() =>
-    document
-      .querySelector('slicc-app')
-      .model.updates.packages()
-      .filter((item) => !item.preinstalled)
-      .map(({ id, state, version, offered, actions, error }) => ({
-        id,
-        state,
-        version,
-        offered,
-        actions,
-        error,
-      }))
-  );
-
-const state = (page, id, wanted) =>
-  page.within(
-    300000,
-    ([id, wanted]) =>
-      document
-        .querySelector('slicc-app')
-        .model.updates.packages()
-        .filter((item) => !item.preinstalled)
-        .some((item) => item.id === id && item.state === wanted && !item.registry),
-    [id, wanted]
-  );
-
-const act = (page, id, action) => actPackage(page, id, action);
 
 const start = (page, id, action) =>
   page.evaluate(
@@ -134,36 +95,36 @@ const answer = (page, button) =>
       .click();
   }, button);
 
-async function settled(page, path, done) {
-  const end = Date.now() + 60000;
-  for (;;) {
-    const found = await read(page, path)
-      .then(JSON.parse)
-      .catch(() => null);
-    if ((found && done(found)) || Date.now() > end) return found;
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-}
+const OLD_XXD = '9.2.1167-1';
 
-async function read(page, path) {
-  return page.evaluate(async (path) => {
-    let dir = await navigator.storage.getDirectory();
-    const names = path.split('/');
-    const name = names.pop();
-    for (const part of names) dir = await dir.getDirectoryHandle(part);
-    return (await (await dir.getFileHandle(name)).getFile()).text();
-  }, path);
-}
+const SYSTEM_GLOBAL = 'usr/local/share/pnpm/global/v11';
 
-const LATEST = { [XXD]: '9.2.1172-1', [RSYNC]: '3.5.1-4' };
+const UPDATE_FAILED =
+  "Couldn't update xxd: pnpm stopped with an error, shown in the install log. Retry.";
 
-const packageItems = (page) =>
-  page.evaluate(() =>
-    document
-      .querySelector('slicc-app')
-      .model.updates.packages()
-      .filter((item) => !item.preinstalled)
-  );
+const onDisk = async (page, name) =>
+  (
+    await page.evaluate(
+      async ([global, name]) => {
+        const into = async (dir, path) => {
+          for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part);
+          return dir;
+        };
+        const groups = await into(await navigator.storage.getDirectory(), global).catch(() => null);
+        const found = [];
+        if (!groups) return found;
+        for await (const group of groups.values()) {
+          if (group.kind !== 'directory') continue;
+          const manifest = await into(group, `node_modules/${name}`)
+            .then(async (dir) => (await (await dir.getFileHandle('package.json')).getFile()).text())
+            .catch(() => null);
+          if (manifest !== null) found.push(JSON.parse(manifest).version);
+        }
+        return found;
+      },
+      [SYSTEM_GLOBAL, name]
+    )
+  ).sort(compare);
 
 test('the optional packages take npm’s latest, install, update and remove with pnpm add -g, and a hand install shows', async (t) => {
   const page = await chrome.page(t);
@@ -269,266 +230,6 @@ test('the optional packages take npm’s latest, install, update and remove with
   assert.deepEqual(page.errors, []);
 });
 
-const unreachable = (page) =>
-  page.within(120000, () => {
-    const rows = document
-      .querySelector('slicc-app')
-      .model.updates.packages()
-      .filter((item) => !item.preinstalled);
-    return rows.length === 2 && rows.every((item) => item.registry === 'unreachable');
-  });
-
-test('npm’s data is cached in OPFS, so offline the rows still offer it after a reload', async (t) => {
-  const page = await chrome.page(t);
-  offer(LATEST);
-  await boot(page);
-  await state(page, 'rsync', 'available');
-  const cache = await settled(
-    page,
-    'var/lib/slicc/optional/npm.json',
-    (found) => found.entries[XXD]
-  );
-  assert.equal(cache.entries[XXD].version, '9.2.1172-1');
-
-  registry.down = true;
-  await boot(page);
-  await state(page, 'rsync', 'available');
-  assert.deepEqual(
-    (await items(page)).map(({ id, offered, actions }) => [id, offered, actions]),
-    [
-      ['xxd', '9.2.1172-1', ['install']],
-      ['rsync', '3.5.1-4', ['install']],
-    ]
-  );
-  assert.ok(
-    registry.asked.some((url) => url.endsWith(`${XXD}/latest`)),
-    'it still asked npm'
-  );
-  assert.deepEqual(page.errors, []);
-});
-
-test('offline with no cache, the rows never block boot: unreachable with no Install, no version or description for the agent, and the panel’s refresh fetches again', async (t) => {
-  const page = await chrome.page(t);
-  offer(LATEST);
-  registry.down = true;
-  await boot(page);
-  await unreachable(page);
-  const offline = await packageItems(page);
-  assert.deepEqual(
-    offline.map(({ id, state, offered, description, actions, error, registry: why }) => [
-      id,
-      state,
-      offered,
-      description,
-      actions,
-      error,
-      why,
-    ]),
-    [
-      ['xxd', 'available', null, '', ['retry'], null, 'unreachable'],
-      ['rsync', 'available', null, '', ['retry'], null, 'unreachable'],
-    ]
-  );
-  const listing = await settled(page, 'etc/slicc/optional.json', () => true);
-  assert.deepEqual(listing, [
-    { id: 'xxd', package: XXD, label: 'xxd', commands: [], requires: [] },
-    { id: 'rsync', package: RSYNC, label: 'rsync', commands: [], requires: ['xxd'] },
-  ]);
-  registry.down = false;
-  await page.evaluate(() => document.querySelector('slicc-app').model.updates.refreshPackages());
-  assert.deepEqual(
-    (await items(page)).map(({ id, offered, actions }) => [id, offered, actions]),
-    [
-      ['xxd', '9.2.1172-1', ['install']],
-      ['rsync', '3.5.1-4', ['install']],
-    ]
-  );
-  assert.deepEqual(page.errors, []);
-});
-
-test('offline with no cache, a row’s Retry (as today’s spectrum sends it) fetches npm again', async (t) => {
-  const page = await chrome.page(t);
-  offer(LATEST);
-  registry.down = true;
-  await boot(page);
-  await unreachable(page);
-  registry.down = false;
-  assert.equal(await act(page, 'xxd', 'retry'), 'ok');
-  assert.equal((await items(page))[0].offered, '9.2.1172-1');
-  assert.equal(await act(page, 'xxd', 'install'), 'ok');
-  assert.equal((await items(page))[0].state, 'installed');
-  assert.deepEqual(page.errors, []);
-});
-
-test('a tarball whose integrity isn’t what npm serves for that version is removed again', async (t) => {
-  const page = await chrome.page(t);
-  offer(LATEST);
-  const packument = JSON.parse(await download(`${REGISTRY}${XXD}`));
-  packument.versions[LATEST[XXD]].dist = packument.versions['9.2.1167-1'].dist;
-  for (const path of [XXD, XXD.replace('/', '%2f'), XXD.replace('/', '%2F')])
-    registry.docs.set(`${REGISTRY}${path}`, JSON.stringify(packument));
-  await boot(page);
-  await state(page, 'xxd', 'available');
-
-  assert.equal(
-    await act(page, 'xxd', 'install'),
-    "This version doesn't match the tested build, so it was removed again. Retry later."
-  );
-  const [xxd] = await items(page);
-  assert.equal(xxd.state, 'failed');
-  assert.equal(xxd.version, null);
-  assert.deepEqual(xxd.actions, ['retry']);
-  await run(page, 'xxd -v >/dev/null 2>&1; echo "never kept $((1000+$?))"');
-  await shows(page, 'never kept 1127');
-
-  assert.equal(
-    await act(page, 'rsync', 'install'),
-    "Couldn't install xxd, which rsync needs. Retry."
-  );
-  assert.equal((await items(page))[1].state, 'failed');
-  assert.deepEqual(page.errors, []);
-});
-
-test('when npm’s latest fails the gate, the newest older version that passes is offered, and the row names latest’s blocker', async (t) => {
-  const page = await chrome.page(t);
-  offer({ [XXD]: '9.2.1186-1' });
-  await boot(page);
-  await run(page, `pnpm add -g ${XXD}@9.2.1172-1 >/dev/null 2>&1; echo "by hand $((40+$?))"`);
-  await shows(page, 'by hand 40', 300000);
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await page.within(120000, () => {
-    const [xxd] = document
-      .querySelector('slicc-app')
-      .model.updates.packages()
-      .filter((item) => !item.preinstalled);
-    return xxd?.version === '9.2.1172-1';
-  });
-  const [row] = await packageItems(page);
-  assert.equal(row.state, 'installed', 'its latest has no provenance, so 9.2.1172-1 is the offer');
-  assert.equal(row.offered, '9.2.1172-1');
-  assert.deepEqual(row.newer, {
-    version: '9.2.1186-1',
-    reason: 'npm has no record of where it was built',
-  });
-  assert.deepEqual(page.errors, []);
-});
-
-const settledRow = async (page, id) => {
-  await page.within(
-    120000,
-    (id) =>
-      document
-        .querySelector('slicc-app')
-        .model.updates.packages()
-        .some((item) => item.id === id && !item.registry),
-    id
-  );
-  return (await packageItems(page)).find((item) => item.id === id);
-};
-
-test('seven’s page doesn’t offer a release npm marks deprecated, though its provenance passes, and the row names the deprecation', async (t) => {
-  const page = await chrome.page(t);
-  const version = '9.2.1172-1';
-  offer({ [XXD]: version });
-  const gone = JSON.stringify({
-    ...(await doc(XXD, version)),
-    deprecated: 'superseded; use 9.2.1186',
-  });
-  registry.docs.set(`${REGISTRY}${XXD}/latest`, gone);
-  registry.docs.set(`${REGISTRY}${XXD}/${encodeURIComponent(version)}`, gone);
-  await boot(page);
-  const row = await settledRow(page, 'xxd');
-  assert.notEqual(row.offered, version);
-  assert.equal(
-    row.newer?.reason ?? row.withheld,
-    `wasm-xxd ${version} is deprecated on npm: superseded; use 9.2.1186`
-  );
-  assert.deepEqual(page.errors, []);
-});
-
-const BROWSER = '@ai-ecoverse/sliccy-browser';
-const CDP = '@ai-ecoverse/slicc-cdp';
-const PIPELINE_CDP = '1.31.9';
-
-async function browserRow(t, bare) {
-  const JSH = '@ai-ecoverse/slicc-jsh';
-  const shipped = JSON.parse(
-    await readFile(new URL('../../src/packages/optional/catalog.json', import.meta.url), 'utf8')
-  );
-  const latest = JSON.parse(await download(`${REGISTRY}${BROWSER}/latest`));
-  const browser = JSON.stringify({
-    ...latest,
-    dependencies: { ...latest.dependencies, [CDP]: PIPELINE_CDP },
-  });
-  registry.reset();
-  chrome.overrides.set(
-    '/packages/optional/catalog.json',
-    JSON.stringify({ [JSH]: shipped[JSH], [BROWSER]: shipped[BROWSER] })
-  );
-  registry.docs.set(`${REGISTRY}${BROWSER}/latest`, browser);
-  registry.docs.set(`${REGISTRY}${BROWSER}/${latest.version}`, browser);
-  if (bare) {
-    const real = JSON.parse(await download(`${REGISTRY}${CDP}/${PIPELINE_CDP}`));
-    const { attestations, ...dist } = real.dist;
-    assert.ok(attestations, `slicc-cdp ${PIPELINE_CDP} has provenance on npm`);
-    registry.docs.set(`${REGISTRY}${CDP}/${PIPELINE_CDP}`, JSON.stringify({ ...real, dist }));
-  }
-  const page = await chrome.page(t);
-  await boot(page);
-  const row = await settledRow(page, 'jsh-browser');
-  assert.deepEqual(page.errors, []);
-  return { row, version: latest.version };
-}
-
-test('seven’s page offers sliccy-browser with a slicc-cdp that slicc-cdp’s pipeline built on main, though slicc-cdp’s certified dist-tag names another version', async (t) => {
-  const { row, version } = await browserRow(t, false);
-  assert.deepEqual([row.offered, row.withheld, row.newer], [version, undefined, undefined]);
-});
-
-test('seven’s page withholds sliccy-browser when the slicc-cdp it pins has no build provenance', async (t) => {
-  const { row, version } = await browserRow(t, true);
-  assert.notEqual(row.offered, version);
-  assert.equal(
-    row.newer?.reason ?? row.withheld,
-    `npm has no record of where its slicc-cdp ${PIPELINE_CDP} was built`
-  );
-});
-
-test('a release npm serves no attestation for yet, as in the minutes after homescoop publishes, is withheld, and the newest older attested version is offered (#910)', async (t) => {
-  const page = await chrome.page(t);
-  offer({ [XXD]: LATEST[XXD] });
-  const fresh = '9.2.1172-2';
-  const real = await doc(XXD, LATEST[XXD]);
-  const published = {
-    ...real,
-    version: fresh,
-    dist: {
-      ...real.dist,
-      attestations: {
-        ...real.dist.attestations,
-        url: `${REGISTRY}-/npm/v1/attestations/${XXD.replace('/', '%2f')}@${fresh}`,
-      },
-    },
-  };
-  registry.docs.set(`${REGISTRY}${XXD}/latest`, JSON.stringify(published));
-  await boot(page);
-  const [row] = await page.within(120000, () => {
-    const rows = document
-      .querySelector('slicc-app')
-      .model.updates.packages()
-      .filter((item) => !item.preinstalled);
-    return (rows[0]?.offered || rows[0]?.registry === 'unreachable') && rows;
-  });
-  assert.equal(row.registry, undefined, JSON.stringify(row));
-  assert.equal(row.offered, LATEST[XXD]);
-  assert.deepEqual(row.newer, {
-    version: fresh,
-    reason: 'npm has no record of where it was built',
-  });
-  assert.equal(row.state, 'available');
-  assert.deepEqual(page.errors, []);
-});
-
 test('a failed download shows Retry, and Retry installs it', async (t) => {
   const page = await chrome.page(t);
   offer({ [XXD]: LATEST[XXD] });
@@ -560,35 +261,6 @@ test('a failed download shows Retry, and Retry installs it', async (t) => {
   assert.equal((await items(page))[0].state, 'installed');
   assert.deepEqual(page.errors, []);
 });
-
-const OLD_XXD = '9.2.1167-1';
-const SYSTEM_GLOBAL = 'usr/local/share/pnpm/global/v11';
-const UPDATE_FAILED =
-  "Couldn't update xxd: pnpm stopped with an error, shown in the install log. Retry.";
-
-const onDisk = async (page, name) =>
-  (
-    await page.evaluate(
-      async ([global, name]) => {
-        const into = async (dir, path) => {
-          for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part);
-          return dir;
-        };
-        const groups = await into(await navigator.storage.getDirectory(), global).catch(() => null);
-        const found = [];
-        if (!groups) return found;
-        for await (const group of groups.values()) {
-          if (group.kind !== 'directory') continue;
-          const manifest = await into(group, `node_modules/${name}`)
-            .then(async (dir) => (await (await dir.getFileHandle('package.json')).getFile()).text())
-            .catch(() => null);
-          if (manifest !== null) found.push(JSON.parse(manifest).version);
-        }
-        return found;
-      },
-      [SYSTEM_GLOBAL, name]
-    )
-  ).sort(compare);
 
 test('an Update whose offered tarball answers 404 fails before pnpm extracts anything: the row and the disk keep the version it had, which still runs, a file in /home stays, and Retry installs the offered version', async (t) => {
   const page = await chrome.page(t);
