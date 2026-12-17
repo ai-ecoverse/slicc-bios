@@ -95,7 +95,7 @@
     "@ai-ecoverse/slicc-serve-bridge": "1.5.4",
     "@ai-ecoverse/slicc-shared-web": "3.14.1",
     "@ai-ecoverse/slicc-spectrum": "2.34.4",
-    "@ai-ecoverse/slicc-vault": "1.32.5",
+    "@ai-ecoverse/slicc-vault": "1.33.0",
     "@ai-ecoverse/slicc-webcomponents": "1.1.1",
     "@biomejs/biome": "2.6.10",
     "aws4fetch": "1.0.20",
