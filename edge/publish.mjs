@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { AwsClient } from 'aws4fetch';
+import { OS_RELEASE, osRelease } from './release.mjs';
 
 const account = '155ec15a52a18a14801e04b019da5e5a';
 const bucket = 'slicc-bios';
@@ -129,6 +130,17 @@ function checked(dir) {
   return Object.freeze(upload);
 }
 
+function released(upload, text) {
+  if (upload.some(({ file }) => file === OS_RELEASE)) {
+    throw new Refused(
+      `src/${OS_RELEASE} is made from package.json when SLICC is published, so src/ can't hold one`
+    );
+  }
+  const bytes = Buffer.from(text);
+  const made = Object.freeze({ file: OS_RELEASE, bytes, sha256: sha256(bytes) });
+  return Object.freeze([...upload, made].sort((a, b) => (a.file < b.file ? -1 : 1)));
+}
+
 function listed(files, where) {
   if (!Array.isArray(files)) throw new Refused(`${where} doesn't list its files`);
   const odd = files.findIndex((file) => !canonical(file));
@@ -187,9 +199,10 @@ export async function publishSeven({
   parallel = 8,
   root: dir = root,
   sleep = delay,
+  release = osRelease,
 } = {}) {
   const width = lanes(parallel);
-  const upload = checked(dir);
+  const upload = released(checked(dir), release());
   const current = upload.map(({ file }) => file);
   const object = await r2(token, fetcher);
   const manifest = await retried(() => object('GET', 'seven.json'), sleep);
@@ -251,10 +264,17 @@ export async function oidc(fetcher = fetch) {
 
 export async function publishBranch(
   branch,
-  { fetcher = fetch, token, parallel = 8, root: dir = root, sleep = delay } = {}
+  {
+    fetcher = fetch,
+    token,
+    parallel = 8,
+    root: dir = root,
+    sleep = delay,
+    release = osRelease,
+  } = {}
 ) {
   const width = lanes(parallel);
-  const upload = checked(dir);
+  const upload = released(checked(dir), release());
   label(branch);
   const current = upload.map(({ file }) => file);
   const authorization = `Bearer ${token ?? (await oidc(fetcher))}`;

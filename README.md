@@ -37,11 +37,14 @@ The base system has `bash`, coreutils, findutils, `grep`, `sed`, `gawk`, `diff`,
 ```sh
 # whoami
 root
+# cat /sys/class/dmi/id/bios_version             # the SLICC BIOS you run
 # curl -s https://registry.npmjs.org/@ai-ecoverse/slicc-bios/latest | jq -r .version
 # echo '<h1>hello</h1>' > /home/hello.html    # appears in Files
 # man jq                                      # pages from www.sliccy.com
 # upskill outdated --dest /usr/share/skills   # check global skills for updates
 ```
+
+The BIOS names itself the way Linux names firmware. `/sys/class/dmi/id/` holds `bios_vendor` (`ai-ecoverse`), `bios_version` (the BIOS release, such as `3.4.1`), `bios_date` (`MM/DD/YYYY`), `bios_release` (`3.4`), `sys_vendor` and `product_name` (`SLICC`). `/etc/os-release` links to `/opt/slicc/os-release`, which has `NAME=SLICC`, `VERSION_ID` and `BUILD_ID` (the commit). Every user can read them, and no user can change them, root included.
 
 ### The agent
 
@@ -221,7 +224,7 @@ npm run test:node  # only the integration tests that launch no browser
 npm run lint
 ```
 
-There is no build step: `src/` is what's deployed (the BIOS, `sw.js` and `sw/`, and the UI in `seed/`, served as `/os/`). Pins live in `src/packages/` (the agent in `agent/`, the catalog in `optional/`); after editing `package.json`, refresh both lockfiles with `npm install --package-lock-only` and `npx pnpm@12 install --lockfile-only`.
+There is no build step: `src/` is what's deployed (the BIOS, `sw.js` and `sw/`, and the UI in `seed/`, served as `/os/`). The one exception is `seed/os-release`, which publishing makes from `package.json`. Pins live in `src/packages/` (the agent in `agent/`, the catalog in `optional/`); after editing `package.json`, refresh both lockfiles with `npm install --package-lock-only` and `npx pnpm@12 install --lockfile-only`.
 
 **The integration tests are the spec.** They live in `test/integration/` and drive SLICC through the page, the terminal, the kernel API and the CLI; a behaviour change comes with a test. `npm run test:node -- <text>` filters the browser-free files by path.
 
@@ -243,7 +246,7 @@ Repository rules:
 - A test against a pinned release that seven doesn't ship (an older agent, extension, kernel, data-tools project or CLI) runs for one month after it was introduced. [`test/integration/compat.json`](test/integration/compat.json) lists each one with its pin, its introduced date and its expiry, at most a month later. `compat.test.mjs` fails a pull request whose tests use a pin the manifest doesn't list: an older-release fixture, a `pins.json`, a released extension ZIP or an npm tarball. The manifest also lists baselines: the released extension and CLI that the extension tests run on, which are re-pinned to the current release within their month instead of deleted. `node test/integration/compat-due.mjs --date YYYY-MM-DD` prints, as JSON, the entries that have expired by that date and the baselines whose month ends within a week. A daily bb automation, not a GitHub workflow, runs that check against `main`. When something is due, it starts an agent that opens one pull request removing the expired tests and one re-pinning the due baselines. Both go through normal CI and review.
 - A `bb/**` branch's pull request gets a preview at `https://<branch>.sliccy.ai/`, its own origin, kept 30 days after the last push.
 - A release on `main` publishes [`@ai-ecoverse/slicc-bios`](https://www.npmjs.com/package/@ai-ecoverse/slicc-bios) (only the manifests other repositories test against) and deploys SLICC to <https://seven.sliccy.ai/>, so going live needs a `fix:` or `feat:` commit.
-- `edge/publish.mjs` uploads `src/` for the [sliccy-ai](https://github.com/ai-ecoverse/sliccy-ai) worker; previews need no secret, and only the release job holds the production token.
+- `edge/publish.mjs` uploads `src/` for the [sliccy-ai](https://github.com/ai-ecoverse/sliccy-ai) worker; previews need no secret, and only the release job holds the production token. It adds `seed/os-release`, which it makes from `package.json`'s version (the one semantic-release just set), the commit and the day. That file is where the BIOS gets its DMI fields and `/etc/os-release`. The test server serves one made the same way.
 
 ## Related repositories
 

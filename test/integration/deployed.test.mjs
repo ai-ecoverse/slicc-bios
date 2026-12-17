@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { boot, booted, watch } from './bios.mjs';
-import { launch } from './chrome.mjs';
+import { launch, RELEASE } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
 
 const chrome = await launch({ tools: false, intercept: [] });
@@ -52,6 +52,7 @@ test('a seven installed from main’s build loads this build’s BIOS page under
   assert.equal(installed, new URL('sw.js', chrome.url).href);
   chrome.overrides.clear();
   chrome.overrides.set(CATALOG, '{}\n');
+  chrome.overrides.set(...RELEASE);
 
   const bios = await watch(page);
   const mark = page.responses.length;

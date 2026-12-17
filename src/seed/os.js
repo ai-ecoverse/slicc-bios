@@ -37,6 +37,7 @@ import { denialLog, installCommand, watchProtected } from './denials.js';
 import { profileSchema } from './durable.js';
 import { createExitRouter } from './exits.js';
 import { LINK_PORT, LINK_URL, linkFacade, permitted, trayRequests } from './facade.js';
+import { firmware, linkOsRelease } from './firmware.js';
 import { certificate, deviceName, dropCertificate, hubClient } from './follow.js';
 import { createFollowers } from './followers.js';
 import { createForwarder, createScrubForwarder } from './forward.js';
@@ -1110,6 +1111,7 @@ async function own() {
     }),
     ...folders.options,
     ...kernelUsers(mode, { approve: sudo, onDenial: denials }),
+    ...(await firmware(root, text)),
   });
   if (!kernel) return;
   useKernelFiles(await kernelFiles(kernel, attachKernel));
@@ -1138,6 +1140,7 @@ async function own() {
     console.warn(`legacy files: ${error.message}`)
   );
   await layoutMnt(kernel).catch((error) => console.warn(`/mnt: ${error.message}`));
+  await linkOsRelease(kernel).catch((error) => console.warn(error.message));
   await watchShadows({
     root,
     kernel,

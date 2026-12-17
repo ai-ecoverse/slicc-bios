@@ -248,6 +248,7 @@ await step('seed', async () => {
     'exits.js',
     'extension.js',
     'facade.js',
+    'firmware.js',
     'follow.js',
     'follower.js',
     'followers.js',
@@ -356,6 +357,11 @@ await step('seed', async () => {
   });
   repaired.push(...changed);
   stopped.push(...kept);
+  await installer('install', {
+    from,
+    to: 'opt/slicc/',
+    files: ['os-release'],
+  }).catch((error) => console.warn(`os-release: ${error.message}`));
   return `os/{${files.join(',')}} ${size(bytes)}${fixed(changed)}`;
 });
 

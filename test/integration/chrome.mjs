@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { argv, env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { serve, launch as start } from '@ai-ecoverse/slicc-shared-web/harness';
+import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 import { startFakeGitHub } from './fake-github.mjs';
 import { startFakeVault } from './fake-vault.mjs';
 
@@ -27,6 +28,8 @@ export const emptyAgent = {
     "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .: {}\n",
   '/packages/agent/pnpm-workspace.yaml': "minimumReleaseAgeExclude:\n  - '@ai-ecoverse/*'\n",
 };
+
+export const RELEASE = [`/${OS_RELEASE}`, osRelease()];
 
 export const VAULT_KEY = 'slicc-os.vault-origin';
 export const RELEASES_KEY = 'slicc-os.releases-origin';
@@ -199,6 +202,7 @@ export async function launch({ agent = false, vault = true, tools = true, ...ove
         `() => { if (location.origin === ${JSON.stringify(new URL(chrome.url).origin)} && !localStorage.getItem(${JSON.stringify(VAULT_KEY)})) localStorage.setItem(${JSON.stringify(VAULT_KEY)}, ${JSON.stringify(fake.origin)}); }`
       );
     if (!tools) await opened.init('() => { globalThis.sliccTools = false; }');
+    chrome.overrides.set(...RELEASE);
     if (!agent)
       for (const [path, body] of Object.entries(emptyAgent)) chrome.overrides.set(path, body);
     return opened;
@@ -207,6 +211,7 @@ export async function launch({ agent = false, vault = true, tools = true, ...ove
 }
 
 if (argv[1] === fileURLToPath(import.meta.url)) {
-  const { url } = await serve({ ...options, port: Number(env.PORT ?? 8080) });
+  const { url, overrides } = await serve({ ...options, port: Number(env.PORT ?? 8080) });
+  overrides.set(...RELEASE);
   console.log(`slicc-bios on ${url}`);
 }

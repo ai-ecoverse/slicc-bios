@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AwsClient } from 'aws4fetch';
 import { API, publishSeven, S3 } from '../../edge/publish.mjs';
+import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 import {
   AFTER_RELEASE,
   checkout,
@@ -22,10 +23,16 @@ import {
 } from './publish-tree.mjs';
 
 const src = fileURLToPath(new URL('../../src/', import.meta.url));
-const tree = (await readdir(src, { recursive: true, withFileTypes: true }))
+const onDisk = (await readdir(src, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile())
-  .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`))
-  .sort();
+  .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`));
+const tree = [...onDisk, OS_RELEASE].sort();
+const RELEASE = osRelease({
+  version: '1.2.3',
+  date: new Date('2026-12-17T09:00:00Z'),
+  build: 'c0ffee',
+});
+const shipped = (file) => (file === OS_RELEASE ? Buffer.from(RELEASE) : readFile(join(src, file)));
 
 const TOKEN = 'dummy-deploy-token-value';
 const ID = 'dummy-token-id';
@@ -158,12 +165,12 @@ const key = (path) => `${S3}/${path.split('/').map(encodeURIComponent).join('/')
 
 test('a release of this commit’s src/ sends the token check, the manifest read, every file of src/ in order with its bytes on disk, the deletion and the new manifest, and nothing else', async () => {
   const r2 = cloudflare();
-  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1 });
+  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1, release: () => RELEASE });
   const files = await Promise.all(
     tree.map(async (file) => ({
       method: 'PUT',
       url: key(`seven/${file}`),
-      body: await readFile(join(src, file)),
+      body: await shipped(file),
     }))
   );
   assert.deepEqual(
@@ -180,6 +187,18 @@ test('a release of this commit’s src/ sends the token check, the manifest read
       },
     ]
   );
+});
+
+test('a release publishes seed/os-release made from package.json’s version, the commit and the day it’s published', async () => {
+  const r2 = cloudflare();
+  const before = osRelease();
+  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1 });
+  const after = osRelease();
+  const sent = r2.bucket.get(`seven/${OS_RELEASE}`);
+  assert.ok([before, after].includes(sent), sent);
+  const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url)));
+  assert.match(sent, new RegExp(`^VERSION_ID=${version.replaceAll('.', '\\.')}$`, 'm'));
+  assert.match(sent, /^NAME=SLICC$/m);
 });
 
 const transient = [500, 502, 503, 504, 429];
@@ -476,7 +495,10 @@ test('a release lists in seven.json the files it checked, not the files src/ hol
     return r2.fetcher(...args);
   };
   await publishSeven({ token: TOKEN, fetcher, root, parallel: 1 });
-  assert.deepEqual(JSON.parse(r2.bucket.get('seven.json')), { branch: 'main', files });
+  assert.deepEqual(JSON.parse(r2.bucket.get('seven.json')), {
+    branch: 'main',
+    files: [...files, OS_RELEASE].sort(),
+  });
   assert.equal(r2.bucket.has('seven/late.js'), false);
   assert.equal(r2.bucket.get('seven/seed/boot.js'), 'export {};\n');
 });
