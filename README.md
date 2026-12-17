@@ -234,7 +234,7 @@ Repository rules:
 
 ### CI and releases
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) calls [slicc-shared-web](https://github.com/ai-ecoverse/slicc-shared-web)'s pipeline: lint, the whole integration suite on 20 shards (`ci / integration`), and on pull requests Claude and Codex reviews (`ci / review`), both required. Renovate keeps pins current; the merge queue always runs everything.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) calls [slicc-shared-web](https://github.com/ai-ecoverse/slicc-shared-web)'s pipeline: lint, the whole integration suite on 20 shards for a pull request and 40 in the merge queue (`ci / integration`), and on pull requests Claude and Codex reviews (`ci / review`), both required. Renovate keeps pins current; the merge queue always runs everything.
 
 - Every night, [`real-clock.yml`](.github/workflows/real-clock.yml) runs the cases in `test/integration/real-clock/cases.json` with the shipped limits in `src/seed/limits.js` and no clock tricks: a click nobody answers (5 min), an agent that never answers (6 min), a pnpm run that goes quiet (180 s), a response body quiet for up to 120 s, and an installer stuck for 120 s. Pull request tests may serve a shorter `/seed/limits.js` from the test server; a page or a production build can't. A failed scheduled run opens or comments on the issue *real-clock limits failed*, and the next scheduled run where every case passes closes it.
 - A `bb/**` branch's pull request gets a preview at `https://<branch>.sliccy.ai/`, its own origin, kept 30 days after the last push.
