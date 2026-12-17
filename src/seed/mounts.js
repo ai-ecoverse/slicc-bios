@@ -11,6 +11,8 @@ const LIMIT = 5000;
 const SETTLE_MS = 16000;
 const STEP_MS = 250;
 const POLL_MS = 10000;
+const IDLE_MS = 120000;
+const WATCH_MS = 250;
 
 const under = (path, target) => path.startsWith(`${target}/`);
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -113,6 +115,7 @@ export function remember(storage, secret, previous, next) {
 }
 
 async function walk(fs, path, out) {
+  if (out.length >= LIMIT) return;
   for (const name of await fs.readdir(path)) {
     if (out.length >= LIMIT) return;
     const child = `${path}/${name}`;
@@ -252,6 +255,81 @@ async function restoreMounts({ kernel, fs, storage, secret, owner, update, prote
   await update(await kernel.mounts());
 }
 
+function folderUpdates({ timers, page, mounts, scan, publish }) {
+  let running = null;
+  let again = false;
+  let forced = false;
+  let dirty = false;
+  let timer;
+  let delay = POLL_MS;
+  let finished = 0;
+
+  const active = () => mounts().some((entry) => entry.state === 'ok');
+
+  function schedule() {
+    if (running || !active()) return;
+    timers.clearTimeout(timer);
+    timer = timers.setTimeout(() => void refresh(), dirty ? WATCH_MS : delay);
+  }
+
+  function invalidate({ paths, overflow }) {
+    if (dirty) return;
+    const targets = mounts().map((entry) => entry.target);
+    if (
+      overflow ||
+      paths.some((path) => targets.some((root) => path === root || under(path, root)))
+    ) {
+      dirty = true;
+      schedule();
+    }
+  }
+
+  function refresh(force = false) {
+    forced ||= force;
+    if (running !== null) {
+      again = true;
+      return running;
+    }
+    timers.clearTimeout(timer);
+    running = run();
+    return running;
+  }
+
+  async function run() {
+    try {
+      do {
+        again = false;
+        dirty = false;
+        const force = forced;
+        forced = false;
+        if ((await scan()) || force) {
+          delay = POLL_MS;
+          await publish();
+        } else delay = Math.min(delay * 2, IDLE_MS);
+      } while (again);
+    } finally {
+      running = null;
+      finished = Date.now();
+      schedule();
+    }
+  }
+
+  async function watch(fs) {
+    await fs.watch(['/'], { recursive: true }, invalidate).catch(() => {});
+    page?.addEventListener('visibilitychange', () => {
+      if (
+        page.visibilityState === 'visible' &&
+        !running &&
+        active() &&
+        Date.now() - finished >= POLL_MS
+      )
+        void refresh();
+    });
+  }
+
+  return { refresh, watch };
+}
+
 export function createFolders({
   storage,
   secret: initial = false,
@@ -260,6 +338,8 @@ export function createFolders({
   check = offTheRecord,
   mark = markFolders,
   attach = attachKernel,
+  timers = globalThis,
+  document: page = globalThis.document,
   linked = null,
   owner = () => ROOT,
   protects = (target) => enforced() && underProtected(target, PROTECTED),
@@ -275,9 +355,6 @@ export function createFolders({
   let table = [];
   let entries = [];
   const removed = [];
-  let running = null;
-  let again = false;
-  let forced = false;
 
   const emit = (type, detail) => {
     for (const listener of [...(listeners.get(type) ?? [])]) told('folders', listener, detail);
@@ -299,26 +376,16 @@ export function createFolders({
     return [...listed, ...entries].sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  function refresh(force = false) {
-    forced ||= force;
-    if (running !== null) {
-      again = true;
-      return running;
-    }
-    running = (async () => {
-      do {
-        again = false;
-        if ((await scan()) || forced) {
-          forced = false;
-          emit('files', await list());
-          for (const entry of removed.splice(0)) emit('file', entry.path);
-        }
-      } while (again);
-    })().finally(() => {
-      running = null;
-    });
-    return running;
-  }
+  const { refresh, watch } = folderUpdates({
+    timers,
+    page,
+    mounts: () => folders(table),
+    scan,
+    async publish() {
+      emit('files', await list());
+      for (const entry of removed.splice(0)) emit('file', entry.path);
+    },
+  });
 
   async function update(next) {
     const previous = folders(table);
@@ -427,12 +494,7 @@ export function createFolders({
       files.on('files', () => void list().then((all) => emit('files', all)));
       files.on('file', (path) => emit('file', path));
       files.on('changes', (changes) => emit('changes', changes));
-      await fs
-        .watch(['/'], { recursive: true }, ({ paths, overflow }) => {
-          if (overflow || paths.some(inside)) void refresh();
-        })
-        .catch(() => {});
-      setInterval(() => void refresh(), POLL_MS);
+      await watch(fs);
       return { ...model, files: port };
     },
     ...linkedActions(() => ({ fs, kernel, table }), update, owner),
