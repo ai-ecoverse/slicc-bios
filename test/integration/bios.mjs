@@ -709,6 +709,14 @@ function installTrace(page, label, log) {
   };
 }
 
+function phases(label, first, start, now) {
+  const at = (state) => first[state] ?? null;
+  const span = (from, to) => (from && to ? `${Math.round((to - from) / 100) / 10} s` : 'unseen');
+  const link = at('linking');
+  const begun = at('starting');
+  return `${label} phases: download ${span(at('downloading'), link ?? begun)}, link ${span(link, begun)}, start ${span(begun, now)}, ${Math.round((now - start) / 1000)} s in all`;
+}
+
 export async function agentUp(
   page,
   { budget = AGENT_BUDGET, stall = AGENT_STALL, label = 'agent', log = console.log } = {}
@@ -719,10 +727,12 @@ export async function agentUp(
   let moved = start;
   let said = 0;
   let outcome = 'up';
+  const first = {};
   try {
     for (;;) {
       const probe = await probeAgent(page);
       const now = Date.now();
+      if (probe.state) first[probe.state] ??= now;
       const at = `${label} after ${Math.round((now - start) / 1000)} s`;
       const key = JSON.stringify([probe.state, probe.progress, probe.ready, probe.attached]);
       trace?.note(probe.notes);
@@ -737,7 +747,10 @@ export async function agentUp(
         log(line);
         trace?.step(line);
       }
-      if (probe.ready && probe.attached) return probe;
+      if (probe.ready && probe.attached) {
+        if (first.downloading) log(phases(label, first, start, now));
+        return probe;
+      }
       if (trace && now - moved >= GAP) await trace.gap(Math.round((now - moved) / 1000));
       const why =
         probe.state === 'failed'

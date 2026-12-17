@@ -24,6 +24,13 @@ import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
 
 const KEY = 'dummy-bedrock-key-0000';
+const AGENT_LOCK = await readFile(
+  new URL('../../src/packages/agent/pnpm-lock.yaml', import.meta.url),
+  'utf8'
+);
+const packages = AGENT_LOCK.split(/^packages:\n/m)[1]
+  .split(/^\S/m)[0]
+  .match(/^ {2}\S.*:$/gm).length;
 const ADOBE = 'https://presto.aem.new/';
 const ADOBE_TOKEN = 'dummy-adobe-token-0000';
 const adobeConfig = {
@@ -439,16 +446,20 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     });
   });
   await page
-    .within(SHOWN, () => {
-      const { state, progress } = window.agentRow();
-      return (
-        state === 'downloading' &&
-        progress.done > 0 &&
-        progress.total >= 10 &&
-        window.updatesOpen() &&
-        !document.querySelector('slicc-app').model.updates.ready()
-      );
-    })
+    .within(
+      SHOWN,
+      (packages) => {
+        const { state, progress } = window.agentRow();
+        return (
+          state === 'downloading' &&
+          progress.done > 0 &&
+          progress.total === packages &&
+          window.updatesOpen() &&
+          !document.querySelector('slicc-app').model.updates.ready()
+        );
+      },
+      packages
+    )
     .catch(async (error) => {
       throw new Error(
         `the panel never showed the download: ${error.message}\n${await agentState(page)}`
