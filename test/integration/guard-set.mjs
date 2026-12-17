@@ -511,6 +511,7 @@ export async function guardHost(
                 sessionId: message.sessionId,
                 requestId: p.networkId ?? p.requestId,
                 redirectHasExtraInfo: p.redirectHasExtraInfo,
+                text: typeof p.headersText === 'string' ? p.headersText.length > 0 : 'absent',
               },
             ])
           );
@@ -1035,7 +1036,31 @@ export function hopCounts(transport, events) {
       !headersText || line('location') === `location: ${h.location}` || !line('location'),
     ].every(Boolean);
   });
+  const exact = (text, h) =>
+    ['location', 'content-location', 'refresh', 'link'].every((name) =>
+      text
+        ?.split('\r\n')
+        .some(
+          (l) =>
+            l.slice(0, name.length + 2).toLowerCase() === `${name}: ` &&
+            l.slice(name.length + 2) === h[name]
+        )
+    );
+  const lower = (headers = {}) =>
+    Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  const texts = delivered.map(({ params }) =>
+    typeof params.headersText !== 'string'
+      ? 'absent'
+      : !params.headersText
+        ? 'empty'
+        : exact(params.headersText, lower(params.headers))
+          ? 'exact'
+          : 'mismatch'
+  );
+  const tally = (list) => list.reduce((all, k) => ({ ...all, [k]: (all[k] ?? 0) + 1 }), {});
   return {
+    extraInText: tally(inbound.filter(extra).map((m) => String(m.text))),
+    extraDeliveredText: tally(texts),
     redirectsIn: inbound.filter((m) => m.method === 'Network.requestWillBeSent').length,
     redirectsWithExtraInfo: inbound.filter((m) => m.redirectHasExtraInfo === true).length,
     fetchRedirectsIn: inbound.filter((m) => m.method === 'Fetch.requestPaused').length,
