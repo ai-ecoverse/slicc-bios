@@ -546,6 +546,10 @@ let coneIds = null;
 let catalogs = null;
 let tools = null;
 let toolRows = [];
+let agentTried;
+const triedAgent = new Promise((resolve) => {
+  agentTried = resolve;
+});
 let optionalRows = [];
 
 const listPackages = () => updates.setPackages([...toolRows, ...optionalRows]);
@@ -563,6 +567,7 @@ function startTools() {
         kernel,
         npm: catalog.npm,
         entries,
+        hold: globalThis.sliccDiagHold === false ? Promise.resolve() : triedAgent,
         emit: (list) => {
           toolRows = list;
           listPackages();
@@ -921,6 +926,7 @@ async function offerChat(options) {
     updates.fail('agent', error);
     await listOwn();
   } finally {
+    agentTried();
     composer.hold(null);
     if (installNotice) notices.remove(installNotice);
     installNotice = null;

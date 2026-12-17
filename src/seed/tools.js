@@ -301,6 +301,7 @@ export function createTools({
   patience = RETIRE,
   locks = navigator.locks,
   cap = CAP,
+  hold = Promise.resolve(),
 }) {
   const offers = new Map();
   const states = new Map();
@@ -442,7 +443,7 @@ export function createTools({
         try {
           await round(entries.filter((entry) => entry.first));
           if (shimmed) await narrowed(root, shimmed).catch(warn);
-          half.done();
+          await capped(half.done() ?? hold, cap);
           await round(entries.filter((entry) => !entry.first));
         } finally {
           if (opening) await remove(root, PENDING).catch(() => {});
