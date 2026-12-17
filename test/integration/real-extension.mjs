@@ -27,8 +27,8 @@ export const SIGN_IN_BASELINE = release(
 );
 export const SIGN_IN_RELEASE = tagged(signInRelease.tag, signInRelease.sha256);
 export const CURRENT_EXTENSION = release(
-  '7.15.8',
-  '79e1c7bbf6ea0d4689a8c5326cfb29f1841852a2819fa4be05381c50f15d1e78'
+  '7.21.9',
+  '361cf2ed4b180a2f422fbf12ca78e771b2f46cb022e9ae7534551b7da15e105d'
 );
 export const FRAME_EXTENSION = release(
   '7.14.2',
