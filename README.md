@@ -135,6 +135,8 @@ npx sliccy@next --mount ~/proj    # also shares a folder
 
 The linked computer becomes SLICC's exit for HTTP, TCP, UDP and WebSockets, past CORS. It can share folders (`mount -t hostfs`) and browsers, and `host.slicc.internal` inside SLICC reaches it. For a browser no CLI controls, `slicc open` or `slicc pair` links after you click **Link** in SLICC.
 
+The vault fills in placeholders on requests that go out through a linked computer too. Its slicc CLI sends them only to `https:` on port 443, hands redirects back without following them and logs no credential, but it does see the values it sends: make a computer the exit only if you trust it with them, or list a secret's exits under `[exits]` in `/etc/slicc/secrets-policy.toml`. A slicc CLI too old for this gets such a request refused; update it, or send that host through this computer.
+
 ### Other devices and followers
 
 On `sliccy.ai`, SLICC also leads a **tray** on its tray hub. Linked devices shows a join URL:
@@ -149,7 +151,7 @@ With the optional `slicc` package, a cone can prompt the agent on another SLICC 
 
 ### Tailscale
 
-**Use Tailscale** in the Network panel joins a tailnet (an auth key is never stored). Tailnet names and addresses work from every program, an exit node carries all traffic, and nothing on the tailnet can connect in.
+**Use Tailscale** in the Network panel joins a tailnet (an auth key is never stored). Tailnet names and addresses work from every program, an exit node carries all traffic, and nothing on the tailnet can connect in. A request with a placeholder isn't sent through the tailnet: reach that host directly instead.
 
 ### Servers inside SLICC
 
