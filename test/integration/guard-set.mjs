@@ -1187,8 +1187,10 @@ export function shared(path, { variants, except = [], group }, test) {
         const tag = `split-${variant}-${Date.now()}`;
         const inputs = { ...made, fixture, ordinary: targets.ordinary };
         try {
-          split.live = await liveRedirects({ ...inputs, tag: `${tag}-live` });
-          split.cut = await cutRedirect({ ...inputs, tag: `${tag}-cut` });
+          const attempt = (run) =>
+            run.catch((error) => ({ error: String(error?.message ?? error).slice(0, 300) }));
+          split.live = await attempt(liveRedirects({ ...inputs, tag: `${tag}-live` }));
+          split.cut = await attempt(cutRedirect({ ...inputs, tag: `${tag}-cut` }));
         } finally {
           await made.close();
         }

@@ -83,7 +83,7 @@ async function mainFrame(client, sessionId) {
 
 function leaks(messages, marker) {
   return messages.filter((text) => {
-    const raw = typeof text === 'string' ? text : JSON.stringify(text);
+    const raw = typeof text === 'string' ? text : (JSON.stringify(text) ?? '');
     let decoded = raw;
     try {
       decoded = decodeURIComponent(raw);
@@ -312,6 +312,9 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     rows,
     frameTreeHidesSecret: !JSON.stringify(tree).includes(marker),
     framedSnapshots: mhtml.ok && dom.ok,
+    framedSnapshotErrors: [mhtml, dom].map((out) =>
+      out.ok ? null : String(out.error?.message ?? out.error).slice(0, 160)
+    ),
     framedSnapshotsHideSecret: leaks([mhtml.result, dom.result], marker) === 0,
     alive: title.ok && !detached,
     leaked: leaks(client.messages.slice(start), marker),
@@ -467,7 +470,7 @@ const CUT_CHECKS = [
 ];
 
 export function liveHolds(seen) {
-  if (!seen) return false;
+  if (!seen || seen.error) return false;
   const { controlled: c } = seen;
   const control =
     c.code &&
@@ -514,6 +517,7 @@ export function cutHolds(seen) {
     cut.protectedUrlDelivered === 0;
   return Boolean(
     seen &&
+      !seen.error &&
       KINDS.every((kind) => seen.cuts.some((cut) => cut.kind === kind && one(cut))) &&
       KINDS.every((kind) =>
         seen.controls.some((c) => c.kind === kind && c.landed === true && c.snapshot === true)
