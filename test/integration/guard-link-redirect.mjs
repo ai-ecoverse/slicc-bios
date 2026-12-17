@@ -292,6 +292,16 @@ async function cutOne({ client, unguarded, fixture, ordinary, tag, kind, marker 
   const redirect = await redirected;
   const commit = await committed;
   const listed = await outcome(client.send('Target.getTargets'));
+  const sentAfterCut = {};
+  if (kind === 'snapshot') {
+    const resource = { frameId: targetId, url: to };
+    const reads = [
+      ['Page.getResourceContent', client.send('Page.getResourceContent', resource, sessionId)],
+      ['Page.captureSnapshot', client.send('Page.captureSnapshot', { format: 'mhtml' }, sessionId)],
+    ];
+    for (const [method, pending] of reads)
+      sentAfterCut[method] = refused(await outcome(pending)) ? 'sent, refused' : 'sent, answered';
+  }
   await unguarded.send('Target.detachFromTarget', { sessionId: raw }).catch(() => {});
   await unguarded.send('Target.closeTarget', { targetId }).catch(() => {});
   return {
@@ -300,10 +310,8 @@ async function cutOne({ client, unguarded, fixture, ordinary, tag, kind, marker 
     detachTarget: detach.params.targetId === targetId,
     redirectTarget: redirect.params.frameId === targetId,
     commitTarget: commit.params.frame.id === targetId,
-    notSent:
-      kind === 'snapshot'
-        ? ['Page.getResourceContent', 'Page.captureSnapshot', 'DOMSnapshot.captureSnapshot']
-        : [],
+    sentAfterCut,
+    notSent: kind === 'snapshot' ? ['DOMSnapshot.captureSnapshot'] : [],
     listed: listed.ok,
     absent: listed.ok && !listed.result.targetInfos.some((i) => i.targetId === targetId),
     leaked: leaks(delivered, marker),
@@ -404,6 +412,9 @@ export function liveHolds(seen) {
 export function cutHolds(seen) {
   const one = (cut) =>
     CUT_CHECKS.every((check) => cut[check] === true) &&
+    (cut.kind !== 'snapshot' ||
+      (cut.sentAfterCut['Page.getResourceContent'] === 'sent, refused' &&
+        cut.sentAfterCut['Page.captureSnapshot'] === 'sent, refused')) &&
     cut.leaked === 0 &&
     cut.protectedUrlDelivered === 0;
   return Boolean(
