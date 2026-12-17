@@ -29,7 +29,7 @@ jobs:
     with:
       node-version: ">=26.13.0 <27"
       test: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'npm run test:renovate' || 'npm test' }}
-      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,beta-boundary-pin,cdp-link-worlds,follow-guests,follow-pi,link,mnt-modes,pins,support,sweep,tailscale,unshadow,update,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
+      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,beta-boundary-pin,cdp-link-worlds,follow-guests,follow-pi,link,link-cli,link-cli-browsers,link-datagrams,link-exit,link-folders,link-hello,link-sockets,mnt-modes,pins,support,sweep,tailscale,tailscale-websocket,unshadow,unshadow-users,update,update-command-swap,update-grammars,update-in-place,update-opt-user,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
       shards: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || github.event_name == 'merge_group' && 40 || 20 }}
       timeout-minutes: 90
       flaky-retry: 3
@@ -38,21 +38,44 @@ jobs:
         **/*security*.test.*
         **/address.test.mjs
         **/agent-sign-in-held.test.mjs
+        **/agent-sign-in-unheld.test.mjs
         **/beta-boundary.test.mjs
         **/beta-boundary-pin.test.mjs
         **/bfcache.test.mjs
         **/bfcache-extension.test.mjs
         **/capture.test.mjs
+        **/capture-microphone.test.mjs
+        **/capture-refusals.test.mjs
+        **/capture-sound.test.mjs
         **/cdp.test.mjs
+        **/cdp-cones.test.mjs
+        **/cdp-guard.test.mjs
+        **/cdp-headed.test.mjs
+        **/cdp-hidden-world.test.mjs
+        **/cdp-legacy.test.mjs
+        **/cdp-linked.test.mjs
+        **/cdp-panel.test.mjs
+        **/cdp-recovery-7-6.test.mjs
+        **/cdp-recovery-7-9.test.mjs
         **/cdp-link-worlds.test.mjs
         **/embedder.test.mjs
         **/fnox.test.mjs
+        **/fnox-upgrade.test.mjs
         **/framing.test.mjs
         **/integrity.test.mjs
         **/keys.test.mjs
         **/link.test.mjs
+        **/link-cli.test.mjs
+        **/link-cli-browsers.test.mjs
+        **/link-datagrams.test.mjs
+        **/link-exit.test.mjs
+        **/link-folders.test.mjs
+        **/link-hello.test.mjs
+        **/link-sockets.test.mjs
         **/mcpcat-users.test.mjs
         **/pair.test.mjs
+        **/pair-states.test.mjs
+        **/pair-tabs.test.mjs
         **/pins.test.mjs
         **/releases-boundary.test.mjs
         **/sandbox.test.mjs
@@ -60,6 +83,10 @@ jobs:
         **/tray.test.mjs
         **/tray-cli.test.mjs
         **/vault.test.mjs
+        **/vault-jerk.test.mjs
+        **/vault-kernel.test.mjs
+        **/vault-sealed.test.mjs
+        **/vault-tokens.test.mjs
         **/vault-endpoints.test.mjs
       review-timeout-minutes: 90
       deploy: node edge/publish.mjs preview >> "$GITHUB_STEP_SUMMARY"
