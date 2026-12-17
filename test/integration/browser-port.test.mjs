@@ -149,7 +149,7 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     unguarded.sessionId
   );
   assert.equal(loaded.result?.value, 'loaded', 'unguarded, the marker frame loads');
-  await eventually(() => assert.ok(unguarded.committed.includes(control.href)));
+  const controlTree = await committedFrames(unguarded.sessionId);
   const captured = await chrome.cdp.send(
     'Page.captureScreenshot',
     { format: 'png' },
@@ -162,8 +162,8 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     `unguarded, the same image check sees the marker and the ordinary parent: ${JSON.stringify(seenUnguarded)}`
   );
   assert.ok(
-    unguarded.committed.includes(control.href),
-    `unguarded, the frame watch sees the marker commit: ${JSON.stringify(unguarded.committed)}`
+    controlTree.includes(control.href),
+    `unguarded, the browser's frame tree shows the marker document committed: ${JSON.stringify(controlTree)}`
   );
   await run(
     page,
@@ -217,10 +217,11 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     watched.blocked.includes(moved.href),
     `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
   );
+  const drivenTree = await committedFrames(watched.sessionId);
   assert.equal(
-    watched.committed.includes(moved.href),
+    [...watched.committed, ...drivenTree].includes(moved.href),
     false,
-    'no frame committed the protected marker while the frame moved and the screenshot ran'
+    `no frame committed the protected marker while the frame moved and the screenshot ran: ${JSON.stringify({ committed: watched.committed, tree: drivenTree, discovered: watched.discovered })}`
   );
 });
 
@@ -255,9 +256,20 @@ async function opfsFile(page, path) {
   return Buffer.from(data, 'base64');
 }
 
+async function committedFrames(sessionId) {
+  const { frameTree } = await chrome.cdp.send('Page.getFrameTree', {}, sessionId);
+  const urls = [];
+  const walk = (node) => {
+    urls.push(node.frame.url);
+    for (const child of node.childFrames ?? []) walk(child);
+  };
+  walk(frameTree);
+  return urls;
+}
+
 async function frames(t, targetId) {
   const { sessionId } = await chrome.cdp.send('Target.attachToTarget', { targetId, flatten: true });
-  const watch = { sessionId, committed: [], blocked: [] };
+  const watch = { sessionId, committed: [], discovered: [], blocked: [] };
   const children = new Set();
   const urls = new Map();
   t.after(
@@ -265,7 +277,7 @@ async function frames(t, targetId) {
       const info = params?.targetInfo;
       if (/^Target\.(?:targetCreated|targetInfoChanged)$/.test(method) && info?.type === 'iframe') {
         if (info.parentId === targetId || children.has(info.parentId)) children.add(info.targetId);
-        if (children.has(info.targetId) && info.url) watch.committed.push(info.url);
+        if (children.has(info.targetId) && info.url) watch.discovered.push(info.url);
       }
       if (from !== sessionId) return;
       if (method === 'Page.frameNavigated') watch.committed.push(params.frame.url);

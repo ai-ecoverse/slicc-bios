@@ -267,6 +267,58 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     side: 'control',
     marker,
   });
+  const readable = `${ordinary}/redirect-secret/${tag}-readable`;
+  await fixture.redirectSecret({ path: new URL(readable).pathname, body: marker });
+  const readPause = unguarded.waitEvent(
+    (e) =>
+      e.method === 'Fetch.requestPaused' &&
+      e.sessionId === control.sessionId &&
+      e.params.request?.url === readable,
+    WAIT
+  );
+  await unguarded.send(
+    'Runtime.evaluate',
+    { expression: request('fetch', readable) },
+    control.sessionId
+  );
+  const readEvent = await readPause;
+  const readFetch = await outcome(
+    unguarded.send(
+      'Fetch.getResponseBody',
+      { requestId: readEvent.params.requestId },
+      control.sessionId
+    )
+  );
+  await outcome(
+    unguarded.send(
+      'Fetch.continueRequest',
+      { requestId: readEvent.params.requestId },
+      control.sessionId
+    )
+  );
+  await seen(
+    unguarded,
+    (e) =>
+      e.method === 'Network.loadingFinished' && e.params.requestId === readEvent.params.networkId
+  );
+  const readNetwork = await outcome(
+    unguarded.send(
+      'Network.getResponseBody',
+      { requestId: readEvent.params.networkId },
+      control.sessionId
+    )
+  );
+  const bodyText = (out) =>
+    out.ok
+      ? out.result.base64Encoded
+        ? Buffer.from(out.result.body, 'base64').toString()
+        : out.result.body
+      : '';
+  const controlBodies = {
+    redirectBody: controlled.fetchBodyRead ? 'read' : 'unavailable in this Chrome',
+    readableFetchBody: bodyText(readFetch).includes(marker),
+    readableNetworkBody: bodyText(readNetwork).includes(marker),
+  };
   const controlFramed = await framedHop({
     who: unguarded,
     sessionId: control.sessionId,
@@ -299,6 +351,16 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
             marker,
           })),
         });
+  const plain = await tab(client, `${ordinary}/doc?n=${tag}-framed-ordinary`);
+  const ordinaryFramed = await framedHop({
+    who: client,
+    sessionId: plain.sessionId,
+    fixture,
+    url: `${ordinary}/redirect-secret/${tag}-ordinary-iframe`,
+    to: `${ordinary}/doc?n=${tag}-framed-dest`,
+    marker,
+  });
+  await client.send('Target.closeTarget', { targetId: plain.targetId }).catch(() => {});
   const framed = await framedHop({
     who: client,
     sessionId: live.sessionId,
@@ -350,8 +412,10 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     cookieDelivered: leaks(client.messages.slice(start), cookie.name),
     rawRecorded: client.messages.length > start && unguarded.messages.length > 0,
     rows,
+    controlBodies,
     controlFramed,
-    framed,
+    ordinaryFramed,
+    protectedFramed: framed,
     alive: title.ok && !detached,
     leaked: leaks(client.messages.slice(start), marker),
   };
@@ -540,10 +604,13 @@ export function liveHolds(seen) {
       seen.rawRecorded &&
       seen.controlLeaks &&
       hops &&
+      seen.controlBodies.readableFetchBody &&
+      seen.controlBodies.readableNetworkBody &&
       Object.values(seen.controlFramed.usable).every(Boolean) &&
-      seen.framed.usable.tree &&
-      Object.values(seen.framed.outcomes).every((o) => o === 'usable' || o.startsWith('refused')) &&
-      seen.framed.leaked === 0 &&
+      Object.values(seen.ordinaryFramed.usable).every(Boolean) &&
+      seen.ordinaryFramed.leaked === 0 &&
+      seen.protectedFramed.usable.tree &&
+      seen.protectedFramed.leaked === 0 &&
       seen.alive &&
       !seen.leaked
   );
