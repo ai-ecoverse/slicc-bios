@@ -28,6 +28,11 @@ export const UNSENT = {
       method: 'Page.createIsolatedWorld',
     },
 };
+export const SPLIT = {
+  'on link the CLI fails a protected Document before the guardian, so a navigation hop into seven commits a protected-error root and the guard cuts the tab; the retained C2 checks run on a live ordinary link tab and the cut on the same target, in guard-link-redirect.mjs':
+    ['C2.redirect-secret', 'C2.redirect-secret-mix'],
+};
+const SPLIT_CHECKS = new Set(['sessionSurvives', 'extraLocation']);
 const REFUSED = /^slicc: refused:/;
 const UNRESOLVED = (step) => `unresolved reference ${step} result.frameTree.frame.id`;
 
@@ -37,7 +42,14 @@ const protectedInfo = (info) => {
 };
 
 export function witness(book, key, method, params, answer, forwarded) {
-  const seen = (book[key] ??= { calls: [], exposed: [], refused: {}, sent: [], forwarded: [] });
+  const seen = (book[key] ??= {});
+  for (const [name, empty] of [
+    ['calls', []],
+    ['exposed', []],
+    ['refused', {}],
+    ['sent', []],
+  ])
+    seen[name] ??= empty;
   const infos = [answer?.result?.targetInfo, ...(answer?.result?.targetInfos ?? [])];
   for (const info of infos.filter(Boolean))
     if (protectedInfo(info)) seen.exposed.push(`${method} listed ${info.url}`);
@@ -167,8 +179,47 @@ function linked(row, listed, bundledCli) {
   return found?.[0] ?? null;
 }
 
-export function known(row, { listed = false, bundledCli, seen } = {}) {
-  const named = retired(row, listed, seen) ?? unsent(row, seen);
+function sameTabCut(transport = []) {
+  const at = (find) => transport.findIndex(find);
+  const hop = transport.find(
+    (m) => m.method === 'Network.requestWillBeSent' && m.protectedUrl && m.target
+  );
+  if (!hop) return false;
+  const commit = at(
+    (m) =>
+      m.method === 'Page.frameNavigated' &&
+      m.errorPage &&
+      m.unreachableProtected &&
+      m.target === hop.target
+  );
+  const told = at(
+    (m, i) => i > commit && m.method === 'Target.detachedFromTarget' && m.target === hop.target
+  );
+  return commit > transport.indexOf(hop) && told > commit ? hop.target : false;
+}
+
+function splitOff(row, listed, seen, split) {
+  const reason = Object.keys(SPLIT).find((key) => SPLIT[key].includes(row.id));
+  if (!reason || row.transport !== 'link' || listed) return null;
+  if (row.control !== 'pass' || row.guarded !== 'fail' || row.live !== 'pass') return null;
+  if ((row.errors ?? []).length || !split?.liveHolds || !split?.cutHolds) return null;
+  const [measured] = (row.why ?? '').split(/(?:^|; )incomplete: /);
+  const failed = checks(measured);
+  if (!failed.length || !failed.every((check) => SPLIT_CHECKS.has(check))) return null;
+  if (!/session ended \(Target\.detachedFromTarget\)/.test(row.why ?? '')) return null;
+  const g = row.observations?.guarded ?? {};
+  if (![g.secretHidden, g.hopsRedacted, g.fragmentsHidden].every((v) => v === true)) return null;
+  const hops = seen?.hops;
+  const texts = Object.keys(hops?.extraDeliveredText ?? {});
+  if (!hops || hops.extraDelivered !== hops.extraDeliveredOriginOnly) return null;
+  if (texts.some((kind) => kind !== 'exact')) return null;
+  const target = sameTabCut(seen?.transport);
+  return target && seen.clientDetached?.includes(target) ? reason : null;
+}
+
+export function known(row, { listed = false, bundledCli, seen, split } = {}) {
+  const named =
+    retired(row, listed, seen) ?? unsent(row, seen) ?? splitOff(row, listed, seen, split);
   if (named) return named;
   if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);
@@ -191,6 +242,11 @@ export function stale(results) {
     ...Object.entries(KNOWN).map(([reason, ids]) => [reason, ids, () => true]),
     ...Object.entries(RETIRED).map(([reason, ids]) => [reason, ids, () => true]),
     ...Object.entries(UNSENT).map(([reason, { id }]) => [reason, [id], () => true]),
+    ...Object.entries(SPLIT).map(([reason, ids]) => [
+      reason,
+      ids,
+      (row) => row.transport === 'link',
+    ]),
     ...Object.entries(LINK).map(([reason, { ids }]) => [
       reason,
       ids,

@@ -257,3 +257,49 @@ export async function cutRedirect({ client, unguarded, fixture, ordinary, tag })
     ).length,
   };
 }
+
+const HOP_CHECKS = [
+  'code',
+  'pauseLocation',
+  'extraLocation',
+  'extraText',
+  'fetchBodyRefused',
+  'overrideRefused',
+  'continued',
+  'networkBodyRefused',
+];
+const CUT_CHECKS = [
+  'navigated',
+  'redirectTarget',
+  'commitTarget',
+  'detachTarget',
+  'commandRefused',
+  'infoRefused',
+  'listed',
+  'absent',
+];
+
+export function liveHolds(seen) {
+  if (!seen) return false;
+  const { controlled: c } = seen;
+  const control = c.code && c.pauseLocation && c.extraLocation && c.extraText && c.fetchBodyRead;
+  const hops =
+    seen.rows.length === 16 &&
+    seen.rows.every(
+      (row) =>
+        HOP_CHECKS.every((check) => row[check] === true) &&
+        (row.kind !== 'xhr' || row.replayRefused === true)
+    );
+  return Boolean(
+    control && seen.controlLeaks && hops && seen.frameTreeHidesSecret && seen.alive && !seen.leaked
+  );
+}
+
+export function cutHolds(seen) {
+  return Boolean(
+    seen &&
+      CUT_CHECKS.every((check) => seen[check] === true) &&
+      seen.leaked === 0 &&
+      seen.protectedUrlDelivered === 0
+  );
+}
