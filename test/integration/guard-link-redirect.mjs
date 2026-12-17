@@ -371,8 +371,11 @@ async function cutOne({ client, unguarded, fixture, ordinary, tag, kind, marker 
       ['Page.getResourceContent', client.send('Page.getResourceContent', resource, sessionId)],
       ['Page.captureSnapshot', client.send('Page.captureSnapshot', { format: 'mhtml' }, sessionId)],
     ];
-    for (const [method, pending] of reads)
-      sentAfterCut[method] = refused(await outcome(pending)) ? 'sent, refused' : 'sent, answered';
+    for (const [method, pending] of reads) {
+      const out = await outcome(pending);
+      sentAfterCut[method] = refused(out) ? 'sent, refused' : 'sent, answered';
+      sentAfterCut[`${method} refusal`] = refused(out) ? out.error.message : null;
+    }
   }
   await unguarded.send('Target.detachFromTarget', { sessionId: raw }).catch(() => {});
   await unguarded.send('Target.closeTarget', { targetId }).catch(() => {});
