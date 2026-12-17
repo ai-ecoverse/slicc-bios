@@ -359,10 +359,8 @@ function cookieless(params, is, safe) {
       : parts.filter((line) => !setsProtected(is, line)).join('\n');
     return kept || undefined;
   };
-  if (clean.headers && typeof clean.headers === 'object') {
-    const entries = Object.entries(clean.headers).map(([n, v]) => [n, scrub(n, v)]);
-    clean.headers = Object.fromEntries(entries.filter(([, v]) => v !== undefined));
-  }
+  const entries = Object.entries(Object(clean.headers)).map(([n, v]) => [n, scrub(n, v)]);
+  if (clean.headers) clean.headers = Object.fromEntries(entries.filter(([, v]) => v !== undefined));
   const lines = typeof params.headersText === 'string' && params.headersText.split('\n');
   if (lines) clean.headersText = safe ? lines.filter((l) => !setsProtected(is, l)).join('\n') : '';
   if (!safe) delete clean.cookiePartitionKey;
@@ -518,8 +516,8 @@ class Guard {
     if (session && this.cut.has(session.targetId)) return PROTECTED;
     if (session?.type === 'tab' && !TAB_COMMANDS.has(method)) return TAB_ONLY;
     const plain = domainRefusal(method, params, !session) ?? paramRefusal(this.is, method, params);
-    if (plain || (method === 'Fetch.continueRequest' && this.moving.has(params.url)))
-      return plain ?? PROTECTED;
+    const replay = /^(?:Fetch\.continueRequest|Page\.navigate)$/.test(method) && params.url;
+    if (plain || this.moving.has(`${replay}`.split('#')[0])) return plain ?? PROTECTED;
     if (TARGETED.has(method)) return this.targetRefusal(method, params, session);
     if (STORAGE.test(method) || PERMISSIONS.has(method)) return this.storageRefusal(method, params);
     if (method === 'Target.disposeBrowserContext')
@@ -784,16 +782,19 @@ class Guard {
   }
 
   reply(message) {
-    const call = this.calls.get(requestKey(message));
+    const lost = message.sessionId === undefined && message.error?.code === -32001;
+    const owners = [...this.calls.values()].filter((c) => lost && c.id === message.id);
+    const call = this.calls.get(requestKey(message)) ?? (owners.length === 1 && owners[0]);
     if (!call) return;
-    this.calls.delete(requestKey(message));
+    this.calls.delete(requestKey(call));
     const session = call.sessionId === undefined ? null : this.sessions.get(call.sessionId);
+    if (lost && session) this.sessions.delete(call.sessionId) && this.lanes.delete(call.sessionId);
     if (call.sessionId !== undefined && (!session || this.cut.has(session.targetId)))
       return this.refuse(call, PROTECTED);
     const emulated = call.method === 'Target.setAutoAttach' && session?.type !== 'tab';
     if (session && emulated && message.error?.message === NO_AUTO_ATTACH)
       return this.deliver({ id: message.id, ...scoped(call.sessionId), result: {} });
-    if (message.error) return this.deliver(message);
+    if (message.error) return this.deliver({ ...message, ...scoped(call.sessionId) });
     const result = this.post(call, message.result ?? {}, session);
     if (typeof result === 'string') return this.refuse(call, result);
     const attached = [...this.sessions.values()].some((e) => e.targetId === result.targetId);
@@ -860,25 +861,19 @@ class Guard {
     const { requestId, networkId } = params;
     const direct = params.request?.url ?? params.response?.url ?? params.url;
     const url = direct ?? session.requests.get(requestId);
-    const moved = header(
-      params.responseHeaders ?? params.headers ?? params.response?.headers,
-      'location'
-    );
+    const headers = params.responseHeaders ?? params.headers ?? params.response?.headers;
+    const moved = header(headers, 'location');
     const hops = [url, params.documentURL, params.redirectResponse?.url];
     const ids = [requestId, networkId].filter((id) => id !== undefined);
     const hop = method === 'Network.responseReceivedExtraInfo' && session.hops.get(requestId);
     const to = (href) => URL.parse(href ?? '', hop?.from)?.href.split('#')[0];
-    if (hop && to(moved) === to(hop.to)) {
-      session.hops.delete(requestId);
+    if (hop?.from && to(moved) === to(hop.to)) {
+      session.hops.set(requestId, {});
       const clean = cookieless(params, this.is, this.cookieSafe(hop.from));
       return this.deliver({ ...message, params: clean });
     }
-    if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id))) {
-      const from = params.redirectResponse?.url;
-      if (direct && from && !this.is.url(from))
-        bounded(session.hops, requestId, { from, to: direct });
-      return this.hideRequest(session, message, ids);
-    }
+    if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id)))
+      return this.hideRequest(session, message, ids, direct);
     if (this.is.url(URL.parse(moved, url)?.href)) {
       remember(this.moving, url);
       for (const id of ids) remember(session.unread, id);
@@ -900,9 +895,14 @@ class Guard {
     for (const held of waiting || []) this.networkEvent(session, held);
   }
 
-  hideRequest(session, { method, params, sessionId }, ids) {
+  hideRequest(session, { method, params, sessionId }, ids, to) {
     const paused = /^Fetch\.(?:requestPaused|authRequired)$/.test(method);
     const { timestamp, type = 'Other', requestId, networkId } = params;
+    const key = networkId ?? requestId;
+    const back = params.redirectedRequestId !== undefined && session.requests.get(key);
+    const from = params.redirectResponse?.url ?? back;
+    if (to && from && !this.is.url(from) && !session.hops.has(key))
+      bounded(session.hops, key, { from, to });
     const errorText = 'net::ERR_BLOCKED_BY_CLIENT';
     for (const id of ids) {
       const failed = { requestId: id, timestamp, type, errorText, canceled: false };
@@ -983,8 +983,7 @@ class Guard {
     if (!admitted && parent?.type === 'tab') this.cutTarget(parent.targetId);
     if (!admitted || this.cut.has(info.targetId)) {
       if (mode === 'paused') void this.internal('Runtime.runIfWaitingForDebugger', {}, sessionId);
-      void this.internal('Target.detachFromTarget', { sessionId }, parentId);
-      return;
+      return void this.internal('Target.detachFromTarget', { sessionId }, parentId);
     }
     this.adopt(sessionId, info.targetId, parentId, info.type);
     this.shown.add(info.targetId);

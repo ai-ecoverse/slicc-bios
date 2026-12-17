@@ -847,3 +847,19 @@ test('on the link route an extension frame found only in the pierced DOM blocks 
   await passed(browser, 'Input.dispatchMouseEvent', click, session);
   assert.ok(browser.internal('DOM.getDocument').every((m) => m.params.pierce === true));
 });
+
+test('a session Chrome no longer knows is answered with Chrome’s own error and then forgotten', async (t) => {
+  const browser = fakeBrowser(t);
+  browser.page('ordinary', ORDINARY);
+  const session = await browser.attach('ordinary');
+  browser.replies.set('Page.enable', 'hold');
+  const before = browser.sent.length;
+  const pending = browser.request('Page.enable', {}, session);
+  await flush();
+  const asked = browser.forwarded('Page.enable', before)[0];
+  const gone = { code: -32001, message: 'Session with given id not found.' };
+  browser.emit({ id: asked.id, error: gone });
+  const reply = await pending;
+  assert.deepEqual([reply.sessionId, reply.error], [session, gone]);
+  await refused(browser, 'Runtime.enable', {}, session, UNGUARDED);
+});

@@ -346,6 +346,7 @@ test('a redirect whose Location names seven is shown, its bodies and a replay of
   await refused(browser, 'Fetch.getResponseBody', { requestId: 'fetch-1' }, session, PROTECTED);
   const replay = { requestId: 'fetch-1', url: OTHER };
   await refused(browser, 'Fetch.continueRequest', replay, session, PROTECTED);
+  await refused(browser, 'Page.navigate', { url: `${OTHER}#again` }, session, PROTECTED);
   await passed(browser, 'Fetch.continueRequest', { requestId: 'fetch-1' }, session);
   emit('Network.requestWillBeSent', {
     requestId: 'net-1',
@@ -440,4 +441,36 @@ test('the redirect extra info that arrives after its hop into seven is shown onc
   await flush();
   const shown = browser.events('Network.responseReceivedExtraInfo').map((m) => m.params.headers);
   assert.deepEqual(shown, [{ Location: 'https://seven.sliccy.ai' }]);
+});
+
+test('a redirect hop into seven first seen as the client’s Fetch pause still shows its trailing extra info once', async (t) => {
+  const { browser, session } = await attached(t);
+  const response = { requestStage: 'Request' };
+  await passed(browser, 'Fetch.enable', { patterns: [{ urlPattern: '*', ...response }] }, session);
+  const emit = (method, params) => browser.emit({ method, sessionId: session, params });
+  emit('Network.requestWillBeSent', { requestId: 'n', request: { url: `${OTHER}/go` } });
+  emit('Fetch.requestPaused', {
+    requestId: 'f',
+    networkId: 'n',
+    redirectedRequestId: 'n',
+    request: { url: `${SEVEN}/next` },
+  });
+  const extra = (order) =>
+    emit('Network.responseReceivedExtraInfo', {
+      requestId: 'n',
+      statusCode: 302,
+      headers: { Location: `${SEVEN}/next`, Order: order },
+    });
+  extra('before');
+  emit('Network.requestWillBeSent', {
+    requestId: 'n',
+    request: { url: `${SEVEN}/next` },
+    redirectResponse: { url: `${OTHER}/go`, status: 302 },
+  });
+  extra('after');
+  await flush();
+  const shown = browser.events('Network.responseReceivedExtraInfo').map((m) => m.params.headers);
+  assert.deepEqual(shown, [{ Location: 'https://seven.sliccy.ai', Order: 'before' }]);
+  assert.equal(browser.events('Fetch.requestPaused').length, 0);
+  assert.ok(browser.internal('Fetch.continueRequest').some((m) => m.params.requestId === 'f'));
 });
