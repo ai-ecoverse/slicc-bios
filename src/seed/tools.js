@@ -301,6 +301,7 @@ export function createTools({
   patience = RETIRE,
   locks = navigator.locks,
   cap = CAP,
+  hold = Promise.resolve(),
 }) {
   const offers = new Map();
   const states = new Map();
@@ -383,10 +384,6 @@ export function createTools({
     return refused;
   }
 
-  function failed(moving, error) {
-    for (const entry of moving) states.set(entry.package, failure(entry, error));
-  }
-
   async function settleRows(moving, refused) {
     found = await present(root, entries);
     for (const entry of moving) {
@@ -424,7 +421,7 @@ export function createTools({
       await readable(kernel, `/${FOLDER}`);
       await settleRows(planned.moving, refused);
     } catch (error) {
-      failed(planned.moving, error);
+      for (const entry of planned.moving) states.set(entry.package, failure(entry, error));
       found = await present(root, entries);
     }
     await linkZones(kernel).catch(warn);
@@ -443,6 +440,7 @@ export function createTools({
           await round(entries.filter((entry) => entry.first));
           if (shimmed) await narrowed(root, shimmed).catch(warn);
           half.done();
+          if (opening) await capped(hold, cap);
           await round(entries.filter((entry) => !entry.first));
         } finally {
           if (opening) await remove(root, PENDING).catch(() => {});

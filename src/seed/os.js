@@ -545,6 +545,10 @@ let optional = Promise.resolve(null);
 let coneIds = null;
 let catalogs = null;
 let tools = null;
+let agentTried;
+const triedAgent = new Promise((resolve) => {
+  agentTried = resolve;
+});
 let toolRows = [];
 let optionalRows = [];
 
@@ -563,6 +567,7 @@ function startTools() {
         kernel,
         npm: catalog.npm,
         entries,
+        hold: triedAgent,
         emit: (list) => {
           toolRows = list;
           listPackages();
@@ -712,6 +717,7 @@ async function connectOwner() {
 }
 
 async function started(chat, lock) {
+  agentTried();
   if (chat) {
     clearRefusal();
     notices.remove('agent:older');
@@ -898,6 +904,7 @@ async function offerChat(options) {
     );
     await listOwn();
     const at = await agentVersion();
+    if (at === null) agentTried();
     if (changed)
       updates.checked('agent', {
         state: 'installed',
@@ -921,6 +928,7 @@ async function offerChat(options) {
     updates.fail('agent', error);
     await listOwn();
   } finally {
+    agentTried();
     composer.hold(null);
     if (installNotice) notices.remove(installNotice);
     installNotice = null;
@@ -931,7 +939,13 @@ async function checkPackages(
   ready = () => Promise.resolve(tools).then((found) => found?.settle())
 ) {
   try {
-    const changes = await update(kernel, { report: updates.track('bios'), ready });
+    const changes = await update(kernel, {
+      report: updates.track('bios'),
+      ready: () => {
+        agentTried();
+        return ready();
+      },
+    });
     for (const id of owned.values()) updates.checked(id);
     if (!changes) {
       updates.checked('bios');
