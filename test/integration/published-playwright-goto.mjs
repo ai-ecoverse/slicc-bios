@@ -12,9 +12,9 @@ const archive = 'https://registry.npmjs.org/@ai-ecoverse/slicc-cdp/-/slicc-cdp-2
 const tgzHash = 'f06121978a1e1c5fab971f8e3f691ea93e1f8a3a565a84da0f380563ebeae92f';
 const wasmHash = '11aea6ce612f06873ebdba743fe60f439c23b6fee3ee62e544b2c3fffe21728f';
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const exe = '/tmp/published-goto/playwright-cli';
+export const exe = '/tmp/published-goto/playwright-cli';
 
-async function published() {
+export async function published() {
   const response = await fetch(archive, { signal: AbortSignal.timeout(30000) });
   assert.equal(response.status, 200, 'published cdp package');
   const bytes = Buffer.from(await response.arrayBuffer());
@@ -29,7 +29,7 @@ async function published() {
   return Buffer.from(wasm).toString('base64');
 }
 
-async function setup(path, encoded) {
+export async function setup([path, encoded]) {
   const client = await globalThis.sliccKernelClient();
   try {
     await client.fs.mkdir('/tmp/published-goto');
@@ -41,14 +41,14 @@ async function setup(path, encoded) {
       code: version.status,
       exactVersion: version.stdout.trim() === 'playwright-cli 2.16.3',
       route: document.querySelector('slicc-app').model.network.status().browser.via,
-      extension: globalThis.sliccExtension.version,
+      extension: globalThis.sliccExtension?.version,
     };
   } finally {
     await client.close();
   }
 }
 
-async function invoke(path, args) {
+export async function invoke([path, args]) {
   const client = await globalThis.sliccKernelClient();
   try {
     return (await client.run([path, ...args], { cwd: '/tmp/published-goto' })).status;
@@ -96,7 +96,7 @@ async function ordinaryGoto(t, extension) {
     `full-bios asset=${extension.url} extension=${extension.version}:${extension.sha256} cli=2.16.3:${wasmHash} chrome=${product} gotoBudget=10s`
   );
   assert.match(product, /^(?:Headless)?Chrome\/\d+(?:\.\d+){3}$/);
-  const installed = await page.evaluate(setup, exe, await published());
+  const installed = await page.evaluate(setup, [exe, await published()]);
   t.diagnostic(`published-version exit=${installed.code} exact=${installed.exactVersion}`);
   assert.deepEqual(installed, {
     code: 0,
@@ -108,7 +108,7 @@ async function ordinaryGoto(t, extension) {
     (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page');
   const before = new Set((await pages()).map((t) => t.targetId));
   const opened = await within(
-    page.evaluate(invoke, exe, ['--runtime', 'extension', 'open', 'about:blank']),
+    page.evaluate(invoke, [exe, ['--runtime', 'extension', 'open', 'about:blank']]),
     30000,
     'published CLI open about:blank'
   );
@@ -141,7 +141,7 @@ async function ordinaryGoto(t, extension) {
   const budget = 10000;
   const inBudget = (at) => at >= start && at <= start + budget;
   let exit = 'not-seen';
-  const command = page.evaluate(invoke, exe, ['--runtime', 'extension', 'goto', url]).then(
+  const command = page.evaluate(invoke, [exe, ['--runtime', 'extension', 'goto', url]]).then(
     (code) => {
       if (inBudget(performance.now())) exit = code === 0 ? 'success' : 'failed';
     },

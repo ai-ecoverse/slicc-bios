@@ -180,7 +180,14 @@ playwright-cli open https://example.com && playwright-cli snapshot
 
 Every connection goes through SLICC's guard, which keeps SLICC's pages, the vault and `sliccy.ai` out of reach (no driving, reading, closing, cookies or storage) and holds sign-in popups for life so no program reads a token. The **Browser** panel shows the tabs programs drive and what they did. See [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp) for the commands and [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers) for what counts as protected.
 
-On a native CLI link that supports placement records, the guard uses records from its own connection only. Same-origin code with a raw link session can open a separate stream and observe the order and timing of placement changes, including changes whose details are hidden. Those records cannot authorize a request on the guard’s stream. Ordinary CDP clients receive no placement records.
+The guard fails closed: when it can't tell a tab apart from SLICC's pages, it leaves the tab out.
+- **Hidden tabs:** a tab that is on a protected page doesn't show up in target lists and can't be attached. Neither can a page that holds a protected frame. A step back in history onto a protected page is refused.
+- **Blocked loads:** in a tab a program drives, a protected page or frame doesn't load; the browser shows its error page in its place. A frame's error page leaves its ordinary page drivable. A tab whose page is that error page is cut, as below.
+- **Tabs that turn protected:** if a driven tab turns protected anyway, its sessions are detached and stay closed.
+- **Popups and frames that start blank:** they're shown to a program only after their first page loads, and only if that page is ordinary.
+- **No way back from a protected tab:** a tab that is currently on a protected page, including a browser error page for a blocked protected URL, stays out of reach. A `goto` there is refused with the usual `slicc: refused:` message; open a new tab instead.
+- **Extension frames:** while a browser extension's frame (a password manager's autofill list, say) is in a tab, screenshots, screencasts and input there are refused.
+- **Refused outright:** debugger and profiler commands, scripts or settings that outlive the current document, and anything browser-wide that could reach a protected page.
 
 **Read-only leases:** `lease start --allow <https origin> --for <duration>` asks another machine's owner to let an agent read pages where they're signed in; the owner approves with `slicc lease review` and can revoke. Only `goto` and `snapshot` work, and what the agent reads becomes part of the conversation.
 
@@ -222,6 +229,7 @@ Repository rules:
 - **Unit tests stay out of git:** write them in the gitignored `test/unit/` and run `npm run test:unit`.
 - **Changed code must be covered:** the pre-commit hook runs the browser-free integration tests you changed with coverage and requires every staged line of `src/` or `edge/` to run; [uv](https://docs.astral.sh/uv/) provides `diff-cover`.
 - **No Markdown** other than README.md and AGENTS.md.
+- **The guard stays small:** `src/seed/guard.js` is capped at 1,000 lines (Biome's `noExcessiveLinesPerFile`).
 - **Conventional commits:** `fix`, `feat` and `perf` release; the rest don't.
 
 ### CI and releases

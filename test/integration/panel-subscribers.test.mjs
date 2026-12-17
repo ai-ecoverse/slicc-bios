@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { signIn } from '../../src/seed/adobe.js';
 import { Bridge } from '../../src/seed/bridge.js';
 import { createBrowser, pageClient } from '../../src/seed/browser.js';
-import { PROTECTED } from '../../src/seed/guard.js';
+import { guardProtected, PROTECTED } from '../../src/seed/guard.js';
 import { createLive } from '../../src/seed/live.js';
 import { createFolders } from '../../src/seed/mounts.js';
 import { createNotices, holdComposer, mirrorHold } from '../../src/seed/notices.js';
@@ -13,7 +13,7 @@ import { installPrompts } from '../../src/seed/storage.js';
 import { createSupport } from '../../src/seed/support.js';
 import { createSwitches } from '../../src/seed/switches.js';
 import { eventually } from './bios.mjs';
-import { guardProtected, plainFrame, protectedOrigin, protocol } from './guard-state-fixture.mjs';
+import { fakeBrowser, OWN as protectedOrigin } from './guard-fake.mjs';
 
 const broke = () => {
   throw new TypeError('the panel broke');
@@ -537,13 +537,10 @@ test("a Browser panel subscriber that throws when a program's first command afte
   browser.port.on('tabs', () => {
     heard += 1;
   });
-  const w = protocol(t, (raw, own) => browser.observe(guardProtected(raw, own)));
-  w.target('page');
-  w.target('seven', 'page', {
-    ...plainFrame('seven'),
-    url: `${protectedOrigin}/os/`,
-    securityOrigin: protectedOrigin,
-  });
+  const w = fakeBrowser(t, { protect: (raw, own) => browser.observe(guardProtected(raw, own)) });
+  w.send = w.request;
+  w.page('page', 'https://ordinary.invalid/page');
+  w.page('seven', `${protectedOrigin}/os/`);
   const session = await w.attach('page');
   const enabled = await w.send('Page.enable', {}, session);
   assert.equal(enabled.error, undefined);

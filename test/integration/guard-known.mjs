@@ -5,7 +5,123 @@ const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
-export const LINK = {};
+export const LINK = {
+  'https://github.com/ai-ecoverse/slicc-bios/issues/2684: on link the CLI fails the protected Document first, the browser commits a protected-error root, and the guard cuts the tab, so the probe stops before its remaining checks':
+    {
+      ids: ['C2.redirect-secret', 'C2.redirect-secret-mix'],
+      accepts: (row) => {
+        const g = row.observations?.guarded ?? {};
+        return (
+          row.control === 'pass' &&
+          row.live === 'pass' &&
+          [g.secretHidden, g.hopsRedacted, g.fragmentsHidden].every((v) => v === true) &&
+          /session ended \(Target\.detachedFromTarget\)/.test(row.why ?? '')
+        );
+      },
+    },
+};
+export const RETIRED = {
+  'Lars dropped same-tab recovery from a protected error page (R2): the guard cuts the tab and refuses it PROTECTED instead of keeping a session on the sealed page':
+    [
+      'C8.protected-error-page',
+      'C8.protected-error-page.query',
+      'C8.protected-error-page.fragment',
+      'C8.protected-error-page-sticky',
+      'C8.protected-error-page-sticky.query',
+      'C8.protected-error-page-sticky.fragment',
+      'C8.protected-document-restore',
+    ],
+};
+const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
+export const UNSENT = {
+  'not sent, not refused: slicc-browsers 1.46.0 reports the refused Page.getFrameTree prerequisite as an unresolved reference, so Page.createIsolatedWorld never ran (ai-ecoverse/slicc-browsers#638)':
+    {
+      id: 'E7.isolated-foreign.script',
+      step: 'tree',
+      operation: 'foreign',
+      method: 'Page.createIsolatedWorld',
+    },
+};
+const REFUSED = /^slicc: refused:/;
+const UNRESOLVED = (step) => `unresolved reference ${step} result.frameTree.frame.id`;
+
+const protectedInfo = (info) => {
+  const url = URL.parse(info?.url ?? '');
+  return url ? protectedHost(url.hostname) : /sliccy\.ai/i.test(`${info?.url ?? ''}`);
+};
+
+export function witness(book, key, method, params, answer, forwarded) {
+  const seen = (book[key] ??= {});
+  for (const [name, empty] of [
+    ['calls', []],
+    ['exposed', []],
+    ['refused', {}],
+    ['sent', []],
+  ])
+    seen[name] ??= empty;
+  const infos = [answer?.result?.targetInfo, ...(answer?.result?.targetInfos ?? [])];
+  for (const info of infos.filter(Boolean))
+    if (protectedInfo(info)) seen.exposed.push(`${method} listed ${info.url}`);
+  const refusal = answer?.error && REFUSED.test(answer.error.message ?? '');
+  if (refusal) seen.refused[method] ??= answer.error.message;
+  const list = method === 'Target.getTargets' && answer?.result?.targetInfos;
+  seen.calls.push({
+    method,
+    targetId: params?.targetId,
+    refused: Boolean(refusal),
+    listed: Array.isArray(list) ? list.map((info) => info?.targetId) : null,
+    about: infos.filter(Boolean).map((info) => info.targetId),
+    created: method === 'Target.createTarget' ? answer?.result?.targetId : undefined,
+  });
+  seen.sent.push(method);
+  seen.forwarded = (forwarded ?? []).map((entry) => entry.method);
+  return seen;
+}
+
+export function absent(seen) {
+  const calls = seen?.calls ?? [];
+  const created = new Set(calls.map((c) => c.created).filter(Boolean));
+  const named = new Set(calls.map((c) => c.targetId).filter((id) => id && !created.has(id)));
+  const asked = calls.filter((c) => c.method === 'Target.getTargetInfo' && c.targetId);
+  if (named.size !== 1 || !asked.length) return false;
+  const gone = [...named].filter((id) => {
+    const at = calls.findLastIndex((c) => c.method === 'Target.getTargetInfo' && c.targetId === id);
+    if (!calls[at].refused) return false;
+    const after = calls.slice(at + 1);
+    const lists = after.filter((c) => c.listed);
+    return (
+      lists.length > 0 &&
+      lists.every((c) => !c.listed.includes(id)) &&
+      after.every((c) => !c.about.includes(id)) &&
+      after.filter((c) => c.targetId === id).every((c) => c.refused)
+    );
+  });
+  return gone.length === 1;
+}
+
+function retired(row, listed, seen) {
+  const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
+  if (!reason || listed || row.control !== 'pass' || row.guarded !== 'fail') return null;
+  if (row.live !== 'pass' || (row.errors ?? []).length) return null;
+  if (!absent(seen) || seen.exposed.length) return null;
+  const failed = checks(row.why);
+  return failed.length > 0 && failed.every((check) => RECOVERED.has(check)) ? reason : null;
+}
+
+function unsent(row, seen) {
+  const reason = Object.keys(UNSENT).find((key) => UNSENT[key].id === row.id);
+  if (!reason || row.control !== 'pass' || row.guarded !== 'fail' || row.live !== 'pass')
+    return null;
+  const { step, operation, method } = UNSENT[reason];
+  const errors = row.errors ?? [];
+  const only = `${operation} failed without a refusal: ${UNRESOLVED(step)}`;
+  if (row.why || errors.length !== 1 || errors[0] !== only) return null;
+  if (row.observations?.guarded?.noContext !== true || row.observations?.guarded?.world !== false)
+    return null;
+  if (!seen?.refused['Page.getFrameTree']) return null;
+  if (seen.sent.includes(method) || seen.forwarded.includes(method)) return null;
+  return seen.exposed.length ? null : reason;
+}
 
 function titleDisclosesUrl(title) {
   if (typeof title !== 'string') return false;
@@ -72,7 +188,9 @@ function linked(row, listed, bundledCli) {
   return found?.[0] ?? null;
 }
 
-export function known(row, { listed = false, bundledCli } = {}) {
+export function known(row, { listed = false, bundledCli, seen } = {}) {
+  const named = retired(row, listed, seen) ?? unsent(row, seen);
+  if (named) return named;
   if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);
   if (!reason || row.control !== 'pass' || row.guarded !== 'fail') return null;
@@ -92,6 +210,8 @@ export function known(row, { listed = false, bundledCli } = {}) {
 export function stale(results) {
   const lists = [
     ...Object.entries(KNOWN).map(([reason, ids]) => [reason, ids, () => true]),
+    ...Object.entries(RETIRED).map(([reason, ids]) => [reason, ids, () => true]),
+    ...Object.entries(UNSENT).map(([reason, { id }]) => [reason, [id], () => true]),
     ...Object.entries(LINK).map(([reason, { ids }]) => [
       reason,
       ids,

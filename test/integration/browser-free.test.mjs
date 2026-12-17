@@ -137,7 +137,7 @@ test('a guarded run gets a CHROME_PATH that is not a file and the integration po
 test('in this repository, no browser-free file reaches chrome.mjs, and the guard and repo-rule files are browser-free', () => {
   const free = browserFree(ROOT);
   for (const file of [
-    'test/integration/guard-catalog-zones.test.mjs',
+    'test/integration/guard-targets.test.mjs',
     'test/integration/workflows.test.mjs',
     'test/integration/pins.test.mjs',
     'test/integration/browser-free.test.mjs',

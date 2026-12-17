@@ -11,6 +11,19 @@
   },
   "overrides": [
     {
+      "includes": ["src/seed/guard.js"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": {
+              "level": "error",
+              "options": { "maxLines": 1000 }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["test/integration/home-cookie.test.mjs"],
       "linter": {
         "rules": {

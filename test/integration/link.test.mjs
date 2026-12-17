@@ -1104,14 +1104,14 @@ test('the real slicc CLI shares another browser over cdp: the 9222 facade reache
   assert.doesNotMatch(opened.out, /open 0$/, opened.out);
   const walked = await shell(
     page,
-    `{ playwright-cli --runtime ${runtime} open 'data:text/html,<title>start</title>' > /dev/null; playwright-cli --runtime ${runtime} eval 'location.href = ${JSON.stringify(`${own}/`)}' > /dev/null 2>&1; for i in $(seq 1 50); do s=$(playwright-cli --runtime ${runtime} eval 'location.href' 2>&1); case "$s" in *'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E'*|*"seven's origin"*) break ;; esac; sleep 0.2; done; echo "$s"; }`,
+    `{ playwright-cli --runtime ${runtime} open 'data:text/html,<title>start</title>' > /dev/null; playwright-cli --runtime ${runtime} eval 'location.href = ${JSON.stringify(`${own}/`)}' > /dev/null 2>&1; for i in $(seq 1 15); do s=$(playwright-cli --runtime ${runtime} eval 'location.href' 2>&1); case "$s" in *'<title>start</title>'*) ;; *) break ;; esac; done; echo "$s"; }`,
     'cdp-own-walk'
   );
   assert.ok(!walked.out.includes(own), walked.out);
   assert.match(
     walked.out,
-    /data:text\/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E|slicc: refused: target is on seven's origin/,
-    `the walk to seven’s origin was failed in the other browser, and a guarded read of the walked tab is blanked or refused: ${walked.out}`
+    /data:text\/html,<title>start<\/title>|slicc: refused:/,
+    `the walk to seven’s origin was blocked, and the walked tab stays on its page or is refused: ${walked.out}`
   );
   const frames = async () => {
     const seen = [];
@@ -1142,36 +1142,24 @@ test('the real slicc CLI shares another browser over cdp: the 9222 facade reache
     }
     return seen;
   };
-  let scrubbed = [];
-  for (const end = Date.now() + 15000; ; ) {
-    scrubbed = await frames();
-    if (scrubbed.some((tab) => tab.url === 'data:text/html,%3Ctitle%3Eblocked%3C%2Ftitle%3E'))
-      break;
-    if (Date.now() > end)
-      assert.fail(
-        `bios's guard blanks the walked tab within 15 s; the linked browser's pages are ${JSON.stringify(scrubbed)}`
-      );
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
+  const after = await frames();
   assert.ok(
-    scrubbed.every(
-      (tab) =>
-        !tab.url.startsWith(own) &&
-        !tab.frame?.startsWith(own) &&
-        !tab.frame?.startsWith('chrome-error:') &&
-        !tab.unreachable?.startsWith(own)
-    ),
-    `no page is left on seven’s origin or its error page: ${JSON.stringify(scrubbed)}`
+    after.every((tab) => !tab.frame?.startsWith(own)),
+    `seven’s document never committed in the linked browser: ${JSON.stringify(after)}`
   );
+  const errored = after.some(
+    (tab) => tab.frame?.startsWith('chrome-error:') && tab.unreachable?.startsWith(own)
+  );
+  const reach = errored ? 'tab-new' : 'goto';
   const kept = await shell(
     page,
-    `{ playwright-cli --runtime ${runtime} goto 'data:text/html,<title>after-walk</title>' > /dev/null 2>&1; echo "goto $?"; playwright-cli --runtime ${runtime} eval 'document.title' 2>&1; echo "eval $?"; playwright-cli --runtime ${runtime} reload > /dev/null 2>&1; echo "reload $?"; playwright-cli --runtime ${runtime} close > /dev/null 2>&1; echo "close $?"; }`,
+    `{ playwright-cli --runtime ${runtime} ${reach} 'data:text/html,<title>after-walk</title>' > /dev/null 2>&1; echo "goto $?"; playwright-cli --runtime ${runtime} eval 'document.title' 2>&1; echo "eval $?"; playwright-cli --runtime ${runtime} reload > /dev/null 2>&1; echo "reload $?"; playwright-cli --runtime ${runtime} close > /dev/null 2>&1; echo "close $?"; }`,
     'cdp-after-walk'
   );
   assert.match(
     kept.out,
     /^goto 0\n[\s\S]*after-walk[\s\S]*\neval 0\nreload 0\nclose 0$/,
-    `the agent keeps the walked tab: it navigates, reads, reloads and closes it: ${kept.out}`
+    `after the walk the agent drives ${errored ? 'an explicit new tab, since the walked tab is on the blocked error page' : 'the walked tab'}: ${kept.out}`
   );
   const looked = [];
   for (const tab of await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((r) => r.json())) {
