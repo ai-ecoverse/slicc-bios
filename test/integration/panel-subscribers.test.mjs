@@ -243,14 +243,7 @@ test('a folders subscriber that throws, registered before a healthy one, leaves 
     mark() {},
     attach: async () => ({ fs }),
   });
-  const interval = globalThis.setInterval;
-  globalThis.setInterval = () => 0;
-  let port;
-  try {
-    port = await folders.attach(kernel, { files: { on() {}, list: async () => [] } });
-  } finally {
-    globalThis.setInterval = interval;
-  }
+  const port = await folders.attach(kernel, { files: { on() {}, list: async () => [] } });
   const mounts = [];
   port.files.on('mounts', broke);
   port.files.on('mounts', (list) => mounts.push(list));

@@ -255,19 +255,13 @@ async function attached(kept, secret = false) {
   };
   const folders = createFolders({
     storage: kept,
+    timers: clock(),
     secret,
     persist: async () => false,
     mark() {},
     attach: async () => ({ fs }),
   });
-  const interval = globalThis.setInterval;
-  globalThis.setInterval = () => 0;
-  let port;
-  try {
-    port = await folders.attach(kernel, { files: { on() {}, list: async () => [] } });
-  } finally {
-    globalThis.setInterval = interval;
-  }
+  const port = await folders.attach(kernel, { files: { on() {}, list: async () => [] } });
   const events = [];
   port.files.on('mounts', (list) => events.push(list));
   return { folders, mounted, events };

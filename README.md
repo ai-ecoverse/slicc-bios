@@ -88,6 +88,8 @@ Install a runtime from Optional packages and SLICC runs that system's binaries f
 
 Personal cones can write mounted folders; other users can't. Folders have no file modes or symlinks.
 
+Files refreshes mounted folders when the kernel reports a change. To catch edits made outside SLICC, it also checks after 10 seconds, doubling the wait up to two minutes while the listing stays unchanged. Returning to the tab triggers a check if the last one finished at least 10 seconds ago.
+
 ### Devices
 
 SLICC talks to hardware you plug in or pair: serial ports (`serial`, `esptool`, and `/dev/ttyUSB*` for `screen`, `picocom` or pyserial), USB (`usb`), HID devices (`hid`), Bluetooth LE (`ble`) and MIDI (`midi`). It works in Chromium-based desktop browsers.
