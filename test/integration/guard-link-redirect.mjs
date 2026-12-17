@@ -311,7 +311,13 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     rawRecorded: client.messages.length > start && unguarded.messages.length > 0,
     rows,
     frameTreeHidesSecret: !JSON.stringify(tree).includes(marker),
-    framedSnapshots: mhtml.ok && dom.ok,
+    framedTree: (tree.frameTree?.childFrames?.length ?? 0) > 0,
+    framedSnapshots:
+      mhtml.ok &&
+      typeof mhtml.result?.data === 'string' &&
+      mhtml.result.data.length > 0 &&
+      dom.ok &&
+      (dom.result?.documents?.length ?? 0) > 0,
     framedSnapshotErrors: [mhtml, dom].map((out) =>
       out.ok ? null : String(out.error?.message ?? out.error).slice(0, 160)
     ),
@@ -497,6 +503,7 @@ export function liveHolds(seen) {
       seen.controlLeaks &&
       hops &&
       seen.frameTreeHidesSecret &&
+      seen.framedTree &&
       seen.framedSnapshots &&
       seen.framedSnapshotsHideSecret &&
       seen.alive &&
