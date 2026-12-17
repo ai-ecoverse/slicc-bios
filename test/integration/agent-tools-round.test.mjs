@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { CAP } from '../../src/seed/tools.js';
 import { agentUp, connectAccount, ready, toolsSettled } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
@@ -158,7 +159,7 @@ test('a fresh profile’s agent starts once the first seven tools are in: while 
   await page.init(helpers);
   await page.goto('/');
   await ready(page, undefined, { tools: false });
-  await agentUp(page);
+  await agentUp(page, { budget: CAP - 30 * 1000 });
   await until(
     () => held.length > 0,
     'request for the held less tarball from the second tools round',
