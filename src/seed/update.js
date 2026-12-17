@@ -1,3 +1,4 @@
+import { PNPM_IDLE } from './limits.js';
 import { BIOS } from './site.js';
 import { own } from './writers.js';
 
@@ -421,7 +422,7 @@ export function pnpmAs(kernel, { user, home, where }, report, to, argv) {
 }
 
 export const CEILING = 15 * 60;
-export const STALL = 180;
+export const STALL = PNPM_IDLE;
 
 function watchdog(limit, command) {
   const since = Date.now();

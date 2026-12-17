@@ -1,0 +1,126 @@
+name: real clock
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/real-clock.yml
+      - test/integration/real-clock/**
+      - src/seed/limits.js
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-clock-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cases: ${{ steps.cases.outputs.cases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: cases
+        run: echo "cases=$(jq -c . test/integration/real-clock/cases.json)" >> "$GITHUB_OUTPUT"
+
+  case:
+    needs: plan
+    name: real clock / ${{ matrix.case }}
+    runs-on: cloud-run-job
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.cases) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ">=26.13.0 <27"
+          cache: npm
+
+      - id: downloads
+        env:
+          LOCKS: ${{ hashFiles('**/package-lock.json', '**/pnpm-lock.yaml') }}
+        run: echo "key=slicc-harness-cdn-$RUNNER_OS-$LOCKS" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: node_modules/.cache/slicc-harness/cdn
+          key: ${{ steps.downloads.outputs.key }}
+          restore-keys: slicc-harness-cdn-${{ runner.os }}-
+
+      - name: Chrome
+        run: |
+          DEPS=
+          if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then DEPS=1; fi
+          npx --yes --package @ai-ecoverse/slicc-cdp slicc-cdp install-browser ${DEPS:+--with-deps}
+
+      - name: ${{ matrix.file }}
+        env:
+          FILE: ${{ matrix.file }}
+        run: >-
+          node --test --test-concurrency=1 --test-timeout=900000
+          --test-global-setup=test/integration/global.mjs
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/junit.xml"
+          "$FILE"
+
+      - name: Every selected test ran and passed
+        if: always()
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          node test/integration/real-clock/verdict.mjs "$RUNNER_TEMP/junit.xml" "$CASE" "$RUNNER_TEMP/result/result.json"
+
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: real-clock-${{ matrix.case }}
+          path: ${{ runner.temp }}/result/result.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  alert:
+    needs: [plan, case]
+    if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ">=26.13.0 <27"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        continue-on-error: true
+        with:
+          pattern: real-clock-*
+          path: ${{ runner.temp }}/results
+
+      - name: Open, update or close the real-clock issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESULTS: ${{ runner.temp }}/results
+        run: node test/integration/real-clock/alert.mjs

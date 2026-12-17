@@ -1,3 +1,4 @@
+import { PNPM_IDLE } from './limits.js';
 import { compare, installedLock, refusal } from './packages.js';
 import { BIOS } from './site.js';
 import { executable, fetchText, installer, pnpm, readable, remove, text, write } from './update.js';
@@ -9,7 +10,7 @@ export const PENDING_MODULES = `/${PENDING}/node_modules`;
 const SHIMS = `${PENDING}/node_modules/slicc-pending-tools`;
 const SHIMMED = /^[A-Za-z0-9][\w.+-]*$/;
 export const CAP = 2 * 60 * 1000;
-export const LIMIT = 180;
+export const LIMIT = PNPM_IDLE;
 export const RETIRE = 30 * 1000;
 export const NOTE = 'SLICC installs it after boot, at the newest version that passes its checks.';
 const deployed = new URL('packages/', BIOS);

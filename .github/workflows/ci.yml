@@ -22,14 +22,14 @@ concurrency:
 
 jobs:
   ci:
-    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.12.1
+    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.14.1
     secrets:
       AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
       test: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'npm run test:renovate' || 'npm test' }}
-      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,cdp-link-worlds,follow-guests,follow-pi,link,mnt-modes,pins,support,sweep,tailscale,unshadow,update,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
+      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,beta-boundary-pin,cdp-link-worlds,follow-guests,follow-pi,link,mnt-modes,pins,support,sweep,tailscale,unshadow,update,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
       shards: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || 20 }}
       timeout-minutes: 90
       flaky-retry: 3
@@ -39,6 +39,7 @@ jobs:
         **/address.test.mjs
         **/agent-sign-in-held.test.mjs
         **/beta-boundary.test.mjs
+        **/beta-boundary-pin.test.mjs
         **/bfcache.test.mjs
         **/bfcache-extension.test.mjs
         **/capture.test.mjs

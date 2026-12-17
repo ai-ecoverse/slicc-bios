@@ -216,20 +216,22 @@ test('in seven’s terminal a cone’s slicc prompts, watches and aborts another
 }, async (t) => {
   const owner = await leaders.page(t);
   await owner.init(PEER_TRACE);
-  await owner.goto('/');
-  await ready(owner);
-  await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
-  await owner.reload();
-  await ready(owner);
   const page = await followers.page(t);
   await page.init('() => { globalThis.sliccKernelDebug = true; }');
   await page.init(PEER_TRACE);
-  await page.goto('/');
-  await ready(page);
-  await page.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
-  await page.reload();
-  await ready(page);
+  const onHub = async (seven) => {
+    await seven.goto('/');
+    await ready(seven);
+    await seven.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
+    await seven.reload();
+    await ready(seven);
+  };
+  const leading = async () => {
+    await onHub(owner);
+    await agentUp(owner, { label: 'leader agent' });
+  };
   const install = async () => {
+    await onHub(page);
     await page.within(5 * 60 * 1000, () =>
       document
         .querySelector('slicc-app')
@@ -238,7 +240,7 @@ test('in seven’s terminal a cone’s slicc prompts, watches and aborts another
     );
     return actPackage(page, 'slicc');
   };
-  const [installed] = await Promise.all([install(), agentUp(owner, { label: 'leader agent' })]);
+  const [installed] = await Promise.all([install(), leading()]);
   assert.equal(installed, 'ok');
   await listsAccount(owner, 'amazon-bedrock');
   await connectAccount(owner, 'amazon-bedrock', KEY);
