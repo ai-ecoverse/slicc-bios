@@ -1,0 +1,123 @@
+{
+  "compat": [
+    {
+      "file": "test/integration/cutover-candidate/candidate.test.mjs",
+      "pinned": "slicc-kernel 1.199.7 and the slicc-kernel#2396 candidate e1620529",
+      "uses": ["cutover-candidate/pins.json"],
+      "introduced": "2026-12-03",
+      "expires": "2027-01-03",
+      "guards": null
+    },
+    {
+      "file": "test/integration/follow-guests-version.test.mjs",
+      "pinned": "slicc-agent 8.13.0",
+      "uses": ["fixtures/agent-8.13.0"],
+      "introduced": "2026-12-12",
+      "expires": "2027-01-12",
+      "guards": null
+    },
+    {
+      "file": "test/integration/follow-version-8.test.mjs",
+      "pinned": "slicc-agent 8.13.0",
+      "uses": ["fixtures/agent-8.13.0"],
+      "introduced": "2026-12-12",
+      "expires": "2027-01-12",
+      "guards": null
+    },
+    {
+      "file": "test/integration/follow-version-older-8.test.mjs",
+      "pinned": "slicc-agent 8.13.0",
+      "uses": ["fixtures/agent-8.13.0"],
+      "introduced": "2026-12-12",
+      "expires": "2027-01-12",
+      "guards": null
+    },
+    {
+      "file": "test/integration/lease-interop/broker.test.mjs",
+      "pinned": "the slicc-cli v1.73.0 lease broker",
+      "uses": ["lease-interop/pins.json"],
+      "introduced": "2026-12-01",
+      "expires": "2027-01-01",
+      "guards": "the signed browser lease between BIOS and the slicc CLI's broker, which today's slicc CLI still serves"
+    },
+    {
+      "file": "test/integration/lease-interop/seven.test.mjs",
+      "pinned": "the slicc-cli v1.73.0 lease broker and the slicc-browsers 2a6907e6 lease page",
+      "uses": ["lease-interop/pins.json"],
+      "introduced": "2026-12-01",
+      "expires": "2027-01-01",
+      "guards": "an agent in seven reading a signed-in page under a lease the owner approved in the slicc review, which today's slicc CLI still offers"
+    },
+    {
+      "file": "test/integration/page-frames-extension-older.test.mjs",
+      "pinned": "slicc-extension 7.18.0",
+      "uses": ["slicc-extension 7.18.0"],
+      "introduced": "2026-12-11",
+      "expires": "2027-01-11",
+      "guards": null
+    },
+    {
+      "file": "test/integration/pydata-update-tools.test.mjs",
+      "pinned": "the Python data tools 2026.10.21 (py-numpy 2.5.4-2)",
+      "uses": ["fixtures/pydata-numpy-2"],
+      "introduced": "2026-12-11",
+      "expires": "2027-01-11",
+      "guards": "Update of installed Python data tools to the shipped project on the same Python, which every data-tools release offers to users of the one before"
+    }
+  ],
+  "baselines": [
+    {
+      "pinned": "slicc-extension 7.21.9",
+      "source": "github:ai-ecoverse/slicc-extension",
+      "file": "test/integration/real-extension.mjs",
+      "version": "7.21.9",
+      "sha256": "361cf2ed4b180a2f422fbf12ca78e771b2f46cb022e9ae7534551b7da15e105d",
+      "introduced": "2026-12-17",
+      "expires": "2027-01-17"
+    },
+    {
+      "pinned": "slicc-extension 7.19.1",
+      "source": "github:ai-ecoverse/slicc-extension",
+      "file": "test/integration/real-extension.mjs",
+      "version": "7.19.1",
+      "sha256": "6aa67f95f354eb03187ebdf8894fa6dc8d505c4926340e1b67171d63386839aa",
+      "introduced": "2026-12-12",
+      "expires": "2027-01-12"
+    },
+    {
+      "pinned": "slicc-extension 7.21.4",
+      "source": "github:ai-ecoverse/slicc-extension",
+      "file": "test/integration/guard-installed-extension-acceptance.test.mjs",
+      "version": "7.21.4",
+      "sha256": "89b2ab3f0a53051a87787512b06bcd93d673c45ab8260925d63f62953682eb03",
+      "introduced": "2026-12-16",
+      "expires": "2027-01-16"
+    },
+    {
+      "pinned": "slicc-cdp 2.16.3",
+      "source": "npm:@ai-ecoverse/slicc-cdp",
+      "file": "test/integration/published-playwright-goto.mjs",
+      "version": "2.16.3",
+      "sha256": "f06121978a1e1c5fab971f8e3f691ea93e1f8a3a565a84da0f380563ebeae92f",
+      "introduced": "2026-12-16",
+      "expires": "2027-01-16"
+    }
+  ],
+  "notCounted": [
+    {
+      "file": "test/integration/package-facts.test.mjs",
+      "uses": ["wasi-slicc 1.85.0"],
+      "why": "the version is text in a fake pnpm log that the row parses; nothing installs it"
+    },
+    {
+      "file": "test/integration/reuse.test.mjs",
+      "uses": ["wasm-bash 5.3.0-6"],
+      "why": "a lockfile that pins another wasm-bash, so seven has a package to replace; it checks seven's lockfile handling, not that release"
+    },
+    {
+      "file": "test/integration/seven-host-boot.test.mjs",
+      "uses": ["slicc-browsers 1.40.1"],
+      "why": "a stale slicc-browsers catalog as data for a refusal check, not a compatibility case"
+    }
+  ]
+}

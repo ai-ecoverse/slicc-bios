@@ -34,10 +34,6 @@ export const FRAME_EXTENSION = release(
   '7.14.2',
   '74a71afd8982c32407074ecf8e4b5a1685600d6490e0b63bc89ca4cfa7e8e20b'
 );
-export const UNSUPPORTED_EXTENSION = release(
-  '7.9.16',
-  '65efcc22918b32adda99bc4ff85e5856bead6530f43a3c6a558a2ddd8227bb2b'
-);
 export const FRAMEBUSTER_EXTENSION = release(
   '7.19.1',
   '6aa67f95f354eb03187ebdf8894fa6dc8d505c4926340e1b67171d63386839aa'

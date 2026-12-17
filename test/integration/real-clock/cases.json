@@ -22,11 +22,5 @@
     "file": "test/integration/real-clock/stuck-installer.test.mjs",
     "tests": 1,
     "minutes": 20
-  },
-  {
-    "case": "follow-7",
-    "file": "test/integration/real-clock/follow-version-7.test.mjs",
-    "tests": 1,
-    "minutes": 30
   }
 ]

@@ -284,7 +284,6 @@ test('SIGN_IN_RELEASE comes only from the pin file; the fixed baseline and guard
     'SIGN_IN_BASELINE',
     'CURRENT_EXTENSION',
     'FRAME_EXTENSION',
-    'UNSUPPORTED_EXTENSION',
     'FRAMEBUSTER_EXTENSION',
     'OLDER_FRAMEBUSTER_EXTENSION',
   ]);

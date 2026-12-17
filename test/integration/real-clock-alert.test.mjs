@@ -43,7 +43,6 @@ test('the real-clock job selects exactly these named cases, each with its file, 
       ['pnpm', `${DIR}/pnpm-stall.test.mjs`, 1],
       ['body', `${DIR}/quiet-body.test.mjs`, 1],
       ['installer', `${DIR}/stuck-installer.test.mjs`, 1],
-      ['follow-7', `${DIR}/follow-version-7.test.mjs`, 1],
     ]
   );
   for (const entry of cases) {
