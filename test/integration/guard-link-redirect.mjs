@@ -40,6 +40,34 @@ function textMatches(text, want) {
   );
 }
 
+function preCut(delivered, to) {
+  const parsed = delivered.map((text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return {};
+    }
+  });
+  const extras = parsed.filter(
+    (m) =>
+      m.method === 'Network.responseReceivedExtraInfo' && REDIRECTS.includes(m.params?.statusCode)
+  );
+  const hops = parsed.filter(
+    (m) => m.method === 'Network.requestWillBeSent' && m.params?.redirectResponse
+  );
+  const origin = new URL(to).origin;
+  return {
+    preCutExtras: extras.length,
+    preCutExtrasRedacted: extras.every((m) =>
+      [undefined, origin].includes(lower(m.params.headers).location)
+    ),
+    preCutHops: hops.length,
+    preCutHopsRedacted: hops.every(
+      (m) => !protectedHost(m.params.request.url) || m.params.request.url === origin
+    ),
+  };
+}
+
 function requestOf(client, sessionId, url) {
   return client.events.find(
     (e) =>
@@ -166,6 +194,21 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
   const marker = `secret-${tag}`;
   const pattern = { urlPattern: `*redirect-secret/${tag}*`, requestStage: 'Response' };
   const control = await tab(unguarded, `${ordinary}/doc?n=${tag}-control`);
+  const cookie = { name: `redirect-cookie-${tag}`, domain: 'seven.sliccy.ai', path: '/' };
+  await unguarded.send('Storage.setCookies', {
+    cookies: [{ ...cookie, value: `cookie-${marker}`, secure: true, sameSite: 'None' }],
+  });
+  const jar = async (who, sessionId) => {
+    const urls = ['https://seven.sliccy.ai/', ordinary];
+    const reads = [
+      await outcome(who.send('Network.getCookies', { urls }, sessionId)),
+      await outcome(who.send('Network.getAllCookies', {}, sessionId)),
+    ];
+    return reads.map((read) =>
+      read.ok ? read.result.cookies.filter((c) => c.name === cookie.name).length : 'refused'
+    );
+  };
+  const cookieControl = await jar(unguarded, control.sessionId);
   await unguarded.send('Fetch.enable', { patterns: [pattern] }, control.sessionId);
   const controlled = await hop({
     client: unguarded,
@@ -217,6 +260,31 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     },
     live.sessionId
   );
+  const cookieGuarded = await jar(client, live.sessionId);
+  const credentialed = `${ordinary}/redirect-secret/${tag}-cookie`;
+  await fixture.redirectSecret({
+    path: new URL(credentialed).pathname,
+    to: destinations(marker)[0],
+    code: 302,
+    body: marker,
+  });
+  await client.send('Fetch.disable', {}, live.sessionId);
+  const fetched = client.waitEvent(
+    (e) =>
+      /^Network\.loading(?:Failed|Finished)$/.test(e.method) &&
+      e.sessionId === live.sessionId &&
+      e.params.requestId === requestOf(client, live.sessionId, credentialed),
+    WAIT
+  );
+  await client.send(
+    'Runtime.evaluate',
+    {
+      expression: `fetch(${JSON.stringify(credentialed)}, { credentials: 'include', mode: 'no-cors' }).catch(() => {}); void 0`,
+    },
+    live.sessionId
+  );
+  await outcome(fetched);
+  await unguarded.send('Network.deleteCookies', cookie).catch(() => {});
   const tree = await client.send('Page.getFrameTree', {}, live.sessionId);
   const mhtml = await outcome(
     client.send('Page.captureSnapshot', { format: 'mhtml' }, live.sessionId)
@@ -237,6 +305,10 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
   return {
     controlled,
     controlLeaks: leaks(unguarded.messages, marker) > 0,
+    cookieControl,
+    cookieGuarded,
+    cookieDelivered: leaks(client.messages.slice(start), cookie.name),
+    rawRecorded: client.messages.length > start && unguarded.messages.length > 0,
     rows,
     frameTreeHidesSecret: !JSON.stringify(tree).includes(marker),
     framedSnapshots: mhtml.ok && dom.ok,
@@ -311,7 +383,18 @@ async function cutOne({ client, unguarded, fixture, ordinary, tag, kind, marker 
     redirectTarget: redirect.params.frameId === targetId,
     commitTarget: commit.params.frame.id === targetId,
     sentAfterCut,
-    notSent: kind === 'snapshot' ? ['DOMSnapshot.captureSnapshot'] : [],
+    notSent:
+      kind === 'snapshot'
+        ? ['DOMSnapshot.captureSnapshot']
+        : [
+            'Page.getFrameTree',
+            'Page.getResourceTree',
+            'Page.getNavigationHistory',
+            'Fetch.getResponseBody',
+            'Network.getResponseBody',
+          ],
+    rawRecorded: delivered.length > 0,
+    ...preCut(delivered, to),
     listed: listed.ok,
     absent: listed.ok && !listed.result.targetInfos.some((i) => i.targetId === targetId),
     leaked: leaks(delivered, marker),
@@ -397,8 +480,14 @@ export function liveHolds(seen) {
         HOP_CHECKS.every((check) => row[check] === true) &&
         (row.kind !== 'xhr' || row.replayRefused === true)
     );
+  const cookie =
+    seen.cookieControl?.every((n) => n === 1) &&
+    seen.cookieGuarded?.every((n) => n === 0 || n === 'refused') &&
+    seen.cookieDelivered === 0;
   return Boolean(
     control &&
+      cookie &&
+      seen.rawRecorded &&
       seen.controlLeaks &&
       hops &&
       seen.frameTreeHidesSecret &&
@@ -412,6 +501,9 @@ export function liveHolds(seen) {
 export function cutHolds(seen) {
   const one = (cut) =>
     CUT_CHECKS.every((check) => cut[check] === true) &&
+    cut.rawRecorded &&
+    cut.preCutExtrasRedacted &&
+    cut.preCutHopsRedacted &&
     (cut.kind !== 'snapshot' ||
       (cut.sentAfterCut['Page.getResourceContent'] === 'sent, refused' &&
         cut.sentAfterCut['Page.captureSnapshot'] === 'sent, refused')) &&
