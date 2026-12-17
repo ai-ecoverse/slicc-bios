@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { PREFIX } from '../../src/seed/handoff.js';
+import {
+  APEX,
+  at,
+  boot,
+  ELSEWHERE,
+  EXCLUDED,
+  imported,
+  memory,
+  PILOT,
+  PLAIN,
+  refusal,
+  requests,
+  SEVEN,
+  shown,
+} from './seven-host-fixture.mjs';
+
+test('start.js loaded on lease-pilot.sliccy.ai shows the refusal, imports only seven-host.js, and fetches nothing itself', () => {
+  assert.deepEqual(shown(globalThis.document), refusal('https://lease-pilot.sliccy.ai'));
+  assert.deepEqual(imported, ['./seven-host.js']);
+  assert.deepEqual(requests, []);
+});
+
+test('start(): on lease-pilot.sliccy.ai, an excluded label or an http: sliccy.ai host the refusal shows, and it loads no os.js, follower or guest seat and fetches nothing', async () => {
+  for (const href of [...PILOT, ...EXCLUDED, ...PLAIN, ...APEX]) {
+    requests.length = 0;
+    const { calls, shown: page } = await boot(href);
+    assert.deepEqual(calls, ['host', 'storage'], href);
+    assert.deepEqual(page, refusal(at(href).origin), href);
+    assert.deepEqual(requests, [], href);
+  }
+});
+
+test('start(): seven, www, previews and hosts off sliccy.ai still boot as before', async () => {
+  for (const href of [...SEVEN, ...ELSEWHERE]) {
+    const { calls, shown: page } = await boot(href);
+    assert.deepEqual(
+      calls,
+      ['host', 'storage', 'handoff', 'dropped', 'seat', 'follow', 'os'],
+      href
+    );
+    assert.equal(page, null, href);
+  }
+});
+
+test('start(): the host check comes first, before any storage access, redirect or other import, on every host and when it can’t load', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const href of [...PILOT, ...EXCLUDED, ...PLAIN, ...APEX, ...SEVEN, ...ELSEWHERE]) {
+    const { calls } = await boot(href);
+    assert.equal(calls[0], 'host', href);
+  }
+  for (const worker of [true, false]) {
+    const { calls } = await boot('https://lease-pilot.sliccy.ai/', {
+      worker: () => worker,
+      host: () => Promise.reject(new TypeError('no module')),
+    });
+    assert.equal(calls[0], 'host', `controlled: ${worker}`);
+  }
+});
+
+test('start(): a refusal removes every hand-off key and the trip marker it finds, and the hand-off from the address', async () => {
+  const href = 'https://lease-pilot.sliccy.ai/os/#handoff=a&keep=1';
+  const now = Date.now();
+  globalThis.location = new URL(href);
+  const replaced = [];
+  globalThis.history = { state: null, replaceState: (_state, _title, url) => replaced.push(url) };
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: memory({
+      [`${PREFIX}a`]: JSON.stringify({ at: now, values: { 'slicc-pair': 'p' } }),
+      [`${PREFIX}b`]: JSON.stringify({ at: now, values: { tailscale: 't' } }),
+      [`${PREFIX}c`]: 'not json',
+      'slicc-os.kept': 'yes',
+    }),
+    configurable: true,
+  });
+  try {
+    const trip = memory({ 'slicc-os.uncontrolled': '1' });
+    const result = await boot(href, { storage: () => trip });
+    assert.deepEqual(result.calls, ['host']);
+    assert.deepEqual(result.shown, refusal('https://lease-pilot.sliccy.ai'));
+    assert.deepEqual(localStorage.keys(), ['slicc-os.kept']);
+    assert.deepEqual(trip.keys(), []);
+    assert.deepEqual(replaced, ['/os/#keep=1']);
+  } finally {
+    globalThis.location = new URL('https://lease-pilot.sliccy.ai/os/');
+    delete globalThis.history;
+    Object.defineProperty(globalThis, 'localStorage', { value: memory(), configurable: true });
+  }
+});
+
+test('start(): when the host check can’t load on a page seven’s service worker controls, seven fails closed with its refusal page and starts nothing', async (t) => {
+  const logged = [];
+  t.mock.method(console, 'error', (error) => logged.push(error.message));
+  const { calls, shown: page } = await boot('https://seven.sliccy.ai/', {
+    host: async () => {
+      throw new TypeError('Failed to resolve module specifier');
+    },
+  });
+  assert.deepEqual(calls, ['host', 'handoff', 'forgetHandOffs', 'check', 'fail']);
+  assert.deepEqual(logged, ['Failed to resolve module specifier']);
+  assert.deepEqual(page.text, [
+    'p: SLICC stopped while starting: TypeError: Failed to resolve module specifier',
+  ]);
+});
+
+test('start(): on a page without seven’s service worker, where the check can’t load, it goes back through the BIOS once and then says why, as before', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const failing = async () => {
+    throw new TypeError('Failed to resolve module specifier');
+  };
+  const trip = memory();
+  const first = await boot('https://seven.sliccy.ai/', {
+    worker: () => false,
+    host: failing,
+    storage: () => trip,
+  });
+  assert.deepEqual(first.calls, ['host', 'target', 'go']);
+  assert.deepEqual(trip.keys(), ['slicc-os.uncontrolled']);
+  const second = await boot('https://seven.sliccy.ai/', {
+    worker: () => false,
+    host: failing,
+    storage: () => trip,
+  });
+  assert.deepEqual(second.calls, ['host', 'handoff', 'forgetHandOffs', 'check', 'fail']);
+  assert.match(second.shown.text[0], /service worker isn’t running in this page/);
+});
