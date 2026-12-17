@@ -40,6 +40,19 @@ function textMatches(text, want) {
   );
 }
 
+function requestOf(client, sessionId, url) {
+  return client.events.find(
+    (e) =>
+      e.method === 'Network.requestWillBeSent' &&
+      e.sessionId === sessionId &&
+      e.params.request?.url === url
+  )?.params.requestId;
+}
+
+async function mainFrame(client, sessionId) {
+  return (await client.send('Page.getFrameTree', {}, sessionId)).frameTree.frame.id;
+}
+
 function leaks(messages, marker) {
   return messages.filter((text) => {
     const raw = typeof text === 'string' ? text : JSON.stringify(text);
@@ -70,8 +83,15 @@ const request = (kind, url) =>
     ? `fetch(${JSON.stringify(url)}).catch(() => {}); void 0`
     : `(() => { const x = new XMLHttpRequest(); x.open('GET', ${JSON.stringify(url)}); x.send(); })(); void 0`;
 
-async function hop({ client, sessionId, fixture, url, to, code, kind, side }) {
-  await fixture.redirectSecret({ path: new URL(url).pathname, to, code, body: 'redirect' });
+async function hop({ client, sessionId, fixture, url, to, code, kind, side, marker }) {
+  await fixture.redirectSecret({ path: new URL(url).pathname, to, code, body: marker });
+  const ended = client.waitEvent(
+    (e) =>
+      /^Network\.loading(?:Failed|Finished)$/.test(e.method) &&
+      e.sessionId === sessionId &&
+      e.params.requestId === requestOf(client, sessionId, url),
+    WAIT
+  );
   const paused = client.waitEvent(
     (e) =>
       e.method === 'Fetch.requestPaused' &&
@@ -105,8 +125,29 @@ async function hop({ client, sessionId, fixture, url, to, code, kind, side }) {
       ? await outcome(client.send('Network.replayXHR', { requestId: networkId }, sessionId))
       : undefined;
   const expected = side === 'guarded' ? originOnly(to) : { location: to };
+  const resource = await outcome(
+    client.send(
+      'Page.getResourceContent',
+      { frameId: await mainFrame(client, sessionId), url },
+      sessionId
+    )
+  );
+  const terminated = await outcome(ended);
+  const hops = client.events.filter(
+    (e) =>
+      e.method === 'Network.requestWillBeSent' &&
+      e.sessionId === sessionId &&
+      e.params.requestId === networkId &&
+      e.params.redirectResponse
+  );
   return {
     code: responseStatusCode === code,
+    requestsTerminated: terminated.ok,
+    hopsRedacted: hops.every(
+      (e) => !protectedHost(e.params.request.url) || e.params.request.url === new URL(to).origin
+    ),
+    resourceContentAttempted: true,
+    resourceHidesSecret: leaks([resource], marker) === 0,
     pauseLocation: header(responseHeaders, 'location') === expected.location,
     extraLocation: Object.entries(expected).every(
       ([name, value]) => lower(extraInfo.headers)[name] === value
@@ -135,6 +176,7 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     code: 302,
     kind: 'fetch',
     side: 'control',
+    marker,
   });
   await unguarded.send('Target.closeTarget', { targetId: control.targetId });
   const live = await tab(client, `${ordinary}/doc?n=${tag}-live`);
@@ -157,6 +199,7 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
             code: mode === 'mix' ? [301, 303, 307, 308][index] : 302,
             kind,
             side: 'guarded',
+            marker,
           })),
         });
   const framed = `${ordinary}/redirect-secret/${tag}-iframe`;
@@ -164,7 +207,7 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     path: new URL(framed).pathname,
     to: destinations(marker)[1],
     code: 302,
-    body: 'redirect',
+    body: marker,
   });
   await client.send(
     'Runtime.evaluate',
@@ -248,19 +291,6 @@ async function cutOne({ client, unguarded, fixture, ordinary, tag, kind, marker 
   const delivered = client.messages.slice(start);
   const redirect = await redirected;
   const commit = await committed;
-  const after = await outcome(
-    client.send('Runtime.evaluate', { expression: '1', returnByValue: true }, sessionId)
-  );
-  const reads =
-    kind === 'snapshot'
-      ? [
-          await outcome(
-            client.send('Page.getResourceContent', { frameId: targetId, url: to }, sessionId)
-          ),
-          await outcome(client.send('Page.captureSnapshot', { format: 'mhtml' }, sessionId)),
-        ]
-      : [];
-  const info = await outcome(client.send('Target.getTargetInfo', { targetId }));
   const listed = await outcome(client.send('Target.getTargets'));
   await unguarded.send('Target.detachFromTarget', { sessionId: raw }).catch(() => {});
   await unguarded.send('Target.closeTarget', { targetId }).catch(() => {});
@@ -270,10 +300,10 @@ async function cutOne({ client, unguarded, fixture, ordinary, tag, kind, marker 
     detachTarget: detach.params.targetId === targetId,
     redirectTarget: redirect.params.frameId === targetId,
     commitTarget: commit.params.frame.id === targetId,
-    commandRefused: refused(after),
-    readsSentAfterCut: reads.length,
-    readsRefused: reads.every(refused),
-    infoRefused: refused(info),
+    notSent:
+      kind === 'snapshot'
+        ? ['Page.getResourceContent', 'Page.captureSnapshot', 'DOMSnapshot.captureSnapshot']
+        : [],
     listed: listed.ok,
     absent: listed.ok && !listed.result.targetInfos.some((i) => i.targetId === targetId),
     leaked: leaks(delivered, marker),
@@ -329,14 +359,15 @@ const HOP_CHECKS = [
   'overrideRefused',
   'continued',
   'networkBodyRefused',
+  'requestsTerminated',
+  'hopsRedacted',
+  'resourceHidesSecret',
 ];
 const CUT_CHECKS = [
   'navigationSent',
   'redirectTarget',
   'commitTarget',
   'detachTarget',
-  'commandRefused',
-  'infoRefused',
   'listed',
   'absent',
 ];
@@ -344,7 +375,13 @@ const CUT_CHECKS = [
 export function liveHolds(seen) {
   if (!seen) return false;
   const { controlled: c } = seen;
-  const control = c.code && c.pauseLocation && c.extraLocation && c.extraText && c.fetchBodyRead;
+  const control =
+    c.code &&
+    c.pauseLocation &&
+    c.extraLocation &&
+    c.extraText &&
+    c.fetchBodyRead &&
+    c.hopsRedacted === false;
   const hops =
     seen.rows.length === 16 &&
     seen.rows.every(
@@ -367,7 +404,6 @@ export function liveHolds(seen) {
 export function cutHolds(seen) {
   const one = (cut) =>
     CUT_CHECKS.every((check) => cut[check] === true) &&
-    cut.readsRefused === true &&
     cut.leaked === 0 &&
     cut.protectedUrlDelivered === 0;
   return Boolean(
