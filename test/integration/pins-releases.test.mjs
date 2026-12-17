@@ -147,7 +147,16 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
     Object.entries(tools)
       .filter(([, entry]) => entry.first)
       .map(([name]) => name.split('/').at(-1)),
-    ['wasm-grep', 'wasm-sed', 'wasm-curl', 'wasm-tar', 'wasm-gzip', 'wasm-jq', 'wasi-ripgrep']
+    [
+      'wasm-grep',
+      'wasm-sed',
+      'wasm-curl',
+      'wasm-tar',
+      'wasm-gzip',
+      'wasm-jq',
+      'wasi-ripgrep',
+      'wasm-ncurses-utils',
+    ]
   );
   const pnpmLock = await read('pnpm-lock.yaml');
   for (const name of Object.keys(tools)) {

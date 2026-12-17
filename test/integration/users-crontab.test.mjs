@@ -20,7 +20,7 @@ test('a schedule in a cone’s ~/.slicc/crontab from an older agent moves into t
   timeout: 35 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
-  await boot(page);
+  await boot(page, undefined, { tools: 'first' });
   await agentUp(page);
   await run(
     page,

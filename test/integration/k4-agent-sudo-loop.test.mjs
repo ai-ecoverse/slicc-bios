@@ -85,7 +85,7 @@ test('enforce: Deny and stop on a cone’s looping sudo ends the loop and the tu
 }, async (t) => {
   const page = await chrome.page(t);
   await page.goto(`/#${new URLSearchParams({ users: 'enforce' })}`);
-  await ready(page, ['slicc:/home# ']);
+  await ready(page, ['slicc:/home# '], { tools: 'first' });
   await agentUp(page);
   await listsAccount(page, 'amazon-bedrock');
   await connectAccount(page, 'amazon-bedrock', KEY);

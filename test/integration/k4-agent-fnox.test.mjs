@@ -53,7 +53,7 @@ test('slicc-agent#459: on a fresh profile the agent lists a sealed fnox secret w
   const page = await chrome.page(t);
   await page.init('() => { globalThis.sliccKernelDebug = true; }');
   await page.goto(`/#${new URLSearchParams({ users: 'enforce' })}`);
-  await ready(page, ['slicc:/home# ']);
+  await ready(page, ['slicc:/home# '], { tools: 'first' });
   const write = (config) =>
     page.evaluate(async (config) => {
       const client = await globalThis.sliccKernelClient();
@@ -97,7 +97,7 @@ test('slicc-agent#459: on a fresh profile the agent lists a sealed fnox secret w
     'ok'
   );
   await page.reload();
-  await ready(page, ['slicc:/home# ']);
+  await ready(page, ['slicc:/home# '], { tools: 'first' });
   await agentUp(page);
   const before = bodies.length;
   await page.evaluate(() => {

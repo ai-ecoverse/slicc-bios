@@ -8,6 +8,12 @@ export const installable = Object.entries(
   ([path, entry]) => path && entry.resolved && !entry.os && !entry.cpu && !entry.optional
 ).length;
 
+export const roundOne = Object.values(
+  JSON.parse(readFileSync(new URL('../../src/packages/tools.json', import.meta.url), 'utf8'))
+)
+  .filter((entry) => entry.first)
+  .map((entry) => `tools:${entry.id}`);
+
 export const steps = ['opfs', 'installer', 'packages', 'seed', 'intercept', 'navigate'];
 export const booted = steps.flatMap((step) => [`${step}:active`, `${step}:done`]);
 
@@ -124,16 +130,23 @@ export async function ready(page, prompts = [prompt], { tools = true } = {}) {
     return !!text && prompts.some((wanted) => text.includes(wanted));
   }, prompts);
   if (!tools) return;
-  await toolsSettled(page);
-  const left = await page.evaluate(() =>
-    (document.querySelector('slicc-app')?.model?.updates?.packages?.() ?? [])
-      .filter((row) => row.id.startsWith('tools:') && row.state !== 'installed')
-      .map((row) => {
-        const why = row.log?.trim().split('\n').at(-1);
-        return `${row.id} ${row.state}${row.error ? ` (${row.error})` : ''}${why ? `: ${why.slice(0, 160)}` : ''}`;
-      })
+  const first = tools === 'first';
+  await (first ? roundOneSettled(page) : toolsSettled(page));
+  const left = await page.evaluate(
+    (ids) =>
+      (document.querySelector('slicc-app')?.model?.updates?.packages?.() ?? [])
+        .filter(
+          (row) =>
+            (ids ? ids.includes(row.id) : row.id.startsWith('tools:')) && row.state !== 'installed'
+        )
+        .map((row) => {
+          const why = row.log?.trim().split('\n').at(-1);
+          return `${row.id} ${row.state}${row.error ? ` (${row.error})` : ''}${why ? `: ${why.slice(0, 160)}` : ''}`;
+        }),
+    first ? roundOne : null
   );
-  if (left.length) console.log(`seven's tools settled with ${left.join(', ')}`);
+  if (left.length)
+    console.log(`seven's ${first ? 'first ' : ''}tools settled with ${left.join(', ')}`);
 }
 
 export const BOOT_PROBE = 5000;
@@ -211,6 +224,40 @@ export async function booting(pages, who, phase, wait, ms = BOOT_PROBE) {
     );
     throw new Error(
       `${who} ${phase} failed: ${error.message}\nafter it, one probe of up to ${ms / 1000} s per page saw:\n${seen.join('\n')}`,
+      { cause: error }
+    );
+  }
+}
+
+export async function roundOneSettled(page, ms = 10 * 60 * 1000) {
+  try {
+    await page.within(
+      ms,
+      (ids) => {
+        const at = document.documentElement.dataset.tools;
+        if (at && at !== 'installing') return true;
+        const rows = document.querySelector('slicc-app')?.model?.updates?.packages?.() ?? [];
+        return ids.every((id) => {
+          const row = rows.find((one) => one.id === id);
+          return row && (row.state === 'failed' || (row.version && row.state !== 'installing'));
+        });
+      },
+      roundOne
+    );
+  } catch (error) {
+    const seen = await page
+      .evaluate(
+        (ids) => ({
+          tools: document.documentElement.dataset.tools ?? 'unset',
+          rows: (document.querySelector('slicc-app')?.model?.updates?.packages?.() ?? [])
+            .filter((row) => ids.includes(row.id))
+            .map((row) => `${row.id} ${row.state} ${row.version ?? 'none'}`),
+        }),
+        roundOne
+      )
+      .catch((failed) => ({ tools: `unreadable (${failed.message})`, rows: [] }));
+    throw new Error(
+      `seven's first tools didn't settle in ${ms} ms: data-tools is ${seen.tools}; ${seen.rows.join(', ') || 'no first-round rows'}`,
       { cause: error }
     );
   }
