@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { FULL_SHARDS } from './fast-lane/lane.mjs';
 
 const read = (path) => readFile(new URL(`../../${path}`, import.meta.url), 'utf8');
 const ci = await read('.github/workflows/ci.yml');
@@ -436,20 +437,20 @@ test('a Renovate pin bump the fast lane would send to the full suite runs on its
   for (const name of Object.keys(LANE)) assert.equal(lane(name), LANE[name], name);
 });
 
-test('the fast lane reads only the pull request or merge group diff, on a hosted runner with read-only contents and no secret, and only a merge group takes its glob', () => {
+test("the fast lane reads only the pull request or merge group diff with main's copy of the lane, on a hosted runner with read-only contents and no secret, and only a merge group takes its glob", () => {
   const job = ci.split('\njobs:\n')[1].split('\n  ci:\n')[0];
   assert.match(
     job,
-    /^ {2}lane:\n {4}if: github\.event_name == 'merge_group' \|\| github\.event_name == 'pull_request'\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 5\n {4}permissions:\n {6}contents: read\n {4}outputs:\n {6}lane: \$\{\{ steps\.lane\.outputs\.lane \}\}\n {6}glob: \$\{\{ steps\.lane\.outputs\.glob \}\}\n {6}shards: \$\{\{ steps\.lane\.outputs\.shards \}\}\n/
+    /^ {2}lane:\n {4}if: github\.event_name == 'merge_group' \|\| github\.event_name == 'pull_request'\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 5\n {4}permissions:\n {6}actions: read\n {6}contents: read\n {6}pull-requests: read\n {4}outputs:\n {6}lane: \$\{\{ steps\.lane\.outputs\.lane \}\}\n {6}glob: \$\{\{ steps\.lane\.outputs\.glob \}\}\n {6}shards: \$\{\{ steps\.lane\.outputs\.shards \}\}\n/
   );
   assert.match(
     job,
-    /\n {6}- uses: actions\/checkout@[0-9a-f]{40}\n {8}with:\n {10}fetch-depth: 2\n {10}persist-credentials: false\n/
+    /\n {6}- uses: actions\/checkout@[0-9a-f]{40}\n {8}with:\n {10}fetch-depth: 2\n {10}persist-credentials: false\n\n {6}- run: git checkout --quiet --detach HEAD\^1\n\n {6}- uses: actions\/setup-node@/
   );
   assert.match(job, /\n {6}- run: npm ci --ignore-scripts\n/);
   assert.match(
     job,
-    /\n {6}- id: lane\n {8}env:\n {10}BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}\n {10}HEAD: \$\{\{ github\.sha \}\}\n {8}run: node test\/integration\/fast-lane\/lane\.mjs\n/
+    /\n {6}- id: lane\n {8}env:\n {10}HEAD: \$\{\{ github\.sha \}\}\n {10}EVENT: \$\{\{ github\.event_name \}\}\n {10}REF: \$\{\{ github\.event\.merge_group\.head_ref \}\}\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node test\/integration\/fast-lane\/lane\.mjs \|\| echo lane=full >> "\$GITHUB_OUTPUT"\n/
   );
   for (const [name, prefix] of Object.entries(LANE))
     assert.ok(
@@ -457,6 +458,16 @@ test('the fast lane reads only the pull request or merge group diff, on a hosted
       name
     );
   assert.doesNotMatch(job, /secrets\.|write|continue-on-error/);
+  assert.equal(
+    input('shards').match(/ \|\| (\d+) \}\}$/)?.[1],
+    String(FULL_SHARDS),
+    'a pull request runs the full suite on the shard count the lane asks of its run'
+  );
+  const [, few] =
+    input('shards').match(
+      / && ([0-9]+) \|\| github\.event_name == 'merge_group' && [0-9]+ \|\| [0-9]+ \}\}$/
+    ) ?? [];
+  assert.ok(Number(few) < FULL_SHARDS, `the Renovate subset runs on fewer shards: ${few}`);
   for (const line of job.split('\n')) {
     const used = line.match(/^\s+(?:- )?uses:\s+(\S+)\s*$/);
     if (used) assert.match(used[1], /^actions\/[\w-]+@[0-9a-f]{40}$/);
