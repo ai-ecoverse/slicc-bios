@@ -415,7 +415,7 @@ class Guard {
     this.next = GUARD_IDS;
     const maps = 'internals calls targets sessions guardians privates attaching lanes held';
     for (const name of maps.split(' ')) this[name] = new Map();
-    for (const name of ['shown', 'cut', 'contexts']) this[name] = new Set();
+    for (const name of ['shown', 'cut', 'contexts', 'moving']) this[name] = new Set();
     this.events = Promise.resolve();
     this.closed = false;
     this.guarded = { onmessage: null, onclose: null };
@@ -515,8 +515,8 @@ class Guard {
     if (session && this.cut.has(session.targetId)) return PROTECTED;
     if (session?.type === 'tab' && !TAB_COMMANDS.has(method)) return TAB_ONLY;
     const plain = domainRefusal(method, params, !session) ?? paramRefusal(this.is, method, params);
-    const replay = /^(?:Fetch\.continueRequest|Page\.navigate)$/.test(method) && params.url;
-    if (plain || session?.moving.has(`${replay}`.split('#')[0])) return plain ?? PROTECTED;
+    const marks = { 'Fetch.continueRequest': this.moving, 'Page.navigate': session?.moving };
+    if (plain || marks[method]?.has(`${params.url}`.split('#')[0])) return plain ?? PROTECTED;
     if (TARGETED.has(method)) return this.targetRefusal(method, params, session);
     if (STORAGE.test(method) || PERMISSIONS.has(method)) return this.storageRefusal(method, params);
     if (method === 'Target.disposeBrowserContext')
@@ -876,7 +876,7 @@ class Guard {
     if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id)))
       return this.hideRequest(session, message, ids, direct);
     if (this.is.url(URL.parse(moved, url)?.href)) {
-      remember(session.moving, url?.split('#')[0]);
+      for (const marks of [this.moving, session.moving]) remember(marks, url?.split('#')[0]);
       for (const id of ids) remember(session.unread, id);
     }
     if (/^Fetch\.(?:requestPaused|authRequired)$/.test(method)) {

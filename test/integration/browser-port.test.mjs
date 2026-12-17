@@ -134,24 +134,21 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   };
   const control = marker('control');
   const opened = await chrome.cdp.send('Target.createTarget', { url: outer.href });
-  const raw = await chrome.cdp.send('Target.attachToTarget', {
-    targetId: opened.targetId,
-    flatten: true,
-  });
+  const unguarded = await frames(t, opened.targetId);
   const loaded = await chrome.cdp.send(
     'Runtime.evaluate',
     {
-      expression: `new Promise((done) => { const go = () => { const f = document.querySelectorAll('iframe')[1]; f.onload = () => done(f.contentDocument?.body?.style.background ?? 'cross-origin'); setTimeout(() => done('no load in 10 s'), 10000); f.src = ${JSON.stringify(control.href)}; }; document.readyState === 'complete' ? go() : addEventListener('load', go); })`,
+      expression: `new Promise((done) => { const go = () => { const f = document.querySelectorAll('iframe')[1]; f.onload = () => done('loaded'); setTimeout(() => done('no load in 10 s'), 10000); f.src = ${JSON.stringify(control.href)}; }; document.readyState === 'complete' ? go() : addEventListener('load', go); })`,
       awaitPromise: true,
       returnByValue: true,
     },
-    raw.sessionId
+    unguarded.sessionId
   );
   await chrome.cdp.send('Target.closeTarget', { targetId: opened.targetId });
-  assert.notEqual(loaded.result?.value, 'no load in 10 s', 'unguarded, the marker frame loads');
+  assert.equal(loaded.result?.value, 'loaded', 'unguarded, the marker frame loads');
   assert.ok(
-    chrome.requests.includes(control.path),
-    'unguarded, the marker is fetched from the server'
+    unguarded.committed.includes(control.href),
+    `unguarded, the frame watch sees the marker commit: ${JSON.stringify(unguarded.committed)}`
   );
   await run(
     page,
@@ -161,7 +158,10 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   await run(page, 'playwright-cli --runtime devtools press Tab; echo pressed-$?');
   await shows(page, 'pressed-0');
   const moved = marker('guarded');
-  const before = chrome.requests.length;
+  const { targetInfos } = await chrome.cdp.send('Target.getTargets');
+  const driven = targetInfos.filter((info) => info.type === 'page' && info.url === outer.href);
+  assert.equal(driven.length, 1, `one driven tab: ${JSON.stringify(driven.map((i) => i.url))}`);
+  const watched = await frames(t, driven[0].targetId);
   await run(
     page,
     `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${moved.href}'; 'src' + '-set'" > /tmp/eval.out 2>&1; e=$?; rm -f /tmp/moved-*.png; i=0; code=0; while [ "$code" -eq 0 ] && [ "$i" -lt 30 ]; do i=$((i + 1)); out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved-$i.png 2>&1); code=$?; done; clear; echo "eval-exit-$e $(grep -c src-set /tmp/eval.out)"; echo "shot-exit-$code after-$i"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -e /tmp/moved-$i.png ] && echo denied-file-written; echo "saved-$(ls /tmp | grep -c '^moved-')"; echo "ended-$((40 + 2))"`
@@ -174,12 +174,43 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   assert.match(seen, /shot-said: slicc: refused:/, seen);
   assert.doesNotMatch(seen, /shot-timed-out|denied-file-written/, seen);
   assert.match(seen, new RegExp(`saved-${Number(tries) - 1}\\b`), seen);
+  assert.ok(
+    watched.blocked.includes(moved.href),
+    `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
+  );
   assert.equal(
-    chrome.requests.slice(before).includes(moved.path),
+    watched.committed.includes(moved.href),
     false,
-    'the protected marker never left the server while the frame moved and every screenshot ran'
+    'no frame committed the protected marker while the frame moved and every screenshot ran'
   );
 });
+
+async function frames(t, targetId) {
+  const { sessionId } = await chrome.cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const watch = { sessionId, committed: [], blocked: [] };
+  const sessions = new Set([sessionId]);
+  const urls = new Map();
+  t.after(
+    chrome.cdp.on(({ method, params, sessionId: from }) => {
+      if (!sessions.has(from)) return;
+      if (method === 'Target.attachedToTarget') {
+        sessions.add(params.sessionId);
+        void chrome.cdp.send('Page.enable', {}, params.sessionId).catch(() => {});
+        void chrome.cdp.send('Network.enable', {}, params.sessionId).catch(() => {});
+      }
+      if (method === 'Page.frameNavigated') watch.committed.push(params.frame.url);
+      if (method === 'Network.requestWillBeSent') urls.set(params.requestId, params.request.url);
+      if (method === 'Network.loadingFailed' && /BLOCKED_BY_CLIENT/.test(params.errorText))
+        watch.blocked.push(urls.get(params.requestId));
+    })
+  );
+  t.after(() => chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}));
+  for (const method of ['Page.enable', 'Network.enable'])
+    await chrome.cdp.send(method, {}, sessionId);
+  const auto = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+  await chrome.cdp.send('Target.setAutoAttach', auto, sessionId);
+  return watch;
+}
 
 const getTargetsGate = (url) => `(() => {
   const Real = globalThis.WebSocket;

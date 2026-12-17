@@ -50,6 +50,7 @@ export function witness(book, key, method, params, answer, forwarded) {
     refused: Boolean(refusal),
     listed: Array.isArray(list) ? list.map((info) => info?.targetId) : null,
     about: infos.filter(Boolean).map((info) => info.targetId),
+    created: method === 'Target.createTarget' ? answer?.result?.targetId : undefined,
   });
   seen.sent.push(method);
   seen.forwarded = (forwarded ?? []).map((entry) => entry.method);
@@ -58,7 +59,8 @@ export function witness(book, key, method, params, answer, forwarded) {
 
 export function absent(seen) {
   const calls = seen?.calls ?? [];
-  const named = new Set(calls.filter((c) => c.targetId).map((c) => c.targetId));
+  const created = new Set(calls.map((c) => c.created).filter(Boolean));
+  const named = new Set(calls.map((c) => c.targetId).filter((id) => id && !created.has(id)));
   const asked = calls.filter((c) => c.method === 'Target.getTargetInfo' && c.targetId);
   if (named.size !== 1 || !asked.length) return false;
   const gone = [...named].filter((id) => {
