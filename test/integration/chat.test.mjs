@@ -24,6 +24,13 @@ import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
 
 const KEY = 'dummy-bedrock-key-0000';
+const AGENT_LOCK = await readFile(
+  new URL('../../src/packages/agent/pnpm-lock.yaml', import.meta.url),
+  'utf8'
+);
+const packages = AGENT_LOCK.split(/^packages:\n/m)[1]
+  .split(/^\S/m)[0]
+  .match(/^ {2}\S.*:$/gm).length;
 const ADOBE = 'https://presto.aem.new/';
 const ADOBE_TOKEN = 'dummy-adobe-token-0000';
 const adobeConfig = {
@@ -439,16 +446,20 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     });
   });
   await page
-    .within(SHOWN, () => {
-      const { state, progress } = window.agentRow();
-      return (
-        state === 'downloading' &&
-        progress.done > 0 &&
-        progress.total >= 10 &&
-        window.updatesOpen() &&
-        !document.querySelector('slicc-app').model.updates.ready()
-      );
-    })
+    .within(
+      SHOWN,
+      (packages) => {
+        const { state, progress } = window.agentRow();
+        return (
+          state === 'downloading' &&
+          progress.done > 0 &&
+          progress.total === packages &&
+          window.updatesOpen() &&
+          !document.querySelector('slicc-app').model.updates.ready()
+        );
+      },
+      packages
+    )
     .catch(async (error) => {
       throw new Error(
         `the panel never showed the download: ${error.message}\n${await agentState(page)}`
@@ -707,7 +718,10 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
     const manifest = JSON.parse(await window.readFile(`${dist}/package.json`));
     const owner = await window.readFile(`${dist}/dist/owner.js`);
     const port = await window.readFile(`${dist}/dist/spectrum/agent-port.js`);
-    if (!/\bclass AgentAdapter\b/.test(port)) throw new Error('agent-port.js has no AgentAdapter');
+    if (!/^(?:class AgentAdapter extends |var AgentAdapter = class extends )/m.test(port))
+      throw new Error(
+        'agent-port.js declares no AgentAdapter class, neither as `class AgentAdapter extends` nor as `var AgentAdapter = class extends`'
+      );
     await window.writeFile(
       `${dist}/dist/owner.js`,
       `${owner}\nglobalThis.sevenAdapters = [...(globalThis.sevenAdapters ?? []), 'next'];\n`
