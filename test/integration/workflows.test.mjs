@@ -125,6 +125,9 @@ test('cutover PM evidence runs the real Chrome cases in four independent presele
   const row = await read('.github/workflows/cutover-candidate.yml');
   const photos = row.split('\n  photos:\n')[1];
   assert.ok(row.includes('test/integration/cutover.test.mjs test/integration/bios.mjs'));
+  assert.ok(
+    row.includes('test/integration/cutover-lease.test.mjs test/integration/cutover-fixture.mjs')
+  );
   for (const line of [
     "github.event_name == 'pull_request'",
     'timeout-minutes: 25',
@@ -132,9 +135,10 @@ test('cutover PM evidence runs the real Chrome cases in four independent presele
     'color: [light, dark]',
     'width: [1280, 420]',
     'SLICC_CUTOVER_PHOTO: ${{ matrix.color }}-${{ matrix.width }}',
-    'test/integration/cutover.test.mjs',
+    'test/integration/cutover.test.mjs test/integration/cutover-lease.test.mjs',
+    'find artifacts/cutover artifacts/cutover-lease -name',
     '-eq 11',
-    'artifacts/cutover/*/cutover-*-${{ matrix.color }}-${{ matrix.width }}.png',
+    'artifacts/cutover*/*/cutover-*-${{ matrix.color }}-${{ matrix.width }}.png',
     'if-no-files-found: error',
   ])
     assert.ok(photos.includes(line), line);

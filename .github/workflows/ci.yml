@@ -118,6 +118,7 @@ jobs:
         **/releases-boundary.test.mjs
         **/sandbox.test.mjs
         **/sign-in-held.test.mjs
+        **/sign-in-held-host.test.mjs
         **/tray.test.mjs
         **/tray-cli.test.mjs
         **/vault.test.mjs
