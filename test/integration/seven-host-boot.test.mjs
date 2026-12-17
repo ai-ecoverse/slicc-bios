@@ -15,7 +15,7 @@ import { BROWSERS, LOCK_CACHE, lockKey } from '../../src/sw/lock.js';
 import { scanImports } from '../../src/sw/scan.js';
 import { AGENT, AGENT_REFUSED, MCP_CALLBACK } from '../../src/sw/seven-agent.js';
 import { ready } from './bios.mjs';
-import { launch } from './chrome.mjs';
+import { launch, RELEASE } from './chrome.mjs';
 import { certificate } from './real-extension.mjs';
 import {
   assertWorkerProbeRecorded,
@@ -103,7 +103,7 @@ const INSTALLER = new Set([
   '/sw/integrity.js',
   '/sw/seven-rule.js',
   ...files('packages/'),
-  ...files('seed/'),
+  ...files('seed/').concat(RELEASE[0]),
 ]);
 const OS_MODULES = ['/os/seven-host.js', '/os/handoff.js', '/os/seven-rule.js', CATALOG_JSON];
 const ENTRY = {

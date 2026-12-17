@@ -4,13 +4,17 @@ import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ROUTE } from '../../edge/publish.mjs';
+import { OS_RELEASE } from '../../edge/release.mjs';
 
 export const src = fileURLToPath(new URL('../../src/', import.meta.url));
 
-export const tree = (await readdir(src, { recursive: true, withFileTypes: true }))
+const onDisk = (await readdir(src, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile())
-  .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`))
-  .sort();
+  .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`));
+
+export const tree = [...onDisk, OS_RELEASE].sort();
+
+export { RELEASE } from './publish-tree.mjs';
 
 export function worker() {
   const bucket = { objects: new Set(['old/gone.js']), manifest: ['old/gone.js'] };

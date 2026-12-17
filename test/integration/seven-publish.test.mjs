@@ -6,14 +6,17 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AwsClient } from 'aws4fetch';
 import { API, publishSeven, S3 } from '../../edge/publish.mjs';
+import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 import {
   AFTER_RELEASE,
   checkout,
   GATE,
+  RELEASE,
   races,
   refusals,
   SHIPPED,
   tree as scratch,
+  shipped,
   step,
   strays,
   swapping,
@@ -22,10 +25,10 @@ import {
 } from './publish-tree.mjs';
 
 const src = fileURLToPath(new URL('../../src/', import.meta.url));
-const tree = (await readdir(src, { recursive: true, withFileTypes: true }))
+const onDisk = (await readdir(src, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile())
-  .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`))
-  .sort();
+  .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`));
+const tree = [...onDisk, OS_RELEASE].sort();
 
 const TOKEN = 'dummy-deploy-token-value';
 const ID = 'dummy-token-id';
@@ -158,12 +161,12 @@ const key = (path) => `${S3}/${path.split('/').map(encodeURIComponent).join('/')
 
 test('a release of this commit’s src/ sends the token check, the manifest read, every file of src/ in order with its bytes on disk, the deletion and the new manifest, and nothing else', async () => {
   const r2 = cloudflare();
-  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1 });
+  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1, release: () => RELEASE });
   const files = await Promise.all(
     tree.map(async (file) => ({
       method: 'PUT',
       url: key(`seven/${file}`),
-      body: await readFile(join(src, file)),
+      body: await shipped(file),
     }))
   );
   assert.deepEqual(
@@ -180,6 +183,18 @@ test('a release of this commit’s src/ sends the token check, the manifest read
       },
     ]
   );
+});
+
+test('a release publishes seed/os-release made from package.json’s version, the commit and the day it’s published', async () => {
+  const r2 = cloudflare();
+  const before = osRelease();
+  await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1 });
+  const after = osRelease();
+  const sent = r2.bucket.get(`seven/${OS_RELEASE}`);
+  assert.ok([before, after].includes(sent), sent);
+  const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url)));
+  assert.match(sent, new RegExp(`^VERSION_ID=${version.replaceAll('.', '\\.')}$`, 'm'));
+  assert.match(sent, /^NAME=SLICC$/m);
 });
 
 const transient = [500, 502, 503, 504, 429];
@@ -464,7 +479,8 @@ test('a release uploads the bytes it checked, not what src/seed/lease-build.js o
 });
 
 test('a release lists in seven.json the files it checked, not the files src/ holds by the time it’s uploaded', async (t) => {
-  const { src: root, files } = await scratch(t);
+  const { src: root, files: listed } = await scratch(t);
+  const files = [...listed, OS_RELEASE].sort();
   const r2 = cloudflare({ manifest: { branch: 'main', files: ['old/gone.js'] } });
   let changed = false;
   const fetcher = async (...args) => {

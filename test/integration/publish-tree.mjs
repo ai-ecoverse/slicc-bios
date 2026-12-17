@@ -20,8 +20,17 @@ import { dirname, join } from 'node:path';
 import { env, execPath, getuid, kill } from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 
 export const SHIPPED = 'export const LEASE_PRODUCT_VERSION = 1;\n';
+export const RELEASE = osRelease({
+  version: '1.2.3',
+  date: new Date('2026-12-17T09:00:00Z'),
+  build: 'c0ffee',
+});
+const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
+export const shipped = (file) =>
+  file === OS_RELEASE ? Buffer.from(RELEASE) : fs.promises.readFile(join(SRC, file));
 export const UNSHIPPED = 'export const LEASE_PRODUCT_VERSION = 0;\n';
 export const GATE = 'seed/lease-build.js';
 export const SPELLINGS = [
@@ -167,6 +176,12 @@ export const refusals = [
     name: 'src/seed/lease-build.js spells the value another way',
     layouts: SPELLINGS.map((spelling) => ({ [GATE]: spelling })),
     reason: /^src\/seed\/lease-build\.js isn't exactly /,
+  },
+  {
+    name: 'src/seed/os-release is in src/, which publishing makes from package.json',
+    layouts: [{ 'seed/os-release': 'NAME=SLICC\nVERSION_ID=9.9.9\n' }],
+    reason:
+      /^src\/seed\/os-release is made from package\.json when SLICC is published, so src\/ can't hold one$/,
   },
   {
     name: 'a file in src/ is a symbolic link',
@@ -317,6 +332,8 @@ export const AFTER_RELEASE = ci
   .replace(/^ {8}/gm, '');
 
 const cli = fileURLToPath(new URL('../../edge/publish.mjs', import.meta.url));
+const releaseCli = fileURLToPath(new URL('../../edge/release.mjs', import.meta.url));
+const manifest = fileURLToPath(new URL('../../package.json', import.meta.url));
 const modules = fileURLToPath(new URL('../../node_modules', import.meta.url));
 const PRELOAD = `import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -364,6 +381,8 @@ export async function checkout(t, layout, options) {
   const dir = await realpath(made.dir);
   await mkdir(join(dir, 'edge'));
   await copyFile(cli, join(dir, 'edge', 'publish.mjs'));
+  await copyFile(releaseCli, join(dir, 'edge', 'release.mjs'));
+  await copyFile(manifest, join(dir, 'package.json'));
   await symlink(modules, join(dir, 'node_modules'));
   await writeFile(join(dir, 'preload.mjs'), PRELOAD);
   return { ...made, dir, src: join(dir, 'src') };

@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { env } from 'node:process';
 import { test } from 'node:test';
 import { AUDIENCE, label, preview, publishBranch, ROUTE } from '../../edge/publish.mjs';
-import { pull, src, tree, worker } from './preview-publish-fixture.mjs';
+import { OS_RELEASE } from '../../edge/release.mjs';
+import { pull, RELEASE, src, tree, worker } from './preview-publish-fixture.mjs';
 import {
   checkout,
   DEPLOY,
@@ -88,10 +89,10 @@ async function refuses(t, made, reason, roots = [made.src, `${made.src}/`]) {
 
 test('a preview of this commit’s src/ sends the manifest read, the pending manifest, every file of src/ in order with its bytes on disk, the deletion and the final manifest, and nothing else', async () => {
   const { sent, fetcher } = recorded(worker());
-  await publishBranch('bb/x', { fetcher, token: 't', parallel: 1 });
+  await publishBranch('bb/x', { fetcher, token: 't', parallel: 1, release: () => RELEASE });
   const files = await Promise.all(
     tree.map(async (file) => {
-      const body = await readFile(join(src, file));
+      const body = file === OS_RELEASE ? Buffer.from(RELEASE) : await readFile(join(src, file));
       return {
         method: 'PUT',
         url: at(`files/${file.split('/').map(encodeURIComponent).join('/')}`),
@@ -272,7 +273,8 @@ test('a preview uploads the bytes it checked, not what src/seed/lease-build.js o
 });
 
 test('a preview lists in its manifests the files it checked, not the files src/ holds by the time it’s uploaded', async (t) => {
-  const { src: root, files } = await scratch(t);
+  const { src: root, files: listed } = await scratch(t);
+  const files = [...listed, OS_RELEASE].sort();
   const route = worker();
   const { sent, fetcher: record } = recorded(route);
   let changed = false;
