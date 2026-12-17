@@ -6,6 +6,7 @@ import { browserFree, DIR } from '../browser-free.mjs';
 
 export const MAP = JSON.parse(readFileSync(new URL('map.json', import.meta.url), 'utf8'));
 export const SIGN_IN = '.github/slicc-extension-sign-in.json';
+export const FULL_SHARDS = 20;
 const FILES = new Set(['package.json', 'package-lock.json', SIGN_IN]);
 const EDGES = ['dependencies', 'optionalDependencies', 'peerDependencies'];
 
@@ -148,9 +149,40 @@ export function between(root, base, head) {
   return lane({ changed, before: at(base), after: at(head) });
 }
 
+export async function proven(ref, vars = env) {
+  const pr = /^refs\/heads\/gh-readonly-queue\/[^/]+\/pr-(\d+)-[0-9a-f]{40}$/.exec(ref ?? '')?.[1];
+  if (!pr) return `the merge group's ref ${ref} names no pull request`;
+  const api = vars.GITHUB_API_URL ?? 'https://api.github.com';
+  const repo = vars.GITHUB_REPOSITORY;
+  const get = async (path) => {
+    const response = await fetch(`${api}/repos/${repo}/${path}`, {
+      headers: { authorization: `Bearer ${vars.GH_TOKEN}`, accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!response.ok) throw new Error(`${path.split('?')[0]}: ${response.status}`);
+    return response.json();
+  };
+  const { head } = await get(`pulls/${pr}`);
+  const { workflow_runs: runs = [] } = await get(
+    `actions/workflows/ci.yml/runs?event=pull_request&head_sha=${head.sha}&status=completed&per_page=1`
+  );
+  const run = runs[0];
+  if (!run || run.head_sha !== head.sha) return `#${pr} has no completed ci.yml run on ${head.sha}`;
+  if (run.conclusion !== 'success')
+    return `#${pr}'s latest ci.yml run on ${head.sha} (${run.id}) ended ${run.conclusion}`;
+  const { jobs = [] } = await get(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
+  const passed = (job) => job.conclusion === 'success';
+  const shards = jobs.filter((job) => /^ci \/ test \(\d+\)$/.test(job.name));
+  if (!jobs.some((job) => job.name === 'ci / integration' && passed(job)))
+    return `#${pr}'s latest ci.yml run on ${head.sha} (${run.id}) has no passing ci / integration`;
+  if (shards.length < FULL_SHARDS || !shards.every(passed))
+    return `#${pr}'s latest ci.yml run on ${head.sha} (${run.id}) passed ${shards.filter(passed).length} of ${shards.length} test shards, not the full suite's ${FULL_SHARDS}`;
+  return '';
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = process.cwd();
-  const { BASE, HEAD, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = env;
+  const { BASE, HEAD, EVENT, REF, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = env;
   let result;
   try {
     if (!/^[0-9a-f]{40}$/.test(HEAD ?? '') || !/^([0-9a-f]{40})?$/.test(BASE ?? ''))
@@ -160,6 +192,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       git(root, 'fetch', '--no-tags', '--quiet', '--depth=1', 'origin', base);
     result = between(root, base, HEAD);
     if (result.lane !== 'full') result.glob = glob(root, result.tests);
+    const unproven = result.lane !== 'full' && EVENT === 'merge_group' && (await proven(REF));
+    if (unproven) result = { lane: 'full', why: [unproven], packages: result.packages };
   } catch (error) {
     result = { lane: 'full', why: [`the lane failed: ${error.message}`], packages: [] };
   }

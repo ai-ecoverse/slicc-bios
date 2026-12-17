@@ -26,7 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
+      pull-requests: read
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       glob: ${{ steps.lane.outputs.glob }}
@@ -48,6 +50,9 @@ jobs:
         env:
           BASE: ${{ github.event.merge_group.base_sha }}
           HEAD: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: node test/integration/fast-lane/lane.mjs
 
   ci:
