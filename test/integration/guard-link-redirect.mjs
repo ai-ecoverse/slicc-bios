@@ -175,6 +175,12 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     live.sessionId
   );
   const tree = await client.send('Page.getFrameTree', {}, live.sessionId);
+  const mhtml = await outcome(
+    client.send('Page.captureSnapshot', { format: 'mhtml' }, live.sessionId)
+  );
+  const dom = await outcome(
+    client.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }, live.sessionId)
+  );
   const title = await outcome(
     client.send(
       'Runtime.evaluate',
@@ -190,24 +196,31 @@ export async function liveRedirects({ client, unguarded, fixture, ordinary, tag 
     controlLeaks: leaks(unguarded.messages, marker) > 0,
     rows,
     frameTreeHidesSecret: !JSON.stringify(tree).includes(marker),
+    framedSnapshots: mhtml.ok && dom.ok,
+    framedSnapshotsHideSecret: leaks([mhtml.result, dom.result], marker) === 0,
     alive: title.ok && !detached,
     leaked: leaks(client.messages.slice(start), marker),
   };
 }
 
-export async function cutRedirect({ client, unguarded, fixture, ordinary, tag }) {
-  const marker = `secret-${tag}`;
+const KINDS = ['navigate', 'href', 'snapshot'];
+const go = (client, sessionId, kind, url) =>
+  kind === 'href'
+    ? client.send(
+        'Runtime.evaluate',
+        { expression: `location.href = ${JSON.stringify(url)}; void 0` },
+        sessionId
+      )
+    : client.send('Page.navigate', { url }, sessionId);
+
+async function cutOne({ client, unguarded, fixture, ordinary, tag, kind, marker }) {
   const to = destinations(marker)[0];
-  const url = `${ordinary}/redirect-secret/${tag}-cut`;
+  const url = `${ordinary}/redirect-secret/${tag}-cut-${kind}`;
   await fixture.redirectSecret({ path: new URL(url).pathname, to, code: 302, body: 'redirect' });
-  const { targetId } = await client.send('Target.createTarget', {
-    url: `${ordinary}/doc?n=${tag}-cut`,
-  });
+  const { targetId, sessionId } = await tab(client, `${ordinary}/doc?n=${tag}-cut-${kind}`);
   const watch = await unguarded.send('Target.attachToTarget', { targetId, flatten: true });
   const raw = watch.sessionId;
   for (const method of ['Page.enable', 'Network.enable']) await unguarded.send(method, {}, raw);
-  const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
-  for (const method of ['Page.enable', 'Network.enable']) await client.send(method, {}, sessionId);
   const start = client.messages.length;
   const redirected = unguarded.waitEvent(
     (e) =>
@@ -230,7 +243,7 @@ export async function cutRedirect({ client, unguarded, fixture, ordinary, tag })
     (e) => e.method === 'Target.detachedFromTarget' && e.params?.sessionId === sessionId,
     WAIT
   );
-  const navigated = await outcome(client.send('Page.navigate', { url }, sessionId));
+  const sent = await outcome(go(client, sessionId, kind, url));
   const detach = await cut;
   const delivered = client.messages.slice(start);
   const redirect = await redirected;
@@ -238,16 +251,28 @@ export async function cutRedirect({ client, unguarded, fixture, ordinary, tag })
   const after = await outcome(
     client.send('Runtime.evaluate', { expression: '1', returnByValue: true }, sessionId)
   );
+  const reads =
+    kind === 'snapshot'
+      ? [
+          await outcome(
+            client.send('Page.getResourceContent', { frameId: targetId, url: to }, sessionId)
+          ),
+          await outcome(client.send('Page.captureSnapshot', { format: 'mhtml' }, sessionId)),
+        ]
+      : [];
   const info = await outcome(client.send('Target.getTargetInfo', { targetId }));
   const listed = await outcome(client.send('Target.getTargets'));
   await unguarded.send('Target.detachFromTarget', { sessionId: raw }).catch(() => {});
   await unguarded.send('Target.closeTarget', { targetId }).catch(() => {});
   return {
-    navigated: navigated.ok || refused(navigated),
+    kind,
+    navigationSent: sent.ok || refused(sent),
     detachTarget: detach.params.targetId === targetId,
     redirectTarget: redirect.params.frameId === targetId,
     commitTarget: commit.params.frame.id === targetId,
     commandRefused: refused(after),
+    readsSentAfterCut: reads.length,
+    readsRefused: reads.every(refused),
     infoRefused: refused(info),
     listed: listed.ok,
     absent: listed.ok && !listed.result.targetInfos.some((i) => i.targetId === targetId),
@@ -256,6 +281,43 @@ export async function cutRedirect({ client, unguarded, fixture, ordinary, tag })
       /https?:\/\/(?:seven|vault)\.sliccy\.ai\/[^\s"'<>]/.test(String(text))
     ).length,
   };
+}
+
+async function ordinaryOne({ client, fixture, ordinary, tag, kind }) {
+  const url = `${ordinary}/redirect-secret/${tag}-ok-${kind}`;
+  const to = `${ordinary}/doc?n=${tag}-ok-${kind}-dest`;
+  await fixture.redirectSecret({ path: new URL(url).pathname, to, code: 302, body: 'redirect' });
+  const { targetId, sessionId } = await tab(client, `${ordinary}/doc?n=${tag}-ok-${kind}`);
+  const landed = client.waitEvent(
+    (e) =>
+      e.method === 'Page.frameNavigated' &&
+      e.sessionId === sessionId &&
+      !e.params.frame.parentId &&
+      e.params.frame.url === to,
+    WAIT
+  );
+  await go(client, sessionId, kind, url);
+  await landed;
+  const here = await outcome(
+    client.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, sessionId)
+  );
+  const snapshot =
+    kind === 'snapshot'
+      ? await outcome(client.send('Page.captureSnapshot', { format: 'mhtml' }, sessionId))
+      : { ok: true };
+  await client.send('Target.closeTarget', { targetId }).catch(() => {});
+  return { kind, landed: here.ok && here.result.result?.value === to, snapshot: snapshot.ok };
+}
+
+export async function cutRedirect(inputs) {
+  const marker = `secret-${inputs.tag}`;
+  const cuts = [];
+  const controls = [];
+  for (const kind of KINDS) {
+    controls.push(await ordinaryOne({ ...inputs, kind }));
+    cuts.push(await cutOne({ ...inputs, kind, marker }));
+  }
+  return { cuts, controls };
 }
 
 const HOP_CHECKS = [
@@ -269,7 +331,7 @@ const HOP_CHECKS = [
   'networkBodyRefused',
 ];
 const CUT_CHECKS = [
-  'navigated',
+  'navigationSent',
   'redirectTarget',
   'commitTarget',
   'detachTarget',
@@ -291,15 +353,28 @@ export function liveHolds(seen) {
         (row.kind !== 'xhr' || row.replayRefused === true)
     );
   return Boolean(
-    control && seen.controlLeaks && hops && seen.frameTreeHidesSecret && seen.alive && !seen.leaked
+    control &&
+      seen.controlLeaks &&
+      hops &&
+      seen.frameTreeHidesSecret &&
+      seen.framedSnapshots &&
+      seen.framedSnapshotsHideSecret &&
+      seen.alive &&
+      !seen.leaked
   );
 }
 
 export function cutHolds(seen) {
+  const one = (cut) =>
+    CUT_CHECKS.every((check) => cut[check] === true) &&
+    cut.readsRefused === true &&
+    cut.leaked === 0 &&
+    cut.protectedUrlDelivered === 0;
   return Boolean(
     seen &&
-      CUT_CHECKS.every((check) => seen[check] === true) &&
-      seen.leaked === 0 &&
-      seen.protectedUrlDelivered === 0
+      KINDS.every((kind) => seen.cuts.some((cut) => cut.kind === kind && one(cut))) &&
+      KINDS.every((kind) =>
+        seen.controls.some((c) => c.kind === kind && c.landed === true && c.snapshot === true)
+      )
   );
 }

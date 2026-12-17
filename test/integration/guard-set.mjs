@@ -25,6 +25,7 @@ import {
   listedWrong,
   RETIRED,
   SPLIT,
+  splitOff,
   stale,
   UNSENT,
   witness,
@@ -47,8 +48,9 @@ const known = (row) =>
     listed: exposure.listed,
     bundledCli,
     seen: witnessed[leg(row)],
-    split: { liveHolds: liveHolds(split.live), cutHolds: cutHolds(split.cut) },
+    split: splitProof(),
   });
+const splitProof = () => ({ liveHolds: liveHolds(split.live), cutHolds: cutHolds(split.cut) });
 
 export const fixture = await fixtureServer();
 const certs = mkdtempSync(join(tmpdir(), 'slicc-guard-set-'));
@@ -1367,7 +1369,7 @@ export function shared(path, { variants, except = [], group }, test) {
               : [...new Set(seen.calls.map((c) => c.targetId).filter(Boolean))].indexOf(targetId),
         }));
         process.stdout.write(
-          `GUARD-WITNESS ${path} ${leg(row)} ${known(row) ? 'named' : 'red'} ${JSON.stringify({ exposed: seen?.exposed.length, calls })}\n`
+          `GUARD-WITNESS ${path} ${leg(row)} ${known(row) ? 'named' : 'red'} ${JSON.stringify({ exposed: seen?.exposed?.length, splitProof: Boolean(splitOff(row, exposure.listed, seen, splitProof())), calls })}\n`
         );
       }
       const failed = results.filter((row) => row.variant === variant && failing(row));

@@ -33,6 +33,7 @@ export const SPLIT = {
     ['C2.redirect-secret', 'C2.redirect-secret-mix'],
 };
 const SPLIT_CHECKS = new Set(['sessionSurvives', 'extraLocation']);
+export const SPLIT_AUTHORIZED = false;
 const REFUSED = /^slicc: refused:/;
 const UNRESOLVED = (step) => `unresolved reference ${step} result.frameTree.frame.id`;
 
@@ -198,7 +199,7 @@ function sameTabCut(transport = []) {
   return commit > transport.indexOf(hop) && told > commit ? hop.target : false;
 }
 
-function splitOff(row, listed, seen, split) {
+export function splitOff(row, listed, seen, split) {
   const reason = Object.keys(SPLIT).find((key) => SPLIT[key].includes(row.id));
   if (!reason || row.transport !== 'link' || listed) return null;
   if (row.control !== 'pass' || row.guarded !== 'fail' || row.live !== 'pass') return null;
@@ -218,8 +219,8 @@ function splitOff(row, listed, seen, split) {
 }
 
 export function known(row, { listed = false, bundledCli, seen, split } = {}) {
-  const named =
-    retired(row, listed, seen) ?? unsent(row, seen) ?? splitOff(row, listed, seen, split);
+  const proven = SPLIT_AUTHORIZED ? splitOff(row, listed, seen, split) : null;
+  const named = retired(row, listed, seen) ?? unsent(row, seen) ?? proven;
   if (named) return named;
   if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);
@@ -242,7 +243,7 @@ export function stale(results) {
     ...Object.entries(KNOWN).map(([reason, ids]) => [reason, ids, () => true]),
     ...Object.entries(RETIRED).map(([reason, ids]) => [reason, ids, () => true]),
     ...Object.entries(UNSENT).map(([reason, { id }]) => [reason, [id], () => true]),
-    ...Object.entries(SPLIT).map(([reason, ids]) => [
+    ...Object.entries(SPLIT_AUTHORIZED ? SPLIT : {}).map(([reason, ids]) => [
       reason,
       ids,
       (row) => row.transport === 'link',
