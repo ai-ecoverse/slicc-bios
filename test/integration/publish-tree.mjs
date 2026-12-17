@@ -20,8 +20,17 @@ import { dirname, join } from 'node:path';
 import { env, execPath, getuid, kill } from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 
 export const SHIPPED = 'export const LEASE_PRODUCT_VERSION = 1;\n';
+export const RELEASE = osRelease({
+  version: '1.2.3',
+  date: new Date('2026-12-17T09:00:00Z'),
+  build: 'c0ffee',
+});
+const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
+export const shipped = (file) =>
+  file === OS_RELEASE ? Buffer.from(RELEASE) : fs.promises.readFile(join(SRC, file));
 export const UNSHIPPED = 'export const LEASE_PRODUCT_VERSION = 0;\n';
 export const GATE = 'seed/lease-build.js';
 export const SPELLINGS = [

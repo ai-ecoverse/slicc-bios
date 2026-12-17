@@ -11,10 +11,12 @@ import {
   AFTER_RELEASE,
   checkout,
   GATE,
+  RELEASE,
   races,
   refusals,
   SHIPPED,
   tree as scratch,
+  shipped,
   step,
   strays,
   swapping,
@@ -27,12 +29,6 @@ const onDisk = (await readdir(src, { recursive: true, withFileTypes: true }))
   .filter((entry) => entry.isFile())
   .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`));
 const tree = [...onDisk, OS_RELEASE].sort();
-const RELEASE = osRelease({
-  version: '1.2.3',
-  date: new Date('2026-12-17T09:00:00Z'),
-  build: 'c0ffee',
-});
-const shipped = (file) => (file === OS_RELEASE ? Buffer.from(RELEASE) : readFile(join(src, file)));
 
 const TOKEN = 'dummy-deploy-token-value';
 const ID = 'dummy-token-id';
@@ -483,7 +479,8 @@ test('a release uploads the bytes it checked, not what src/seed/lease-build.js o
 });
 
 test('a release lists in seven.json the files it checked, not the files src/ holds by the time it’s uploaded', async (t) => {
-  const { src: root, files } = await scratch(t);
+  const { src: root, files: listed } = await scratch(t);
+  const files = [...listed, OS_RELEASE].sort();
   const r2 = cloudflare({ manifest: { branch: 'main', files: ['old/gone.js'] } });
   let changed = false;
   const fetcher = async (...args) => {
@@ -495,10 +492,7 @@ test('a release lists in seven.json the files it checked, not the files src/ hol
     return r2.fetcher(...args);
   };
   await publishSeven({ token: TOKEN, fetcher, root, parallel: 1 });
-  assert.deepEqual(JSON.parse(r2.bucket.get('seven.json')), {
-    branch: 'main',
-    files: [...files, OS_RELEASE].sort(),
-  });
+  assert.deepEqual(JSON.parse(r2.bucket.get('seven.json')), { branch: 'main', files });
   assert.equal(r2.bucket.has('seven/late.js'), false);
   assert.equal(r2.bucket.get('seven/seed/boot.js'), 'export {};\n');
 });
