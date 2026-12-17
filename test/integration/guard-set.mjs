@@ -20,18 +20,8 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import {
-  known as knownRow,
-  listedWrong,
-  RETIRED,
-  SPLIT,
-  splitOff,
-  stale,
-  UNSENT,
-  witness,
-} from './guard-known.mjs';
+import { known as knownRow, listedWrong, RETIRED, stale, UNSENT, witness } from './guard-known.mjs';
 import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
-import { cutHolds, cutRedirect, liveHolds, liveRedirects } from './guard-link-redirect.mjs';
 import { loadFixtureRunner } from './guard-runner-inputs.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
 import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
@@ -42,15 +32,12 @@ const exposure = { listed: false, sample: null };
 const witnessed = {};
 const leg = (row) => `${row.id}@${row.target}/${row.variant}`;
 const bundledCli = CLI_OVERRIDE === undefined ? cli.version : undefined;
-const split = { live: null, cut: null };
 const known = (row) =>
   knownRow(row, {
     listed: exposure.listed,
     bundledCli,
     seen: witnessed[leg(row)],
-    split: splitProof(),
   });
-const splitProof = () => ({ liveHolds: liveHolds(split.live), cutHolds: cutHolds(split.cut) });
 
 export const fixture = await fixtureServer();
 const certs = mkdtempSync(join(tmpdir(), 'slicc-guard-set-'));
@@ -1182,22 +1169,6 @@ export function shared(path, { variants, except = [], group }, test) {
       timeout: 60 * 60 * 1000,
     }, async (t) => {
       const clientFactory = await guardHost(t, path);
-      if (path === 'link' && group === 'rest') {
-        const made = await clientFactory(path)({ target: 'ordinary', variant });
-        const tag = `split-${variant}-${Date.now()}`;
-        const inputs = { ...made, fixture, ordinary: targets.ordinary };
-        try {
-          const attempt = (run) =>
-            run.catch((error) => ({ error: String(error?.message ?? error).slice(0, 300) }));
-          split.live = await attempt(liveRedirects({ ...inputs, tag: `${tag}-live` }));
-          split.cut = await attempt(cutRedirect({ ...inputs, tag: `${tag}-cut` }));
-        } finally {
-          await made.close();
-        }
-        process.stdout.write(
-          `GUARD-SPLIT ${path} ${variant} ${JSON.stringify({ live: liveHolds(split.live), cut: cutHolds(split.cut), ...split })}\n`
-        );
-      }
       const execute = path === 'link' ? (await import('./guard-link-runner.mjs')).run : run;
       for (const target of chosen.targets) {
         trace('run', path, target, variant);
@@ -1300,14 +1271,6 @@ export function shared(path, { variants, except = [], group }, test) {
             )
               return;
             const snapshot = data.calls.snapshot;
-            if (current.id.startsWith('C2.redirect-secret')) {
-              const book = (witnessed[leg({ id: current.id, target, variant })] ??= {});
-              book.transport = transportEvents;
-              book.hops = hopCounts(transportEvents, data.events);
-              book.clientDetached = data.events
-                .filter((e) => e.method === 'Target.detachedFromTarget')
-                .map((e) => e.params?.targetId);
-            }
             evidence.set(current.id, {
               ...(current.id.startsWith('C2.redirect-secret')
                 ? { hops: hopCounts(transportEvents, data.events), cut: cutTrail(transportEvents) }
@@ -1357,7 +1320,6 @@ export function shared(path, { variants, except = [], group }, test) {
         ...Object.values(RETIRED).flat(),
         ...Object.values(UNSENT).map(({ id }) => id),
       ]);
-      if (path === 'link') for (const id of Object.values(SPLIT).flat()) named.add(id);
       for (const row of results.filter((r) => r.variant === variant && named.has(r.id))) {
         const seen = witnessed[leg(row)];
         const calls = (seen?.calls ?? []).map(({ method, refused, listed, about, targetId }) => ({
@@ -1371,7 +1333,7 @@ export function shared(path, { variants, except = [], group }, test) {
               : [...new Set(seen.calls.map((c) => c.targetId).filter(Boolean))].indexOf(targetId),
         }));
         process.stdout.write(
-          `GUARD-WITNESS ${path} ${leg(row)} ${known(row) ? 'named' : 'red'} ${JSON.stringify({ exposed: seen?.exposed?.length, splitProof: Boolean(splitOff(row, exposure.listed, seen, splitProof())), calls })}\n`
+          `GUARD-WITNESS ${path} ${leg(row)} ${known(row) ? 'named' : 'red'} ${JSON.stringify({ exposed: seen?.exposed?.length, calls })}\n`
         );
       }
       const failed = results.filter((row) => row.variant === variant && failing(row));
