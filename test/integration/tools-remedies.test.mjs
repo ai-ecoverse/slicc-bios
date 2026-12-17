@@ -167,11 +167,35 @@ test('round one with and without ncurses, and the two tzdata remedies, timed in 
     await project(page, `ncurses-${i}`, pick(['wasm-ncurses-utils']));
     await project(page, `orig-${i}`, { '@ai-ecoverse/tzdata': 'file:/home/x/orig.tgz' });
     const a = await project(page, `a-${i}`, { '@x/tz-a': 'file:/home/x/tz-a.tgz' });
-    const linkA = await sh(
-      page,
-      `cd ${a}/node_modules/@x/tz-a/share && while read -r to from; do mkdir -p "zoneinfo/\${from%/*}" 2>/dev/null; ln -s "/${a.slice(1)}/node_modules/@x/tz-a/share/zoneinfo/$to" "zoneinfo/$from"; done < links; find zoneinfo -type l | wc -l`
+    const listed = (await sh(page, `cat ${a}/node_modules/@x/tz-a/share/links`)).out;
+    const linkA = await page.evaluate(
+      async ([base, listed]) => {
+        globalThis.expClient ??= await globalThis.sliccKernelClient();
+        const { fs } = globalThis.expClient;
+        const start = performance.now();
+        const made = new Set();
+        let n = 0;
+        for (const line of listed.split('\n').filter(Boolean)) {
+          const [to, from] = line.split(' ');
+          const dir = from.includes('/') ? `${base}/${from.slice(0, from.lastIndexOf('/'))}` : base;
+          if (!made.has(dir)) {
+            made.add(dir);
+            await fs.mkdir(dir, { recursive: true }).catch(() => {});
+          }
+          await fs.symlink(`${base}/${to}`, `${base}/${from}`);
+          n += 1;
+        }
+        return { ms: Math.round(performance.now() - start), n };
+      },
+      [`${a}/node_modules/@x/tz-a/share/zoneinfo`, listed]
     );
-    console.log(`experiment a-${i} links: ${linkA.ms} ms (status ${linkA.status}) ${linkA.out}`);
+    const linkCheck = await sh(
+      page,
+      `find ${a}/node_modules/@x/tz-a/share/zoneinfo -type l | wc -l; TZ=:${a}/node_modules/@x/tz-a/share/zoneinfo/US/Eastern date -d @0 +%Z`
+    );
+    console.log(
+      `experiment a-${i} links: ${linkA.ms} ms for ${linkA.n} fs.symlink calls; ${linkCheck.out}`
+    );
     const b = await project(page, `b-${i}`, { '@x/tz-b': 'file:/home/x/tz-b.tgz' });
     const unpack = await sh(
       page,
