@@ -44,9 +44,9 @@
     "id": "pydata",
     "label": "Python data tools",
     "kind": "project",
-    "description": "numpy, pandas, matplotlib and scipy for Python, about 240 MB on disk.",
+    "description": "numpy, pandas, matplotlib and scipy for Python, about 185 MB on disk.",
     "commands": [],
-    "size": 67079806,
+    "size": 52219093,
     "requires": ["python"],
     "notes": ["scipy lacks only the deprecated scipy.odr."]
   },
