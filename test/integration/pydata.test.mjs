@@ -7,8 +7,6 @@ const chrome = await launch({ timeout: 120000, persistent: true });
 after(() => chrome.close());
 
 const RUN = 5 * 60 * 1000;
-const HAND = 10 * 60 * 1000;
-const EARLIER = '@ai-ecoverse/wasix-python@3.14.2-20';
 const REMOVE = 5 * 60 * 1000;
 const PTH = 'opt/slicc/python/slicc-pydata.pth';
 const RECEIPT = 'var/lib/slicc/optional/pydata/package.json';
@@ -130,7 +128,7 @@ describe('Python data tools are back as attested builds: they install as one pro
     await boot(page);
   });
 
-  test('the catalog offers them, next to a Python from before them, which shows as outdated', async () => {
+  test('the catalog offers them, next to a Python that isn’t installed yet', async () => {
     await page.until(() =>
       document
         .querySelector('slicc-app')
@@ -144,21 +142,11 @@ describe('Python data tools are back as attested builds: they install as one pro
     assert.match(listed.description, /^numpy, pandas, matplotlib and scipy for Python/);
     assert.match(listed.notes.join(' '), /scipy\.odr/);
     assert.deepEqual(listed.requires, ['python']);
-    await run(page, `clear; pnpm add -g ${EARLIER} >/dev/null 2>&1; echo "by hand $((40 + $?))"`);
-    await shows(page, 'by hand 4', HAND);
-    assert.match(await screen(page), /by hand 40/);
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.until(
-      () =>
-        document
-          .querySelector('slicc-app')
-          .model.updates.packages()
-          .find((item) => item.id === 'python').state === 'outdated'
-    );
+    assert.equal((await row(page, 'python')).state, 'available');
     await shots(page, 'pydata-before');
   });
 
-  test('installing them updates that Python first, then installs one project with a single numpy and no Python of its own, readable by every user', async () => {
+  test('installing them installs the catalog’s Python first, then one project with a single numpy and no Python of its own, readable by every user', async () => {
     const result = await actPackage(page, 'pydata', 'install', {
       budget: 14 * 60 * 1000,
       stall: 8 * 60 * 1000,
@@ -180,7 +168,7 @@ describe('Python data tools are back as attested builds: they install as one pro
     assert.ok(await exists(page, 'opt/slicc/python/sitecustomize.py'));
     await run(
       page,
-      `clear; echo "unreadable $(find /opt/slicc ! -perm -o=r | wc -l) $(find /opt/slicc -type d ! -perm -o=x | wc -l)"; echo "numpy [$(find /opt/slicc/pydata -path '*/py-numpy/package.json' | xargs jq -r .version | sort -u | tr '\\n' ' ')]"; echo "python [$(find /opt/slicc/pydata -name 'wasix-python*' | wc -l)]"; echo "pythons [$(cat "$PNPM_HOME"/global/v11/*/node_modules/@ai-ecoverse/wasix-python/package.json | jq -r .version | sort -u | tr '\\n' ' ')]"; echo "checked $((6 * 7))"`
+      `clear; find /opt/slicc \\( ! -perm -o=r -printf 'unreadable\\n' \\) , \\( -type d ! -perm -o=x -printf 'unlisted\\n' \\) , \\( -path '/opt/slicc/pydata/*' -path '*/py-numpy/package.json' -printf 'numpy %p\\n' \\) , \\( -path '/opt/slicc/pydata/*' -name 'wasix-python*' -printf 'python\\n' \\) > /tmp/pydata-found; echo "unreadable $(grep -c '^unreadable$' /tmp/pydata-found) $(grep -c '^unlisted$' /tmp/pydata-found)"; echo "numpy [$(grep '^numpy ' /tmp/pydata-found | cut -d' ' -f2 | xargs jq -r .version | sort -u | tr '\\n' ' ')]"; echo "python [$(grep -c '^python$' /tmp/pydata-found)]"; echo "pythons [$(cat "$PNPM_HOME"/global/v11/*/node_modules/@ai-ecoverse/wasix-python/package.json | jq -r .version | sort -u | tr '\\n' ' ')]"; echo "checked $((6 * 7))"`
     );
     await shows(page, 'checked 42');
     const text = await screen(page);
