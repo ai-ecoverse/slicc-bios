@@ -20,7 +20,7 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import { known as knownRow, listedWrong, stale } from './guard-known.mjs';
+import { known as knownRow, listedWrong, stale, witness } from './guard-known.mjs';
 import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
 import { loadFixtureRunner } from './guard-runner-inputs.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
@@ -29,8 +29,11 @@ import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const { run, summary } = await loadFixtureRunner('standard');
 const exposure = { listed: false, sample: null };
+const witnessed = {};
+const leg = (row) => `${row.id}@${row.target}/${row.variant}`;
 const bundledCli = CLI_OVERRIDE === undefined ? cli.version : undefined;
-const known = (row) => knownRow(row, { listed: exposure.listed, bundledCli });
+const known = (row) =>
+  knownRow(row, { listed: exposure.listed, bundledCli, seen: witnessed[leg(row)] });
 
 export const fixture = await fixtureServer();
 const certs = mkdtempSync(join(tmpdir(), 'slicc-guard-set-'));
@@ -894,6 +897,15 @@ export async function guardHost(
           ledger = await seven
             .evaluate((row) => window.guards.forwarded(row), row)
             .catch(() => ledger);
+          if (vector)
+            witness(
+              witnessed,
+              leg({ id: vector.id, target, variant }),
+              method,
+              params,
+              answer,
+              ledger
+            );
           if (answer.error) {
             if (capture && method === 'Target.attachToTarget') {
               let timer;
@@ -1101,6 +1113,8 @@ export function shared(path, { variants, except = [], group }, test) {
                 'C4.static-cross-site',
                 'C4.script-cross-site',
                 'C3.ordinary-parent-iframes.page',
+                'C2.redirect-secret',
+                'C2.redirect-secret-mix',
               ].includes(current?.id)
             )
               return;

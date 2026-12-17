@@ -401,8 +401,8 @@ function paramRefusal(is, method, params) {
   if (method === 'Page.navigate')
     return is.url(params.url) ? PROTECTED : inherits(params.url) ? INHERITED : null;
   if (URLED.has(method) && is.url(params.url)) return PROTECTED;
-  const urls = COOKIE_READS.has(method) ? [params.urls ?? []].flat() : [];
-  if (urls.some((u) => typeof u === 'string' && is.unparseable(u))) return PROTECTED;
+  const odd = (u, h = URL.parse(u)?.hostname) => !h || (/%|(?:^|\.)xn--/i.test(h) && is.site(u));
+  if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some((u) => odd(u))) return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
   const batch = method === 'Network.setCookies' || method === 'Storage.setCookies';
   const cookies = !batch ? [params] : Array.isArray(params.cookies) ? params.cookies : [null];

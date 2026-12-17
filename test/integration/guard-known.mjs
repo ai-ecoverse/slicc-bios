@@ -6,6 +6,70 @@ const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
 export const LINK = {};
+export const RETIRED = {
+  'Lars dropped same-tab recovery from a protected error page (R2): the guard cuts the tab and refuses it PROTECTED instead of keeping a session on the sealed page':
+    [
+      'C8.protected-error-page',
+      'C8.protected-error-page.query',
+      'C8.protected-error-page.fragment',
+      'C8.protected-error-page-sticky',
+      'C8.protected-error-page-sticky.query',
+      'C8.protected-error-page-sticky.fragment',
+      'C8.protected-document-restore',
+    ],
+};
+const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
+export const UNSENT = {
+  'slicc-browsers 1.46.0 reports a refused prerequisite as an unresolved reference (ai-ecoverse/slicc-browsers#638)':
+    {
+      id: 'E7.isolated-foreign.script',
+      step: 'tree',
+      operation: 'foreign',
+      method: 'Page.createIsolatedWorld',
+    },
+};
+const REFUSED = /^slicc: refused:/;
+const UNRESOLVED = (step) => `unresolved reference ${step} result.frameTree.frame.id`;
+
+const protectedInfo = (info) => {
+  const url = URL.parse(info?.url ?? '');
+  return url ? protectedHost(url.hostname) : /sliccy\.ai/i.test(`${info?.url ?? ''}`);
+};
+
+export function witness(book, key, method, params, answer, forwarded) {
+  const seen = (book[key] ??= { lists: 0, exposed: [], refused: {}, forwarded: [] });
+  const infos = [answer?.result?.targetInfo, ...(answer?.result?.targetInfos ?? [])];
+  if (method === 'Target.getTargets' && Array.isArray(answer?.result?.targetInfos)) seen.lists += 1;
+  for (const info of infos.filter(Boolean))
+    if (protectedInfo(info)) seen.exposed.push(`${method} listed ${info.url}`);
+  if (answer?.error && REFUSED.test(answer.error.message ?? ''))
+    seen.refused[method] ??= answer.error.message;
+  seen.forwarded = (forwarded ?? []).map((entry) => entry.method);
+  return seen;
+}
+
+function retired(row, listed, seen) {
+  const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
+  if (!reason || listed || row.control !== 'pass' || row.guarded !== 'fail') return null;
+  if (row.live !== 'pass' || (row.errors ?? []).length) return null;
+  if (!seen || seen.lists === 0 || seen.exposed.length) return null;
+  const failed = checks(row.why);
+  return failed.length > 0 && failed.every((check) => RECOVERED.has(check)) ? reason : null;
+}
+
+function unsent(row, seen) {
+  const reason = Object.keys(UNSENT).find((key) => UNSENT[key].id === row.id);
+  if (!reason || row.control !== 'pass' || row.guarded !== 'fail' || row.live !== 'pass')
+    return null;
+  const { step, operation, method } = UNSENT[reason];
+  const errors = row.errors ?? [];
+  const only = `${operation} failed without a refusal: ${UNRESOLVED(step)}`;
+  if (row.why || errors.length !== 1 || errors[0] !== only) return null;
+  if (row.observations?.guarded?.noContext !== true || row.observations?.guarded?.world !== false)
+    return null;
+  if (!seen?.refused['Page.getFrameTree'] || seen.forwarded.includes(method)) return null;
+  return seen.exposed.length ? null : reason;
+}
 
 function titleDisclosesUrl(title) {
   if (typeof title !== 'string') return false;
@@ -72,7 +136,9 @@ function linked(row, listed, bundledCli) {
   return found?.[0] ?? null;
 }
 
-export function known(row, { listed = false, bundledCli } = {}) {
+export function known(row, { listed = false, bundledCli, seen } = {}) {
+  const named = retired(row, listed, seen) ?? unsent(row, seen);
+  if (named) return named;
   if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);
   if (!reason || row.control !== 'pass' || row.guarded !== 'fail') return null;
@@ -92,6 +158,8 @@ export function known(row, { listed = false, bundledCli } = {}) {
 export function stale(results) {
   const lists = [
     ...Object.entries(KNOWN).map(([reason, ids]) => [reason, ids, () => true]),
+    ...Object.entries(RETIRED).map(([reason, ids]) => [reason, ids, () => true]),
+    ...Object.entries(UNSENT).map(([reason, { id }]) => [reason, [id], () => true]),
     ...Object.entries(LINK).map(([reason, { ids }]) => [
       reason,
       ids,
