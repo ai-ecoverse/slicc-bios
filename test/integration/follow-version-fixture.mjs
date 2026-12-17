@@ -410,6 +410,12 @@ async function refusedOwner({ hub, owner, page, device }) {
   );
 }
 
+export async function refusingOwner(t, version) {
+  const paired = await pair(t, { owner: fixture(version) });
+  assert.equal(await installed(paired.owner), version);
+  await refusedOwner(paired);
+}
+
 export async function oldOwner(t, version, { before = null, after: upgraded = null } = {}) {
   const paired = await pair(t, { owner: fixture(version) });
   const { owner, page } = paired;
