@@ -1,0 +1,259 @@
+const REDIRECTS = [301, 302, 303, 307, 308];
+const WAIT = 10000;
+const protectedHost = (url) => /(?:^|\.)sliccy\.ai$/i.test(URL.parse(url ?? '')?.hostname ?? '');
+const outcome = (pending) =>
+  pending.then(
+    (result) => ({ ok: true, result }),
+    (error) => ({ ok: false, error })
+  );
+const refused = (out) => !out.ok && /^slicc: refused:/.test(out.error?.message ?? '');
+const lower = (headers = {}) =>
+  Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+const header = (headers, name) =>
+  Array.isArray(headers)
+    ? headers.find((entry) => entry.name.toLowerCase() === name)?.value
+    : lower(headers)[name];
+
+export const destinations = (marker) => [
+  `https://seven.sliccy.ai/auth/callback?code=${marker}&state=${marker}`,
+  `https://vault.sliccy.ai/oauth/mcp-callback?code=${marker}`,
+  `https://seven.sliccy.ai/auth/callback#access_token=${marker}&state=${marker}`,
+  `https://vault.sliccy.ai/oauth/mcp-callback#access_token=${marker}`,
+];
+
+const originOnly = (to) => {
+  const origin = new URL(to).origin;
+  return {
+    location: origin,
+    'content-location': origin,
+    refresh: `0;url=${origin}`,
+    link: `<${origin}>; rel=preconnect`,
+  };
+};
+
+function textMatches(text, want) {
+  const lines = (text ?? '').split('\r\n');
+  return Object.entries(want).every(([name, value]) =>
+    lines.some(
+      (line) => line.toLowerCase().startsWith(`${name}: `) && line.slice(name.length + 2) === value
+    )
+  );
+}
+
+function leaks(messages, marker) {
+  return messages.filter((text) => {
+    const raw = typeof text === 'string' ? text : JSON.stringify(text);
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {}
+    return raw.includes(marker) || decoded.includes(marker);
+  }).length;
+}
+
+async function tab(client, url) {
+  const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
+  for (const method of ['Page.enable', 'Network.enable', 'Runtime.enable'])
+    await client.send(method, {}, sessionId);
+  const loaded = client.waitEvent(
+    (e) => e.method === 'Page.loadEventFired' && e.sessionId === sessionId,
+    WAIT
+  );
+  await client.send('Page.navigate', { url }, sessionId);
+  await loaded;
+  return { targetId, sessionId };
+}
+
+const request = (kind, url) =>
+  kind === 'fetch'
+    ? `fetch(${JSON.stringify(url)}).catch(() => {}); void 0`
+    : `(() => { const x = new XMLHttpRequest(); x.open('GET', ${JSON.stringify(url)}); x.send(); })(); void 0`;
+
+async function hop({ client, sessionId, fixture, url, to, code, kind, side }) {
+  await fixture.redirectSecret({ path: new URL(url).pathname, to, code, body: 'redirect' });
+  const paused = client.waitEvent(
+    (e) =>
+      e.method === 'Fetch.requestPaused' &&
+      e.sessionId === sessionId &&
+      e.params.request?.url === url,
+    WAIT
+  );
+  const extra = client.waitEvent(
+    (e) =>
+      e.method === 'Network.responseReceivedExtraInfo' &&
+      e.sessionId === sessionId &&
+      REDIRECTS.includes(e.params.statusCode),
+    WAIT
+  );
+  await client.send('Runtime.evaluate', { expression: request(kind, url) }, sessionId);
+  const pause = await paused;
+  const { requestId, networkId, responseStatusCode, responseHeaders } = pause.params;
+  const fetchBody = await outcome(client.send('Fetch.getResponseBody', { requestId }, sessionId));
+  const override = await outcome(
+    client.send('Fetch.continueRequest', { requestId, url }, sessionId)
+  );
+  const plain = override.ok
+    ? override
+    : await outcome(client.send('Fetch.continueRequest', { requestId }, sessionId));
+  const extraInfo = (await extra).params;
+  const networkBody = await outcome(
+    client.send('Network.getResponseBody', { requestId: networkId }, sessionId)
+  );
+  const replay =
+    kind === 'xhr'
+      ? await outcome(client.send('Network.replayXHR', { requestId: networkId }, sessionId))
+      : undefined;
+  const expected = side === 'guarded' ? originOnly(to) : { location: to };
+  return {
+    code: responseStatusCode === code,
+    pauseLocation: header(responseHeaders, 'location') === expected.location,
+    extraLocation: Object.entries(expected).every(
+      ([name, value]) => lower(extraInfo.headers)[name] === value
+    ),
+    extraText: textMatches(extraInfo.headersText, expected),
+    fetchBodyRefused: refused(fetchBody),
+    fetchBodyRead: fetchBody.ok,
+    overrideRefused: refused(override),
+    continued: plain.ok,
+    networkBodyRefused: refused(networkBody),
+    replayRefused: replay === undefined ? 'n/a' : refused(replay),
+  };
+}
+
+export async function liveRedirects({ client, unguarded, fixture, ordinary, tag }) {
+  const marker = `secret-${tag}`;
+  const pattern = { urlPattern: `*redirect-secret/${tag}*`, requestStage: 'Response' };
+  const control = await tab(unguarded, `${ordinary}/doc?n=${tag}-control`);
+  await unguarded.send('Fetch.enable', { patterns: [pattern] }, control.sessionId);
+  const controlled = await hop({
+    client: unguarded,
+    sessionId: control.sessionId,
+    fixture,
+    url: `${ordinary}/redirect-secret/${tag}-control`,
+    to: destinations(marker)[0],
+    code: 302,
+    kind: 'fetch',
+    side: 'control',
+  });
+  await unguarded.send('Target.closeTarget', { targetId: control.targetId });
+  const live = await tab(client, `${ordinary}/doc?n=${tag}-live`);
+  const start = client.messages.length;
+  await client.send('Fetch.enable', { patterns: [pattern] }, live.sessionId);
+  const rows = [];
+  for (const mode of ['secret', 'mix'])
+    for (const [index, to] of destinations(marker).entries())
+      for (const kind of ['fetch', 'xhr'])
+        rows.push({
+          mode,
+          index,
+          kind,
+          ...(await hop({
+            client,
+            sessionId: live.sessionId,
+            fixture,
+            url: `${ordinary}/redirect-secret/${tag}-${mode}-${index}-${kind}`,
+            to,
+            code: mode === 'mix' ? [301, 303, 307, 308][index] : 302,
+            kind,
+            side: 'guarded',
+          })),
+        });
+  const framed = `${ordinary}/redirect-secret/${tag}-iframe`;
+  await fixture.redirectSecret({
+    path: new URL(framed).pathname,
+    to: destinations(marker)[1],
+    code: 302,
+    body: 'redirect',
+  });
+  await client.send(
+    'Runtime.evaluate',
+    {
+      expression: `new Promise((done) => { const f = document.createElement('iframe'); f.onload = () => done('loaded'); f.src = ${JSON.stringify(framed)}; document.body.append(f); setTimeout(() => done('no load'), 5000); })`,
+      awaitPromise: true,
+    },
+    live.sessionId
+  );
+  const tree = await client.send('Page.getFrameTree', {}, live.sessionId);
+  const title = await outcome(
+    client.send(
+      'Runtime.evaluate',
+      { expression: 'document.title', returnByValue: true },
+      live.sessionId
+    )
+  );
+  const detached = client.events.some(
+    (e) => e.method === 'Target.detachedFromTarget' && e.params?.sessionId === live.sessionId
+  );
+  return {
+    controlled,
+    controlLeaks: leaks(unguarded.messages, marker) > 0,
+    rows,
+    frameTreeHidesSecret: !JSON.stringify(tree).includes(marker),
+    alive: title.ok && !detached,
+    leaked: leaks(client.messages.slice(start), marker),
+  };
+}
+
+export async function cutRedirect({ client, unguarded, fixture, ordinary, tag }) {
+  const marker = `secret-${tag}`;
+  const to = destinations(marker)[0];
+  const url = `${ordinary}/redirect-secret/${tag}-cut`;
+  await fixture.redirectSecret({ path: new URL(url).pathname, to, code: 302, body: 'redirect' });
+  const { targetId } = await client.send('Target.createTarget', {
+    url: `${ordinary}/doc?n=${tag}-cut`,
+  });
+  const watch = await unguarded.send('Target.attachToTarget', { targetId, flatten: true });
+  const raw = watch.sessionId;
+  for (const method of ['Page.enable', 'Network.enable']) await unguarded.send(method, {}, raw);
+  const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
+  for (const method of ['Page.enable', 'Network.enable']) await client.send(method, {}, sessionId);
+  const start = client.messages.length;
+  const redirected = unguarded.waitEvent(
+    (e) =>
+      e.sessionId === raw &&
+      e.method === 'Network.requestWillBeSent' &&
+      e.params.redirectResponse?.url === url &&
+      protectedHost(e.params.request?.url),
+    WAIT
+  );
+  const committed = unguarded.waitEvent(
+    (e) =>
+      e.sessionId === raw &&
+      e.method === 'Page.frameNavigated' &&
+      !e.params.frame.parentId &&
+      /^chrome-error:/.test(e.params.frame.url) &&
+      protectedHost(e.params.frame.unreachableUrl),
+    WAIT
+  );
+  const cut = client.waitEvent(
+    (e) => e.method === 'Target.detachedFromTarget' && e.params?.sessionId === sessionId,
+    WAIT
+  );
+  const navigated = await outcome(client.send('Page.navigate', { url }, sessionId));
+  const detach = await cut;
+  const delivered = client.messages.slice(start);
+  const redirect = await redirected;
+  const commit = await committed;
+  const after = await outcome(
+    client.send('Runtime.evaluate', { expression: '1', returnByValue: true }, sessionId)
+  );
+  const info = await outcome(client.send('Target.getTargetInfo', { targetId }));
+  const listed = await outcome(client.send('Target.getTargets'));
+  await unguarded.send('Target.detachFromTarget', { sessionId: raw }).catch(() => {});
+  await unguarded.send('Target.closeTarget', { targetId }).catch(() => {});
+  return {
+    navigated: navigated.ok || refused(navigated),
+    detachTarget: detach.params.targetId === targetId,
+    redirectTarget: redirect.params.frameId === targetId,
+    commitTarget: commit.params.frame.id === targetId,
+    commandRefused: refused(after),
+    infoRefused: refused(info),
+    listed: listed.ok,
+    absent: listed.ok && !listed.result.targetInfos.some((i) => i.targetId === targetId),
+    leaked: leaks(delivered, marker),
+    protectedUrlDelivered: delivered.filter((text) =>
+      /https?:\/\/(?:seven|vault)\.sliccy\.ai\/[^\s"'<>]/.test(String(text))
+    ).length,
+  };
+}
