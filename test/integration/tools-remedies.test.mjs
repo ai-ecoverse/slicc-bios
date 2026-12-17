@@ -106,7 +106,7 @@ async function sh(page, command) {
     return {
       ms: Math.round(performance.now() - start),
       status,
-      out: `${stdout ?? ''}${stderr ?? ''}`.trim().slice(-600),
+      out: `${stdout ?? ''}${stderr ?? ''}`.trim().slice(-6000),
     };
   }, command);
 }
