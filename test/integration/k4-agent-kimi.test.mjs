@@ -17,7 +17,7 @@ test('slicc-agent 6.16+: a Kimi device-code sign-in shows its user code, ends wi
     });
   });
   await page.goto('/');
-  await ready(page, ['slicc:/home# ']);
+  await ready(page, ['slicc:/home# '], { tools: 'first' });
   assert.equal(
     await page.evaluate(() => document.documentElement.dataset.transport),
     'extension',

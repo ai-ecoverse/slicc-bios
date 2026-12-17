@@ -12,7 +12,7 @@ test('an agent that failed to start at boot loads the new page adapter once an u
   await page.init(persisted);
   await page.init(storageStub);
   await page.goto('/');
-  await ready(page);
+  await ready(page, undefined, { tools: 'first' });
   await agentUp(page);
   await connectAccount(page, 'amazon-bedrock', KEY);
   const dist = '/opt/agent/node_modules/@ai-ecoverse/slicc-agent/dist';

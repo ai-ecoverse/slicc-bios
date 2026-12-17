@@ -152,7 +152,7 @@ const toolsState = (page) =>
       .find((row) => row.id === 'tools:less')?.state,
   }));
 
-test('a fresh profile’s agent starts once the first seven tools are in: while less still downloads, the agent’s PATH lists the other tools’ placeholders, its prompt names upskill, and less says SLICC is still installing it with exit 127; once the tools land, less runs', {
+test('a fresh profile’s agent starts once the first eight tools are in: while less still downloads, the agent’s PATH lists the other tools’ placeholders, its prompt names upskill, and less says SLICC is still installing it with exit 127; once the tools land, less runs', {
   timeout: 30 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);

@@ -34,6 +34,11 @@
     "label": "ripgrep",
     "first": true
   },
+  "@ai-ecoverse/wasm-ncurses-utils": {
+    "id": "ncurses",
+    "label": "ncurses utilities (tput, clear)",
+    "first": true
+  },
   "@ai-ecoverse/wasm-gawk": {
     "id": "awk",
     "label": "gawk"
@@ -69,10 +74,6 @@
   "@ai-ecoverse/wasm-procps": {
     "id": "procps",
     "label": "procps (ps, free, pgrep)"
-  },
-  "@ai-ecoverse/wasm-ncurses-utils": {
-    "id": "ncurses",
-    "label": "ncurses utilities (tput, clear)"
   },
   "@ai-ecoverse/wasm-mount": {
     "id": "mount",

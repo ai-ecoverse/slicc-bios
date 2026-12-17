@@ -8,7 +8,7 @@ test('slicc-agent 6.12+: without a CORS-free route, a provider that needs one sh
 }, async (t) => {
   const page = await chrome.page(t);
   await page.goto('/');
-  await ready(page, ['slicc:/home# ']);
+  await ready(page, ['slicc:/home# '], { tools: 'first' });
   await agentUp(page);
   const offered = await page.within(5 * 60 * 1000, () => {
     const providers = document.querySelector('slicc-app').model.settings.providers?.() ?? [];

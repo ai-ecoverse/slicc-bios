@@ -57,7 +57,7 @@ test('enforce: a cone agent’s sudo asks the human through the agent’s approv
 }, async (t) => {
   const page = await chrome.page(t);
   await page.goto(`/#${new URLSearchParams({ users: 'enforce' })}`);
-  await ready(page, ['slicc:/home# ']);
+  await ready(page, ['slicc:/home# '], { tools: 'first' });
   await agentUp(page);
   await listsAccount(page, 'amazon-bedrock');
   await connectAccount(page, 'amazon-bedrock', KEY);

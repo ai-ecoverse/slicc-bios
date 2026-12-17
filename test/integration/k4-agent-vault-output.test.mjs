@@ -10,7 +10,7 @@ test('kernel#1099: with a secret in the vault, the agent’s bash shows jq’s a
   t.after(() => chrome.vault.set({ secrets: [] }));
   const page = await chrome.page(t);
   await page.goto('/');
-  await ready(page, ['slicc:/home# ']);
+  await ready(page, ['slicc:/home# '], { tools: 'first' });
   await agentUp(page);
   await listsAccount(page, 'amazon-bedrock');
   await connectAccount(page, 'amazon-bedrock', KEY);
