@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { boot, eventually, run, screen, shows } from './bios.mjs';
 import { devtools as boundPort, debuggerUrl, launch } from './chrome.mjs';
+import { countColor, decodePng } from './png.mjs';
 
 const chrome = await launch({
   args: ['--remote-allow-origins=*', '--host-resolver-rules=MAP *.frame.test 127.0.0.1'],
@@ -124,11 +125,14 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   chrome.overrides.set('/framed-inner.html', '<!doctype html><title>inner</title><h2>Inner</h2>');
   chrome.overrides.set(
     '/framed-outer.html',
-    `<!doctype html><title>outer</title><h1>Outer</h1><iframe src="${framed.href}"></iframe><iframe></iframe>`
+    `<!doctype html><title>outer</title><body style="background:rgb(${ORDINARY})"><h1>Outer</h1><iframe src="${framed.href}"></iframe><iframe></iframe>`
   );
   const marker = (name) => {
     const path = `/marker-${name}-${Date.now()}.html`;
-    chrome.overrides.set(path, '<!doctype html><body style="background:#f00"><h1>PROTECTED</h1>');
+    chrome.overrides.set(
+      path,
+      `<!doctype html><body style="background:rgb(${MARKER})"><h1>PROTECTED</h1>`
+    );
     t.after(() => chrome.overrides.delete(path));
     return { path, href: new URL(path, chrome.url).href };
   };
@@ -144,8 +148,19 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     },
     unguarded.sessionId
   );
-  await chrome.cdp.send('Target.closeTarget', { targetId: opened.targetId });
   assert.equal(loaded.result?.value, 'loaded', 'unguarded, the marker frame loads');
+  await eventually(() => assert.ok(unguarded.committed.includes(control.href)));
+  const captured = await chrome.cdp.send(
+    'Page.captureScreenshot',
+    { format: 'png' },
+    unguarded.sessionId
+  );
+  const seenUnguarded = colors(Buffer.from(captured.data, 'base64'));
+  await chrome.cdp.send('Target.closeTarget', { targetId: opened.targetId });
+  assert.ok(
+    seenUnguarded.marker > MIN_PIXELS && seenUnguarded.ordinary > MIN_PIXELS,
+    `unguarded, the same image check sees the marker and the ordinary parent: ${JSON.stringify(seenUnguarded)}`
+  );
   assert.ok(
     unguarded.committed.includes(control.href),
     `unguarded, the frame watch sees the marker commit: ${JSON.stringify(unguarded.committed)}`
@@ -155,6 +170,11 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     `playwright-cli --runtime devtools open about:blank && playwright-cli --runtime devtools goto ${outer.href} && playwright-cli --runtime devtools screenshot --filename=/tmp/framed.png; echo painted-$?`
   );
   await shows(page, 'painted-0');
+  const framedPixels = colors(await opfsFile(page, '/tmp/framed.png'));
+  assert.ok(
+    framedPixels.ordinary > MIN_PIXELS && framedPixels.marker === 0,
+    `the ordinary screenshot shows the parent and no marker: ${JSON.stringify(framedPixels)}`
+  );
   await run(page, 'playwright-cli --runtime devtools press Tab; echo pressed-$?');
   await shows(page, 'pressed-0');
   const moved = marker('guarded');
@@ -182,8 +202,14 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   const seen = await screen(page);
   assert.doesNotMatch(seen, /shot-timed-out/, seen);
   const painted = /shot-exit-0\b/.test(seen);
-  if (painted) assert.match(seen, /shot-file-written/, seen);
-  else {
+  if (painted) {
+    assert.match(seen, /shot-file-written/, seen);
+    const movedPixels = colors(await opfsFile(page, '/tmp/moved.png'));
+    assert.ok(
+      movedPixels.ordinary > MIN_PIXELS && movedPixels.marker === 0,
+      `the screenshot after the block shows the ordinary parent and no marker: ${JSON.stringify(movedPixels)}`
+    );
+  } else {
     assert.match(seen, /shot-said: slicc: refused:/, seen);
     assert.doesNotMatch(seen, /shot-file-written/, seen);
   }
@@ -197,6 +223,37 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     'no frame committed the protected marker while the frame moved and the screenshot ran'
   );
 });
+
+const ORDINARY = [0, 128, 96];
+const MARKER = [255, 0, 255];
+const MIN_PIXELS = 2000;
+
+function colors(bytes) {
+  const image = decodePng(bytes);
+  assert.ok(image.width > 0 && image.height > 0, 'the screenshot is a non-empty image');
+  return {
+    size: `${image.width}x${image.height}`,
+    ordinary: countColor(image, ORDINARY),
+    marker: countColor(image, MARKER),
+  };
+}
+
+async function opfsFile(page, path) {
+  const data = await page.evaluate(async (path) => {
+    let dir = await navigator.storage.getDirectory();
+    const names = path.split('/').filter(Boolean);
+    const name = names.pop();
+    for (const part of names) dir = await dir.getDirectoryHandle(part);
+    const bytes = new Uint8Array(
+      await (await (await dir.getFileHandle(name)).getFile()).arrayBuffer()
+    );
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 0x8000)
+      text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(text);
+  }, path);
+  return Buffer.from(data, 'base64');
+}
 
 async function frames(t, targetId) {
   const { sessionId } = await chrome.cdp.send('Target.attachToTarget', { targetId, flatten: true });
