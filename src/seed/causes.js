@@ -76,7 +76,7 @@ export const FORWARD_CAUSES = {
   'destination-protected':
     "credentials are never filled in for SLICC's own, loopback, reserved or protected addresses",
   'exit-link':
-    'this host goes through a linked device, which carries no credentialed request yet; send this host through this computer under Network',
+    "this host goes through a linked device whose slicc CLI doesn't carry credentialed requests; update that slicc CLI, or send this host through this computer under Network",
   'exit-tailnet':
     'this host goes through the tailnet, which carries no credentialed request yet; stop using the exit node, or reach this host off the tailnet',
   'extension-outdated':
@@ -113,7 +113,7 @@ export const SCRUB_CAUSES = {
   'destination-protected':
     "a registered MCP call isn't sent to SLICC's own, loopback, reserved or protected addresses",
   'exit-link':
-    'this host goes through a linked device, which carries no scrubbed request yet; send this host through this computer under Network',
+    "this host goes through a linked device whose slicc CLI doesn't carry scrubbed requests; update that slicc CLI, or send this host through this computer under Network",
   'exit-tailnet':
     'this host goes through the tailnet, which carries no scrubbed request yet; stop using the exit node, or reach this host off the tailnet',
   'extension-outdated':

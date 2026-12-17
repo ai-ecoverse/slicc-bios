@@ -134,6 +134,7 @@ function credentialedSelection(
     (!local && loopback(host)) ||
     ownName(host, own) ||
     (literal && reserved(host) && !local) ||
+    carrier?.ownHost?.(host) === true ||
     /^(?:\d+\.)?kernel\.localhost$/.test(host) ||
     protectedUrl(url)
   ) {

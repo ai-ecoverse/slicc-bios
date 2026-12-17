@@ -1,4 +1,5 @@
 import { bareHost, loopback } from './exits.js';
+import { FORWARD_BODY_MAX } from './forward.js';
 import { placementReceiver } from './link-placement.js';
 import { linkUdp } from './link-udp.js';
 import { linkWebSocket } from './link-ws.js';
@@ -612,6 +613,32 @@ async function linkHttp(session, mine, request) {
   return checkRedirect({ ...request, redirect: mode }, response);
 }
 
+const linkRefusal = (message) =>
+  Object.assign(new TypeError(message), { status: 502, code: 'EACCES' });
+
+function credentialedSender(session, mine) {
+  const peer = session.peer();
+  const caps = session.caps();
+  if (!peer || !caps.includes('http') || !caps.includes('credentialed')) return null;
+  const active = () => session.peer() === peer && !session.closed();
+  return {
+    active,
+    traits: {
+      manualRedirects: true,
+      encodedBodies: false,
+      maxRequestBody: FORWARD_BODY_MAX,
+      streamingBodies: true,
+    },
+    fetch: async (request) => {
+      if (!active()) throw linkRefusal('the selected exit changed');
+      const url = new URL(request.url);
+      if (url.protocol !== 'https:' || url.port !== '' || mine(url.hostname))
+        throw linkRefusal('a linked device carries credentials only to https on port 443');
+      return linkHttp(session, mine, { ...request, credentialed: true, redirect: 'manual' });
+    },
+  };
+}
+
 export function linkExit(
   session,
   { id, device = () => null, address, label, browsers = () => [], automatic = false }
@@ -626,7 +653,10 @@ export function linkExit(
     id,
     kind: 'link',
     redirectPolicy: true,
-    credentialed: null,
+    get credentialed() {
+      return credentialedSender(session, mine);
+    },
+    ownHost: mine,
     exitName: () => {
       const named = device();
       return typeof named === 'string' && DEVICE_ID.test(named) ? `device:${named}` : null;
