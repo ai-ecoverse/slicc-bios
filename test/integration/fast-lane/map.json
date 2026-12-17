@@ -1,0 +1,175 @@
+{
+  "shards": 2,
+  "packages": {
+    ".github/slicc-extension-sign-in.json": {
+      "tests": []
+    },
+    "@ai-ecoverse/slicc": {
+      "tests": [
+        "cdp-hidden-world",
+        "cdp-link-worlds",
+        "cdp-linked",
+        "guard-goto-away",
+        "guard-overhead",
+        "guard-set-devtools-apex",
+        "guard-set-devtools-apex-lagging-1",
+        "guard-set-devtools-apex-lagging-2",
+        "guard-set-devtools-idp",
+        "guard-set-devtools-idp-lagging",
+        "guard-set-devtools-rest",
+        "guard-set-devtools-rest-lagging-1",
+        "guard-set-devtools-rest-lagging-2",
+        "guard-set-devtools-seven-1",
+        "guard-set-devtools-seven-2",
+        "guard-set-devtools-seven-lagging-1",
+        "guard-set-devtools-seven-lagging-2",
+        "guard-set-devtools-seven-lagging-3",
+        "guard-set-devtools-vault-1",
+        "guard-set-devtools-vault-2",
+        "guard-set-devtools-vault-lagging-1",
+        "guard-set-devtools-vault-lagging-2",
+        "guard-set-devtools-vault-lagging-3",
+        "guard-set-devtools-vault-x",
+        "guard-set-devtools-vault-x-lagging-1",
+        "guard-set-devtools-vault-x-lagging-2",
+        "guard-set-extension-apex",
+        "guard-set-extension-apex-lagging-1",
+        "guard-set-extension-apex-lagging-2",
+        "guard-set-extension-idp",
+        "guard-set-extension-idp-lagging",
+        "guard-set-extension-rest",
+        "guard-set-extension-rest-lagging-1",
+        "guard-set-extension-rest-lagging-2",
+        "guard-set-extension-seven-1",
+        "guard-set-extension-seven-2",
+        "guard-set-extension-seven-lagging-1",
+        "guard-set-extension-seven-lagging-2",
+        "guard-set-extension-seven-lagging-3",
+        "guard-set-extension-vault-1",
+        "guard-set-extension-vault-2",
+        "guard-set-extension-vault-lagging-1",
+        "guard-set-extension-vault-lagging-2",
+        "guard-set-extension-vault-lagging-3",
+        "guard-set-extension-vault-x",
+        "guard-set-extension-vault-x-lagging-1",
+        "guard-set-extension-vault-x-lagging-2",
+        "guard-set-link-apex",
+        "guard-set-link-apex-lagging-1",
+        "guard-set-link-apex-lagging-2",
+        "guard-set-link-idp",
+        "guard-set-link-idp-lagging",
+        "guard-set-link-rest",
+        "guard-set-link-rest-lagging-1",
+        "guard-set-link-rest-lagging-2",
+        "guard-set-link-seven-1",
+        "guard-set-link-seven-2",
+        "guard-set-link-seven-lagging-1",
+        "guard-set-link-seven-lagging-2",
+        "guard-set-link-seven-lagging-3",
+        "guard-set-link-vault-1",
+        "guard-set-link-vault-2",
+        "guard-set-link-vault-lagging-1",
+        "guard-set-link-vault-lagging-2",
+        "guard-set-link-vault-lagging-3",
+        "guard-set-link-vault-x",
+        "guard-set-link-vault-x-lagging-1",
+        "guard-set-link-vault-x-lagging-2",
+        "inventory",
+        "inventory-tray",
+        "link",
+        "link-cli",
+        "link-cli-browsers",
+        "link-datagrams",
+        "link-exit",
+        "link-folders",
+        "link-hello",
+        "link-sockets",
+        "lost-folder",
+        "pair",
+        "pair-states",
+        "pair-tabs",
+        "remote",
+        "remote-browser-tray",
+        "remote-cdp-accept",
+        "remote-cdp-stock-devtools",
+        "remote-cdp-stock-extension",
+        "remote-cdp-stock-link",
+        "remote-cdp-stock-local",
+        "remote-wait",
+        "remote-webhook",
+        "security-forward-link-cli",
+        "sign-in-link",
+        "stock-clients",
+        "vault",
+        "vault-jerk",
+        "vault-kernel",
+        "vault-sealed",
+        "vault-tokens"
+      ],
+      "shards": 20
+    },
+    "@ai-ecoverse/slicc-serve-bridge": {
+      "tests": ["previews", "previews-relay", "previews-serve", "previews-snapshot", "serve-bridge"]
+    },
+    "@ai-ecoverse/slicc-vault": {
+      "tests": [
+        "guard-native-jerk-create",
+        "guard-native-script-navigation",
+        "security-forward",
+        "security-forward-link-cli"
+      ]
+    },
+    "@biomejs/biome": {
+      "tests": []
+    },
+    "aws4fetch": {
+      "tests": []
+    },
+    "es-module-lexer": {
+      "tests": []
+    },
+    "fake-indexeddb": {
+      "tests": []
+    },
+    "lefthook": {
+      "tests": []
+    },
+    "modern-tar": {
+      "tests": [
+        "base-interrupt",
+        "beta",
+        "beta-boundary",
+        "beta-boundary-pin",
+        "capture-camera",
+        "capture-camera-agent",
+        "fs-notice",
+        "guard-installed-extension-acceptance",
+        "man",
+        "polyglot",
+        "runtime-catalog",
+        "runtime-host",
+        "runtime-missing",
+        "runtime-net",
+        "seven-host-boot",
+        "sw-activation",
+        "tools-gate",
+        "upskill",
+        "zoneinfo"
+      ],
+      "shards": 5
+    },
+    "puppeteer-core": {
+      "tests": [
+        "remote-cdp-stock-devtools",
+        "remote-cdp-stock-extension",
+        "remote-cdp-stock-link",
+        "remote-cdp-stock-local",
+        "sign-in-link",
+        "stock-clients"
+      ]
+    },
+    "semantic-release": {
+      "tests": []
+    }
+  }
+}

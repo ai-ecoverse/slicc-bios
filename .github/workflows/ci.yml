@@ -21,16 +21,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lane:
+    if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
+      glob: ${{ steps.lane.outputs.glob }}
+      shards: ${{ steps.lane.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ">=26.13.0 <27"
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - id: lane
+        env:
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD: ${{ github.sha }}
+        run: node test/integration/fast-lane/lane.mjs
+
   ci:
+    needs: lane
+    if: ${{ !cancelled() }}
     uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.14.1
     secrets:
       AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'npm run test:renovate' || 'npm test' }}
-      test-glob: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,beta-boundary-pin,cdp-link-worlds,follow-guests,follow-pi,link,link-cli,link-cli-browsers,link-datagrams,link-exit,link-folders,link-hello,link-sockets,mnt-modes,pins,pins-releases,support,sweep,tailscale,tailscale-websocket,unshadow,unshadow-users,update,update-command-swap,update-grammars,update-in-place,update-opt-user,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
-      shards: ${{ github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || github.event_name == 'merge_group' && 40 || 20 }}
+      test: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob && format('npm run test:lane -- ''{0}''', needs.lane.outputs.glob) || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'npm run test:renovate' || 'npm test' }}
+      test-glob: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,beta-boundary-pin,cdp-link-worlds,follow-guests,follow-pi,link,link-cli,link-cli-browsers,link-datagrams,link-exit,link-folders,link-hello,link-sockets,mnt-modes,pins,pins-releases,support,sweep,tailscale,tailscale-websocket,unshadow,unshadow-users,update,update-command-swap,update-grammars,update-in-place,update-opt-user,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
+      shards: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob && fromJSON(needs.lane.outputs.shards) || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || github.event_name == 'merge_group' && 40 || 20 }}
       timeout-minutes: 90
       flaky-retry: 3
       strict-tests: |
@@ -115,4 +146,4 @@ jobs:
 
         Severity: deny for a confirmed P1 or P2: a security or secret exposure, data loss, a seven that doesn't boot or update, a regression in a common workflow without a workaround, a behaviour change without its test, or a fix whose test passes without it. A narrow problem with a workaround is P3: comment with a repro and approve. A problem in a pinned package belongs to its own repository (ai-ecoverse/slicc-kernel, ai-ecoverse/homescoop, ai-ecoverse/slicc-agent, ai-ecoverse/slicc-spectrum, ai-ecoverse/slicc-cdp): open it there as an issue.
 
-        Dependency-only pull requests (Renovate's, or a pin bump that changes only package.json and lockfiles): bios tests how seven wires a dependency in, not the dependency's own features (#771). Don't ask for new tests of what the dependency does; the passing integration suite and the pin's provenance (its repository, main, and the integrity) are the evidence. Deny one only for a concrete defect: a test that fails, or is flaky, on the head because of the bump; a bios call site the bump breaks (an API bios uses that was removed or changed); a provenance or integrity mismatch; or a new install script. Notes, and anything you can't judge, are comments, never a denial.
+        Dependency-only pull requests (Renovate's, or a pin bump that changes only package.json and lockfiles): bios tests how seven wires a dependency in, not the dependency's own features (#771). Don't ask for new tests of what the dependency does; the integration tests that ran on it and the pin's provenance (its repository, main, and the integrity) are the evidence: for a bump `test/integration/fast-lane/map.json` names, the full suite on its pull request plus the merge queue's fast lane; for any other, the full suite in the merge queue. Deny one only for a concrete defect: a test that fails, or is flaky, on the head because of the bump; a bios call site the bump breaks (an API bios uses that was removed or changed); a provenance or integrity mismatch; or a new install script. Notes, and anything you can't judge, are comments, never a denial.
