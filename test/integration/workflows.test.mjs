@@ -365,23 +365,33 @@ test('the workflows have no comments but renovate annotations', () => {
   for (const line of ci.split('\n')) if (/^\s*#/.test(line)) assert.match(line, /^\s*# renovate:/);
 });
 
-test('the guard-set vectors run as one file per path, target group and detach variant, so the shards can balance them', async () => {
+test('the guard-set vectors run as files per path, target group, detach variant and part, so the shards can balance them', async () => {
   const { ALL_TARGETS, GROUPS, groupTargets } = await import('./guard-groups.mjs');
   const groups = [...Object.keys(GROUPS), 'rest'];
   for (const group of groups) assert.ok(groupTargets(group).length, `empty ${group} shard`);
   assert.deepEqual(groups.flatMap(groupTargets).sort(), [...ALL_TARGETS].sort());
-  const files = (await readdir(new URL('./', import.meta.url)))
-    .filter((name) => name.startsWith('guard-set-'))
-    .sort();
+  const files = (await readdir(new URL('./', import.meta.url))).filter(
+    (name) => name.startsWith('guard-set-') && name !== 'guard-set-parts.test.mjs'
+  );
+  const parts = new Map();
+  for (const name of files) {
+    const [, base, index] = name.match(/^(.+?)(?:-(\d+))?\.test\.mjs$/);
+    parts.set(base, [...(parts.get(base) ?? []), index ? Number(index) : 0]);
+  }
   const want = ['devtools', 'extension', 'link']
     .flatMap((path) =>
       groups.flatMap((group) => [
-        `guard-set-${path}-${group}-lagging.test.mjs`,
-        `guard-set-${path}-${group}.test.mjs`,
+        `guard-set-${path}-${group}-lagging`,
+        `guard-set-${path}-${group}`,
       ])
     )
     .sort();
-  assert.deepEqual(files, want);
+  assert.deepEqual([...parts.keys()].sort(), want);
+  for (const [base, list] of parts) {
+    const sorted = list.sort((a, b) => a - b);
+    const expected = sorted[0] === 0 ? [0] : sorted.map((_, at) => at + 1);
+    assert.deepEqual(sorted, expected, `${base} is one file or parts 1 to n`);
+  }
 });
 
 test('the pre-commit diff coverage measures every directory of code outside the tests: src and edge', () => {
