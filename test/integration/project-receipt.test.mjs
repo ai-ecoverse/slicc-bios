@@ -235,3 +235,82 @@ test('a retired project whose receipt is cut short still shows, failed with a Re
   await packages.refresh();
   assert.deepEqual(row('olddata'), INSTALLED);
 });
+
+test('installing the data tools next to an outdated Python runs pnpm add -g for the offered Python first, then the project’s pnpm install, and points the project’s .pth at its site-packages', async () => {
+  const PYTHON = '@ai-ecoverse/wasix-python';
+  const OFFERED = '3.15.3-1';
+  const BY_HAND = '3.14.2-20';
+  const at = `${GLOBAL}/python`;
+  const python = (version) => ({
+    [`${at}/package.json`]: JSON.stringify({
+      dependencies: { [PYTHON]: version },
+    }),
+    [`${at}/pnpm-lock.yaml`]: `lockfileVersion: '9.0'\n\npackages:\n\n  '${PYTHON}@${version}':\n    resolution: {}\n\nsnapshots:\n`,
+    [`${at}/node_modules/${PYTHON}/package.json`]: JSON.stringify({
+      name: PYTHON,
+      version,
+    }),
+  });
+  const files = { ...python(BY_HAND) };
+  const { root } = memory(files, new Set());
+  const ran = [];
+  const kernel = {
+    async run(argv, { cwd }) {
+      ran.push(`${cwd} ${argv.join(' ')}`);
+      const added = argv[0] === 'pnpm' && argv[1] === 'add' && argv[3]?.startsWith(`${PYTHON}@`);
+      if (added) Object.assign(files, python(argv[3].slice(PYTHON.length + 1)));
+      if (argv[0] === 'pnpm' && argv[1] === 'install')
+        files['opt/slicc/pydata/node_modules/@ai-ecoverse/py-numpy/package.json'] = JSON.stringify({
+          version: '2.5.4-5',
+          slicc: { python: { sitePackages: 'lib/python3.15/site-packages' } },
+        });
+      return { status: 0, stderr: '' };
+    },
+  };
+  const info = { version: OFFERED, description: 'Python.' };
+  const packages = createPackages({
+    catalog: {
+      entries: entries.filter(({ id }) => id === 'python' || id === 'pydata'),
+      retired: [],
+      npm: {
+        lookAll: async () => new Map([[PYTHON, info]]),
+        offer: async () => info,
+        gate: async () => null,
+      },
+    },
+    root,
+    kernel,
+    global: GLOBAL,
+    ask: async () => true,
+    emit: () => {},
+  });
+  const row = (id) => {
+    const { state, version, offered } = packages.list().find((one) => one.id === id);
+    return [id, state, version, offered];
+  };
+  await packages.refresh();
+  assert.deepEqual(
+    [row('python'), row('pydata')],
+    [
+      ['python', 'outdated', BY_HAND, OFFERED],
+      ['pydata', 'available', null, project.version],
+    ]
+  );
+  await packages.act('pydata', 'install');
+  const steps = ran.filter((line) => / pnpm (add|install) /.test(line));
+  assert.deepEqual(steps, [
+    `/home pnpm add -g ${PYTHON}@${OFFERED}`,
+    '/opt/slicc/pydata pnpm install --frozen-lockfile --trust-lockfile',
+  ]);
+  assert.deepEqual(
+    [row('python'), row('pydata')],
+    [
+      ['python', 'installed', OFFERED, OFFERED],
+      ['pydata', 'installed', project.version, project.version],
+    ]
+  );
+  assert.equal(
+    files['opt/slicc/python/slicc-pydata.pth'],
+    '/opt/slicc/pydata/node_modules/@ai-ecoverse/py-numpy/lib/python3.15/site-packages\n'
+  );
+});
