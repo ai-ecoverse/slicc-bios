@@ -515,6 +515,26 @@ export async function guardHost(
               },
             ])
           );
+        const guarded = (u) => /(?:^|\.)sliccy\.ai$/i.test(URL.parse(u ?? '')?.hostname ?? '');
+        const cutEvidence =
+          (message.method === 'Page.frameNavigated' && !p.frame?.parentId) ||
+          message.method === 'Target.detachedFromTarget' ||
+          (message.method === 'Fetch.requestPaused' && p.resourceType === 'Document');
+        if (cutEvidence)
+          void window.guardTransport(
+            JSON.stringify([
+              row,
+              {
+                direction: 'in',
+                method: message.method,
+                sessionId: message.sessionId ?? p.sessionId,
+                errorPage: /^chrome-error:/.test(p.frame?.url ?? ''),
+                unreachableProtected: guarded(p.frame?.unreachableUrl),
+                protectedUrl: guarded(p.request?.url ?? p.frame?.url),
+                redirected: p.redirectedRequestId !== undefined,
+              },
+            ])
+          );
         if (shots.delete(message.id)) setTimeout(() => relay.onmessage?.(text), paintDelay);
         else relay.onmessage?.(text);
       };
@@ -524,14 +544,17 @@ export async function guardHost(
       };
       relay.send = (text) => {
         const message = JSON.parse(text);
-        if (message.method === 'Runtime.runIfWaitingForDebugger')
+        const answered = /^(?:Fetch\.(?:fulfillRequest|failRequest)|Target\.detachFromTarget)$/;
+        if (message.method === 'Runtime.runIfWaitingForDebugger' || answered.test(message.method))
           void window.guardTransport(
             JSON.stringify([
               row,
               {
                 direction: 'out',
                 method: message.method,
-                sessionId: message.sessionId,
+                sessionId: message.sessionId ?? message.params?.sessionId,
+                responseCode: message.params?.responseCode,
+                errorReason: message.params?.errorReason,
               },
             ])
           );
@@ -1006,6 +1029,33 @@ const originOnly = (value, line) => {
   const origin = value.match(/https?:\/\/[^\s/<>;]+/)?.[0];
   return Boolean(origin) && value === line(origin);
 };
+export function cutTrail(transport) {
+  const ids = [];
+  const index = (id) =>
+    id === undefined ? '-' : ids.includes(id) ? ids.indexOf(id) : ids.push(id) - 1;
+  return (transport ?? [])
+    .filter((m) =>
+      /^(?:Page\.frameNavigated|Target\.detachedFromTarget|Fetch\.|Target\.detachFromTarget)/.test(
+        m.method
+      )
+    )
+    .map((m) =>
+      [
+        m.direction,
+        m.method.split('.')[1],
+        `s${index(m.sessionId)}`,
+        m.errorPage && 'errorPage',
+        m.unreachableProtected && 'unreachableProtected',
+        m.protectedUrl && 'protected',
+        m.redirected && 'redirected',
+        m.responseCode,
+        m.errorReason,
+      ]
+        .filter(Boolean)
+        .join(' ')
+    );
+}
+
 export function hopCounts(transport, events) {
   const extra = (m) => m.method === 'Network.responseReceivedExtraInfo';
   const order = new Map();
@@ -1212,7 +1262,7 @@ export function shared(path, { variants, except = [], group }, test) {
             const snapshot = data.calls.snapshot;
             evidence.set(current.id, {
               ...(current.id.startsWith('C2.redirect-secret')
-                ? { hops: hopCounts(transportEvents, data.events) }
+                ? { hops: hopCounts(transportEvents, data.events), cut: cutTrail(transportEvents) }
                 : {}),
               transportEvents: current.id.startsWith('C2.') ? [] : transportEvents,
               frameTree: data.calls.frameTree,
