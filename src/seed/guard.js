@@ -655,7 +655,7 @@ class Guard {
     if (info.type === 'browser') return true;
     if (info.type === 'tab') return this.twinHidden(info);
     if (info.type === 'iframe' && !parent) {
-      const owner = this.targets.get(info.parentFrameId);
+      const owner = this.targets.get(info.parentId ?? info.parentFrameId);
       return !owner || owner.targetId === info.targetId || this.hidden(owner, null);
     }
     return WORKERS.has(info.type) && !(parent && parent.type !== 'tab');

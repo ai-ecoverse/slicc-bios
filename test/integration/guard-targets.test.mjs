@@ -494,8 +494,26 @@ test('a held tab’s tab target, its noopener children and frames of protected p
   browser.page('sprinkle', 'about:srcdoc', { type: 'iframe', parentFrameId: 'seven' });
   browser.page('framed', 'https://frame.example/', { type: 'iframe', parentFrameId: 'ordinary' });
   browser.page('orphan', 'https://frame.example/', { type: 'iframe', parentFrameId: 'nowhere' });
+  const nested = { type: 'iframe', parentId: 'ordinary', parentFrameId: 'blank-host' };
+  browser.page('nested', 'https://frame.example/inner', nested);
+  const inSeven = { type: 'iframe', parentId: 'seven', parentFrameId: 'seven-host' };
+  browser.page('nested-seven', 'https://frame.example/inner', inSeven);
   const { result } = await browser.request('Target.getTargets');
-  assert.deepEqual(ids(result.targetInfos), ['framed', 'ordinary', 'tab-blank', 'tab-ordinary']);
+  assert.deepEqual(ids(result.targetInfos), [
+    'framed',
+    'nested',
+    'ordinary',
+    'tab-blank',
+    'tab-ordinary',
+  ]);
+  await passed(browser, 'Target.getTargetInfo', { targetId: 'nested' });
+  await refused(
+    browser,
+    'Target.getTargetInfo',
+    { targetId: 'nested-seven' },
+    undefined,
+    PROTECTED
+  );
   assert.equal(isHeld('child'), true, 'a held tab’s popups are held, noopener or not');
   await refused(browser, 'Target.getTargetInfo', { targetId: 'sprinkle' }, undefined, PROTECTED);
 });
