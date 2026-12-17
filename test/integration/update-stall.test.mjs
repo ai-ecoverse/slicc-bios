@@ -4,6 +4,7 @@ import { after, test } from 'node:test';
 import { boot } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
+import { shorter } from './limits.mjs';
 
 const chrome = await launch({ tools: false, timeout: 120000, intercept: [] });
 const registry = await fakeCatalog(chrome.cdp);
@@ -16,6 +17,7 @@ const locked = JSON.parse(
 const older =
   'sha512-pusddMmR2Y7k1fSDtF8vCNzPcpe4LCPEvwPhsxhnx9V7NmMcdudBvPE1nKLzetnqNQtXLjVaMNvKPxzrLO9KGw==';
 const files = ['package.json', 'package-lock.json', 'pnpm-lock.yaml'];
+const IDLE = 10;
 
 async function downgrade() {
   for (const file of files) {
@@ -33,10 +35,9 @@ const row = (page) =>
       .find((item) => item.id === 'bios')
   );
 
-test('an update whose pnpm goes quiet is stopped after 3 minutes, fails its row saying so, and lets go of the packages lock', {
-  timeout: 15 * 60 * 1000,
-}, async (t) => {
+test('an update whose pnpm goes quiet is stopped after its idle limit, fails its row saying so, and lets go of the packages lock', async (t) => {
   const page = await chrome.page(t);
+  await shorter(chrome, { PNPM_IDLE: IDLE });
   registry.reset();
   await downgrade();
   await boot(page, ['slicc:/home# ', 'slicc:/home$ '], { tools: false });
@@ -49,14 +50,18 @@ test('an update whose pnpm goes quiet is stopped after 3 minutes, fails its row 
     const { held = [] } = await navigator.locks.query();
     return held.some(({ name }) => name === 'slicc-packages');
   });
-  const bios = await page.within(8 * 60 * 1000, () => {
+  const bios = await page.within((IDLE + 60) * 1000, () => {
     const item = document
       .querySelector('slicc-app')
       .model.updates.list()
       .find((entry) => entry.id === 'bios');
     return item?.state === 'failed' && item;
   });
-  assert.match(bios.log ?? '', /\npnpm wrote nothing for 180 s$/, JSON.stringify(bios));
+  assert.match(
+    bios.log ?? '',
+    new RegExp(`\\npnpm wrote nothing for ${IDLE} s$`),
+    JSON.stringify(bios)
+  );
   assert.ok(
     registry.asked.some((url) => registry.hold.test(url)),
     'the update asked npm for the held tarball'
