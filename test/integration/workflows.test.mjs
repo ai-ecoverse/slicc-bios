@@ -7,13 +7,26 @@ import { fileURLToPath } from 'node:url';
 const read = (path) => readFile(new URL(`../../${path}`, import.meta.url), 'utf8');
 const ci = await read('.github/workflows/ci.yml');
 const pkg = JSON.parse(await read('package.json'));
-const input = (name) => ci.match(new RegExp(`\\n {6}${name}: (.+)\\n`))?.[1];
-const block = (name) => ci.match(new RegExp(`\\n {6}${name}: \\|\\n((?: {8}.*\\n)+)`))?.[1];
+const pipeline = ci.slice(ci.indexOf('\n  ci:\n'));
+const input = (name) => pipeline.match(new RegExp(`\\n {6}${name}: (.+)\\n`))?.[1];
+const block = (name) => pipeline.match(new RegExp(`\\n {6}${name}: \\|\\n((?: {8}.*\\n)+)`))?.[1];
 const renovate =
   "github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-')";
+const subset = `needs.lane.outputs.lane == 'full' && ${renovate}`;
+const LANE = {
+  test: "github.event_name == 'merge_group' && needs.lane.outputs.glob && format('npm run test:lane -- ''{0}''', needs.lane.outputs.glob) || ",
+  'test-glob': "github.event_name == 'merge_group' && needs.lane.outputs.glob || ",
+  shards:
+    "github.event_name == 'merge_group' && needs.lane.outputs.glob && fromJSON(needs.lane.outputs.shards) || ",
+};
+const lane = (name) =>
+  input(name)?.match(
+    /^\$\{\{ (github\.event_name == 'merge_group' && needs\.lane\.[^|]+\|\| )/
+  )?.[1];
 const pick = (name) =>
   input(name)
-    ?.match(/^\$\{\{ (.+) && (.+) \|\| (.+) \}\}$/)
+    ?.replace(LANE[name], '')
+    .match(/^\$\{\{ (.+) && (.+) \|\| (.+) \}\}$/)
     ?.slice(1) ?? [];
 const secrets = ['AWS_BEARER_TOKEN_BEDROCK', 'PIPELINE_RELEASE_SECRET_1']
   .map((name) => `      ${name}: \${{ secrets.${name} }}\n`)
@@ -35,11 +48,11 @@ test('CI uses the pinned shared pipeline; the cutover candidate, lease interop, 
   assert.match(version, /^3\.\d+\.\d+$/);
   assert.ok(
     ci.includes(
-      `\njobs:\n  ci:\n    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v${version}\n    secrets:\n${secrets}    with:\n`
+      `\n  ci:\n    needs: lane\n    if: \${{ !cancelled() }}\n    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v${version}\n    secrets:\n${secrets}    with:\n`
     ),
     'the ci job calls the pipeline at the package version and passes it only the reviewers’ Bedrock token and release slot 1, each under its own name'
   );
-  assert.deepEqual(ci.split('\njobs:\n')[1].match(/^ {2}[a-z-]+:$/gm), ['  ci:']);
+  assert.deepEqual(ci.split('\njobs:\n')[1].match(/^ {2}[a-z-]+:$/gm), ['  lane:', '  ci:']);
 });
 
 test('the broker row is required whenever its inputs change, on PRs and main merge groups', async () => {
@@ -228,7 +241,7 @@ test('the pipeline picks its runners, splits a merge group over 40 shards and a 
   assert.doesNotMatch(ci, /vars\./);
   assert.equal(
     input('shards'),
-    `\${{ ${renovate} && 4 || github.event_name == 'merge_group' && 40 || 20 }}`
+    `\${{ ${LANE.shards}${subset} && 4 || github.event_name == 'merge_group' && 40 || 20 }}`
   );
   assert.equal(input('timeout-minutes'), '90');
   assert.match(input('review-prompt'), /^\|$/);
@@ -265,9 +278,9 @@ test('the review prompt judges a dependency-only pull request on the suite and p
 });
 
 test('the shards split exactly the files npm test runs, on the Node the package asks for, with Chrome for Testing and no browser download from Playwright or Puppeteer', () => {
-  assert.deepEqual(pick('test'), [renovate, "'npm run test:renovate'", "'npm test'"]);
+  assert.deepEqual(pick('test'), [subset, "'npm run test:renovate'", "'npm test'"]);
   const [when, fast, full] = pick('test-glob');
-  assert.equal(when, renovate);
+  assert.equal(when, subset);
   assert.equal(full, "'test/integration/*.test.mjs'");
   assert.ok(pkg.scripts.test.endsWith(` ${full}`), pkg.scripts.test);
   assert.equal(pkg.scripts['test:renovate'], pkg.scripts.test.replace(full, fast));
@@ -407,7 +420,7 @@ test('the pre-commit diff coverage measures every directory of code outside the 
   assert.deepEqual(outside, [], 'code in a directory the diff coverage doesn’t measure');
 });
 
-test('a Renovate pin bump runs on its pull request only the files that caught a bump before, on 4 shards, and the merge queue runs every file', async () => {
+test('a Renovate pin bump the fast lane would send to the full suite runs on its pull request only the files that caught a bump before, on 4 shards; one the fast lane takes runs every file on its pull request', async () => {
   const [, fast] = pick('test-glob');
   const [, names] = fast.match(/^'test\/integration\/\{([\w,-]+)\}\.test\.mjs'$/) ?? [];
   assert.ok(names, fast);
@@ -420,4 +433,40 @@ test('a Renovate pin bump runs on its pull request only the files that caught a 
   assert.ok(!list.some((name) => name.startsWith('guard-set-')), 'guard-set runs in full only');
   assert.match(renovate, /^github\.event\.pull_request\.user\.login == 'renovate\[bot\]' && /);
   assert.doesNotMatch(renovate, /merge_group|event_name/);
+  for (const name of Object.keys(LANE)) assert.equal(lane(name), LANE[name], name);
+});
+
+test('the fast lane reads only the pull request or merge group diff, on a hosted runner with read-only contents and no secret, and only a merge group takes its glob', () => {
+  const job = ci.split('\njobs:\n')[1].split('\n  ci:\n')[0];
+  assert.match(
+    job,
+    /^ {2}lane:\n {4}if: github\.event_name == 'merge_group' \|\| github\.event_name == 'pull_request'\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 5\n {4}permissions:\n {6}contents: read\n {4}outputs:\n {6}lane: \$\{\{ steps\.lane\.outputs\.lane \}\}\n {6}glob: \$\{\{ steps\.lane\.outputs\.glob \}\}\n {6}shards: \$\{\{ steps\.lane\.outputs\.shards \}\}\n/
+  );
+  assert.match(
+    job,
+    /\n {6}- uses: actions\/checkout@[0-9a-f]{40}\n {8}with:\n {10}fetch-depth: 2\n {10}persist-credentials: false\n/
+  );
+  assert.match(job, /\n {6}- run: npm ci --ignore-scripts\n/);
+  assert.match(
+    job,
+    /\n {6}- id: lane\n {8}env:\n {10}BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}\n {10}HEAD: \$\{\{ github\.sha \}\}\n {8}run: node test\/integration\/fast-lane\/lane\.mjs\n/
+  );
+  for (const [name, prefix] of Object.entries(LANE))
+    assert.ok(
+      prefix.startsWith("github.event_name == 'merge_group' && needs.lane.outputs.glob"),
+      name
+    );
+  assert.doesNotMatch(job, /secrets\.|write|continue-on-error/);
+  for (const line of job.split('\n')) {
+    const used = line.match(/^\s+(?:- )?uses:\s+(\S+)\s*$/);
+    if (used) assert.match(used[1], /^actions\/[\w-]+@[0-9a-f]{40}$/);
+    const node = line.match(/^\s+node-version: (.+)$/);
+    if (node) assert.equal(node[1], input('node-version'));
+    assert.ok(
+      !/\$\{\{/.test(line) || !/^\s+(?:- )?run:/.test(line),
+      `no expression in a run line: ${line}`
+    );
+  }
+  assert.equal(pkg.scripts['test:lane'], pkg.scripts.test.replace(/ '[^']+'$/, ''));
+  assert.equal(pkg.scripts['pretest:lane'], pkg.scripts.pretest);
 });

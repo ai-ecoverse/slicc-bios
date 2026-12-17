@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { browserFree, outsideGit } from './browser-free.mjs';
+import { MAP, owners, SIGN_IN } from './fast-lane/lane.mjs';
+import { reach } from './fast-lane/reach.mjs';
+
+const node = promisify(execFile);
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const LANE = join(ROOT, 'test/integration/fast-lane/lane.mjs');
+const read = (path) => readFile(join(ROOT, path), 'utf8');
+const scratch = mkdtempSync(join(tmpdir(), 'fast-lane-'));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+const pkg = JSON.parse(await read('package.json'));
+const lock = JSON.parse(await read('package-lock.json'));
+const signIn = JSON.parse(await read(SIGN_IN));
+const GATED = new RegExp(
+  (await read('test/integration/pins-fixture.mjs')).match(/\nconst GATED =\n {2}\/(.+)\/;\n/)[1]
+);
+
+const git = (cwd, ...args) =>
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'user.name=fast lane',
+      '-c',
+      'user.email=fast-lane@example.com',
+      '-c',
+      'commit.gpgsign=false',
+      ...args,
+    ],
+    { cwd, encoding: 'utf8', env: outsideGit(process.env) }
+  ).trim();
+
+function put(dir, files) {
+  const paths = Object.keys(files);
+  for (const [path, text] of Object.entries(files)) {
+    const at = join(dir, path);
+    if (text === null) rmSync(at, { force: true });
+    else {
+      mkdirSync(dirname(at), { recursive: true });
+      writeFileSync(at, typeof text === 'string' ? text : `${JSON.stringify(text, null, 2)}\n`);
+    }
+  }
+  if (paths.length) git(dir, 'add', '-A', '--', ...paths);
+}
+
+function repo(change) {
+  const dir = mkdtempSync(join(scratch, 'repo-'));
+  git(dir, 'init', '--quiet', '--initial-branch=main');
+  put(dir, {
+    'package.json': pkg,
+    'package-lock.json': lock,
+    [SIGN_IN]: signIn,
+    'src/bios.js': 'export {};\n',
+    'test/integration/quiet.test.mjs': "import { test } from 'node:test';\n",
+    'test/integration/page.test.mjs': "import { launch } from './chrome.mjs';\n",
+  });
+  git(dir, 'commit', '--quiet', '-m', 'base');
+  const base = git(dir, 'rev-parse', 'HEAD');
+  put(dir, change(structuredClone({ pkg, lock, signIn })));
+  git(dir, 'commit', '--quiet', '--allow-empty', '-m', 'head');
+  return { dir, base, head: git(dir, 'rev-parse', 'HEAD') };
+}
+
+async function lane(change, shas = (base, head) => ({ BASE: base, HEAD: head })) {
+  const { dir, base, head } = repo(change);
+  const output = join(dir, 'output');
+  writeFileSync(output, '');
+  const { stdout } = await node('node', [LANE], {
+    cwd: dir,
+    env: { ...outsideGit(process.env), ...shas(base, head), GITHUB_OUTPUT: output },
+  });
+  const lines = readFileSync(output, 'utf8').split('\n').filter(Boolean);
+  return { said: stdout.trim(), ...Object.fromEntries(lines.map((line) => line.split(/=(.*)/s))) };
+}
+
+const bump = (name, version) => (old) => {
+  old.pkg.devDependencies[name] = version;
+  old.lock.packages[''].devDependencies[name] = version;
+  Object.assign(old.lock.packages[`node_modules/${name}`], {
+    version,
+    integrity: `sha512-${Buffer.from(`${name}@${version}`).toString('base64')}`,
+  });
+  return { 'package.json': old.pkg, 'package-lock.json': old.lock };
+};
+
+test('a tooling bump runs lint and the browser-free tests on 2 shards', async () => {
+  const ran = await lane(bump('@biomejs/biome', '9.9.9'));
+  assert.deepEqual(
+    [ran.lane, ran.glob, ran.shards],
+    ['tooling', 'test/integration/quiet.test.mjs', '2'],
+    ran.said
+  );
+  assert.equal(
+    ran.said,
+    'fast lane: tooling for @biomejs/biome: lint, the browser-free tests on 2 shards'
+  );
+});
+
+test('a runtime pin runs the browser-free tests and every file that reaches the package, on its shards', async () => {
+  const ran = await lane(bump('@ai-ecoverse/slicc', '9.9.9'));
+  const files = ['quiet', ...MAP.packages['@ai-ecoverse/slicc'].tests].sort();
+  assert.deepEqual(
+    [ran.lane, ran.glob, ran.shards],
+    ['pins', `test/integration/{${files.join(',')}}.test.mjs`, '20'],
+    ran.said
+  );
+});
+
+test('the extension sign-in pin, which only the browser-free tests read, runs them with lint', async () => {
+  const ran = await lane((old) => ({
+    [SIGN_IN]: { ...old.signIn, tag: 'v9.9.9', sha256: 'f'.repeat(64) },
+  }));
+  assert.deepEqual(
+    [ran.lane, ran.glob, ran.shards],
+    ['tooling', 'test/integration/quiet.test.mjs', '2'],
+    ran.said
+  );
+});
+
+test('every other group runs the full suite and says why', async (t) => {
+  const cases = [
+    [
+      'a source file',
+      () => ({ 'src/bios.js': 'export const x = 1;\n' }),
+      'the group changes src/bios.js',
+    ],
+    [
+      "seven's own pins",
+      () => ({ 'src/packages/package.json': '{}\n' }),
+      'the group changes src/packages/package.json',
+    ],
+    [
+      'a script',
+      (old) => ({ 'package.json': { ...old.pkg, scripts: { ...old.pkg.scripts, x: 'true' } } }),
+      'package.json changes more than devDependencies',
+    ],
+    [
+      'a new devDependency',
+      (old) => ({
+        'package.json': { ...old.pkg, devDependencies: { ...old.pkg.devDependencies, x: '1.0.0' } },
+      }),
+      'package.json adds or removes a devDependency',
+    ],
+    [
+      'a gated pin',
+      bump('@ai-ecoverse/slicc-cdp', '9.9.9'),
+      '@ai-ecoverse/slicc-cdp has no fast lane',
+    ],
+    [
+      'a package the harness reaches',
+      bump('ws', '9.9.9'),
+      '@ai-ecoverse/slicc-shared-web has no fast lane',
+    ],
+    [
+      'a lockfile entry no devDependency reaches',
+      (old) => {
+        old.lock.packages['node_modules/stray'] = { version: '1.0.0' };
+        return { 'package-lock.json': old.lock };
+      },
+      'no devDependency reaches the changed node_modules/stray',
+    ],
+    [
+      'a new install script',
+      (old) => {
+        const changed = bump('@biomejs/biome', '9.9.9')(old);
+        old.lock.packages['node_modules/@biomejs/biome'].hasInstallScript = true;
+        return changed;
+      },
+      'package-lock.json gives node_modules/@biomejs/biome an install script',
+    ],
+    ['no change', () => ({}), 'the group changes no file'],
+  ];
+  for (const [name, change, why] of cases)
+    await t.test(name, async () => {
+      const ran = await lane(change);
+      assert.equal(ran.lane, 'full', ran.said);
+      assert.equal(ran.glob, undefined);
+      assert.ok(ran.said.includes(why), `${ran.said} names ${why}`);
+    });
+});
+
+test("a pull request's merge commit is read against its first parent, so the pull request runs the full suite exactly when the queue would take the fast lane", async () => {
+  const fast = await lane(bump('@biomejs/biome', '9.9.9'), (_, head) => ({ HEAD: head }));
+  assert.deepEqual(
+    [fast.lane, fast.glob],
+    ['tooling', 'test/integration/quiet.test.mjs'],
+    fast.said
+  );
+  const full = await lane(
+    () => ({ 'src/bios.js': 'export const y = 2;\n' }),
+    (_, head) => ({ HEAD: head })
+  );
+  assert.equal(full.lane, 'full', full.said);
+});
+
+test('a lane that cannot read the group runs the full suite', async () => {
+  const ran = await lane(bump('@biomejs/biome', '9.9.9'), (base) => ({
+    BASE: base,
+    HEAD: '0'.repeat(40),
+  }));
+  assert.equal(ran.lane, 'full', ran.said);
+  assert.match(ran.said, /^fast lane: full suite, since the lane failed: git diff /);
+});
+
+test('the fast-lane map lists exactly the files beyond the browser-free ones that reach each package, and no package seven ships, the pins tests gate or the harness reaches', async () => {
+  const free = new Set(browserFree(ROOT));
+  const names = Object.keys(MAP.packages).filter((name) => name !== SIGN_IN);
+  const reached = reach(ROOT, names);
+  const shipped = new Set();
+  for (const file of [
+    'src/packages/package.json',
+    'src/packages/agent/package.json',
+    'src/packages/tailscale/package.json',
+  ])
+    for (const name of Object.keys(JSON.parse(await read(file)).dependencies ?? {}))
+      shipped.add(name);
+  const harness = owners(lock);
+  for (const name of names) {
+    assert.ok(pkg.devDependencies[name], `${name} is a devDependency`);
+    assert.doesNotMatch(name, GATED, `${name} is gated`);
+    assert.ok(!shipped.has(name), `${name} ships in seven`);
+    assert.ok(
+      !harness.get(`node_modules/${name}`)?.has('@ai-ecoverse/slicc-shared-web'),
+      `the harness reaches ${name}`
+    );
+    const want = reached[name]
+      .filter((file) => !free.has(file))
+      .map((file) => file.slice('test/integration/'.length, -'.test.mjs'.length))
+      .sort();
+    assert.deepEqual(MAP.packages[name].tests, want, name);
+  }
+  assert.deepEqual(Object.keys(MAP.packages), Object.keys(MAP.packages).sort());
+});
+
+test('only real-extension.mjs reads the sign-in pin, and every browser test that uses SIGN_IN_RELEASE is in its lane', async () => {
+  const dir = join(ROOT, 'test/integration');
+  const users = execFileSync('git', ['grep', '-l', '-e', 'SIGN_IN_RELEASE', '--', dir], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: outsideGit(process.env),
+  })
+    .split('\n')
+    .filter((file) => file.endsWith('.test.mjs'))
+    .map((file) => file.slice('test/integration/'.length, -'.test.mjs'.length));
+  const free = new Set(browserFree(ROOT).map((file) => file.slice(17, -9)));
+  assert.deepEqual(
+    users.filter((name) => !free.has(name)),
+    MAP.packages[SIGN_IN].tests
+  );
+  const importers = [];
+  for (const file of execFileSync('git', ['ls-files', '--', 'test'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: outsideGit(process.env),
+  })
+    .split('\n')
+    .filter((path) => /\.m?js$/.test(path)))
+    if (/^import \w+ from '[./]+\/\.github\/slicc-extension-sign-in\.json'/m.test(await read(file)))
+      importers.push(file);
+  assert.deepEqual(importers, ['test/integration/real-extension.mjs']);
+});
