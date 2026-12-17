@@ -347,6 +347,9 @@ test('a redirect whose Location names seven is shown, its bodies and a replay of
   const replay = { requestId: 'fetch-1', url: OTHER };
   await refused(browser, 'Fetch.continueRequest', replay, session, PROTECTED);
   await refused(browser, 'Page.navigate', { url: `${OTHER}#again` }, session, PROTECTED);
+  browser.page('second', ORDINARY);
+  const other = await browser.attach('second');
+  await passed(browser, 'Page.navigate', { url: OTHER }, other);
   await passed(browser, 'Fetch.continueRequest', { requestId: 'fetch-1' }, session);
   emit('Network.requestWillBeSent', {
     requestId: 'net-1',
@@ -363,6 +366,9 @@ test('a redirect whose Location names seven is shown, its bodies and a replay of
   assert.deepEqual(browser.events('Network.requestWillBeSentExtraInfo').at(-1).params.headers, {
     Cookie: 'sid=1',
   });
+  browser.navigate('ordinary', `${ORDINARY}/elsewhere`);
+  await flush();
+  await passed(browser, 'Page.navigate', { url: OTHER }, session);
 });
 
 test('a cookie read naming an unparseable URL is refused; one naming seven is filtered', async (t) => {

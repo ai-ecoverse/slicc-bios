@@ -79,12 +79,10 @@ const BODIES = words(`
 const PAUSED = words(`
   Fetch.continueRequest Fetch.continueResponse Fetch.continueWithAuth Fetch.fulfillRequest
   Fetch.failRequest Fetch.getResponseBody`);
-const URLED = words(
-  'Target.createTarget Page.getResourceContent Page.searchInResource Fetch.continueRequest'
-);
-const COOKIE_READS = words(
-  'Network.getCookies Network.getAllCookies Storage.getCookies Page.getCookies'
-);
+const URLED = words(`
+  Target.createTarget Page.getResourceContent Page.searchInResource Fetch.continueRequest`);
+const COOKIE_READS = words(`
+  Network.getCookies Network.getAllCookies Storage.getCookies Page.getCookies`);
 const COOKIE_WRITES = words(`
   Network.setCookie Network.setCookies Network.deleteCookies Storage.setCookies Page.deleteCookie`);
 const STORAGE = /^(?:Storage|IndexedDB|CacheStorage|DOMStorage|FileSystem|ServiceWorker)\./;
@@ -98,9 +96,8 @@ const TARGETED = words(`
   Target.detachFromTarget Browser.getWindowForTarget`);
 const TAB_COMMANDS = words(`
   Target.setAutoAttach Runtime.runIfWaitingForDebugger Target.getTargetInfo Target.detachFromTarget`);
-const PERMISSIONS = words(
-  'Browser.grantPermissions Browser.setPermission Browser.resetPermissions'
-);
+const PERMISSIONS = words(`
+  Browser.grantPermissions Browser.setPermission Browser.resetPermissions`);
 const WORKERS = words('worker shared_worker service_worker worklet');
 const GUARDED_TYPES = words('page iframe background_page webview other');
 const ORIGIN_KEYS = words(`
@@ -418,7 +415,7 @@ class Guard {
     this.next = GUARD_IDS;
     const maps = 'internals calls targets sessions guardians privates attaching lanes held';
     for (const name of maps.split(' ')) this[name] = new Map();
-    for (const name of ['shown', 'cut', 'contexts', 'moving']) this[name] = new Set();
+    for (const name of ['shown', 'cut', 'contexts']) this[name] = new Set();
     this.events = Promise.resolve();
     this.closed = false;
     this.guarded = { onmessage: null, onclose: null };
@@ -519,7 +516,7 @@ class Guard {
     if (session?.type === 'tab' && !TAB_COMMANDS.has(method)) return TAB_ONLY;
     const plain = domainRefusal(method, params, !session) ?? paramRefusal(this.is, method, params);
     const replay = /^(?:Fetch\.continueRequest|Page\.navigate)$/.test(method) && params.url;
-    if (plain || this.moving.has(`${replay}`.split('#')[0])) return plain ?? PROTECTED;
+    if (plain || session?.moving.has(`${replay}`.split('#')[0])) return plain ?? PROTECTED;
     if (TARGETED.has(method)) return this.targetRefusal(method, params, session);
     if (STORAGE.test(method) || PERMISSIONS.has(method)) return this.storageRefusal(method, params);
     if (method === 'Target.disposeBrowserContext')
@@ -776,7 +773,9 @@ class Guard {
     if (method === 'Page.frameNavigated' && params.frame?.id) {
       guardian.frames.set(params.frame.id, params.frame);
       if (this.framesProtected(guardian)) this.lose(targetId, true);
-      if (!params.frame.parentId) guardian.committed?.();
+      if (params.frame.parentId) return;
+      guardian.committed?.();
+      for (const e of this.sessions.values()) if (e.targetId === targetId) e.moving.clear();
     }
     if (method === 'Inspector.detached' || method === 'Inspector.targetCrashed')
       this.lose(targetId, false);
@@ -837,8 +836,9 @@ class Guard {
   adopt(sessionId, targetId, parent = undefined, type = this.targets.get(targetId)?.type) {
     if (this.sessions.has(sessionId)) return;
     const entry = { targetId, parent, type, ...worlds() };
-    for (const name of ['requests', 'extras', 'hops']) entry[name] = new Map();
-    for (const name of ['hiddenRequests', 'unread', 'paused', 'streams']) entry[name] = new Set();
+    for (const name of 'requests extras hops'.split(' ')) entry[name] = new Map();
+    for (const name of words('hiddenRequests unread paused streams moving'))
+      entry[name] = new Set();
     this.sessions.set(sessionId, entry);
   }
 
@@ -876,7 +876,7 @@ class Guard {
     if (hops.some((hop) => this.is.url(hop)) || ids.some((id) => session.hiddenRequests.has(id)))
       return this.hideRequest(session, message, ids, direct);
     if (this.is.url(URL.parse(moved, url)?.href)) {
-      remember(this.moving, url);
+      remember(session.moving, url?.split('#')[0]);
       for (const id of ids) remember(session.unread, id);
     }
     if (/^Fetch\.(?:requestPaused|authRequired)$/.test(method)) {
