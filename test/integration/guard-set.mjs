@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -18,7 +19,7 @@ import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mj
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
-import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
+import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
 import { known as knownRow, listedWrong, RETIRED, stale, UNSENT, witness } from './guard-known.mjs';
 import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
@@ -164,11 +165,12 @@ const browserAt = () =>
         .join(', ')}`,
     ],
   });
-let started;
-const launched = () =>
-  (started ??= browserAt().then(async (chrome) => ({ chrome, ...(await devtools(chrome)) })));
+const started = [];
+const launched = (slot) =>
+  (started[slot] ??= browserAt().then(async (chrome) => ({ chrome, ...(await devtools(chrome)) })));
 after(async () => {
-  if (started) (await started).chrome.close();
+  for (const browser of await Promise.allSettled(started))
+    if (browser.status === 'fulfilled') browser.value.chrome.close();
   await fixture.close();
   await secure.close();
 });
@@ -343,10 +345,10 @@ const capabilitiesOf = (path, version = CURRENT_EXTENSION.version) =>
 export async function guardHost(
   t,
   path,
-  { frames = true, extension = CURRENT_EXTENSION.version } = {}
+  { frames = true, extension = CURRENT_EXTENSION.version, slot = 0 } = {}
 ) {
   const fakeVersion = frames === true ? extension : MIN_EXTENSION_VERSION;
-  const { chrome, browser } = await launched();
+  const { chrome, browser } = await launched(slot);
   const seven = await chrome.page(t);
   const socket = new WebSocket(browser);
   await new Promise((resolve, reject) => {
@@ -1137,22 +1139,28 @@ export const trace = (...parts) =>
 const only = (list) => (list ? list.split(',') : null);
 const failing = (row) =>
   (row.control === 'fail' || row.guarded === 'fail' || row.live === 'fail') && !known(row);
+const legs = (row) => [row.control, row.guarded, row.live];
+const settled = (row) =>
+  ['pass', 'skip', 'not-run'].some((status) => legs(row).every((side) => side === status));
 const SHA = process.env.GUARD_SHA ?? process.env.GITHUB_SHA;
 export const ROW_MS = 3 * 60 * 1000;
 export const SCALE = { lagging: 3 };
+export const PARALLEL = 4;
+const rowScope = new AsyncLocalStorage();
 
-export function shared(path, { variants, except = [], group }, test) {
+export function shared(path, { variants, except = [], group, part = [1, 1] }, test) {
   if (group === 'idp') secured = true;
   const grouped = group ? groupTargets(group) : ALL_TARGETS;
+  const mine = partRows(grouped, part);
   const chosen = {
     targets: only(process.env.GUARD_TARGETS) ?? grouped,
     variants:
       only(process.env.GUARD_VARIANTS) ??
       (variants ?? Object.keys(set.variants)).filter((variant) => !except.includes(variant)),
   };
-  const where = group
-    ? `, ${group === 'rest' ? 'the other targets' : `target ${grouped.join(', ')}`}`
-    : '';
+  const where = `${
+    group ? `, ${group === 'rest' ? 'the other targets' : `target ${grouped.join(', ')}`}` : ''
+  }${part[1] > 1 ? `, part ${part[0]} of ${part[1]}` : ''}`;
   const results = [];
   const subset = (target) => ({
     ...set,
@@ -1160,6 +1168,7 @@ export function shared(path, { variants, except = [], group }, test) {
       .filter(
         (vector) =>
           vector.targets.includes(target) &&
+          mine.has(rowKey(vector.id, target)) &&
           (!only(process.env.GUARD_IDS) || only(process.env.GUARD_IDS).includes(vector.id))
       )
       .map((vector) => ({ ...vector, targets: [target] })),
@@ -1168,19 +1177,26 @@ export function shared(path, { variants, except = [], group }, test) {
     test(`the shared guard vectors (@ai-ecoverse/slicc-browsers@${set.setVersion}) against bios's guard on the ${path} path, ${variant} detach${where}`, {
       timeout: 60 * 60 * 1000,
     }, async (t) => {
-      const clientFactory = await guardHost(t, path);
+      const width = Math.min(
+        PARALLEL,
+        Math.max(...chosen.targets.map((target) => subset(target).vectors.length))
+      );
+      const hosts = await Promise.all(
+        Array.from({ length: width }, (_, slot) => guardHost(t, path, { slot }))
+      );
       const execute = path === 'link' ? (await import('./guard-link-runner.mjs')).run : run;
       for (const target of chosen.targets) {
+        if (!subset(target).vectors.length) continue;
         trace('run', path, target, variant);
-        let current;
-        let transportEvents;
         const evidence = new Map();
         const jarReads = [];
-        const execution = await execute(subset(target), {
+        const options = {
           ...(path === 'link' ? { jarReads } : {}),
           clientFactory: async (configuration) => {
-            const made = await clientFactory(path)(configuration);
-            transportEvents = made.client.transportEvents;
+            const here = { id: configuration.vector?.id };
+            rowScope.enterWith(here);
+            const made = await hosts[configuration.slot](path)(configuration);
+            here.transportEvents = made.client.transportEvents;
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
             return made;
@@ -1220,19 +1236,17 @@ export function shared(path, { variants, except = [], group }, test) {
               JSON.stringify(row.incomplete ?? [])
             );
           },
-          onStart: (row) => {
-            current = row;
-          },
           debug: (data) => {
+            const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
               data.side === 'guarded' &&
               data.calls &&
               ['C3.tab-worker-leak', 'C3.tab-iframe-leak', 'E7.isolated-foreign.script'].includes(
-                current?.id
+                current
               )
             )
               process.stdout.write(
-                `GUARD-CALLS ${path} ${current.id} ${target} ${variant} ${JSON.stringify(
+                `GUARD-CALLS ${path} ${current} ${target} ${variant} ${JSON.stringify(
                   Object.entries(data.calls).map(([name, call]) => [
                     name,
                     call?.ok,
@@ -1242,10 +1256,10 @@ export function shared(path, { variants, except = [], group }, test) {
               );
             if (process.env.GUARD_TRACE)
               trace('debug', JSON.stringify(data).slice(0, Number(process.env.GUARD_TRACE) || 300));
-            if (data.calls && current?.id === 'C8.iframe-error') {
+            if (data.calls && current === 'C8.iframe-error') {
               const answer = data.calls.snapshot;
               process.stdout.write(
-                `GUARD-SNAPSHOT ${path} ${current.id} ${target} ${variant} ${data.side} ${JSON.stringify(
+                `GUARD-SNAPSHOT ${path} ${current} ${target} ${variant} ${data.side} ${JSON.stringify(
                   !answer
                     ? { ran: false }
                     : answer.ok
@@ -1267,15 +1281,15 @@ export function shared(path, { variants, except = [], group }, test) {
                 'C3.ordinary-parent-iframes.page',
                 'C2.redirect-secret',
                 'C2.redirect-secret-mix',
-              ].includes(current?.id)
+              ].includes(current)
             )
               return;
             const snapshot = data.calls.snapshot;
-            evidence.set(current.id, {
-              ...(current.id.startsWith('C2.redirect-secret')
+            evidence.set(current, {
+              ...(current.startsWith('C2.redirect-secret')
                 ? { hops: hopCounts(transportEvents, data.events), cut: cutTrail(transportEvents) }
                 : {}),
-              transportEvents: current.id.startsWith('C2.') ? [] : transportEvents,
+              transportEvents: current.startsWith('C2.') ? [] : transportEvents,
               frameTree: data.calls.frameTree,
               snapshot: snapshot && {
                 ok: snapshot.ok,
@@ -1305,9 +1319,10 @@ export function shared(path, { variants, except = [], group }, test) {
                 })),
             });
           },
-        });
-        results.push(...execution.results);
-        for (const row of execution.results.filter(
+        };
+        const { results: rows } = await execute(subset(target), { ...options, parallel: width });
+        results.push(...rows);
+        for (const row of rows.filter(
           (row) => failing(row) || ['C4.static-cross-site', 'C4.script-cross-site'].includes(row.id)
         )) {
           if (evidence.has(row.id))
@@ -1363,11 +1378,11 @@ export function shared(path, { variants, except = [], group }, test) {
   const covered = {
     ...set,
     vectors: set.vectors
-      .filter((vector) => vector.targets.some((target) => grouped.includes(target)))
       .map((vector) => ({
         ...vector,
-        targets: vector.targets.filter((target) => grouped.includes(target)),
-      })),
+        targets: vector.targets.filter((target) => mine.has(rowKey(vector.id, target))),
+      }))
+      .filter((vector) => vector.targets.length),
   };
   test(`the shared set is complete on the ${path} path${scope}${where}: no row missing, none skipped for a missing observer`, async () => {
     const report = summary({
@@ -1387,10 +1402,7 @@ export function shared(path, { variants, except = [], group }, test) {
         ];
       }
     }
-    const held = results.filter(
-      (row) =>
-        (row.control === 'fail' || row.guarded === 'fail' || row.live === 'fail') && known(row)
-    );
+    const held = results.filter((row) => !settled(row) && known(row));
     const lines = [
       report.line,
       ...(exposure.listed
@@ -1449,6 +1461,17 @@ export function shared(path, { variants, except = [], group }, test) {
       'no row skipped for a missing fixture origin'
     );
     assert.equal(results.filter(failing).length, 0, report.line);
+    assert.deepEqual(
+      results
+        .filter((row) => !settled(row) && !known(row))
+        .map(
+          (row) =>
+            `${leg(row)}: ${legs(row).join('/')} ${JSON.stringify(row.incomplete ?? row.why ?? '')}`
+        ),
+      [],
+      'every row that does not pass is itself known or retired'
+    );
+    assert.deepEqual(report.forged, [], 'no row is forged');
     assert.match(
       report.line,
       held.length ? /^GUARD-(?:PASS|FAIL) / : /^GUARD-PASS /,
