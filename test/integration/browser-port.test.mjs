@@ -194,9 +194,13 @@ async function frames(t, targetId) {
     chrome.cdp.on(({ method, params, sessionId: from }) => {
       if (!sessions.has(from)) return;
       if (method === 'Target.attachedToTarget') {
-        sessions.add(params.sessionId);
-        void chrome.cdp.send('Page.enable', {}, params.sessionId).catch(() => {});
-        void chrome.cdp.send('Network.enable', {}, params.sessionId).catch(() => {});
+        const child = params.sessionId;
+        sessions.add(child);
+        const send = (name) => chrome.cdp.send(name, {}, child).catch(() => {});
+        void (async () => {
+          await Promise.all([send('Page.enable'), send('Network.enable')]);
+          await send('Runtime.runIfWaitingForDebugger');
+        })();
       }
       if (method === 'Page.frameNavigated') watch.committed.push(params.frame.url);
       if (method === 'Network.requestWillBeSent') urls.set(params.requestId, params.request.url);
@@ -207,7 +211,7 @@ async function frames(t, targetId) {
   t.after(() => chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}));
   for (const method of ['Page.enable', 'Network.enable'])
     await chrome.cdp.send(method, {}, sessionId);
-  const auto = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+  const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
   await chrome.cdp.send('Target.setAutoAttach', auto, sessionId);
   return watch;
 }

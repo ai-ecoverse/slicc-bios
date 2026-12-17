@@ -359,8 +359,9 @@ function cookieless(params, is, safe) {
   };
   const entries = Object.entries(Object(clean.headers)).map(([n, v]) => [n, scrub(n, v)]);
   if (clean.headers) clean.headers = Object.fromEntries(entries.filter(([, v]) => v !== undefined));
-  const lines = typeof params.headersText === 'string' && params.headersText.split('\n');
-  if (lines) clean.headersText = safe ? lines.filter((l) => !setsProtected(is, l)).join('\n') : '';
+  const line = (l) => (safe ? !setsProtected(is, l) : !COOKIE_LINE.test(l));
+  if (typeof params.headersText === 'string')
+    clean.headersText = params.headersText.split('\n').filter(line).join('\n');
   if (!safe) delete clean.cookiePartitionKey;
   return clean;
 }
@@ -777,8 +778,7 @@ class Guard {
       guardian.committed?.();
       for (const e of this.sessions.values()) if (e.targetId === targetId) e.moving.clear();
     }
-    if (method === 'Inspector.detached' || method === 'Inspector.targetCrashed')
-      this.lose(targetId, false);
+    if (/^Inspector\.(?:detached|targetCrashed)$/.test(method)) this.lose(targetId, false);
   }
 
   reply(message) {

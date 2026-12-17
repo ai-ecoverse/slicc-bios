@@ -446,7 +446,29 @@ test('sign-in cookies on a host under a protected cookie domain pass; protected 
   assert.deepEqual(back.headers, { 'Set-Cookie': 'back=3; Path=/' });
   assert.deepEqual(
     [back.blockedCookies, back.headersText, back.cookiePartitionKey],
-    [[], '', undefined]
+    [[], 'HTTP/1.1 200\r', undefined]
+  );
+});
+
+test('a redirect on an ordinary host whose suffix also covers the client keeps its header text, minus cookie lines', async (t) => {
+  const browser = fakeBrowser(t, { own: 'http://client.example.test:4000' });
+  browser.page('ordinary', 'http://ordinary.test:4000/doc');
+  const session = await browser.attach('ordinary');
+  const emit = (method, params) => browser.emit({ method, sessionId: session, params });
+  const from = 'http://ordinary.test:4000/go';
+  emit('Network.requestWillBeSent', { requestId: 'r', request: { url: from } });
+  const text = `HTTP/1.1 302 Found\r\nlocation: ${SEVEN}/x\r\nSet-Cookie: a=1\r\n\r\n`;
+  emit('Network.responseReceivedExtraInfo', {
+    requestId: 'r',
+    statusCode: 302,
+    headers: { location: `${SEVEN}/x` },
+    headersText: text,
+  });
+  await flush();
+  const [extra] = browser.events('Network.responseReceivedExtraInfo').map((m) => m.params);
+  assert.equal(
+    extra.headersText,
+    'HTTP/1.1 302 Found\r\nlocation: https://seven.sliccy.ai\r\n\r\n'
   );
 });
 
