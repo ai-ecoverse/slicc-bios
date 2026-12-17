@@ -20,7 +20,7 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import { known as knownRow, listedWrong, stale, witness } from './guard-known.mjs';
+import { known as knownRow, listedWrong, RETIRED, stale, UNSENT, witness } from './guard-known.mjs';
 import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
 import { loadFixtureRunner } from './guard-runner-inputs.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
@@ -491,6 +491,26 @@ export async function guardHost(
                 sessionId: message.params.sessionId,
                 targetInfo: message.params.targetInfo,
                 waitingForDebugger: message.params.waitingForDebugger,
+              },
+            ])
+          );
+        const p = message.params ?? {};
+        const hop =
+          (message.method === 'Network.responseReceivedExtraInfo' &&
+            p.statusCode >= 300 &&
+            p.statusCode < 400) ||
+          (message.method === 'Network.requestWillBeSent' && p.redirectResponse) ||
+          (message.method === 'Fetch.requestPaused' && p.redirectedRequestId !== undefined);
+        if (hop)
+          void window.guardTransport(
+            JSON.stringify([
+              row,
+              {
+                direction: 'in',
+                method: message.method,
+                sessionId: message.sessionId,
+                requestId: p.networkId ?? p.requestId,
+                redirectHasExtraInfo: p.redirectHasExtraInfo,
               },
             ])
           );
@@ -980,6 +1000,52 @@ export async function guardHost(
   return Object.assign(clientFactory, { vault: chrome.vault.origin });
 }
 
+const originOnly = (value, line) => {
+  if (typeof value !== 'string') return value === undefined;
+  const origin = value.match(/https?:\/\/[^\s/<>;]+/)?.[0];
+  return Boolean(origin) && value === line(origin);
+};
+export function hopCounts(transport, events) {
+  const extra = (m) => m.method === 'Network.responseReceivedExtraInfo';
+  const order = new Map();
+  for (const m of transport ?? []) {
+    if (m.direction !== 'in' || !m.requestId) continue;
+    const seen = order.get(m.requestId) ?? [];
+    seen.push(extra(m) ? 'extra' : m.method === 'Fetch.requestPaused' ? 'fetch' : 'redirect');
+    order.set(m.requestId, seen);
+  }
+  const buckets = {};
+  for (const seen of order.values()) {
+    const key = seen.join('>');
+    buckets[key] = (buckets[key] ?? 0) + 1;
+  }
+  const inbound = (transport ?? []).filter((m) => m.direction === 'in');
+  const delivered = (events ?? []).filter(
+    (e) => extra(e) && e.params?.statusCode >= 300 && e.params?.statusCode < 400
+  );
+  const clean = delivered.filter(({ params: { headers = {}, headersText } }) => {
+    const h = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+    const text = (headersText ?? '').split('\r\n');
+    const line = (name) => text.find((l) => l.toLowerCase().startsWith(`${name}: `));
+    return [
+      originOnly(h.location, (o) => o),
+      originOnly(h['content-location'], (o) => o),
+      originOnly(h.refresh, (o) => `0;url=${o}`),
+      originOnly(h.link, (o) => `<${o}>; rel=preconnect`),
+      !headersText || line('location') === `location: ${h.location}` || !line('location'),
+    ].every(Boolean);
+  });
+  return {
+    redirectsIn: inbound.filter((m) => m.method === 'Network.requestWillBeSent').length,
+    redirectsWithExtraInfo: inbound.filter((m) => m.redirectHasExtraInfo === true).length,
+    fetchRedirectsIn: inbound.filter((m) => m.method === 'Fetch.requestPaused').length,
+    extraIn: inbound.filter(extra).length,
+    extraDelivered: delivered.length,
+    extraDeliveredOriginOnly: clean.length,
+    orderBuckets: buckets,
+  };
+}
+
 export const trace = (...parts) =>
   process.env.GUARD_TRACE && process.stderr.write(`guard-set ${Date.now()} ${parts.join(' ')}\n`);
 const only = (list) => (list ? list.split(',') : null);
@@ -1120,7 +1186,10 @@ export function shared(path, { variants, except = [], group }, test) {
               return;
             const snapshot = data.calls.snapshot;
             evidence.set(current.id, {
-              transportEvents,
+              ...(current.id.startsWith('C2.redirect-secret')
+                ? { hops: hopCounts(transportEvents, data.events) }
+                : {}),
+              transportEvents: current.id.startsWith('C2.') ? [] : transportEvents,
               frameTree: data.calls.frameTree,
               snapshot: snapshot && {
                 ok: snapshot.ok,
@@ -1160,6 +1229,26 @@ export function shared(path, { variants, except = [], group }, test) {
               `GUARD-FRAMES ${path} ${row.id} ${target} ${variant} ${JSON.stringify({ ...evidence.get(row.id), observations: row.observations })}\n`
             );
         }
+      }
+      const named = new Set([
+        ...Object.values(RETIRED).flat(),
+        ...Object.values(UNSENT).map(({ id }) => id),
+      ]);
+      for (const row of results.filter((r) => r.variant === variant && named.has(r.id))) {
+        const seen = witnessed[leg(row)];
+        const calls = (seen?.calls ?? []).map(({ method, refused, listed, about, targetId }) => ({
+          method,
+          refused,
+          lists: listed?.length,
+          about: about.length,
+          named:
+            targetId === undefined
+              ? undefined
+              : [...new Set(seen.calls.map((c) => c.targetId).filter(Boolean))].indexOf(targetId),
+        }));
+        process.stdout.write(
+          `GUARD-WITNESS ${path} ${leg(row)} ${known(row) ? 'named' : 'red'} ${JSON.stringify({ exposed: seen?.exposed.length, calls })}\n`
+        );
       }
       const failed = results.filter((row) => row.variant === variant && failing(row));
       for (const row of failed)
