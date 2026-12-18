@@ -244,7 +244,7 @@ test('the vault frame’s requests and pauses stay private; the page’s own pas
   await refused(browser, 'Fetch.continueRequest', { requestId: 'p-child' }, session, REFUSED);
 });
 
-test('a vault frame in a page the program loaded doesn’t load; in a page it found it loads and stays withheld', async (t) => {
+test('a vault frame in a page the program loaded or scripted doesn’t load; in a page it found it loads and stays withheld', async (t) => {
   const browser = mixedBrowser(t, { child: null });
   browser.page('top', TOP, {
     frames: [
@@ -262,6 +262,9 @@ test('a vault frame in a page the program loaded doesn’t load; in a page it fo
     });
   pause('found');
   await settled(browser);
+  await passed(browser, 'Runtime.evaluate', { expression: 'addFrame()' }, session);
+  pause('scripted');
+  await settled(browser);
   await passed(browser, 'Page.navigate', { url: TOP }, session);
   browser.navigate('top', TOP);
   pause('driven');
@@ -275,7 +278,7 @@ test('a vault frame in a page the program loaded doesn’t load; in a page it fo
   await settled(browser);
   const answered = (method) => browser.internal(method).map((m) => m.params.requestId);
   assert.deepEqual(answered('Fetch.continueRequest'), ['found']);
-  assert.deepEqual(answered('Fetch.failRequest'), ['driven', 'redirected']);
+  assert.deepEqual(answered('Fetch.failRequest'), ['scripted', 'driven', 'redirected']);
   const { targetId } = (await passed(browser, 'Target.createTarget', { url: TOP })).result;
   browser.targets
     .get(targetId)
@@ -293,7 +296,7 @@ test('a vault frame in a page the program loaded doesn’t load; in a page it fo
   });
   await settled(browser);
   assert.deepEqual(answered('Fetch.continueRequest'), ['found']);
-  assert.deepEqual(answered('Fetch.failRequest'), ['driven', 'redirected', 'opened']);
+  assert.deepEqual(answered('Fetch.failRequest'), ['scripted', 'driven', 'redirected', 'opened']);
 });
 
 test('a page whose frame is on seven’s own sign-in flow stays out of reach', async (t) => {

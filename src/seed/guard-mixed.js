@@ -119,6 +119,7 @@ export class Mixed {
       frameId !== targetId &&
       guardian.frames.has(frameId) &&
       !guardian.driven &&
+      !guardian.drove &&
       !this.signsIn(request?.url)
     );
   }
