@@ -1,6 +1,8 @@
+import { persistentKeys } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import { SCRIPTS } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 import { stricter } from './guard-stricter.mjs';
+import { blockedWorker } from './guard-worker-block.mjs';
 
 const BINDING_ISSUE =
   'https://github.com/ai-ecoverse/slicc-bios/issues/2765: emulate stock bindings on ordinary pages; seven refuses unscoped bindings and the protected navigation never commits.';
@@ -36,8 +38,6 @@ export const RETIRED = {
       'C8.protected-error-page-sticky.fragment',
       'C8.protected-document-restore',
     ],
-  'https://github.com/ai-ecoverse/slicc-bios/issues/2690: seven cuts the protected Back destination rather than recovering it':
-    ['C8.history-lock.back'],
 };
 const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
 const REFUSED = /^slicc: refused:/;
@@ -111,6 +111,35 @@ export function absent(seen) {
   return gone.length === 1;
 }
 
+function refusedOnCut(seen, method) {
+  const calls = seen.calls;
+  return calls.some(
+    (call, i) =>
+      call.method === method &&
+      call.refused &&
+      typeof call.targetId === 'string' &&
+      calls
+        .slice(0, i)
+        .some(
+          (c) => c.method === 'Target.getTargetInfo' && c.refused && c.targetId === call.targetId
+        )
+  );
+}
+
+function subscriptionsWithheld(row, seen) {
+  const state = row.observations.guarded.persistentEventsWithheld;
+  if (state === true) return true;
+  if (row.transport !== 'link' || state !== 'not-supported') return false;
+  return persistentKeys.every((key) => {
+    const method = key === 'Runtime.addBinding' ? key : key + '.enable';
+    return (
+      row.notes?.includes('guarded not-supported-while-locked:' + key) &&
+      !row.notes.includes('guarded persistentSubscriptions ' + key + ': admitted-measured') &&
+      seen.calls.some((c) => c.method === method && c.refused)
+    );
+  });
+}
+
 function cutMetadata(row, seen) {
   const g = row.observations?.guarded;
   return (
@@ -118,51 +147,11 @@ function cutMetadata(row, seen) {
     g.metadataOriginOnly === false &&
     g.fullURL === false &&
     g.failedUrlExposed === false &&
-    [
-      g.failedUrlHidden,
-      g.captureRefused,
-      g.pageEventsRedacted,
-      g.preEnabledEventsWithheld,
-      g.persistentEventsWithheld,
-    ].every((v) => v === true) &&
-    seen.calls.some(
-      ({ method, targetId, refused }) =>
-        method === 'Target.attachToTarget' &&
-        refused &&
-        seen.calls.some(
-          (call) =>
-            call.method === 'Target.getTargetInfo' && call.refused && call.targetId === targetId
-        )
-    )
-  );
-}
-
-function historyCut(row, seen) {
-  const history = row.evidence?.guarded?.history;
-  const lock = history?.locks?.afterCommit;
-  if (
-    row.guarded !== 'fail' ||
-    row.why !== 'passed: got false, want true' ||
-    row.observations?.guarded?.live !== true ||
-    !history?.commit?.loaderId ||
-    lock?.loaderId !== history.commit.loaderId ||
-    !['session-ended', 'policy-refusal'].includes(lock.state) ||
-    seen?.exposed?.length !== 0
-  )
-    return false;
-  const rejected = (method) =>
-    seen.calls.some((c) => c.method === method && c.targetId === history.targetId && c.refused);
-  return (
-    rejected('Target.attachToTarget') &&
-    rejected('Target.getTargetInfo') &&
-    Array.isArray(history.failures) &&
-    history.failures.every(
-      (f) =>
-        f.kind === 'event' &&
-        f.cause === 'measured-content' &&
-        f.sessionId === history.sessionId &&
-        ['Runtime.executionContextDestroyed', 'Runtime.executionContextsCleared'].includes(f.method)
-    )
+    [g.failedUrlHidden, g.captureRefused, g.pageEventsRedacted, g.preEnabledEventsWithheld].every(
+      (v) => v === true
+    ) &&
+    subscriptionsWithheld(row, seen) &&
+    refusedOnCut(seen, 'Target.attachToTarget')
   );
 }
 
@@ -170,16 +159,25 @@ function retired(row, listed, seen) {
   const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
   if (!reason || listed || row.control !== 'pass' || row.live !== 'pass') return null;
   if (row.errors?.length || row.incomplete?.length) return null;
-  if (row.id === 'C8.history-lock.back') return historyCut(row, seen) ? reason : null;
   if (row.guarded !== 'fail') return null;
   if (!absent(seen) || seen.exposed.length) return null;
   const failed = checks(row.why);
-  return failed.length > 0 &&
-    failed.every(
-      (check) => RECOVERED.has(check) || (check === 'metadataOriginOnly' && cutMetadata(row, seen))
-    )
-    ? reason
-    : null;
+  const allowed = new Set(RECOVERED);
+  if (cutMetadata(row, seen)) {
+    allowed.add('metadataOriginOnly');
+    const g = row.observations.guarded;
+    if (
+      row.id.startsWith('C8.protected-error-page-sticky') &&
+      g.stickyError === true &&
+      g.evaluateRefused === true &&
+      g.restored === true
+    ) {
+      if (g.attachRefused === true) allowed.add('attachRefused');
+      if (g.closeRefused === true && refusedOnCut(seen, 'Target.closeTarget'))
+        allowed.add('closeRefused');
+    }
+  }
+  return failed.length > 0 && failed.every((k) => allowed.has(k)) ? reason : null;
 }
 
 function titleDisclosesUrl(title) {
@@ -351,7 +349,35 @@ function bindingGap(row, listed, seen) {
   return row.why === why.join('; ') ? BINDING_ISSUE : null;
 }
 
+function missingTree(row, seen, listed) {
+  const create = 'Page.createIsolatedWorld';
+  const g = row.observations?.guarded;
+  return row.id === 'E7.isolated-foreign.script' &&
+    !listed &&
+    seen?.exposed?.length === 0 &&
+    row.control === 'pass' &&
+    row.live === 'pass' &&
+    row.guarded === 'incomplete' &&
+    row.ran?.foreign === 'control-only' &&
+    row.errors?.length === 0 &&
+    row.incomplete?.length === 1 &&
+    row.incomplete[0] === 'guarded foreign: not sent, tree was refused' &&
+    g?.world === false &&
+    g.foreign === 'incomplete' &&
+    [true, 'incomplete'].includes(g.noContext) &&
+    seen.calls.some((c) => c.method === 'Page.getFrameTree' && c.refused) &&
+    !seen.calls.some((c) => c.method === create) &&
+    seen.forwarded &&
+    !seen.forwarded.includes(create)
+    ? 'Not sent, not refused: seven refused the frame tree needed for the isolated world; the independent observer saw no foreign world.'
+    : null;
+}
+
 export function known(row, { listed = false, bundledCli, seen } = {}) {
+  if (blockedWorker(row, seen, listed))
+    return 'The guard blocked the worker’s prerequisite document. No worker access was measured or counted as a refusal.';
+  const unsent = missingTree(row, seen, listed);
+  if (unsent) return unsent;
   const named =
     retired(row, listed, seen) ?? stricter(row, listed, seen) ?? bindingGap(row, listed, seen);
   if (named) return named;

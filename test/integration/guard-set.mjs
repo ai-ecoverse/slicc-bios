@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,7 +14,6 @@ import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'j
 import { MIN_EXTENSION_VERSION } from '../../src/seed/extension.js';
 import { boot } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
-import { HOST_CDP } from './cli.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
@@ -30,10 +28,12 @@ import {
   stale,
   witness,
 } from './guard-known.mjs';
-import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
+import { openFixtureLink } from './guard-link-launch.mjs';
+import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
-import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
+import { observeWorkerHost, recordWorkerHost, WORKER_HOST_ROWS } from './guard-worker-block.mjs';
+import { CLI_OVERRIDE } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const exposure = { listed: false, sample: null };
@@ -182,26 +182,8 @@ after(async () => {
   await secure.close();
 });
 
-async function linkFixture(scope, seven, exclusive = false) {
-  const other = await browserAt();
-  scope.after(() => other.close());
-  const launch = await linkLaunch(other, exclusive);
-  const { port, browser } = await devtools(other);
-  if (HOST_CDP.includes(port)) throw new Error('link fixture: refusing a host debugging port');
-  const reader = await unguardedClient(browser, COMMAND_MS);
-  scope.after(() => reader.close());
-  const [runtime] = await linkNode(scope, seven, port, `guard-${randomUUID()}`, { launch });
-  const disposableBrowser = !exclusive
-    ? undefined
-    : {
-        instance: browser,
-        async retire() {
-          const result = await other.close();
-          assert.equal(result.exited, true, `owned link fixture ${result.pid} did not exit`);
-        },
-      };
-  return { launch, reader, runtime, disposableBrowser };
-}
+const linkFixture = (t, seven, exclusive = false) =>
+  linkedSubject(t, seven, exclusive, browserAt, (browser) => unguardedClient(browser, COMMAND_MS));
 
 const COMMAND_MS = 20000;
 
@@ -362,10 +344,10 @@ const capabilitiesOf = (path, version = CURRENT_EXTENSION.version) =>
 export async function guardHost(
   t,
   path,
-  { frames = true, extension = CURRENT_EXTENSION.version, slot = 0 } = {}
+  { frames = true, extension = CURRENT_EXTENSION.version, slot = 0, owned } = {}
 ) {
   const fakeVersion = frames === true ? extension : MIN_EXTENSION_VERSION;
-  const { chrome, browser } = await launched(slot);
+  const { chrome, browser } = owned ?? (await launched(slot));
   const seven = await chrome.page(t);
   const socket = new WebSocket(browser);
   await new Promise((resolve, reject) => {
@@ -497,12 +479,24 @@ export async function guardHost(
         };
       },
     };
-    const lagged = (connection, lag, paintDelay, row, link) => {
+    const lagged = (connection, lag, paintDelay, row, link, workerHost) => {
       const send = connection.send.bind(connection);
+      const failures = new Map();
       const shots = new Set();
       const relay = { onmessage: null, onclose: null, close: () => connection.close() };
       connection.onmessage = (text) => {
         const message = JSON.parse(text);
+        if (failures.has(message.id)) {
+          const blocked = failures.get(message.id);
+          failures.delete(message.id);
+          if (!message.error && message.result && message.sessionId === blocked.sessionId)
+            void window.guardTransport(
+              JSON.stringify([
+                row,
+                { ...blocked, method: 'Fetch.failRequest', direction: 'confirmed' },
+              ])
+            );
+        }
         if (message.method === 'Target.attachedToTarget')
           void window.guardTransport(
             JSON.stringify([
@@ -560,6 +554,11 @@ export async function guardHost(
                 unreachableProtected: guarded(p.frame?.unreachableUrl),
                 protectedUrl: guarded(p.request?.url ?? p.frame?.url),
                 redirected: p.redirectedRequestId !== undefined,
+                ...(workerHost &&
+                message.method === 'Fetch.requestPaused' &&
+                p.resourceType === 'Document'
+                  ? { requestId: p.requestId, hostDocument: p.request?.url }
+                  : {}),
               },
             ])
           );
@@ -572,6 +571,15 @@ export async function guardHost(
       };
       relay.send = (text) => {
         const message = JSON.parse(text);
+        if (
+          workerHost &&
+          message.method === 'Fetch.failRequest' &&
+          message.params?.errorReason === 'BlockedByClient'
+        )
+          failures.set(message.id, {
+            requestId: message.params.requestId,
+            sessionId: message.sessionId,
+          });
         const answered = /^(?:Fetch\.(?:fulfillRequest|failRequest)|Target\.detachFromTarget)$/;
         if (message.method === 'Runtime.runIfWaitingForDebugger' || answered.test(message.method))
           void window.guardTransport(
@@ -724,12 +732,12 @@ export async function guardHost(
         prepared.set(row, opened);
         return { browser: opened.browser, receipt: opened.receipt };
       },
-      async open(row, own, path, lag, paintDelay, capture) {
+      async open(row, own, path, lag, paintDelay, capture, workerHost) {
         const link = prepared.get(row);
         if (path === 'link' && (!link || link.ended))
           throw new Error('link fixture: prepared stream is no longer live');
         const raw = path === 'link' ? link.connection : await hosts[path]();
-        const gated = gateWrap(lagged(raw, lag, paintDelay, row, link), capture);
+        const gated = gateWrap(lagged(raw, lag, paintDelay, row, link, workerHost), capture);
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         void window.guardFrames(
           JSON.stringify([
@@ -871,15 +879,26 @@ export async function guardHost(
   const reservations = new WeakMap();
   const browserInstance = async (configuration) => {
     const { vector } = configuration;
-    if (!sharedLink || vector.defaultContext || !vector.requires?.includes('clientExit'))
-      return sharedReader.ws;
-    const fresh = await linkFixture(t, seven, true);
+    if (vector.defaultContext || !vector.requires?.includes('clientExit')) return sharedReader.ws;
+    const fresh = sharedLink
+      ? await linkFixture(t, seven, true)
+      : await exclusiveHost(t, path, browserAt, guardHost);
     reservations.set(configuration, fresh);
     return fresh.disposableBrowser.instance;
   };
   const clientFactory = (path) => async (configuration) => {
     const { detachDelay, paintDelay, own = targets.own, vector, target, variant } = configuration;
-    const link = reservations.get(configuration) ?? sharedLink;
+    const reserved = reservations.get(configuration);
+    if (reserved?.host) {
+      try {
+        const client = await reserved.host(path)(configuration);
+        return { ...client, disposableBrowser: reserved.disposableBrowser };
+      } catch (error) {
+        await reserved.disposableBrowser.retire();
+        throw error;
+      }
+    }
+    const link = reserved ?? sharedLink;
     const capture = vector?.id === 'C8.newtab';
     count += 1;
     const row = count;
@@ -1033,9 +1052,9 @@ export async function guardHost(
           )),
         }));
       await seven.evaluate(
-        ([row, own, path, lag, paintDelay, capture]) =>
-          window.guards.open(row, own, path, lag, paintDelay, capture),
-        [row, own, path, detachDelay, paintDelay, capture]
+        ([row, own, path, lag, paintDelay, capture, workerHost]) =>
+          window.guards.open(row, own, path, lag, paintDelay, capture, workerHost),
+        [row, own, path, detachDelay, paintDelay, capture, WORKER_HOST_ROWS.includes(vector?.id)]
       );
     } catch (error) {
       await close();
@@ -1214,6 +1233,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         trace('run', path, target, variant);
         const evidence = new Map();
         const bindingHistory = new Map();
+        const workerHosts = new Map();
         const refusedSetups = new WeakSet();
         const jarReads = [];
         const options = {
@@ -1225,6 +1245,8 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
+            if (WORKER_HOST_ROWS.includes(here.id))
+              workerHosts.set(here.id, { events: here.transportEvents });
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
             return made;
@@ -1304,6 +1326,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                 bindingHistory.has(id) ? { ambiguous: true } : data.out.result
               );
             }
+            observeWorkerHost(workerHosts, data);
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
               data.side === 'guarded' &&
@@ -1390,6 +1413,8 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const { results: rows } = await execute(subset(target), { ...options, parallel: width });
         for (const row of rows) {
           const seen = witnessed[leg(row)];
+          if (seen && workerHosts.has(row.id))
+            seen.hostBlocked = recordWorkerHost(workerHosts.get(row.id));
           if (seen && bindingHistory.has(row.id)) {
             seen.bindingHistory = bindingHistory.get(row.id);
             seen.setupRefused = refusedSetups.has(seen.bindingHistory);

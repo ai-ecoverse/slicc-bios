@@ -85,35 +85,11 @@ test('a sealed-child probe stopped by an attach refusal is distinct from a child
   );
 });
 
-test('retiring protected Back recovery never forgives a disclosed event or successful protected read', () => {
-  const h = {
-    targetId: 't',
-    sessionId: 's',
-    commit: { loaderId: 'l' },
-    locks: { afterCommit: { loaderId: 'l', state: 'policy-refusal' } },
-    failures: [
-      {
-        kind: 'event',
-        cause: 'measured-content',
-        sessionId: 's',
-        method: 'Runtime.executionContextsCleared',
-      },
-    ],
-  };
-  const row = {
-    ...failed(
-      'C8.history-lock.back',
-      { live: true, passed: false },
-      'passed: got false, want true'
-    ),
-    evidence: { guarded: { history: h } },
-  };
-  const ctx = context('Target.getTargetInfo', 'Target.attachToTarget');
-  for (const c of ctx.seen.calls) c.targetId = 't';
-  assert.match(known(row, ctx), /2690/);
-  h.failures[0].method = 'Runtime.consoleAPICalled';
-  assert.equal(known(row, ctx), null);
-  h.failures = [];
-  h.locks.afterCommit.state = 'answered';
-  assert.equal(known(row, ctx), null);
+test('Back is a live guard row: an observed protected read or event is never retired', () => {
+  const row = failed(
+    'C8.history-lock.back',
+    { live: true, passed: false },
+    'passed: got false, want true'
+  );
+  assert.equal(known(row, context('Target.attachToTarget', 'Target.getTargetInfo')), null);
 });
