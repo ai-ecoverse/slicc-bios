@@ -27,10 +27,16 @@ test('JUnit names the runnable stock route file when a client subtest fails', (t
   });
   assert.ifError(report.error);
   assert.equal(report.status, 1, report.stderr || report.stdout);
-  const failures = report.stdout.match(/<testcase\b[^>]* failure="fixture failure"[^>]*>/g) ?? [];
+  const failures = [
+    ...report.stdout.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g),
+  ].filter(
+    ([, attrs, body = '']) =>
+      / failure="fixture failure"/.test(attrs) ||
+      /<failure\b[^>]* message="fixture failure"/.test(body)
+  );
   const cwd = realpathSync(dir);
   assert.deepEqual(
-    failures.map((row) => resolve(cwd, / file="([^"]+)"/.exec(row)?.[1] ?? '')).sort(),
+    failures.map(([, attrs]) => resolve(cwd, / file="([^"]+)"/.exec(attrs)?.[1] ?? '')).sort(),
     files.map((file) => join(cwd, file)),
     report.stdout
   );
