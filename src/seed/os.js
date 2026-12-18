@@ -159,7 +159,7 @@ import {
   WRITER,
   write,
 } from './update.js';
-import { count, createUpdates, owners } from './updates.js';
+import { bootOpens, count, createUpdates, owners } from './updates.js';
 import { createUserPackages, MODULES as USER_MODULES } from './user.js';
 import {
   addCone,
@@ -441,7 +441,8 @@ const claimed = await claim();
 document.documentElement.dataset.tools = claimed.owner ? 'installing' : 'elsewhere';
 const notes = createNotes({ releases: createReleases() });
 const launching = claimed.owner && (await agentStartable());
-const updates = createUpdates({ developer: true, notes, opens: !launching });
+const opens = bootOpens({ owner: claimed.owner, launching, shared });
+const updates = createUpdates({ developer: true, notes, opens });
 const notices = createNotices();
 reportRepairs(notices);
 reportStopped(notices);

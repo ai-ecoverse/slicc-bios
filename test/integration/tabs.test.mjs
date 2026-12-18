@@ -16,6 +16,11 @@ test('a second tab follows the first on one kernel, and takes over when the firs
   await a.until(() => document.querySelector('slicc-app').model.tabs?.state().role === 'owner');
   await b.until(() => document.querySelector('slicc-app').model.tabs?.state().role === 'follower');
   assert.deepEqual(await role(b), { role: 'follower', stalled: false, skew: null });
+  await b.evaluate(() => {
+    const { dock } = document.querySelector('slicc-app');
+    window.panelsAdded = [];
+    dock.api.onDidAddPanel((panel) => window.panelsAdded.push(panel.id));
+  });
 
   const front = async (page) => {
     await page.send('Page.bringToFront');
@@ -42,6 +47,14 @@ test('a second tab follows the first on one kernel, and takes over when the firs
   await shows(b, 'once-22', 30000);
   const text = await screen(b);
   assert.equal(text.split('echo once-$((20+2))').length, 2, text);
+  assert.deepEqual(
+    await b.evaluate(async () => {
+      await document.querySelector('slicc-app').updateComplete;
+      return window.panelsAdded;
+    }),
+    [],
+    'taking over the kernel opens no panel: this tab already booted'
+  );
   assert.doesNotMatch(text, /slicc:\s*\[the tab running SLICC closed/);
   await run(b, 'echo after-$((40+4))');
   await shows(b, 'after-44', 30000);
