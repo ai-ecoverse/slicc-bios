@@ -189,7 +189,7 @@ async function installTools({ root, kernel, npm }, wanted, batch) {
       null,
       argv,
       true,
-      LIMIT
+      PNPM_IDLE
     ).catch((error) => {
       throw Object.assign(error, { log: error.log ?? log });
     });

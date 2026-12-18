@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { toolsSettled } from './bios.mjs';
-import { shorter } from './limits.mjs';
 import {
   act,
   chrome,
@@ -16,16 +16,42 @@ import {
   versionOf,
 } from './tools-fixture.mjs';
 
-const IDLE = 45;
+const IDLE = 10;
+const HELD = /\/@ai-ecoverse\/wasm-jq\/-\/wasm-jq-[^/]+\.tgz$/;
+
+async function shortForTheHeldRound(page) {
+  const shipped = await readFile(new URL('../../src/seed/limits.js', import.meta.url), 'utf8');
+  const stock = /^export const PNPM_IDLE = (\d+);$/m.exec(shipped);
+  assert.ok(stock, 'src/seed/limits.js exports PNPM_IDLE');
+  chrome.overrides.set(
+    '/seed/limits.js',
+    shipped.replace(
+      stock[0],
+      `export let PNPM_IDLE = ${IDLE};\nglobalThis.sliccPnpmIdle = (seconds) => {\n  PNPM_IDLE = seconds;\n};`
+    )
+  );
+  return async () => {
+    const deadline = Date.now() + 5 * 60 * 1000;
+    while (!registry.asked.some((url) => HELD.test(new URL(url).pathname))) {
+      if (Date.now() > deadline)
+        throw new Error(
+          `pnpm never asked for the held jq tarball; asked: ${registry.asked.slice(-5).join(', ')}`
+        );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await page.evaluate((seconds) => globalThis.sliccPnpmIdle(seconds), Number(stock[1]));
+  };
+}
 
 test('a tools round whose pnpm goes quiet gives up after its idle limit and releases the pnpm store, so the tools settle and the agent install still finishes', {
   timeout: 25 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
   prepare();
-  registry.hold = /\/@ai-ecoverse\/wasm-jq\/-\/wasm-jq-[^/]+\.tgz$/;
-  await shorter(chrome, { PNPM_IDLE: IDLE });
+  registry.hold = HELD;
+  const stockAgain = await shortForTheHeldRound(page);
   await page.goto('/');
+  await stockAgain();
   await toolsSettled(page, 12 * 60 * 1000);
   const jq = await jqRow(page);
   assert.equal(jq.state, 'failed', JSON.stringify(jq));
@@ -72,13 +98,14 @@ test('while the first tools round runs, a tool’s command says seven is still i
 }, async (t) => {
   const page = await chrome.page(t);
   prepare();
-  registry.hold = /\/@ai-ecoverse\/wasm-jq\/-\/wasm-jq-[^/]+\.tgz$/;
+  registry.hold = HELD;
   t.after(() => {
     registry.hold = null;
   });
-  await shorter(chrome, { PNPM_IDLE: IDLE });
+  const stockAgain = await shortForTheHeldRound(page);
   await page.init('() => { globalThis.sliccKernelDebug = true; }');
   await page.goto('/');
+  await stockAgain();
   const pending = await page.within(5 * 60 * 1000, async () => {
     if (typeof globalThis.sliccKernelClient !== 'function') return false;
     globalThis.pendingClient ??= await globalThis.sliccKernelClient();
