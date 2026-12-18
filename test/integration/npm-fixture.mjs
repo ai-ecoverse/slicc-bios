@@ -78,6 +78,7 @@ export function fakeNpm(
     asked.push({ url, accept: init.headers?.accept ?? null });
     if (failing.has(url)) throw new TypeError('Failed to fetch');
     const answer = answers.get(url)?.shift();
+    if (answer instanceof Error) throw answer;
     if (answer) return new Response('{}', { status: answer });
     if (url === LIVE_EXCEPTIONS) return live ? respond(live) : respond({}, 503);
     const path = decodeURIComponent(new URL(url).pathname).slice(1);

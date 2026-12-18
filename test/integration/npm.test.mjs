@@ -128,7 +128,7 @@ test('a throw anywhere in the check refuses, never passes: npm’s version answe
   );
 });
 
-test('a passing release whose attestation npm answers 503 or 429 at first is checked again and admitted, one npm keeps answering 503 is refused as unchecked, never as unbuilt, and its row offers nothing, and a 404 refuses at once as no provenance', async () => {
+test('a passing release whose attestation npm answers 503 or 429 at first is checked again and admitted, one npm keeps answering 503 is refused as unchecked, never as unbuilt, and its row offers nothing, a timeout is refused as unchecked too without a retry, and a 404 refuses at once as no provenance', async () => {
   const it = key(GIT);
   const attestation = `${REGISTRY}-/npm/v1/attestations/${GIT.name.replace('/', '%2f')}@${GIT.version}`;
   const entry = { id: 'git', label: 'git', package: GIT.name };
@@ -163,6 +163,14 @@ test('a passing release whose attestation npm answers 503 or 429 at first is che
     null,
     'the row has no npm data, so it offers nothing and shows Retry'
   );
+  const late = Object.assign(new Error('The operation was aborted due to timeout'), {
+    name: 'TimeoutError',
+  });
+  const slow = gate([GIT], { answers: new Map([[attestation, [late]]]), sleep });
+  assert.deepEqual(await slow.npm.gate(lockOf(it), it), {
+    why: `couldn't check ${it} on npm (The operation was aborted due to timeout)`,
+  });
+  assert.equal(attests(slow.asked), 1, 'a timeout is not retried');
   const gone = gate([GIT], { answers: new Map([[attestation, [404]]]), sleep });
   assert.deepEqual(await gone.npm.gate(lockOf(it), it), {
     why: 'npm has no record of where it was built',
