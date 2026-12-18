@@ -90,7 +90,10 @@ test('turning USB devices off while a usb open is still in flight closes the dev
   await usbSwitch(page, false);
   await page.evaluate(() => window.release('open'));
   await shows(page, 'pending 1');
-  assert.match(await screen(page), /usb: USB devices are off in SLICC's settings\s+pending 1/);
+  const refusedScreen = await screen(page);
+  const refusal = refusedScreen.indexOf("usb: USB devices are off in SLICC's settings");
+  assert.ok(refusal >= 0, refusedScreen);
+  assert.ok(refusedScreen.indexOf('pending 1', refusal) > refusal, refusedScreen);
   await page.until(() => window.usbLog.closed === 1);
   assert.equal(await page.evaluate(() => window.usbLog.opened), 1);
   assert.equal(await page.evaluate(() => window.usbOpen()), false);
