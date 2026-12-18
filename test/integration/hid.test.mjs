@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
-import { boot, pressDeep, ready, run, screen, shows } from './bios.mjs';
+import { boot, pressDeep, ready, run, screen, shows, text } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { shoot } from './shots.mjs';
 
@@ -401,7 +401,7 @@ test('turning HID devices off while a hid open is still in flight closes the dev
   await hidSwitch(page, false);
   await page.evaluate(() => window.release('open'));
   await shows(page, 'pending 1');
-  assert.match(await screen(page), /hid: HID devices are off in SLICC's settings\s+pending 1/);
+  assert.match(await text(page), /hid: HID devices are off in SLICC's settings\s+pending 1/);
   await page.until(() => window.hidLog.closed === 1);
   assert.equal(await page.evaluate(() => window.hidLog.opened), 1);
   assert.equal(await page.evaluate(() => window.hidOpen()), false);

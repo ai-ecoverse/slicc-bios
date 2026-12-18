@@ -337,6 +337,18 @@ export async function screen(page) {
   });
 }
 
+export async function text(page) {
+  await front(page);
+  return page.evaluate(() => {
+    const { dock } = document.querySelector('slicc-app');
+    return dock
+      .content(
+        dock.api.panels.map((panel) => panel.id).findLast((id) => id.startsWith('terminal:'))
+      )
+      .screen.readText();
+  });
+}
+
 const SLICE = 2000;
 const SHOWS = 120000;
 
