@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fakeBrowser, passed, refused } from './guard-fake.mjs';
+import { PROTECTED } from '../../src/seed/guard.js';
+import { fakeBrowser, flush, passed, refused } from './guard-fake.mjs';
 import { mixedBrowser, VAULT_FRAME } from './guard-mixed-fixture.mjs';
 
 const REFUSED = /^slicc: refused: /;
@@ -91,27 +92,64 @@ test('input on a page without a protected frame goes straight through', async (t
   await passed(browser, 'Input.dispatchKeyEvent', key, session);
 });
 
-test('an ordinary page’s own address reads back whole, even when it names seven; any other mention of seven stays an origin', async (t) => {
-  const nested = encodeURIComponent('https://seven.sliccy.ai/oopif-mid?n=secret');
-  const top = `https://ordinary.example/oopif-nest?mid=${nested}`;
+test('on a mixed page the ordinary page’s own address reads back whole while the tab is attached; the vault frame’s address, target and any event naming it stay origin-only', async (t) => {
+  const nested = encodeURIComponent('https://seven.sliccy.ai/oopif-mid?n=nested-secret');
+  const top = `https://echo.sliccy.ai/oopif-nest?mid=${nested}`;
+  const vault = 'https://vault.sliccy.ai/unlock?code=child-secret';
+  const origins = { top: 'https://echo.sliccy.ai', vault: 'https://vault.sliccy.ai' };
+  const frames = [
+    { id: 'top', url: top, securityOrigin: origins.top, loaderId: 'top-1' },
+    { id: 'child', parentId: 'top', url: vault, securityOrigin: origins.vault, loaderId: 'c-1' },
+  ];
   const browser = fakeBrowser(t);
-  browser.page('top', top);
+  browser.page('top', top, { frames });
+  browser.page('vault-target', vault, { type: 'iframe', parentId: 'top' });
+  const before = await browser.request('Target.getTargets');
+  assert.equal(JSON.stringify(before).includes('secret'), false, 'unattached, the address is cut');
   const session = await browser.attach('top');
-  browser.replies.set('Runtime.evaluate', ({ expression }) => ({
-    result: { type: 'string', value: expression === 'location.href' ? top : `${top}#other` },
-  }));
-  const href = await passed(browser, 'Runtime.evaluate', { expression: 'location.href' }, session);
-  assert.equal(href.result.result.value, top);
   const tree = await passed(browser, 'Page.getFrameTree', {}, session);
   assert.equal(tree.result.frameTree.frame.url, top);
-  const other = await passed(browser, 'Runtime.evaluate', { expression: 'document.URL' }, session);
-  assert.equal(other.result.result.value.includes('secret'), false);
-  const elsewhere = fakeBrowser(t);
-  elsewhere.page('top', top);
-  const { result } = await elsewhere.request('Target.getTargets');
+  assert.equal(tree.result.frameTree.childFrames[0].frame.url, origins.vault);
+  const { result } = await browser.request('Target.getTargets');
+  assert.deepEqual(
+    result.targetInfos.map((info) => [info.targetId, info.url]),
+    [['top', top]]
+  );
+  await refused(
+    browser,
+    'Target.getTargetInfo',
+    { targetId: 'vault-target' },
+    undefined,
+    PROTECTED
+  );
+  const realm = {
+    context: {
+      id: 4,
+      uniqueId: 'u-4',
+      origin: origins.top,
+      name: '',
+      auxData: { isDefault: true, type: 'default', frameId: 'top' },
+    },
+  };
+  browser.emit({ method: 'Runtime.executionContextCreated', sessionId: session, params: realm });
+  const logged = (value) => ({
+    type: 'log',
+    executionContextId: 4,
+    timestamp: 1,
+    args: [{ type: 'string', value }],
+  });
+  for (const value of [vault, `see ${top}`])
+    browser.emit({ method: 'Runtime.consoleAPICalled', sessionId: session, params: logged(value) });
+  for (let i = 0; i < 6; i += 1) await flush();
+  const said = browser.events('Runtime.consoleAPICalled').map((m) => m.params.args[0].value);
+  assert.equal(said[0], origins.vault, 'an event naming the vault frame shows only its origin');
+  assert.equal(said[1].includes('nested-secret'), false, 'the address inside other text is cut');
+  await passed(browser, 'Target.detachFromTarget', { sessionId: session });
+  for (let i = 0; i < 6; i += 1) await flush();
+  const after = await browser.request('Target.getTargets');
   assert.equal(
-    JSON.stringify(result).includes('secret'),
+    JSON.stringify(after).includes('secret'),
     false,
-    'a tab nobody attached keeps its address redacted'
+    'detached, the address is cut again'
   );
 });

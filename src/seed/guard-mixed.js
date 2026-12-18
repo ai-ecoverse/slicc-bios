@@ -110,11 +110,15 @@ export class Mixed {
 
   addresses() {
     const own = new Set();
-    for (const [targetId, guardian] of this.g.guardians) {
+    const attached = new Set([...this.g.sessions.values()].map((entry) => entry.targetId));
+    for (const targetId of attached) {
+      const guardian = this.g.guardians.get(targetId);
+      if (!guardian || this.g.cut.has(targetId)) continue;
       const { frames, decision } = this.decide(guardian, targetId);
-      for (const { id, url } of frames) {
+      for (const { id, url, loaderId } of frames) {
         const verdict = decision?.frames[id];
-        if (verdict && !verdict.protected && !verdict.sealed && !this.signsIn(url)) own.add(url);
+        const ordinary = verdict && !verdict.protected && !verdict.sealed;
+        if (ordinary && loaderId && url && !this.signsIn(url)) own.add(url);
       }
     }
     return own;

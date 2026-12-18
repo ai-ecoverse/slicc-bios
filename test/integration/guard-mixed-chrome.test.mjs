@@ -25,7 +25,8 @@ const stand = createServer((req, res) => {
   res.end(pages[pathname] ?? 'missing');
 });
 await new Promise((resolve) => stand.listen(0, '127.0.0.1', resolve));
-const TOP = `http://echo.sliccy.ai:${stand.address().port}/framed`;
+const SITE = (host) => `http://${host}.sliccy.ai:${stand.address().port}`;
+const TOP = `${SITE('echo')}/framed?next=${encodeURIComponent(`${SITE('seven')}/seven?n=nested`)}`;
 const chrome = await launch({
   args: ['--remote-allow-origins=*', '--host-resolver-rules=MAP *.sliccy.ai 127.0.0.1'],
 });
@@ -78,9 +79,8 @@ async function guarded(page) {
 test('a page that embeds the vault and seven stays drivable, its screenshot paints both frames over, and nothing of theirs reaches the program', async (t) => {
   const page = await chrome.page(t);
   await boot(page);
-  const opened = await fetch(`http://127.0.0.1:${port}/json/new?${TOP}`, { method: 'PUT' });
-  const { id: targetId } = await opened.json();
-  t.after(() => fetch(`http://127.0.0.1:${port}/json/close/${targetId}`));
+  const { targetId } = await chrome.cdp.send('Target.createTarget', { url: TOP });
+  t.after(() => chrome.cdp.send('Target.closeTarget', { targetId }));
   const send = await guarded(page);
   await page.within(
     15000,
@@ -113,6 +113,13 @@ test('a page that embeds the vault and seven stays drivable, its screenshot pain
     pdf: await send('Page.printToPDF', {}, sessionId),
     targets: await send('Target.getTargets'),
   };
+  const { frame, childFrames = [] } = reads.tree.result?.frameTree ?? {};
+  assert.equal(frame?.url, TOP, 'the page reads back its own address whole');
+  assert.deepEqual(
+    childFrames.map((child) => child.frame.url).sort(),
+    [SITE('seven'), SITE('vault')],
+    'each protected frame shows only its origin'
+  );
   assert.match(reads.script.error?.message ?? '', /^slicc: refused: /, 'no script on the page');
   assert.match(reads.archive.error?.message ?? '', /^slicc: refused: /, 'no page archive');
   assert.match(
