@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after } from 'node:test';
-import { boot } from './bios.mjs';
+import { boot, bootSettled } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
 export const PINNED = JSON.parse(
@@ -189,6 +189,7 @@ export async function seven(t) {
   const page = await chrome.page(t);
   await page.init(faux);
   await boot(page);
+  await bootSettled(page);
   return page;
 }
 
