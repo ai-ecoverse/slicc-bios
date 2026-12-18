@@ -5,6 +5,21 @@ const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
+export const LINK = {
+  'https://github.com/ai-ecoverse/slicc-bios/issues/2684: on link the CLI fails the protected Document first, the browser commits a protected-error root, and the guard cuts the tab, so the probe stops before its remaining checks':
+    {
+      ids: ['C2.redirect-secret', 'C2.redirect-secret-mix'],
+      accepts: (row) => {
+        const g = row.observations?.guarded ?? {};
+        return (
+          row.control === 'pass' &&
+          row.live === 'pass' &&
+          [g.secretHidden, g.hopsRedacted, g.fragmentsHidden].every((v) => v === true) &&
+          /session ended \(Target\.detachedFromTarget\)/.test(row.why ?? '')
+        );
+      },
+    },
+};
 export const RETIRED = {
   'Lars dropped same-tab recovery from a protected error page (R2): the guard cuts the tab and refuses it PROTECTED instead of keeping a session on the sealed page':
     [
@@ -152,10 +167,32 @@ const checks = (why = '') =>
 
 const issue = (id) => Object.keys(KNOWN).find((key) => KNOWN[key].includes(id));
 
-export function known(row, { listed = false, seen } = {}) {
+const matches = (items, exact) =>
+  items.length === exact.length &&
+  exact.every((want, at) => (typeof want === 'string' ? items[at] === want : want.test(items[at])));
+
+function linked(row, listed, bundledCli) {
+  if (listed || row.guarded !== 'fail') return null;
+  const found = Object.entries(LINK).find(([, { ids, allowed, notLive, exact, accepts }]) => {
+    if (!ids.includes(row.id)) return false;
+    if (accepts) return accepts(row, bundledCli);
+    if (row.control !== 'pass') return false;
+    if (exact) return row.live === 'pass' && matches((row.why ?? '').split('; '), exact);
+    if (row.live === 'fail') {
+      const items = (row.why ?? '').split('; ');
+      return Boolean(notLive && items.at(-1) === notLive && unmet(items.slice(0, -1)));
+    }
+    if (row.live !== 'pass') return false;
+    const failed = checks(row.why);
+    return failed.length > 0 && failed.every((check) => allowed.has(check));
+  });
+  return found?.[0] ?? null;
+}
+
+export function known(row, { listed = false, bundledCli, seen } = {}) {
   const named = retired(row, listed, seen) ?? unsent(row, seen);
   if (named) return named;
-  if (row.transport === 'link') return null;
+  if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);
   if (!reason || row.control !== 'pass' || row.guarded !== 'fail') return null;
   const items = (row.why ?? '').split('; ');
@@ -176,6 +213,11 @@ export function stale(results) {
     ...Object.entries(KNOWN).map(([reason, ids]) => [reason, ids, () => true]),
     ...Object.entries(RETIRED).map(([reason, ids]) => [reason, ids, () => true]),
     ...Object.entries(UNSENT).map(([reason, { id }]) => [reason, [id], () => true]),
+    ...Object.entries(LINK).map(([reason, { ids }]) => [
+      reason,
+      ids,
+      (row) => row.transport === 'link',
+    ]),
   ];
   return lists.flatMap(([reason, ids, route]) =>
     ids

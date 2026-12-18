@@ -187,7 +187,7 @@ Every connection goes through SLICC's guard, which keeps SLICC's pages, the vaul
 
 The guard fails closed: when it can't tell a tab apart from SLICC's pages, it leaves the tab out.
 - **Hidden tabs:** a tab that is on a protected page doesn't show up in target lists and can't be attached. Neither can a page that holds a protected frame. A step back in history onto a protected page is refused.
-- **Blocked loads:** in a tab a program drives, a protected page or frame doesn't load; the browser shows its error page in its place. A frame's error page leaves its ordinary page drivable. A tab whose page is that error page is cut, including when a redirect lands a linked tab there.
+- **Blocked loads:** in a tab a program drives, a protected page or frame doesn't load; the browser shows its error page in its place. A frame's error page leaves its ordinary page drivable. A tab whose page is that error page is cut, as below.
 - **Tabs that turn protected:** if a driven tab turns protected anyway, its sessions are detached and stay closed.
 - **Popups and frames that start blank:** they're shown to a program only after their first page loads, and only if that page is ordinary.
 - **No way back from a protected tab:** a tab that is currently on a protected page, including a browser error page for a blocked protected URL, stays out of reach. A `goto` there is refused with the usual `slicc: refused:` message; open a new tab instead.
