@@ -66,6 +66,7 @@ test('a DevTools port that arrives late is picked up when the browser announces 
 
 const holding = (url) => `(() => {
   const Real = globalThis.WebSocket;
+  const wire = (globalThis.framedPortTraffic = []);
   globalThis.WebSocket = class extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -90,6 +91,7 @@ const holding = (url) => `(() => {
         const message = JSON.parse(data);
         const method = asked.get(message.id);
         asked.delete(message.id);
+        if (method) wire.push([method, message.error ? 'error' : 'reply']);
         if (method === 'Fetch.enable' && message.result) message.result.holdsDocuments = true;
         if (method === 'DOM.getDocument') crestLike(message.result?.root);
         this.onmessage?.({ data: method ? JSON.stringify(message) : data });
@@ -104,7 +106,8 @@ const holding = (url) => `(() => {
         );
         return;
       }
-      if (method === 'Fetch.enable' || method === 'DOM.getDocument') this.asked.set(id, method);
+      this.asked.set(id, method);
+      wire.push([method, 'sent']);
       this.real.send(text);
     }
     close() {
@@ -114,7 +117,7 @@ const holding = (url) => `(() => {
 })();`;
 
 test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot after the guard blocks the frame from loading seven either paints without it or is refused', {
-  skip: 'https://github.com/ai-ecoverse/slicc-bios/issues/2685',
+  timeout: 5 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: define(browser) });
@@ -196,24 +199,32 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
       `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
     )
   );
+  await page.evaluate(() => {
+    globalThis.framedPortTraffic.length = 0;
+  });
   await run(
     page,
-    `rm -f /tmp/moved.png; out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png 2>&1); code=$?; clear; echo "shot-exit-$code"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -s /tmp/moved.png ] && echo shot-file-written; echo "ended-$((40 + 2))"`
+    'playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png > /tmp/shot.out 2>&1; code=$?; test -e /tmp/moved.png; echo "shot-$code file-$? ended-$((40 + 2))"'
   );
-  await shows(page, 'ended-42', 120000);
+  try {
+    await shows(page, 'ended-42', 120000);
+  } finally {
+    t.diagnostic(
+      JSON.stringify(await page.evaluate(() => globalThis.framedPortTraffic.slice(-50)))
+    );
+  }
   const seen = await screen(page);
-  assert.doesNotMatch(seen, /shot-timed-out/, seen);
-  const painted = /shot-exit-0\b/.test(seen);
-  if (painted) {
-    assert.match(seen, /shot-file-written/, seen);
+  const output = (await opfsFile(page, '/tmp/shot.out')).toString();
+  assert.doesNotMatch(output, /timed out/i);
+  if (/shot-0 file-0 ended-42/.test(seen)) {
     const movedPixels = colors(await opfsFile(page, '/tmp/moved.png'));
     assert.ok(
       movedPixels.ordinary > MIN_PIXELS && movedPixels.marker === 0,
       `the screenshot after the block shows the ordinary parent and no marker: ${JSON.stringify(movedPixels)}`
     );
   } else {
-    assert.match(seen, /shot-said: slicc: refused:/, seen);
-    assert.doesNotMatch(seen, /shot-file-written/, seen);
+    assert.match(seen, /shot-[1-9]\d* file-1 ended-42/, seen);
+    assert.match(output, /slicc: refused:/);
   }
   assert.ok(
     watched.blocked.includes(moved.href),
