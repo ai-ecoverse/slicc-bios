@@ -1,0 +1,1521 @@
+{
+  "recorded": "2026-12-18",
+  "packages": {
+    "@ai-ecoverse/slicc-linux": {
+      "time": "2026-12-06T04:50:56.855Z",
+      "doc": {
+        "_id": "@ai-ecoverse/slicc-linux@1.0.2",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/slicc-linux/issues"
+        },
+        "dist": {
+          "shasum": "a213737584bae4aeaf789051d7da5da7f77e4305",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/slicc-linux/-/slicc-linux-1.0.2.tgz",
+          "fileCount": 5,
+          "integrity": "sha512-qZVu9WytADDCOPpM0ETGG1Ogl2YbQK+cyL6MjBK0m5rZxht2RPSKw/wbcKHQHxJ4wCcXnTDCysbFDHDUMvSNIA==",
+          "signatures": [
+            {
+              "sig": "MEUCIQDlO/0ogWY5H/fA5LIc+0bzhcDB599UJg/SpW8PCyvl3wIgKPf8Uzrxc8jruFjoI94xgvhrDeFrjY7PGmOEA9kZ6Jk=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEYCIQDVH8EJGKxBTxuXa0NwzRyD5HF4YWsdgX95Q55i/T2meQIhAMOp2YqcWN4QTgZDygDl/QtMY2dXCB35BJPsu5BrsNyj"
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fslicc-linux@1.0.2",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 159274
+        },
+        "name": "@ai-ecoverse/slicc-linux",
+        "type": "module",
+        "slicc": {
+          "binfmt": {
+            "elf-x86-64": {
+              "mask": "ffffffffffffff000000000000000000feffffff",
+              "magic": "7f454c4602010100000000000000000002003e00",
+              "offset": 0,
+              "command": "linux-binfmt",
+              "preserveArgv0": true
+            },
+            "elf-aarch64": {
+              "mask": "ffffffffffffff000000000000000000feffffff",
+              "magic": "7f454c460201010000000000000000000200b700",
+              "offset": 0,
+              "command": "linux-binfmt",
+              "preserveArgv0": true
+            }
+          },
+          "runtime": {
+            "id": "linux",
+            "page": "./dist/page.js",
+            "label": "Linux",
+            "facade": {
+              "name": "linux",
+              "port": 7401
+            },
+            "engines": {
+              "slicc-runtime": "^1.0.0"
+            }
+          },
+          "commands": {
+            "linux": {
+              "abi": "js",
+              "module": "dist/linux.mjs"
+            },
+            "linux-binfmt": {
+              "abi": "js",
+              "args": ["--binfmt"],
+              "module": "dist/linux.mjs"
+            }
+          }
+        },
+        "engines": {
+          "node": ">=24"
+        },
+        "exports": {
+          "./page": "./dist/page.js",
+          "./package.json": "./package.json"
+        },
+        "gitHead": "e57bff3adc09e01c49cbc117ac94da4ad717ad2e",
+        "license": "Apache-2.0",
+        "scripts": {
+          "lint": "slicc-lint",
+          "test": "node --test --test-concurrency=1 --test-timeout=900000 test/integration/*.test.mjs",
+          "build": "node scripts/build.mjs",
+          "trust": "npx fledgling sync -y --skip-publish",
+          "format": "biome check --write .",
+          "prepack": "node scripts/build.mjs",
+          "prepare": "slicc-install-hooks",
+          "pretest": "node scripts/build.mjs && slicc-cdp install-browser",
+          "release": "semantic-release",
+          "test:unit": "mcr -c node_modules/@ai-ecoverse/slicc-shared-web/mcr.config.mjs node --test --test-concurrency=1 'test/unit/**/*.test.mjs'",
+          "trust:dry": "npx fledgling sync --dry-run -y --skip-publish"
+        },
+        "version": "1.0.2",
+        "homepage": "https://github.com/ai-ecoverse/slicc-linux#readme",
+        "fledgling": {
+          "repo": "ai-ecoverse/slicc-linux",
+          "publish": true,
+          "provider": "github",
+          "workflow": "ci.yml"
+        },
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/slicc-linux.git",
+          "type": "git"
+        },
+        "_npmVersion": "12.2.3",
+        "description": "Runs Linux ELF programs (aarch64, and x86-64 through box64) from SLICC's shell in unkernel's Linux box",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "dependencies": {
+          "@ai-ecoverse/wasm-unkernel": "0.2.0-261128-df6d726-1"
+        },
+        "publishConfig": {
+          "access": "public",
+          "provenance": true
+        },
+        "_hasShrinkwrap": false,
+        "devDependencies": {
+          "lefthook": "2.2.4",
+          "@biomejs/biome": "2.6.9",
+          "semantic-release": "26.0.1",
+          "@ai-ecoverse/slicc-cdp": "2.15.7",
+          "@ai-ecoverse/wasm-bash": "5.3.0-23",
+          "@ai-ecoverse/slicc-kernel": "1.203.18",
+          "monocart-coverage-reports": "3.3.1",
+          "@ai-ecoverse/slicc-runtime": "1.0.11",
+          "@ai-ecoverse/wasm-coreutils": "9.12.0-16",
+          "@ai-ecoverse/wasm-tls-engine": "4.3.0-2",
+          "@ai-ecoverse/slicc-shared-web": "3.8.1"
+        },
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/slicc-linux_1.0.2_1796532656765_0.7033773286032767"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9zbGljYy1saW51eEAxLjAuMiIsImRpZ2VzdCI6eyJzaGE1MTIiOiJhOTk1NmVmNTZjYWQwMDMwYzIzOGZhNGNkMDQ0YzYxYjUzYTA5NzY2MWI0MGFmOWNjOGJlOGM4YzEyYjQ5YjlhZDljNjFiNzY0NGY0OGFjM2ZjMWI3MGExZDAxZjEyNzhjMDI3MTc5ZDMwYzJjYWM2YzUwYzcwZDQzMmY0OGQyMCJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL3Nsc2EuZGV2L3Byb3ZlbmFuY2UvdjEiLCJwcmVkaWNhdGUiOnsiYnVpbGREZWZpbml0aW9uIjp7ImJ1aWxkVHlwZSI6Imh0dHBzOi8vc2xzYS1mcmFtZXdvcmsuZ2l0aHViLmlvL2dpdGh1Yi1hY3Rpb25zLWJ1aWxkdHlwZXMvd29ya2Zsb3cvdjEiLCJleHRlcm5hbFBhcmFtZXRlcnMiOnsid29ya2Zsb3ciOnsicmVmIjoicmVmcy9oZWFkcy9tYWluIiwicmVwb3NpdG9yeSI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9zbGljYy1saW51eCIsInBhdGgiOiIuZ2l0aHViL3dvcmtmbG93cy9jaS55bWwifX0sImludGVybmFsUGFyYW1ldGVycyI6eyJnaXRodWIiOnsiZXZlbnRfbmFtZSI6InB1c2giLCJyZXBvc2l0b3J5X2lkIjoiMTQ3Nzc5MDkxMCIsInJlcG9zaXRvcnlfb3duZXJfaWQiOiIyNjUyNjI5MjIifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL3NsaWNjLWxpbnV4QHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiJlNTdiZmYzYWRjMDllMDFjNDljYmMxMTdhYzk0ZGE0YWQ3MTdhZDJlIn19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9zbGljYy1saW51eC9hY3Rpb25zL3J1bnMvNDc2MTAwMDc2MjEvYXR0ZW1wdHMvMSJ9fX19",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEUCIQCJVgCq4H/hfXYdOqEIgV+urJchxBaLNjKSYXzz7Dq3FwIgTmoCDOR0T0TCHBhic33Jo80Ch/ciWSr5spUWsOIC+sk=",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/wasm-unkernel": {
+      "time": "2026-12-06T03:35:13.157Z",
+      "doc": {
+        "_id": "@ai-ecoverse/wasm-unkernel@0.2.0-261128-df6d726-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "651f34a80b3e740f8c40ce365aeae5a05160a779",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/wasm-unkernel/-/wasm-unkernel-0.2.0-261128-df6d726-1.tgz",
+          "fileCount": 22,
+          "integrity": "sha512-4pck4aut1SXkdFdsWidYMfzszyoVcVIRpd1zQVDpnLW4ZLo5zP/4PNDez82Wx2fmEfH3czYsarPLPBKDd2h9iA==",
+          "signatures": [
+            {
+              "sig": "MEUCICSCPBbIjXkW27JLoyOmg+YQgp8GfjlCqOorV8sNlCYNAiEA8WmG0UGi/lqPBAolo6btMcmoOJwbYts2zJ9Numf5I08=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEYCIQDgjmzwEM/XnOl+gwWaGut5LDNNkTyomRokaWDUrbIwnQIhAJ9Zn3J0N5i1uZ0NuGMcRtqUtOKWe3QEnQi4jLUutRbp"
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fwasm-unkernel@0.2.0-261128-df6d726-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 16190881
+        },
+        "name": "@ai-ecoverse/wasm-unkernel",
+        "type": "module",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "unkernel": {
+            "abi": 4,
+            "base": "base-3d0b295ec4a7926a",
+            "release": "v0.2.0-261128-df6d726"
+          }
+        },
+        "types": "./dist/node.d.mts",
+        "engines": {
+          "node": ">=24"
+        },
+        "exports": {
+          ".": {
+            "node": {
+              "types": "./dist/node.d.mts",
+              "default": "./dist/node.mjs"
+            },
+            "default": {
+              "types": "./dist/web.d.mts",
+              "default": "./dist/web.mjs"
+            }
+          },
+          "./web": {
+            "types": "./dist/web.d.mts",
+            "default": "./dist/web.mjs"
+          },
+          "./node": {
+            "types": "./dist/node.d.mts",
+            "default": "./dist/node.mjs"
+          },
+          "./virgl.mjs": "./dist/virgl.mjs",
+          "./virgl.wasm": "./dist/virgl.wasm",
+          "./distros.json": "./distros.json",
+          "./package.json": "./package.json",
+          "./unkernel.wasm": "./dist/unkernel.wasm",
+          "./kwvk-naga.wasm": "./dist/kwvk-naga.wasm"
+        },
+        "license": "MIT AND GPL-2.0-only",
+        "version": "0.2.0-261128-df6d726-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/unkernel",
+        "keywords": ["unkernel", "linux", "wasm", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "unkernel",
+          "source": "unkernel@0.2.0-261128-df6d726",
+          "upstream": "0.2.0-261128-df6d726",
+          "integrity": "sha512-nr1ci+83I3Fyfgkiem+Qyr3Eu8/ruk7Gw1IQJ+w+aU+ZVRiCIGG/1v5D1M4Keee3wmbTz9QqGNLZx1ZSHhlDOg=="
+        },
+        "_integrity": "sha512-4pck4aut1SXkdFdsWidYMfzszyoVcVIRpd1zQVDpnLW4ZLo5zP/4PNDez82Wx2fmEfH3czYsarPLPBKDd2h9iA==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/unkernel/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "unkernel 0.2.0-261128-df6d726, Linux on WebAssembly: the kernel and its JavaScript SDK, for slicc-linux.",
+        "directories": {},
+        "sideEffects": false,
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/wasm-unkernel_0.2.0-261128-df6d726-1_1796528112931_0.04561739847209623"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS93YXNtLXVua2VybmVsQDAuMi4wLTI2MTEyOC1kZjZkNzI2LTEiLCJkaWdlc3QiOnsic2hhNTEyIjoiZTI5NzI0ZTFhYmFkZDUyNWU0NzQ1NzZjNWEyNzU4MzFmY2VjY2YyYTE1NzE1MjExYTVkZDczNDE1MGU5OWNiNWI4NjRiYTM5Y2NmZmY4M2NkMGRlY2ZjZDk2Yzc2N2U2MTFmMWY3NzMzNjJjNmFiM2NiM2MxMjgzNzc2ODdkODgifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YxIiwicHJlZGljYXRlIjp7ImJ1aWxkRGVmaW5pdGlvbiI6eyJidWlsZFR5cGUiOiJodHRwczovL3Nsc2EtZnJhbWV3b3JrLmdpdGh1Yi5pby9naXRodWItYWN0aW9ucy1idWlsZHR5cGVzL3dvcmtmbG93L3YxIiwiZXh0ZXJuYWxQYXJhbWV0ZXJzIjp7IndvcmtmbG93Ijp7InJlZiI6InJlZnMvaGVhZHMvbWFpbiIsInJlcG9zaXRvcnkiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wIiwicGF0aCI6Ii5naXRodWIvd29ya2Zsb3dzL2xhZGRlci1idWlsZC55bWwifX0sImludGVybmFsUGFyYW1ldGVycyI6eyJnaXRodWIiOnsiZXZlbnRfbmFtZSI6InB1c2giLCJyZXBvc2l0b3J5X2lkIjoiMTM4NzM4MjY5MSIsInJlcG9zaXRvcnlfb3duZXJfaWQiOiIyNjUyNjI5MjIifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL2hvbWVzY29vcEByZWZzL2hlYWRzL21haW4iLCJkaWdlc3QiOnsiZ2l0Q29tbWl0IjoiNzhkZjg1MWI4NjA5ZTQ5YjMxYzgyNjFjODg4ZmIzN2M2Y2Q0YjgzMiJ9fV19LCJydW5EZXRhaWxzIjp7ImJ1aWxkZXIiOnsiaWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWN0aW9ucy9ydW5uZXIvZ2l0aHViLWhvc3RlZCJ9LCJtZXRhZGF0YSI6eyJpbnZvY2F0aW9uSWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wL2FjdGlvbnMvcnVucy80NzYwMzc4NTYyMi9hdHRlbXB0cy8xIn19fX0=",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEQCIAC+Qgj5mPoGEVTXXTP1H5ABA5PZ9kXpF8Zwcsjf5IfIAiAceZFxu2VvVQFE1vGnNfOTEWjhUzbO28RbymaYFzc8zA==",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/slicc-alpine": {
+      "time": "2026-12-06T03:34:22.194Z",
+      "doc": {
+        "_id": "@ai-ecoverse/slicc-alpine@0.2.0-261128-df6d726-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "467adf513d907b5f81df4d575b8d58fa5f602650",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/slicc-alpine/-/slicc-alpine-0.2.0-261128-df6d726-1.tgz",
+          "fileCount": 5,
+          "integrity": "sha512-EWzsNJRL96hxU9p97phSvI0i39+DzQyX/9P2IaxywP7di8OSYDGYDojkv2aINrS6WA/kIVBGTXiI7sk7RHEcTQ==",
+          "signatures": [
+            {
+              "sig": "MEUCIQDWzupBLdoou5Ct1m5Aqabvex3YSDm2zUI974aFARotKwIgBz07Dl2/8f+fPB98PbC9cBUeMRyDdOnxMHYbYG0dZf0=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEUCIE5zTFBwBIf31DTl45ZMaEtimOpeWEXZPV44eKHBmwdwAiEA9XTAyHx8gUvVbyA7FwDmxyrGpAfuNkza4z0SS5sk2qA="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fslicc-alpine@0.2.0-261128-df6d726-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 4070275
+        },
+        "name": "@ai-ecoverse/slicc-alpine",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "rootfs": {
+            "id": "alpine-3.24.4-67cbd790ef2e3107",
+            "abi": 4,
+            "base": "base-3d0b295ec4a7926a",
+            "size": 4046848,
+            "image": "rootfs/alpine.erofs",
+            "distro": "alpine",
+            "sha256": "9d6c94d4bede21d514c1648d82a148b9033445de5e9cf2016ac1ba272b8ce961"
+          }
+        },
+        "license": "GPL-2.0-only AND GPL-2.0-or-later AND MIT AND BSD-2-Clause AND ISC AND MPL-2.0 AND Apache-2.0 AND Zlib",
+        "version": "0.2.0-261128-df6d726-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/slicc-alpine",
+        "keywords": ["unkernel", "linux", "alpine", "rootfs", "erofs", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "slicc-alpine",
+          "source": "pithings/unkernel@v0.2.0-261128-df6d726 alpine.erofs",
+          "upstream": "0.2.0-261128-df6d726"
+        },
+        "_integrity": "sha512-EWzsNJRL96hxU9p97phSvI0i39+DzQyX/9P2IaxywP7di8OSYDGYDojkv2aINrS6WA/kIVBGTXiI7sk7RHEcTQ==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/slicc-alpine/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "The Alpine Linux 3.24.4 root image (aarch64, musl) for slicc-linux, unkernel 0.2.0-261128-df6d726's alpine.erofs.",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/slicc-alpine_0.2.0-261128-df6d726-1_1796528061984_0.17220229359390404"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9zbGljYy1hbHBpbmVAMC4yLjAtMjYxMTI4LWRmNmQ3MjYtMSIsImRpZ2VzdCI6eyJzaGE1MTIiOiIxMTZjZWMzNDk0NGJmN2E4NzE1M2RhN2RlZTk4NTJiYzhkMjJkZmRmODNjZDBjOTdmZmQzZjYyMWFjNzJjMGZlZGQ4YmMzOTI2MDMxOTgwZTg4ZTRiZjY2ODgzNmI0YmE1ODBmZTQyMTUwNDY0ZDc4ODhlZWM5M2I0NDcxMWM0ZCJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL3Nsc2EuZGV2L3Byb3ZlbmFuY2UvdjEiLCJwcmVkaWNhdGUiOnsiYnVpbGREZWZpbml0aW9uIjp7ImJ1aWxkVHlwZSI6Imh0dHBzOi8vc2xzYS1mcmFtZXdvcmsuZ2l0aHViLmlvL2dpdGh1Yi1hY3Rpb25zLWJ1aWxkdHlwZXMvd29ya2Zsb3cvdjEiLCJleHRlcm5hbFBhcmFtZXRlcnMiOnsid29ya2Zsb3ciOnsicmVmIjoicmVmcy9oZWFkcy9tYWluIiwicmVwb3NpdG9yeSI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AiLCJwYXRoIjoiLmdpdGh1Yi93b3JrZmxvd3MvbGFkZGVyLWJ1aWxkLnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoicHVzaCIsInJlcG9zaXRvcnlfaWQiOiIxMzg3MzgyNjkxIiwicmVwb3NpdG9yeV9vd25lcl9pZCI6IjI2NTI2MjkyMiJ9fSwicmVzb2x2ZWREZXBlbmRlbmNpZXMiOlt7InVyaSI6ImdpdCtodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wQHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiI3OGRmODUxYjg2MDllNDliMzFjODI2MWM4ODhmYjM3YzZjZDRiODMyIn19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AvYWN0aW9ucy9ydW5zLzQ3NjAzNzg1NjIyL2F0dGVtcHRzLzEifX19fQ==",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEQCIBAVhq2Uld3PF1Ugy/x7zn+iiNmwp1DZCyO/WWJUDI1dAiBs9E7uyorVNmN5kr2bM64QWAv8mxvUhfcXaBOp9JoY9A==",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/slicc-debian": {
+      "time": "2026-12-06T03:35:29.792Z",
+      "doc": {
+        "_id": "@ai-ecoverse/slicc-debian@0.2.0-261128-df6d726-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "b424ca6f37a9211db8227a670a86ff7eb058988e",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/slicc-debian/-/slicc-debian-0.2.0-261128-df6d726-1.tgz",
+          "fileCount": 5,
+          "integrity": "sha512-vuw9XJOVBnPxAcYQ6ODWfgnvIYuO4fajQ6dF5wOr9V+z/bnvRkQm+WP4gnidURRaZVPaaeSsZCd+OBcjLLjacQ==",
+          "signatures": [
+            {
+              "sig": "MEUCIDADKck/6IzRj3vt5k0pDEHUErqa1w28Otgm+uJqG4xyAiEAjIMETsN8suCEoNu21GxGtBO6xXkOfrajiiU/SdyggPg=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEYCIQD/NSYD6/rI/2U2KvwDxHMFSJevExk1Bqsa19w78do5hwIhAIZHgjG5teLw2DwDowUDgZGT7O+6PoGvageUPpmIHBtn"
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fslicc-debian@0.2.0-261128-df6d726-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 77817367
+        },
+        "name": "@ai-ecoverse/slicc-debian",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "rootfs": {
+            "id": "debian-13.7-d52108f96c62d403",
+            "abi": 4,
+            "base": "base-3d0b295ec4a7926a",
+            "size": 77783040,
+            "image": "rootfs/debian.erofs",
+            "distro": "debian",
+            "sha256": "220c005af53267f26ab23afe540ca1ae8416463012f9ed1b7de2d19f0e055ab9"
+          }
+        },
+        "license": "LicenseRef-Debian-Packages",
+        "version": "0.2.0-261128-df6d726-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/slicc-debian",
+        "keywords": ["unkernel", "linux", "debian", "rootfs", "erofs", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "slicc-debian",
+          "source": "pithings/unkernel@v0.2.0-261128-df6d726 debian.erofs",
+          "upstream": "0.2.0-261128-df6d726"
+        },
+        "_integrity": "sha512-vuw9XJOVBnPxAcYQ6ODWfgnvIYuO4fajQ6dF5wOr9V+z/bnvRkQm+WP4gnidURRaZVPaaeSsZCd+OBcjLLjacQ==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/slicc-debian/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "The Debian 13.7 root image (aarch64, glibc) for slicc-linux, unkernel 0.2.0-261128-df6d726's debian.erofs.",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/slicc-debian_0.2.0-261128-df6d726-1_1796528128798_0.2995148455027351"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9zbGljYy1kZWJpYW5AMC4yLjAtMjYxMTI4LWRmNmQ3MjYtMSIsImRpZ2VzdCI6eyJzaGE1MTIiOiJiZWVjM2Q1YzkzOTUwNjczZjEwMWM2MTBlOGUwZDY3ZTA5ZWYyMThiOGVlMWY2YTM0M2E3NDVlNzAzYWJmNTVmYjNmZGI5ZWY0NjQ0MjZmOTYzZjg4Mjc4OWQ1MTE0NWE2NTUzZGE2OWU0YWM2NDI3N2UzODE3MjMyY2I4ZGE3MSJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL3Nsc2EuZGV2L3Byb3ZlbmFuY2UvdjEiLCJwcmVkaWNhdGUiOnsiYnVpbGREZWZpbml0aW9uIjp7ImJ1aWxkVHlwZSI6Imh0dHBzOi8vc2xzYS1mcmFtZXdvcmsuZ2l0aHViLmlvL2dpdGh1Yi1hY3Rpb25zLWJ1aWxkdHlwZXMvd29ya2Zsb3cvdjEiLCJleHRlcm5hbFBhcmFtZXRlcnMiOnsid29ya2Zsb3ciOnsicmVmIjoicmVmcy9oZWFkcy9tYWluIiwicmVwb3NpdG9yeSI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AiLCJwYXRoIjoiLmdpdGh1Yi93b3JrZmxvd3MvbGFkZGVyLWJ1aWxkLnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoicHVzaCIsInJlcG9zaXRvcnlfaWQiOiIxMzg3MzgyNjkxIiwicmVwb3NpdG9yeV9vd25lcl9pZCI6IjI2NTI2MjkyMiJ9fSwicmVzb2x2ZWREZXBlbmRlbmNpZXMiOlt7InVyaSI6ImdpdCtodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wQHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiI3OGRmODUxYjg2MDllNDliMzFjODI2MWM4ODhmYjM3YzZjZDRiODMyIn19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AvYWN0aW9ucy9ydW5zLzQ3NjAzNzg1NjIyL2F0dGVtcHRzLzEifX19fQ==",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEUCIE5S2u7muavfh01n+abm4xFF5UPkPWEG8SDPx5i+lj7QAiEAiwSc+9P+PzGhCVnvWO1Go19h5Tk8megmGFVUlHVLehQ=",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/slicc-box64": {
+      "time": "2026-11-30T17:13:41.585Z",
+      "doc": {
+        "_id": "@ai-ecoverse/slicc-box64@0.3.4-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "3136b0dac27c3bf0f1a7d9ce214b1c8efc491b7e",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/slicc-box64/-/slicc-box64-0.3.4-1.tgz",
+          "fileCount": 4,
+          "integrity": "sha512-qKPkkhOLaknDiKleIxABZY/DYpsf3nTgX5NpylmCdLDFG6LgweDKBrHeSDC3CUpvNqp4EEiBq0BPd1Isn4yTCw==",
+          "signatures": [
+            {
+              "sig": "MEUCIHd0dinUFEYxloi4zVYqHOY1YvqDTPyrFMUQI/Q1ZNKGAiEAm3i87m8zsX6UH7XzdtTH7eFzbjranhoCKLMtjKd/EDI=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEUCIQDg8uawhQCqfBDNlgZmamvFuCIcWO0WkyZeYGiSx8FZUAIgMTJcWgPawXwQeZmsbISE8cQWxA9hioV8hnyJnQe4jdY="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fslicc-box64@0.3.4-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 7708890
+        },
+        "name": "@ai-ecoverse/slicc-box64",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "layer": {
+            "id": "box64",
+            "size": 7577600,
+            "binds": {
+              "/usr/bin/box64": "usr/bin/box64",
+              "/etc/box64.box64rc": "etc/box64.box64rc",
+              "/usr/x86_64-linux-gnu": "usr/x86_64-linux-gnu"
+            },
+            "image": "layer/box64.erofs",
+            "format": "erofs",
+            "rootfs": "debian",
+            "sha256": "b90ee31c02372e96c17f2b293c848861e0f6dd1a7ddab66f283bef6fbc70fe79",
+            "unpacked": 31580393
+          }
+        },
+        "license": "MIT AND LGPL-2.1-or-later AND GPL-3.0-or-later WITH GCC-exception-3.1",
+        "version": "0.3.4-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/slicc-box64",
+        "keywords": ["box64", "x86-64", "emulator", "linux", "erofs", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "slicc-box64",
+          "source": "debian trixie box64_0.3.4+dfsg-1_arm64, libc6-amd64-cross_2.41-11cross1, libgcc-s1-amd64-cross_14.2.0-19cross1, libstdc++6-amd64-cross_14.2.0-19cross1, gcc-14-cross-base_14.2.0-19cross1",
+          "upstream": "0.3.4"
+        },
+        "_integrity": "sha512-qKPkkhOLaknDiKleIxABZY/DYpsf3nTgX5NpylmCdLDFG6LgweDKBrHeSDC3CUpvNqp4EEiBq0BPd1Isn4yTCw==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/slicc-box64/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "box64 0.3.4 from Debian 13 with its x86-64 libraries, as an erofs layer for slicc-linux's Debian box: run x86-64 Linux programs.",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/slicc-box64_0.3.4-1_1796058821347_0.06701582427647423"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9zbGljYy1ib3g2NEAwLjMuNC0xIiwiZGlnZXN0Ijp7InNoYTUxMiI6ImE4YTNlNDkyMTM4YjZhNDljMzg4YTk1ZTIzMTAwMTY1OGZjMzYyOWIxZmRlNzRlMDVmOTM2OWNhNTk4Mjc0YjBjNTFiYTJlMGMxZTBjYTA2YjFkZTQ4MzBiNzA5NGE2ZjM2YWE3ODEwNDg4MWFiNDA0Zjc3NTIyYzlmOGM5MzBiIn19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vc2xzYS5kZXYvcHJvdmVuYW5jZS92MSIsInByZWRpY2F0ZSI6eyJidWlsZERlZmluaXRpb24iOnsiYnVpbGRUeXBlIjoiaHR0cHM6Ly9zbHNhLWZyYW1ld29yay5naXRodWIuaW8vZ2l0aHViLWFjdGlvbnMtYnVpbGR0eXBlcy93b3JrZmxvdy92MSIsImV4dGVybmFsUGFyYW1ldGVycyI6eyJ3b3JrZmxvdyI6eyJyZWYiOiJyZWZzL2hlYWRzL21haW4iLCJyZXBvc2l0b3J5IjoiaHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL2hvbWVzY29vcCIsInBhdGgiOiIuZ2l0aHViL3dvcmtmbG93cy9sYWRkZXItYnVpbGQueW1sIn19LCJpbnRlcm5hbFBhcmFtZXRlcnMiOnsiZ2l0aHViIjp7ImV2ZW50X25hbWUiOiJwdXNoIiwicmVwb3NpdG9yeV9pZCI6IjEzODczODI2OTEiLCJyZXBvc2l0b3J5X293bmVyX2lkIjoiMjY1MjYyOTIyIn19LCJyZXNvbHZlZERlcGVuZGVuY2llcyI6W3sidXJpIjoiZ2l0K2h0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3BAcmVmcy9oZWFkcy9tYWluIiwiZGlnZXN0Ijp7ImdpdENvbW1pdCI6ImQ4ZGMwODc2ZjllNzI4ZTc4ODhlNDY5OTc5YzYzYzA4ODViMDJlYjQifX1dfSwicnVuRGV0YWlscyI6eyJidWlsZGVyIjp7ImlkIjoiaHR0cHM6Ly9naXRodWIuY29tL2FjdGlvbnMvcnVubmVyL2dpdGh1Yi1ob3N0ZWQifSwibWV0YWRhdGEiOnsiaW52b2NhdGlvbklkIjoiaHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL2hvbWVzY29vcC9hY3Rpb25zL3J1bnMvNDY0NzAzNzc5NzcvYXR0ZW1wdHMvMSJ9fX19",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEYCIQDb9JfygrDHp9svaSa6tuXyJjdCH1WXf3n4ivqp6sSOlAIhAKVtxfrLbIrVMggY3FQvmHe+AFuQ5cEQuEKRSNZm+K1e",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/slicc-windows": {
+      "time": "2026-11-30T21:29:33.363Z",
+      "doc": {
+        "_id": "@ai-ecoverse/slicc-windows@1.1.1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/slicc-windows/issues"
+        },
+        "dist": {
+          "shasum": "bda21b665ea5531d4dbee34624d797fe180f9e63",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/slicc-windows/-/slicc-windows-1.1.1.tgz",
+          "fileCount": 6,
+          "integrity": "sha512-U59dSSo4q0KmzFkdjv7oHGJUWzTaptzrpydaSmOQW7KgNMvpWbhDSsHprZdMpneK5TuDu3jltAOcTtjw1n3CZg==",
+          "signatures": [
+            {
+              "sig": "MEQCIG7TRuxfqsCwnBK3jRDDAxtJksa0v/gGbvPH/RfRcZ0AAiBCO7u2P1GfxblIPKIE66CXhwe17riU2LwmvSPjzcLGHA==",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEYCIQCuYPcvFjeTYoQX4AVDDVQHBSviO9lfRhrfGKaH4J/s+AIhAMwrLZhEkbybiEL+E8+maOZNVXcraSO8dchMSIMDvWXx"
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fslicc-windows@1.1.1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 127497
+        },
+        "name": "@ai-ecoverse/slicc-windows",
+        "type": "module",
+        "slicc": {
+          "binfmt": {
+            "pe-mz": {
+              "mask": "ffff",
+              "magic": "4d5a",
+              "offset": 0,
+              "command": "windows-binfmt",
+              "preserveArgv0": true
+            }
+          },
+          "runtime": {
+            "id": "windows",
+            "page": "./dist/page.mjs",
+            "label": "Windows",
+            "facade": {
+              "name": "windows",
+              "port": 7402
+            },
+            "engines": {
+              "slicc-runtime": "^1.0.0"
+            }
+          },
+          "commands": {
+            "windows": {
+              "abi": "js",
+              "module": "dist/windows.mjs"
+            },
+            "windows-binfmt": {
+              "abi": "js",
+              "args": ["--binfmt"],
+              "module": "dist/windows.mjs"
+            }
+          },
+          "unitSources": ["src", "scripts"]
+        },
+        "engines": {
+          "node": ">=24",
+          "slicc-kernel": ">=1.195.0"
+        },
+        "exports": {
+          "./page": "./dist/page.mjs",
+          "./package.json": "./package.json"
+        },
+        "gitHead": "3ed883957e626fadf0de96f86267de14e96329d7",
+        "license": "Apache-2.0",
+        "scripts": {
+          "lint": "slicc-lint",
+          "test": "node --test --test-concurrency=1 --test-timeout=1800000 test/integration/*.test.mjs",
+          "build": "node scripts/build.mjs",
+          "trust": "npx fledgling sync -y --skip-publish",
+          "format": "biome check --write .",
+          "prepack": "node scripts/build.mjs",
+          "prepare": "slicc-install-hooks",
+          "pretest": "slicc-cdp install-browser",
+          "release": "semantic-release",
+          "test:unit": "mcr -c node_modules/@ai-ecoverse/slicc-shared-web/mcr.config.mjs node --test --test-concurrency=1 'test/unit/**/*.test.mjs'",
+          "trust:dry": "npx fledgling sync --dry-run -y --skip-publish"
+        },
+        "version": "1.1.1",
+        "homepage": "https://github.com/ai-ecoverse/slicc-windows#readme",
+        "fledgling": {
+          "repo": "ai-ecoverse/slicc-windows",
+          "publish": true,
+          "provider": "github",
+          "workflow": "ci.yml"
+        },
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/slicc-windows.git",
+          "type": "git"
+        },
+        "_npmVersion": "11.21.3",
+        "description": "Windows programs from seven's shell: 32-bit ones in Boxedwine, 64-bit ones in Wine on box64 in slicc-linux's Debian guest",
+        "directories": {},
+        "_nodeVersion": "24.22.3",
+        "dependencies": {
+          "@ai-ecoverse/boxedwine-fs": "48.0.0-1",
+          "@ai-ecoverse/wasm-boxedwine": "26.1.0-2"
+        },
+        "publishConfig": {
+          "access": "public",
+          "provenance": true
+        },
+        "_hasShrinkwrap": false,
+        "devDependencies": {
+          "lefthook": "2.2.4",
+          "@biomejs/biome": "2.6.9",
+          "semantic-release": "25.0.9",
+          "@ai-ecoverse/slicc-cdp": "2.5.0",
+          "@ai-ecoverse/wasm-bash": "5.3.0-23",
+          "@ai-ecoverse/slicc-kernel": "1.195.0",
+          "monocart-coverage-reports": "3.3.1",
+          "@ai-ecoverse/slicc-runtime": "1.0.0",
+          "@ai-ecoverse/wasm-coreutils": "9.12.0-15",
+          "@ai-ecoverse/slicc-shared-web": "3.0.1"
+        },
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/slicc-windows_1.1.1_1796074173266_0.9830960495919172"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9zbGljYy13aW5kb3dzQDEuMS4xIiwiZGlnZXN0Ijp7InNoYTUxMiI6IjUzOWY1ZDQ5MmEzOGFiNDJhNmNjNTkxZDhlZmVlODFjNjI1NDViMzRkYWE2ZGNlYmE3Mjc1YTRhNjM5MDViYjJhMDM0Y2JlOTU5Yjg0MzRhYzFlOWFkOTc0Y2E2Nzc4YWU1M2I4M2JiNzhlNWI0MDM5YzRlZDhmMGQ2N2RjMjY2In19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vc2xzYS5kZXYvcHJvdmVuYW5jZS92MSIsInByZWRpY2F0ZSI6eyJidWlsZERlZmluaXRpb24iOnsiYnVpbGRUeXBlIjoiaHR0cHM6Ly9zbHNhLWZyYW1ld29yay5naXRodWIuaW8vZ2l0aHViLWFjdGlvbnMtYnVpbGR0eXBlcy93b3JrZmxvdy92MSIsImV4dGVybmFsUGFyYW1ldGVycyI6eyJ3b3JrZmxvdyI6eyJyZWYiOiJyZWZzL2hlYWRzL21haW4iLCJyZXBvc2l0b3J5IjoiaHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL3NsaWNjLXdpbmRvd3MiLCJwYXRoIjoiLmdpdGh1Yi93b3JrZmxvd3MvY2kueW1sIn19LCJpbnRlcm5hbFBhcmFtZXRlcnMiOnsiZ2l0aHViIjp7ImV2ZW50X25hbWUiOiJwdXNoIiwicmVwb3NpdG9yeV9pZCI6IjE0Nzc3OTA5OTAiLCJyZXBvc2l0b3J5X293bmVyX2lkIjoiMjY1MjYyOTIyIn19LCJyZXNvbHZlZERlcGVuZGVuY2llcyI6W3sidXJpIjoiZ2l0K2h0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9zbGljYy13aW5kb3dzQHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiIzZWQ4ODM5NTdlNjI2ZmFkZjBkZTk2Zjg2MjY3ZGUxNGU5NjMyOWQ3In19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9zbGljYy13aW5kb3dzL2FjdGlvbnMvcnVucy80NjUxNjM4MzU2My9hdHRlbXB0cy8xIn19fX0=",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEQCIAbB/ewfNVciQUvHqmxYoBdkZoToeSAMhqXnfAWSkKA6AiBDPViU9MPt+D7cr+VedBQVqWt5mB7oxsepOAS+iY9yKA==",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/boxedwine-fs": {
+      "time": "2026-11-30T16:46:12.738Z",
+      "doc": {
+        "_id": "@ai-ecoverse/boxedwine-fs@48.0.0-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "1e0b756659b6dd50cf0ae8bdbd532eff6a7bf27f",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/boxedwine-fs/-/boxedwine-fs-48.0.0-1.tgz",
+          "fileCount": 147,
+          "integrity": "sha512-PZVGrwS7zZbH1TIvMsqNCOYMQz1oksfNjhBCkd8MNs5tfjkai6lqsmgUvgEW48HtKgo3uoSIQX2LzOIzdd3qPQ==",
+          "signatures": [
+            {
+              "sig": "MEUCIQDIhvVK8DN2qtH0KGJNwvhV5hZBGVZnMsWSJdLU3xufgQIgf8DQnygCS3HVMA4/FEbA8Q4z4Tlr8l8iKriVNqNz2PQ=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEUCIEPI5kJ6YEzYI3+w6lcX8923Z9O1G7A/0HpVWJ9uURvPAiEAkSBH1u0MevXnNaShN7jV4aUuZ1nDdnJEtO2XVRdORus="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fboxedwine-fs@48.0.0-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 98112707
+        },
+        "name": "@ai-ecoverse/boxedwine-fs",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "boxedwine": {
+            "zip": "fs/TinyCore15Wine11.0-web.zip",
+            "wine": "11.0",
+            "bytes": 96629131,
+            "sha256": "be55b078d6937d4ad5d0fb45d152307121b193a6e51c43d7cab3ae26e001d64e",
+            "filesystem": 48
+          }
+        },
+        "license": "LicenseRef-Boxedwine-Filesystem",
+        "version": "48.0.0-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/boxedwine-fs",
+        "keywords": ["slicc", "homescoop", "boxedwine", "wine", "windows", "filesystem"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "boxedwine-fs",
+          "upstream": "48"
+        },
+        "_integrity": "sha512-PZVGrwS7zZbH1TIvMsqNCOYMQz1oksfNjhBCkd8MNs5tfjkai6lqsmgUvgEW48HtKgo3uoSIQX2LzOIzdd3qPQ==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/boxedwine-fs/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "Boxedwine's Wine 11.0 web filesystem, revision 48 (TinyCore Linux 15 with Wine), the zip wasm-boxedwine boots to run 32-bit Windows programs.",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/boxedwine-fs_48.0.0-1_1796057171550_0.8682608133937727"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9ib3hlZHdpbmUtZnNANDguMC4wLTEiLCJkaWdlc3QiOnsic2hhNTEyIjoiM2Q5NTQ2YWYwNGJiY2Q5NmM3ZDUzMjJmMzJjYThkMDhlNjBjNDMzZDY4OTJjN2NkOGUxMDQyOTFkZjBjMzZjZTZkN2UzOTFhOGJhOTZhYjI2ODE0YmUwMTE2ZTNjMWVkMmEwYTM3YmE4NDg4NDE3ZDhiY2NlMjMzNzVkZGVhM2QifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YxIiwicHJlZGljYXRlIjp7ImJ1aWxkRGVmaW5pdGlvbiI6eyJidWlsZFR5cGUiOiJodHRwczovL3Nsc2EtZnJhbWV3b3JrLmdpdGh1Yi5pby9naXRodWItYWN0aW9ucy1idWlsZHR5cGVzL3dvcmtmbG93L3YxIiwiZXh0ZXJuYWxQYXJhbWV0ZXJzIjp7IndvcmtmbG93Ijp7InJlZiI6InJlZnMvaGVhZHMvbWFpbiIsInJlcG9zaXRvcnkiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wIiwicGF0aCI6Ii5naXRodWIvd29ya2Zsb3dzL2xhZGRlci1idWlsZC55bWwifX0sImludGVybmFsUGFyYW1ldGVycyI6eyJnaXRodWIiOnsiZXZlbnRfbmFtZSI6InB1c2giLCJyZXBvc2l0b3J5X2lkIjoiMTM4NzM4MjY5MSIsInJlcG9zaXRvcnlfb3duZXJfaWQiOiIyNjUyNjI5MjIifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL2hvbWVzY29vcEByZWZzL2hlYWRzL21haW4iLCJkaWdlc3QiOnsiZ2l0Q29tbWl0IjoiZjUyZTI5MTI3OTYzYTk3OWI2Njc2MmNiNzAzNzJmOGZlYjYxZDY5MSJ9fV19LCJydW5EZXRhaWxzIjp7ImJ1aWxkZXIiOnsiaWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWN0aW9ucy9ydW5uZXIvZ2l0aHViLWhvc3RlZCJ9LCJtZXRhZGF0YSI6eyJpbnZvY2F0aW9uSWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wL2FjdGlvbnMvcnVucy80NjQ2MjU1NzM4NC9hdHRlbXB0cy8xIn19fX0=",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEYCIQDykNJ/NKxEUabG6l4/sCTTtCKNQrX8skEbYCLrWFHI8AIhAPXEFeOUmbmmNZhaviSzyo/Sk0+qDgwD4Hpg7GNhXsSA",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/wasm-boxedwine": {
+      "time": "2026-11-30T17:57:11.487Z",
+      "doc": {
+        "_id": "@ai-ecoverse/wasm-boxedwine@26.1.0-2",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "b759eaca06ec4fa5a91da63486a51bd2e41b0686",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/wasm-boxedwine/-/wasm-boxedwine-26.1.0-2.tgz",
+          "fileCount": 11,
+          "integrity": "sha512-2HMpSoegvbFp+2+iDq1Bx1VEAU2JVQ67yZrCDL7rtbwVIHwm2/3e142COckDpz6uFuA/n/it5/DWxmy6LuhGtg==",
+          "signatures": [
+            {
+              "sig": "MEUCIGeJT4W5xagphXdm+/RSwEtuw8B21CgJMhhbpuv7jbOTAiEAvT2n2OYrKUMsRNrA2lrNe8RXKry4UgyQ1RLuCUQsHA0=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEUCIQCzwerRhDUJitE4p5eHABqc8BTLUNXX/3NjNgybo74ARAIgfFQVb98oHQ/CBDnPz1jHGW8sLRTnqytm7fFdUiGC6Yc="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fwasm-boxedwine@26.1.0-2",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 20777574
+        },
+        "name": "@ai-ecoverse/wasm-boxedwine",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "boxedwine": {
+            "glue": "engine/boxedwine.js",
+            "wasm": "engine/boxedwine.wasm",
+            "engine": "engine/"
+          }
+        },
+        "license": "GPL-2.0-or-later",
+        "version": "26.1.0-2",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/boxedwine",
+        "keywords": ["wasm", "emscripten", "slicc", "homescoop", "boxedwine", "wine", "windows"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "emsdk": "5.0.7",
+          "commit": "0fa70a84992fb5bf638f05eaf889e0b465282d90",
+          "recipe": "boxedwine",
+          "upstream": "26.1.0"
+        },
+        "_integrity": "sha512-2HMpSoegvbFp+2+iDq1Bx1VEAU2JVQ67yZrCDL7rtbwVIHwm2/3e142COckDpz6uFuA/n/it5/DWxmy6LuhGtg==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/boxedwine/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "Boxedwine 26.1.0 (danoon2/Boxedwine 0fa70a84) as a headless WebAssembly engine with host-exec stdio, which runs 32-bit Windows programs in Wine for slicc-windows.",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/wasm-boxedwine_26.1.0-2_1796061431169_0.9422021238954009"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS93YXNtLWJveGVkd2luZUAyNi4xLjAtMiIsImRpZ2VzdCI6eyJzaGE1MTIiOiJkODczMjk0YTg3YTBiZGIxNjlmYjZmYTIwZWFkNDFjNzU1NDQwMTRkODk1NTBlYmJjOTlhYzIwY2JlZWJiNWJjMTUyMDdjMjZkYmZkZGVkNzhkODIzOWM5MDNhNzNlYWUxNmUwM2Y5ZmY4YWRlN2YwZDZjNjZjYmEyZWU4NDZiNiJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL3Nsc2EuZGV2L3Byb3ZlbmFuY2UvdjEiLCJwcmVkaWNhdGUiOnsiYnVpbGREZWZpbml0aW9uIjp7ImJ1aWxkVHlwZSI6Imh0dHBzOi8vc2xzYS1mcmFtZXdvcmsuZ2l0aHViLmlvL2dpdGh1Yi1hY3Rpb25zLWJ1aWxkdHlwZXMvd29ya2Zsb3cvdjEiLCJleHRlcm5hbFBhcmFtZXRlcnMiOnsid29ya2Zsb3ciOnsicmVmIjoicmVmcy9oZWFkcy9tYWluIiwicmVwb3NpdG9yeSI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AiLCJwYXRoIjoiLmdpdGh1Yi93b3JrZmxvd3MvbGFkZGVyLWJ1aWxkLnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoicHVzaCIsInJlcG9zaXRvcnlfaWQiOiIxMzg3MzgyNjkxIiwicmVwb3NpdG9yeV9vd25lcl9pZCI6IjI2NTI2MjkyMiJ9fSwicmVzb2x2ZWREZXBlbmRlbmNpZXMiOlt7InVyaSI6ImdpdCtodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wQHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiI1NjUxMmQ4NGVjNWFkNmYzYTgyMmE3NTNkY2UzMzNiM2E5Y2FkZDRjIn19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AvYWN0aW9ucy9ydW5zLzQ2NDc3MTk2MjMyL2F0dGVtcHRzLzEifX19fQ==",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEUCIQDjEEHt3uGedgCfeVkuQL1nM8UlxWwrcYqtblA6AuXmwwIgY3LN9xk0BQVv1acp+R/VSkYWx14TtMN/7eZmzZKSqGk=",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/wine64-fs": {
+      "time": "2026-11-30T17:14:23.917Z",
+      "doc": {
+        "_id": "@ai-ecoverse/wine64-fs@10.0.0-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "ca71a4209fe28a4209a438edd0d4714429ae73c8",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/wine64-fs/-/wine64-fs-10.0.0-1.tgz",
+          "fileCount": 4,
+          "integrity": "sha512-XGor/iWM+owB6ngTSfxvQKQ9B4SliJ94NBkP6urQjJFCXR6Kosd8jbi+WNHDhjN2CsN82kahyMj2hZqLCFWzQw==",
+          "signatures": [
+            {
+              "sig": "MEUCIQD0KgmDSFQ/mNgx1+YL1vJyHX7lduAVUfCMr3bD1SrlggIgCElPAbRO9/mHrCxYohvWYw6CQOnjWs1zFtb5/8nFr54=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEQCIElNi8w/DPYL0eXiiYEKdhjcKVYcCKEB2UHlMR15SP9tAiBLrsth4Xk55Y20FW6aHULhHrwXugjYHlt7W2fKKIT36A=="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fwine64-fs@10.0.0-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 70126506
+        },
+        "name": "@ai-ecoverse/wine64-fs",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "layer": {
+            "id": "wine64",
+            "size": 70066176,
+            "binds": {},
+            "image": "layer/wine64.erofs",
+            "format": "erofs",
+            "rootfs": "debian",
+            "sha256": "547de0dbf655bee643e593735a2f1fe905df4c679349fcee5d9d38f153ea674f",
+            "requires": ["box64"],
+            "unpacked": 357547185
+          }
+        },
+        "license": "LGPL-2.1-or-later",
+        "version": "10.0.0-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/wine64-fs",
+        "keywords": ["wine", "windows", "x86-64", "erofs", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "wine64-fs",
+          "source": "Kron4ek/Wine-Builds 10.0 wine-10.0-amd64-wow64.tar.xz",
+          "upstream": "10.0"
+        },
+        "_integrity": "sha512-XGor/iWM+owB6ngTSfxvQKQ9B4SliJ94NBkP6urQjJFCXR6Kosd8jbi+WNHDhjN2CsN82kahyMj2hZqLCFWzQw==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/wine64-fs/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "Wine 10.0 for x86-64 (Kron4ek's amd64 wow64 build), as an erofs layer that slicc-windows runs with box64 in slicc-linux's Debian box.",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/wine64-fs_10.0.0-1_1796058862951_0.7196338498719573"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS93aW5lNjQtZnNAMTAuMC4wLTEiLCJkaWdlc3QiOnsic2hhNTEyIjoiNWM2YTJiZmUyNThjZmE4YzAxZWE3ODEzNDlmYzZmNDBhNDNkMDc4NGE1ODg5Zjc4MzQxOTBmZWFlYWQwOGM5MTQyNWQxZThhYTJjNzdjOGRiOGJlNThkMWMzODYzMzc2MGFjMzdjZGE0NmExYzhjOGY2ODU5YThiMDg1NWIzNDMifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YxIiwicHJlZGljYXRlIjp7ImJ1aWxkRGVmaW5pdGlvbiI6eyJidWlsZFR5cGUiOiJodHRwczovL3Nsc2EtZnJhbWV3b3JrLmdpdGh1Yi5pby9naXRodWItYWN0aW9ucy1idWlsZHR5cGVzL3dvcmtmbG93L3YxIiwiZXh0ZXJuYWxQYXJhbWV0ZXJzIjp7IndvcmtmbG93Ijp7InJlZiI6InJlZnMvaGVhZHMvbWFpbiIsInJlcG9zaXRvcnkiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wIiwicGF0aCI6Ii5naXRodWIvd29ya2Zsb3dzL2xhZGRlci1idWlsZC55bWwifX0sImludGVybmFsUGFyYW1ldGVycyI6eyJnaXRodWIiOnsiZXZlbnRfbmFtZSI6InB1c2giLCJyZXBvc2l0b3J5X2lkIjoiMTM4NzM4MjY5MSIsInJlcG9zaXRvcnlfb3duZXJfaWQiOiIyNjUyNjI5MjIifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL2hvbWVzY29vcEByZWZzL2hlYWRzL21haW4iLCJkaWdlc3QiOnsiZ2l0Q29tbWl0IjoiZDhkYzA4NzZmOWU3MjhlNzg4OGU0Njk5NzljNjNjMDg4NWIwMmViNCJ9fV19LCJydW5EZXRhaWxzIjp7ImJ1aWxkZXIiOnsiaWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWN0aW9ucy9ydW5uZXIvZ2l0aHViLWhvc3RlZCJ9LCJtZXRhZGF0YSI6eyJpbnZvY2F0aW9uSWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wL2FjdGlvbnMvcnVucy80NjQ3MDM3Nzk3Ny9hdHRlbXB0cy8xIn19fX0=",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEUCIQCuLsuXxCv4MgR4jYUS0d7viHJekmkBFBVRYG0+0IxlNAIgS3yoZzWnnJULuQMxfiswnb/9dmB0KkLW3VOd1WmsM6s=",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/slicc-darwin": {
+      "time": "2026-11-30T20:36:28.304Z",
+      "doc": {
+        "_id": "@ai-ecoverse/slicc-darwin@1.0.0",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/slicc-darwin/issues"
+        },
+        "dist": {
+          "shasum": "645ef2031df2bd9d306795712cf80b64c4cff046",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/slicc-darwin/-/slicc-darwin-1.0.0.tgz",
+          "fileCount": 6,
+          "integrity": "sha512-tsWAOJM51zdOUvpiXiS7yAGlJaWFVG0A5p8wfBSZpugSUJsPNC9nSvLSl8zHHwcR5uksWBfUhN8WZ9OLhXi7hA==",
+          "signatures": [
+            {
+              "sig": "MEUCIBkVdcH+wgIwuGXlBMJhS/aZtMBgZmeeUt7b1NeYIhB4AiEA+sJsBH7+EWrKJkqbfp/NJ31Xs9Lhh+3poDoA6vHKcaE=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEUCIDlLpa1HCfBxcw46/LChNGtKLKdfi+LyNbvCqyq0nBxIAiEA8yRTqKGMMAByEWautIkXksKXg8CSejmBnKHR+0vZk20="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fslicc-darwin@1.0.0",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 122486
+        },
+        "name": "@ai-ecoverse/slicc-darwin",
+        "type": "module",
+        "slicc": {
+          "binfmt": {
+            "macho-fat": {
+              "mask": "ffffffffffffffe0",
+              "magic": "cafebabe00000000",
+              "offset": 0,
+              "command": "darwin-binfmt",
+              "preserveArgv0": true
+            },
+            "macho-arm64": {
+              "mask": "ffffffffffffffff",
+              "magic": "cffaedfe0c000001",
+              "offset": 0,
+              "command": "darwin-binfmt",
+              "preserveArgv0": true
+            }
+          },
+          "runtime": {
+            "id": "darwin",
+            "page": "./dist/page.mjs",
+            "label": "macOS",
+            "facade": {
+              "name": "darwin",
+              "port": 7403
+            },
+            "engines": {
+              "slicc-runtime": "^1.0.0"
+            }
+          },
+          "commands": {
+            "darwin": {
+              "abi": "js",
+              "module": "dist/darwin.mjs"
+            },
+            "darwin-binfmt": {
+              "abi": "js",
+              "args": ["--binfmt"],
+              "module": "dist/darwin.mjs"
+            }
+          },
+          "unitSources": ["src", "scripts"]
+        },
+        "engines": {
+          "node": ">=24"
+        },
+        "exports": {
+          "./page": "./dist/page.mjs",
+          "./package.json": "./package.json"
+        },
+        "gitHead": "5ab1a62ac448896013ce4a35bbfce9a3be18e8e5",
+        "license": "Apache-2.0",
+        "scripts": {
+          "lint": "slicc-lint",
+          "test": "node --test --test-concurrency=1 --test-timeout=1200000 'test/integration/*.test.mjs'",
+          "build": "npm pack --dry-run",
+          "guest": "sh guest/build.sh",
+          "trust": "npx fledgling sync -y --skip-publish",
+          "bundle": "node scripts/bundle.mjs",
+          "format": "biome check --write .",
+          "prepack": "npm run bundle",
+          "prepare": "slicc-install-hooks",
+          "pretest": "npm run bundle && slicc-cdp install-browser",
+          "release": "semantic-release",
+          "test:unit": "mcr -c node_modules/@ai-ecoverse/slicc-shared-web/mcr.config.mjs node --test --test-concurrency=1 'test/unit/**/*.test.mjs'",
+          "trust:dry": "npx fledgling sync --dry-run -y --skip-publish"
+        },
+        "version": "1.0.0",
+        "homepage": "https://github.com/ai-ecoverse/slicc-darwin#readme",
+        "fledgling": {
+          "repo": "ai-ecoverse/slicc-darwin",
+          "publish": true,
+          "provider": "github",
+          "workflow": "ci.yml"
+        },
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/slicc-darwin.git",
+          "type": "git"
+        },
+        "_npmVersion": "11.21.3",
+        "description": "Runs macOS arm64 programs from seven's shell in kido's Darwin box, an optional SLICC runtime",
+        "directories": {},
+        "_nodeVersion": "24.22.3",
+        "dependencies": {
+          "@ai-ecoverse/wasm-kido": "0.3.1-1",
+          "@ai-ecoverse/kido-darwin": "26.5.20261129-1",
+          "@ai-ecoverse/kido-guest-agent": "0.1.0-1"
+        },
+        "publishConfig": {
+          "access": "public",
+          "provenance": true
+        },
+        "_hasShrinkwrap": false,
+        "devDependencies": {
+          "lefthook": "2.2.4",
+          "@biomejs/biome": "2.6.9",
+          "semantic-release": "25.0.9",
+          "@ai-ecoverse/slicc-cdp": "2.3.0",
+          "@ai-ecoverse/slicc-kernel": "^1.195.0",
+          "monocart-coverage-reports": "3.3.1",
+          "@ai-ecoverse/slicc-runtime": "^1.0.0",
+          "@ai-ecoverse/slicc-shared-web": "3.0.0"
+        },
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/slicc-darwin_1.0.0_1796070988214_0.2863416981007916"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9zbGljYy1kYXJ3aW5AMS4wLjAiLCJkaWdlc3QiOnsic2hhNTEyIjoiYjZjNTgwMzg5MzM5ZDczNzRlNTJmYTYyNWUyNGJiYzgwMWE1MjVhNTg1NTQ2ZDAwZTY5ZjMwN2MxNDk5YTZlODEyNTA5YjBmMzQyZjY3NGFmMmQyOTdjY2M3MWYwNzExZTZlOTJjNTgxN2Q0ODRkZjE2NjdkMzhiODU3OGJiODQifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YxIiwicHJlZGljYXRlIjp7ImJ1aWxkRGVmaW5pdGlvbiI6eyJidWlsZFR5cGUiOiJodHRwczovL3Nsc2EtZnJhbWV3b3JrLmdpdGh1Yi5pby9naXRodWItYWN0aW9ucy1idWlsZHR5cGVzL3dvcmtmbG93L3YxIiwiZXh0ZXJuYWxQYXJhbWV0ZXJzIjp7IndvcmtmbG93Ijp7InJlZiI6InJlZnMvaGVhZHMvbWFpbiIsInJlcG9zaXRvcnkiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2Uvc2xpY2MtZGFyd2luIiwicGF0aCI6Ii5naXRodWIvd29ya2Zsb3dzL2NpLnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoicHVzaCIsInJlcG9zaXRvcnlfaWQiOiIxNDc3NzkxMDcwIiwicmVwb3NpdG9yeV9vd25lcl9pZCI6IjI2NTI2MjkyMiJ9fSwicmVzb2x2ZWREZXBlbmRlbmNpZXMiOlt7InVyaSI6ImdpdCtodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2Uvc2xpY2MtZGFyd2luQHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiI1YWIxYTYyYWM0NDg4OTYwMTNjZTRhMzViYmZjZTlhM2JlMThlOGU1In19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9zbGljYy1kYXJ3aW4vYWN0aW9ucy9ydW5zLzQ2NTA3MzE3Mjg3L2F0dGVtcHRzLzEifX19fQ==",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEUCIEY5ybh/LQZVhqSnbyi1C0FNhECAbUbEWsGMfMW90eWLAiEAiK9JeinR2UZAHJIRmbUSc/OV5N9LvyzhBKDxY+a1FN4=",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/wasm-kido": {
+      "time": "2026-11-30T16:49:48.842Z",
+      "doc": {
+        "_id": "@ai-ecoverse/wasm-kido@0.3.1-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "0894b3ee29c4b67fb3fe1685a003980a480b556a",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/wasm-kido/-/wasm-kido-0.3.1-1.tgz",
+          "fileCount": 6,
+          "integrity": "sha512-bzuosXz8Eg4G7k5ClSwYhyj2IIeTMaq73JqO9uD7UcnM3G0W3i16tXXq0B53fKA1y29e5C1u2dHiOzOoz2edfw==",
+          "signatures": [
+            {
+              "sig": "MEUCIQCYssoiDJcg8KXG1Pwokqdscy591OYY70bwVPm6WPKdSQIgGvcTq/OEjfZGkkjKFcLZDmAAhINwJ65sWWgYqmX4xvQ=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEYCIQDI1jlGMmooeq1OKszQDKxlslMQ9ntzFUI3WulRKco2XQIhAMOquXVc0j20iuLiuEGm3+DBgwJu8bDKsg+KZx+TRS6d"
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fwasm-kido@0.3.1-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 2642167
+        },
+        "name": "@ai-ecoverse/wasm-kido",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "kido": {
+            "abi": "lib/abi.json",
+            "wasm": "lib/kido_wasm_entry.wasm",
+            "commit": "8e609d82fc435b43d55a8f325a54d0d40e2c03b8",
+            "version": "0.3.1"
+          }
+        },
+        "license": "Apache-2.0",
+        "version": "0.3.1-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/kido",
+        "keywords": ["wasm", "kido", "darwin", "aarch64", "emulator", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "kido",
+          "upstream": "0.3.1"
+        },
+        "_integrity": "sha512-bzuosXz8Eg4G7k5ClSwYhyj2IIeTMaq73JqO9uD7UcnM3G0W3i16tXXq0B53fKA1y29e5C1u2dHiOzOoz2edfw==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/kido/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "kido-wasm 0.3.1, kido's AArch64 VMM that boots Darwin, as a wasm module built from source",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/wasm-kido_0.3.1-1_1796057388722_0.05965157298467316"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS93YXNtLWtpZG9AMC4zLjEtMSIsImRpZ2VzdCI6eyJzaGE1MTIiOiI2ZjNiYThiMTdjZmMxMjBlMDZlZTRlNDI5NTJjMTg4NzI4ZjYyMDg3OTMzMWFhYmJkYzlhOGVmNmUwZmI1MWM5Y2NkYzZkMTZkZTJkN2FiNTc1ZWFkMDFlNzc3Y2EwMzVjYjZmNWVlNDJkNmVkOWQxZTIzYjMzYThjZjY3OWQ3ZiJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL3Nsc2EuZGV2L3Byb3ZlbmFuY2UvdjEiLCJwcmVkaWNhdGUiOnsiYnVpbGREZWZpbml0aW9uIjp7ImJ1aWxkVHlwZSI6Imh0dHBzOi8vc2xzYS1mcmFtZXdvcmsuZ2l0aHViLmlvL2dpdGh1Yi1hY3Rpb25zLWJ1aWxkdHlwZXMvd29ya2Zsb3cvdjEiLCJleHRlcm5hbFBhcmFtZXRlcnMiOnsid29ya2Zsb3ciOnsicmVmIjoicmVmcy9oZWFkcy9tYWluIiwicmVwb3NpdG9yeSI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AiLCJwYXRoIjoiLmdpdGh1Yi93b3JrZmxvd3MvbGFkZGVyLWJ1aWxkLnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoicHVzaCIsInJlcG9zaXRvcnlfaWQiOiIxMzg3MzgyNjkxIiwicmVwb3NpdG9yeV9vd25lcl9pZCI6IjI2NTI2MjkyMiJ9fSwicmVzb2x2ZWREZXBlbmRlbmNpZXMiOlt7InVyaSI6ImdpdCtodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wQHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiI5YmYwNzIwZDE3N2ExOTFjMDgwZjE1NTk1M2RlMWM2N2MzMjA1ZWI0In19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9haS1lY292ZXJzZS9ob21lc2Nvb3AvYWN0aW9ucy9ydW5zLzQ2NDY1Nzc1OTI3L2F0dGVtcHRzLzEifX19fQ==",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEYCIQD1qb7srmDDBfNVKZ3dIaTmKp+S2mRXe2eY9ydXF5N4FgIhAICAMNFEliyCO5OD3pCrj6wg5a9wVeECRLLZSVhxVG+U",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/kido-darwin": {
+      "time": "2026-11-30T16:49:58.734Z",
+      "doc": {
+        "_id": "@ai-ecoverse/kido-darwin@26.5.20261129-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "3ff1dba79be9aae93222e8fd45c849afc71ef4c7",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/kido-darwin/-/kido-darwin-26.5.20261129-1.tgz",
+          "fileCount": 729,
+          "integrity": "sha512-LY7eegNnmjdsapmks3zDHG+JfKo60k9iKcrAj4s7GmUpFG8R/pOy2N+9oRgK7gn3emO8aXKHU3ZmTv1LssGE1A==",
+          "signatures": [
+            {
+              "sig": "MEUCIQC0xBYq9+d7MpgeUHw35kcClm+UPlrv5T6m8zBfKmtkjQIgFp/LNZxcbKBmYkmQPaK+YkAU3/Jtah3E7YPDWaCYGmk=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEQCIHSGttqhI13Jvvfn4YyhvRJpdb+JB1Zps9QJk41xA8+NAiBRbgQvoO75qmCAffuhtG19lXq/iPvbnxEweW/NY69zwg=="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fkido-darwin@26.5.20261129-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 46484386
+        },
+        "name": "@ai-ecoverse/kido-darwin",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "kido": {
+            "boot": "cold",
+            "assets": "share/darwin",
+            "manifest": "share/darwin/manifest.json"
+          }
+        },
+        "license": "SEE LICENSE IN LICENSE",
+        "version": "26.5.20261129-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/kido-darwin",
+        "keywords": ["kido", "darwin", "xnu", "puredarwin", "arm64", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "kido-darwin",
+          "upstream": "26.5.20261129"
+        },
+        "_integrity": "sha512-LY7eegNnmjdsapmks3zDHG+JfKo60k9iKcrAj4s7GmUpFG8R/pOy2N+9oRgK7gn3emO8aXKHU3ZmTv1LssGE1A==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/kido-darwin/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "kido's Darwin guest (KidoDarwin 26.5) for kido-wasm: kernel, initrd and a packed 8 GiB disk",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/kido-darwin_26.5.20261129-1_1796057398077_0.819962348755223"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9raWRvLWRhcndpbkAyNi41LjIwMjYxMTI5LTEiLCJkaWdlc3QiOnsic2hhNTEyIjoiMmQ4ZWRlN2EwMzY3OWEzNzZjNmE5OWE0YjM3Y2MzMWM2Zjg5N2NhYTNhZDI0ZjYyMjljYWMwOGY4YjNiMWE2NTI5MTQ2ZjExZmU5M2IyZDhkZmJkYTExODBhZWUwOWY3N2E2M2JjNjk3Mjg3NTM3NjY2NGVmZDRiYjJjMTg0ZDQifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YxIiwicHJlZGljYXRlIjp7ImJ1aWxkRGVmaW5pdGlvbiI6eyJidWlsZFR5cGUiOiJodHRwczovL3Nsc2EtZnJhbWV3b3JrLmdpdGh1Yi5pby9naXRodWItYWN0aW9ucy1idWlsZHR5cGVzL3dvcmtmbG93L3YxIiwiZXh0ZXJuYWxQYXJhbWV0ZXJzIjp7IndvcmtmbG93Ijp7InJlZiI6InJlZnMvaGVhZHMvbWFpbiIsInJlcG9zaXRvcnkiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wIiwicGF0aCI6Ii5naXRodWIvd29ya2Zsb3dzL2xhZGRlci1idWlsZC55bWwifX0sImludGVybmFsUGFyYW1ldGVycyI6eyJnaXRodWIiOnsiZXZlbnRfbmFtZSI6InB1c2giLCJyZXBvc2l0b3J5X2lkIjoiMTM4NzM4MjY5MSIsInJlcG9zaXRvcnlfb3duZXJfaWQiOiIyNjUyNjI5MjIifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL2hvbWVzY29vcEByZWZzL2hlYWRzL21haW4iLCJkaWdlc3QiOnsiZ2l0Q29tbWl0IjoiOWJmMDcyMGQxNzdhMTkxYzA4MGYxNTU5NTNkZTFjNjdjMzIwNWViNCJ9fV19LCJydW5EZXRhaWxzIjp7ImJ1aWxkZXIiOnsiaWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWN0aW9ucy9ydW5uZXIvZ2l0aHViLWhvc3RlZCJ9LCJtZXRhZGF0YSI6eyJpbnZvY2F0aW9uSWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wL2FjdGlvbnMvcnVucy80NjQ2NTc3NTkyNy9hdHRlbXB0cy8xIn19fX0=",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEQCICUzyUnb7aKFw4z9zXlC3P7h3JQJEHo4w8oit/kOO05yAiAqt7eEaXiW8iQdilkliBste70LzQHLIuQWjM8c9mIr7Q==",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "@ai-ecoverse/kido-guest-agent": {
+      "time": "2026-11-30T16:51:18.548Z",
+      "doc": {
+        "_id": "@ai-ecoverse/kido-guest-agent@0.1.0-1",
+        "bugs": {
+          "url": "https://github.com/ai-ecoverse/homescoop/issues"
+        },
+        "dist": {
+          "shasum": "64a44bf93ebf285c3d1378b6d1f53b1caf5eab42",
+          "tarball": "https://registry.npmjs.org/@ai-ecoverse/kido-guest-agent/-/kido-guest-agent-0.1.0-1.tgz",
+          "fileCount": 6,
+          "integrity": "sha512-A4uk2XeJy+DFLafSQWBrs8FbpMeN0I2zO58JG2OZu8QkTfmmib24rXoEcyhCXxgr2RfWsjt8VsyKoLI2QQTdhw==",
+          "signatures": [
+            {
+              "sig": "MEYCIQCzelRkEOJ5sRMiCDZlLAH/Ygue1hus8FzOk8qZqW2I+QIhALMgSM14/5onZLVCgSoz0DjNAT6dUCuEIG+JkhGgIj94",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEUCIBj8pmvoIdg2z3h/Gk3QvFyqn6KzQeqCJaNdPJElhBn0AiEAz/JaKu8sHxLzxwlKiRf/1ZxPCShCZ8zmJe+2HrxHYlE="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fkido-guest-agent@0.1.0-1",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 99580
+        },
+        "name": "@ai-ecoverse/kido-guest-agent",
+        "_from": "file:/home/runner/work/_temp/release/package.tgz",
+        "slicc": {
+          "darwin": {
+            "agent": "bin/slicc-darwin-agent",
+            "frameworks": {
+              "GSS": {
+                "file": "lib/GSS",
+                "path": "/System/Library/Frameworks/GSS.framework/Versions/A/GSS"
+              }
+            }
+          }
+        },
+        "license": "Apache-2.0",
+        "version": "0.1.0-1",
+        "homepage": "https://github.com/ai-ecoverse/homescoop/tree/main/packages/kido-guest-agent",
+        "keywords": ["kido", "darwin", "macos", "arm64", "slicc", "homescoop"],
+        "_resolved": "/home/runner/work/_temp/release/package.tgz",
+        "homescoop": {
+          "recipe": "kido-guest-agent",
+          "upstream": "0.1.0"
+        },
+        "_integrity": "sha512-A4uk2XeJy+DFLafSQWBrs8FbpMeN0I2zO58JG2OZu8QkTfmmib24rXoEcyhCXxgr2RfWsjt8VsyKoLI2QQTdhw==",
+        "repository": {
+          "url": "git+https://github.com/ai-ecoverse/homescoop.git",
+          "type": "git",
+          "directory": "packages/kido-guest-agent/package"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "slicc-darwin's guest agent and a GSS.framework stub, Mach-O arm64 for kido's Darwin guest.",
+        "directories": {},
+        "_nodeVersion": "26.13.1",
+        "publishConfig": {
+          "access": "public"
+        },
+        "_hasShrinkwrap": false,
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/kido-guest-agent_0.1.0-1_1796057478427_0.6300556076138975"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS8lNDBhaS1lY292ZXJzZS9raWRvLWd1ZXN0LWFnZW50QDAuMS4wLTEiLCJkaWdlc3QiOnsic2hhNTEyIjoiMDM4YmE0ZDk3Nzg5Y2JlMGM1MmRhN2QyNDE2MDZiYjNjMTViYTRjNzhkZDA4ZGIzM2I5ZjA5MWI2Mzk5YmJjNDI0NGRmOWE2ODliZGI4YWQ3YTA0NzMyODQyNWYxODJiZDkxN2Q2YjIzYjdjNTZjYzhhYTBiMjM2NDEwNGRkODcifX1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YxIiwicHJlZGljYXRlIjp7ImJ1aWxkRGVmaW5pdGlvbiI6eyJidWlsZFR5cGUiOiJodHRwczovL3Nsc2EtZnJhbWV3b3JrLmdpdGh1Yi5pby9naXRodWItYWN0aW9ucy1idWlsZHR5cGVzL3dvcmtmbG93L3YxIiwiZXh0ZXJuYWxQYXJhbWV0ZXJzIjp7IndvcmtmbG93Ijp7InJlZiI6InJlZnMvaGVhZHMvbWFpbiIsInJlcG9zaXRvcnkiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wIiwicGF0aCI6Ii5naXRodWIvd29ya2Zsb3dzL2xhZGRlci1idWlsZC55bWwifX0sImludGVybmFsUGFyYW1ldGVycyI6eyJnaXRodWIiOnsiZXZlbnRfbmFtZSI6InB1c2giLCJyZXBvc2l0b3J5X2lkIjoiMTM4NzM4MjY5MSIsInJlcG9zaXRvcnlfb3duZXJfaWQiOiIyNjUyNjI5MjIifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL2FpLWVjb3ZlcnNlL2hvbWVzY29vcEByZWZzL2hlYWRzL21haW4iLCJkaWdlc3QiOnsiZ2l0Q29tbWl0IjoiOWJmMDcyMGQxNzdhMTkxYzA4MGYxNTU5NTNkZTFjNjdjMzIwNWViNCJ9fV19LCJydW5EZXRhaWxzIjp7ImJ1aWxkZXIiOnsiaWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWN0aW9ucy9ydW5uZXIvZ2l0aHViLWhvc3RlZCJ9LCJtZXRhZGF0YSI6eyJpbnZvY2F0aW9uSWQiOiJodHRwczovL2dpdGh1Yi5jb20vYWktZWNvdmVyc2UvaG9tZXNjb29wL2FjdGlvbnMvcnVucy80NjQ2NTc3NTkyNy9hdHRlbXB0cy8xIn19fX0=",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEYCIQD5GglzjgOZibGXDe7hJ0k86ZHowIIGl5Hv9roPi9e+NgIhALwwHKqJwlZAetB+xkNUllhc85lkKBlh7bukmPPYMXx4",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    },
+    "unkernel": {
+      "time": "2026-12-11T01:54:49.063Z",
+      "doc": {
+        "_id": "unkernel@0.3.0-261211-8c60aa6",
+        "bin": {
+          "unkernel": "dist/cli.mjs"
+        },
+        "bugs": {
+          "url": "https://github.com/pithings/unkernel/issues"
+        },
+        "dist": {
+          "shasum": "bc246d3807767e98efa7ff3ed7f551c4183c4f89",
+          "tarball": "https://registry.npmjs.org/unkernel/-/unkernel-0.3.0-261211-8c60aa6.tgz",
+          "fileCount": 23,
+          "integrity": "sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g==",
+          "signatures": [
+            {
+              "sig": "MEUCIQDcB8yQeY6K9Ch5y4wTF0jXaHZ9QYjw/QgJ4oKO6WQdqQIgIkbFngGKXW7G1VX3V1UCEjAbhumIWDC2TgehQlpzLVU=",
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U"
+            },
+            {
+              "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+              "sig": "MEUCIARkR+VhA2dBdLOnblLwUG5bElSAdD+qUwslObUVpqdiAiEAu4fT1yj0WzhRfHz4LOuS2s+NRKae0bNQCCQ+FiZt+mc="
+            }
+          ],
+          "attestations": {
+            "url": "https://registry.npmjs.org/-/npm/v1/attestations/unkernel@0.3.0-261211-8c60aa6",
+            "provenance": {
+              "predicateType": "https://slsa.dev/provenance/v1"
+            }
+          },
+          "unpackedSize": 18361346
+        },
+        "name": "unkernel",
+        "type": "module",
+        "_from": "file:out/unkernel.tgz",
+        "types": "./dist/node.d.mts",
+        "engines": {
+          "node": ">=24.20"
+        },
+        "exports": {
+          ".": {
+            "node": {
+              "types": "./dist/node.d.mts",
+              "default": "./dist/node.mjs"
+            },
+            "default": {
+              "types": "./dist/web.d.mts",
+              "default": "./dist/web.mjs"
+            }
+          },
+          "./web": {
+            "types": "./dist/web.d.mts",
+            "default": "./dist/web.mjs"
+          },
+          "./node": {
+            "types": "./dist/node.d.mts",
+            "default": "./dist/node.mjs"
+          },
+          "./virgl.mjs": "./dist/virgl.mjs",
+          "./virgl.wasm": "./dist/virgl.wasm",
+          "./package.json": "./package.json",
+          "./unkernel.wasm": "./dist/unkernel.wasm",
+          "./kwvk-naga.wasm": "./dist/kwvk-naga.wasm"
+        },
+        "license": "MIT AND GPL-2.0-only",
+        "scripts": {
+          "dev": "pnpm -C web dev",
+          "test": "pnpm typecheck && pnpm test:jit && pnpm test:block && pnpm test:net && pnpm test:tty && pnpm test:http && pnpm test:ws && pnpm test:9p && pnpm test:distro-fetch && pnpm test:distro && pnpm test:gl-gpu && pnpm test:vk && pnpm test:va && pnpm test:audio && pnpm test:display && pnpm test:output && pnpm test:simd && pnpm test:serial-host && pnpm test:bluetooth-host && pnpm test:usb-host",
+          "build": "obuild",
+          "test:9p": "node --test test/9p.test.ts",
+          "test:va": "node --test test/va.test.ts test/va-h264.test.ts test/va-decoders.test.ts test/va-av1.test.ts test/va-frames.test.ts test/va-enc.test.ts test/va-camera.test.ts",
+          "test:vk": "node --test test/vk.test.ts",
+          "test:ws": "node --test test/ws.test.ts",
+          "test:api": "node --test test/api.test.ts",
+          "test:jit": "node --test test/jit.test.ts",
+          "test:net": "node --test test/net.test.ts test/net-policy.test.ts",
+          "test:tty": "node --test test/tty.test.ts",
+          "test:usb": "node --test test/usb-host.test.ts test/usb.test.ts",
+          "test:web": "node web/test/headless.mjs",
+          "unkernel": "node js/cli.ts",
+          "build:web": "pnpm -C web build",
+          "start:web": "pnpm -C web start",
+          "test:http": "node --test test/http.test.ts",
+          "test:simd": "node --test test/simd.test.ts",
+          "test:wasi": "node test/wasi-node.ts",
+          "typecheck": "tsc -p .",
+          "test:audio": "node --test test/audio.test.ts test/audio-in.test.ts",
+          "test:block": "node --test test/block.test.ts test/opfs-disk.test.ts",
+          "test:camera": "node --test test/camera.test.ts test/camera-h264.test.ts",
+          "test:distro": "node --test test/distro.test.ts",
+          "test:gl-gpu": "node --test test/gl-gpu.test.ts",
+          "test:kpatch": "node --test test/kpatch.test.ts",
+          "test:output": "node --test test/output.test.ts",
+          "test:serial": "node --test test/serial-host.test.ts test/serial.test.ts",
+          "test:display": "node --test test/display.test.ts",
+          "test:profile": "node --test test/profile.test.ts",
+          "test:usb-host": "node --test test/usb-host.test.ts",
+          "typecheck:web": "pnpm -C web typecheck",
+          "test:bluetooth": "node --test test/bluetooth-host.test.ts test/bluetooth.test.ts",
+          "test:host-yield": "node --test test/host-yield.test.ts",
+          "test:serial-host": "node --test test/serial-host.test.ts",
+          "test:distro-fetch": "node --test test/distro-fetch.test.ts",
+          "test:bluetooth-host": "node --test test/bluetooth-host.test.ts"
+        },
+        "version": "0.3.0-261211-8c60aa6",
+        "homepage": "https://github.com/pithings/unkernel#readme",
+        "_resolved": "/home/runner/work/unkernel/unkernel/out/unkernel.tgz",
+        "_integrity": "sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g==",
+        "repository": {
+          "url": "git+https://github.com/pithings/unkernel.git",
+          "type": "git"
+        },
+        "_npmVersion": "11.20.0",
+        "description": "Linux on WebAssembly: boot Alpine, Debian or your own aarch64 Linux userland in Node or the browser",
+        "directories": {},
+        "sideEffects": false,
+        "_nodeVersion": "26.13.1",
+        "_hasShrinkwrap": false,
+        "packageManager": "pnpm@12.14.0",
+        "devDependencies": {
+          "obuild": "^0.4.45",
+          "typescript": "^7.0.2",
+          "@types/node": "^24.19.2"
+        },
+        "_npmOperationalInternal": {
+          "host": "s3://npm-registry-packages-npm-production",
+          "tmp": "tmp/unkernel_0.3.0-261211-8c60aa6_1796954088872_0.007218966542934635"
+        }
+      },
+      "attestation": {
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "bundle": {
+          "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+          "dsseEnvelope": {
+            "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoicGtnOm5wbS91bmtlcm5lbEAwLjMuMC0yNjEyMTEtOGM2MGFhNiIsImRpZ2VzdCI6eyJzaGE1MTIiOiI4ZDNmNDVkMDkyMmM5YTY3NTc5YTJkYjZkN2JiNjAyMTYwZGExMzkxZWRhYWUxMTQ5MmI5NjNmMjY4NDUyYzE3NGE4NTNhYTU1ZGU2ZTQ2NTRhOTU4Mjg2YWYxYmE2MTQ0ZTFiY2EzMGU0MDFmNWQ5ZDlhZGUxMGVhZTk5ZmVmMiJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL3Nsc2EuZGV2L3Byb3ZlbmFuY2UvdjEiLCJwcmVkaWNhdGUiOnsiYnVpbGREZWZpbml0aW9uIjp7ImJ1aWxkVHlwZSI6Imh0dHBzOi8vc2xzYS1mcmFtZXdvcmsuZ2l0aHViLmlvL2dpdGh1Yi1hY3Rpb25zLWJ1aWxkdHlwZXMvd29ya2Zsb3cvdjEiLCJleHRlcm5hbFBhcmFtZXRlcnMiOnsid29ya2Zsb3ciOnsicmVmIjoicmVmcy9oZWFkcy9tYWluIiwicmVwb3NpdG9yeSI6Imh0dHBzOi8vZ2l0aHViLmNvbS9waXRoaW5ncy91bmtlcm5lbCIsInBhdGgiOiIuZ2l0aHViL3dvcmtmbG93cy9yZWxlYXNlLnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoid29ya2Zsb3dfZGlzcGF0Y2giLCJyZXBvc2l0b3J5X2lkIjoiMTQ1NTg3OTI1OCIsInJlcG9zaXRvcnlfb3duZXJfaWQiOiIyNjMxMjg5NTQifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL3BpdGhpbmdzL3Vua2VybmVsQHJlZnMvaGVhZHMvbWFpbiIsImRpZ2VzdCI6eyJnaXRDb21taXQiOiI4YzYwYWE2MDNhM2U1N2UzODViMmFiYzcyMTc3MDJmYWY5YTZjZjgxIn19XX0sInJ1bkRldGFpbHMiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9hY3Rpb25zL3J1bm5lci9naXRodWItaG9zdGVkIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9waXRoaW5ncy91bmtlcm5lbC9hY3Rpb25zL3J1bnMvNDg2OTE1ODAzNjYvYXR0ZW1wdHMvMSJ9fX19",
+            "payloadType": "application/vnd.in-toto+json",
+            "signatures": [
+              {
+                "sig": "MEUCIQDJ0QhaKQdVnhIq58/u0hFwRJmuC2vkTwbEZ8fo8rq51gIgdYrk4V01JJs/sBbj63+jTyAMH3o6GYjxKnXgeNIAG98=",
+                "keyid": ""
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

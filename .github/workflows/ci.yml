@@ -59,7 +59,7 @@ jobs:
   ci:
     needs: lane
     if: ${{ !cancelled() }}
-    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.15.1
+    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.16.0
     secrets:
       AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
@@ -69,6 +69,7 @@ jobs:
       test-glob: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,beta-boundary-pin,cdp-link-worlds,follow-guests,follow-pi,link,link-cli,link-cli-browsers,link-datagrams,link-exit,link-folders,link-hello,link-sockets,mnt-modes,pins,pins-releases,support,sweep,tailscale,tailscale-websocket,unshadow,unshadow-users,update,update-command-swap,update-grammars,update-in-place,update-opt-user,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
       shards: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob && fromJSON(needs.lane.outputs.shards) || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || github.event_name == 'merge_group' && 40 || 30 }}
       test-concurrency: 3
+      test-solo: test/integration/capture*.test.mjs
       timeout-minutes: 90
       flaky-retry: 3
       strict-tests: |

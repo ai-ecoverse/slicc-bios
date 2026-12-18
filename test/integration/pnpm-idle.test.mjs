@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { LIMIT as RUNTIMES } from '../../src/seed/runtime-project.js';
-import { LIMIT as TOOLS } from '../../src/seed/tools.js';
+import { idleLimit } from '../../src/seed/tools.js';
 import { CEILING, pnpm, STALL, useKernelFiles } from '../../src/seed/update.js';
 
 function quietPnpm(t) {
@@ -44,6 +44,8 @@ function quietPnpm(t) {
   };
   return { runs, stops, start, begun };
 }
+
+const TOOLS = idleLimit();
 
 for (const [what, limit] of [
   ["the BIOS packages update's pnpm", STALL],

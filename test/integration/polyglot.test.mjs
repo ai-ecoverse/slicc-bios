@@ -6,12 +6,15 @@ import { after, test } from 'node:test';
 import { toolsSettled } from './bios.mjs';
 import { NEEDS_TARBALL, place, sh } from './boxes.mjs';
 import { launch } from './chrome.mjs';
+import { fakeRegistry, REMOTES } from './fake-npm.mjs';
 import { BINARIES, binary } from './polyglot-binaries.mjs';
+import { ROWS, recordedReleases } from './polyglot-npm.mjs';
 import {
   actPackage,
   catalogOf,
+  largeFiles,
   manifestOf,
-  runtimeRegistry,
+  releasesOf,
   runtimesStatus,
   seven,
   warmed,
@@ -22,14 +25,11 @@ const LINUX = '@ai-ecoverse/slicc-linux';
 const UNKERNEL = '@ai-ecoverse/wasm-unkernel';
 const UNRELEASED = '0.0.1-e2e';
 const WIN64 = env.SLICC_POLYGLOT_WIN64 === '1';
-const ROWS = [
-  '@ai-ecoverse/slicc-linux',
+const LISTED = [
   '@ai-ecoverse/slicc-alpine',
   '@ai-ecoverse/slicc-debian',
   '@ai-ecoverse/slicc-box64',
-  '@ai-ecoverse/slicc-windows',
   '@ai-ecoverse/wine64-fs',
-  '@ai-ecoverse/slicc-darwin',
 ];
 
 async function tarballs() {
@@ -45,28 +45,11 @@ async function tarballs() {
 }
 
 const files = await tarballs();
-const RUNTIMES = [LINUX, '@ai-ecoverse/slicc-windows', '@ai-ecoverse/slicc-darwin'];
-async function unpublished() {
-  const found = await Promise.all(
-    RUNTIMES.map((name) =>
-      fetch(`https://registry.npmjs.org/${name}/latest`, { signal: AbortSignal.timeout(30000) })
-        .then((response) => (response.ok ? response.json() : null))
-        .then((doc) => (doc?.version && doc.version !== '0.0.0' ? null : name))
-        .catch(() => name)
-    )
-  );
-  return found.filter(Boolean);
-}
-const missing = files.length ? [] : await unpublished();
-const NEEDS =
-  NEEDS_TARBALL ||
-  (missing.length > 0 &&
-    `${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not on npm yet: set SLICC_RUNTIME_TARBALLS to packed runtimes (files or folders, colon-separated)`);
 
 const chrome = await launch({ timeout: 600000, intercept: [] });
 after(() => chrome.close());
 
-if (!NEEDS && files.length) {
+async function packed() {
   const loaded = await Promise.all(files.map((file) => readFile(file)));
   const manifests = await Promise.all(loaded.map(manifestOf));
   const engine = manifests.find((manifest) => manifest.name === UNKERNEL);
@@ -84,8 +67,21 @@ if (!NEEDS && files.length) {
     })
   );
   await warmed(manifests, manifests, ROWS);
-  const { large } = await runtimeRegistry(chrome, bytes);
+  return releasesOf(bytes);
+}
+
+async function recorded() {
+  const releases = await recordedReleases();
+  for (const release of releases)
+    if (WIN64 || !LISTED.includes(release.name)) await release.bytes();
+  return releases;
+}
+
+if (!NEEDS_TARBALL) {
+  const large = largeFiles();
   after(() => large.close());
+  const releases = files.length ? await packed() : await recorded();
+  await fakeRegistry(chrome.cdp, releases, REMOTES, { large: large.serve });
 }
 
 const URL_ONE = 'http://registry.npmjs.org/unkernel';
@@ -124,7 +120,7 @@ const said = (name, lines) => [`./${name}: ${lines[0]}`, ...lines.slice(1), ''].
 const DEMO = '/home/demo';
 
 test('the polyglot pipeline: a Linux, a Windows and a macOS curl in one pipe, installed from Install / Update', {
-  skip: NEEDS,
+  skip: NEEDS_TARBALL,
 }, async (t) => {
   await catalogOf(chrome, ROWS);
   const page = await seven(chrome, t);

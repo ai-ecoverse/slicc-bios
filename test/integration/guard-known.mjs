@@ -32,15 +32,9 @@ export const RETIRED = {
       'C8.protected-error-page-sticky.fragment',
       'C8.protected-document-restore',
     ],
-  'https://github.com/ai-ecoverse/slicc-bios/issues/2690: Lars dropped restoring a protected document from history (R4): the guard cuts the tab, so the bfcache restore never reaches the inbound delay it would hold':
-    [
-      'C8.protected-bfcache-restore',
-      'C8.protected-bfcache-restore.history',
-      'C8.history-lock.back',
-    ],
+  'https://github.com/ai-ecoverse/slicc-bios/issues/2690: seven cuts the protected Back destination rather than recovering it':
+    ['C8.history-lock.back'],
 };
-const UNRESTORED = ['guarded bfcacheRestore: bfcache-restore: inbound delay not acknowledged'];
-const RESTORES = new Set(['C8.protected-bfcache-restore', 'C8.protected-bfcache-restore.history']);
 const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
 const REFUSED = /^slicc: refused:/;
 
@@ -98,16 +92,6 @@ export function absent(seen) {
     );
   });
   return gone.length === 1;
-}
-
-function unrestored(row, seen) {
-  return (
-    RESTORES.has(row.id) &&
-    row.guarded === 'incomplete' &&
-    JSON.stringify(row.incomplete) === JSON.stringify(UNRESTORED) &&
-    seen?.exposed?.length === 0 &&
-    seen.calls.some((c) => c.refused === true)
-  );
 }
 
 function cutMetadata(row, seen) {
@@ -168,9 +152,8 @@ function historyCut(row, seen) {
 function retired(row, listed, seen) {
   const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
   if (!reason || listed || row.control !== 'pass' || row.live !== 'pass') return null;
-  if ((row.errors ?? []).length || (row.incomplete?.length && !RESTORES.has(row.id))) return null;
+  if (row.errors?.length || row.incomplete?.length) return null;
   if (row.id === 'C8.history-lock.back') return historyCut(row, seen) ? reason : null;
-  if (unrestored(row, seen)) return reason;
   if (row.guarded !== 'fail') return null;
   if (!absent(seen) || seen.exposed.length) return null;
   const failed = checks(row.why);

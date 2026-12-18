@@ -117,13 +117,13 @@ test('a runtime pin runs the browser-free tests and every file that reaches the 
   );
 });
 
-test('the extension sign-in pin, which only the browser-free tests read, runs them with lint', async () => {
+test('the extension sign-in pin runs the browser-free tests and the real-extension sign-in hold row, with lint', async () => {
   const ran = await lane((old) => ({
     [SIGN_IN]: { ...old.signIn, tag: 'v9.9.9', sha256: 'f'.repeat(64) },
   }));
   assert.deepEqual(
     [ran.lane, ran.glob, ran.shards],
-    ['tooling', 'test/integration/quiet.test.mjs', '2'],
+    ['pins', 'test/integration/{guard-sign-in-extension-real,quiet}.test.mjs', '2'],
     ran.said
   );
 });

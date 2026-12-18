@@ -16,8 +16,9 @@ const SHARED =
   'node --test --test-concurrency=3 --test-timeout=900000 --test-global-setup=test/integration/global.mjs';
 const SOLO = `SLICC_TEST_SOLO=1 ${SHARED.replace('=3', '=1')} 'test/integration/capture*.test.mjs'`;
 
-test('each shard runs three files at a time as the split plans, then the capture files one at a time after them, keeping what the others left, and a lane runs one at a time', () => {
+test('each shard runs three files at a time as the split plans, then the capture files one at a time after them, as the split plans with test-solo, keeping what the others left, and a lane runs one at a time', () => {
   assert.equal(input('test-concurrency'), '3');
+  assert.equal(input('test-solo'), 'test/integration/capture*.test.mjs');
   const shared = "'test/integration/!(capture*).test.mjs'";
   assert.equal(pkg.scripts.test, `${SHARED} ${shared}; shared=$?; ${SOLO} && exit $shared`);
   const cwd = fileURLToPath(new URL('../../', import.meta.url));
