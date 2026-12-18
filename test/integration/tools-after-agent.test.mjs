@@ -83,12 +83,22 @@ test('a fresh profile installs seven’s second tools round only after the agent
       .querySelector('slicc-app')
       .model.updates.packages()
       .filter((row) => row.id.startsWith('tools:'))
-      .map((row) => `${row.id} ${row.state}`)
+      .map((row) => ({
+        line: `${row.id} ${row.state}`,
+        why: JSON.stringify({
+          error: row.error,
+          withheld: row.withheld,
+          registry: row.registry,
+          offered: row.offered,
+          log: String(row.log ?? '').slice(-400),
+        }),
+      }))
   );
+  const left = rows.filter((one) => !one.line.endsWith(' installed'));
   assert.deepEqual(
-    rows.filter((one) => !one.endsWith(' installed')),
+    left.map((one) => one.line),
     [],
-    'every tool is installed'
+    `every tool is installed: ${left.map((one) => `${one.line} ${one.why}`).join('; ')}`
   );
 });
 
