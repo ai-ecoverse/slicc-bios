@@ -1,0 +1,137 @@
+{
+  "recorded": "2026-12-18",
+  "@ai-ecoverse/wasi-uv": [
+    {
+      "version": "0.13.14-2",
+      "dependencies": {
+        "@ai-ecoverse/wasix-python": "3.15.3-3"
+      },
+      "engines": {
+        "slicc-kernel": ">=1.195.29"
+      },
+      "commands": ["uv", "uvx"]
+    }
+  ],
+  "@ai-ecoverse/wasix-python": [
+    {
+      "version": "3.15.0-1",
+      "engines": {
+        "slicc-kernel": ">=1.120.0"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-2",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-3",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-4",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-5",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-6",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-7",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-8",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-9",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.0-10",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.2-1",
+      "engines": {
+        "slicc-kernel": ">=1.122.3"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.2-2",
+      "engines": {
+        "slicc-kernel": ">=1.195.29"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.3-1",
+      "engines": {
+        "slicc-kernel": ">=1.195.29"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.3-2",
+      "engines": {
+        "slicc-kernel": ">=1.195.29"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.3-3",
+      "engines": {
+        "slicc-kernel": ">=1.195.29"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    }
+  ]
+}

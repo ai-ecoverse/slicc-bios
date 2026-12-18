@@ -10,8 +10,8 @@
     "commands": ["tar"]
   },
   "@ai-ecoverse/wasix-uv-shim": {
-    "id": "uv",
-    "label": "uv",
+    "id": "uv-shim",
+    "label": "uv shim (pip and venv)",
     "commands": ["uv"]
   },
   "@ai-ecoverse/wasi-esbuild": {
