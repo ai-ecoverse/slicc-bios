@@ -6,51 +6,49 @@ import { launch } from './chrome.mjs';
 const chrome = await launch();
 after(() => chrome.close());
 
-const resizeBy = (page, cols) =>
-  page.evaluate((cols) => {
-    const { dock } = document.querySelector('slicc-app');
-    const id = dock.api.panels
-      .map((panel) => panel.id)
-      .findLast((each) => each.startsWith('terminal:'));
-    const term = dock.content(id).screen;
-    const before = { cols: term.cols, rows: term.rows };
-    if (cols === 0) term.fit();
-    else term.resize(term.cols + cols, term.rows);
-    return { before, after: { cols: term.cols, rows: term.rows } };
-  }, cols);
+const DELAYS = [0, 1, 3, 6, 10, 20, 40];
 
-const count = (text, line) => text.split(line).length - 1;
-
-for (const [name, steps] of [
-  ['resize after the line, before Enter', ['echo once-$((20+2))', -20, 0, 'enter']],
-  ['resize in the middle of the line', ['echo on', -20, 'ce-$((20+2))', 0, 'enter']],
-  ['shrink only, before Enter', ['echo once-$((20+2))', -20, 'enter']],
-])
-  test(`probe: a resize while a line is typed: ${name}`, async (t) => {
-    const page = await chrome.page(t);
-    await boot(page);
-    await shows(page, prompt);
+test('probe: a line sent in one burst, with the terminal narrowed and widened again right after, as at a takeover', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  await shows(page, prompt);
+  const results = [];
+  for (const delay of DELAYS) {
+    const mark = `s${delay}x`;
+    const line = `echo ${mark}-$((20+2))`;
     await run(page, 'clear');
-    const log = [];
-    for (const step of steps) {
-      if (step === 'enter') await page.enter();
-      else if (typeof step === 'number') log.push(await resizeBy(page, step));
-      else {
-        await page.evaluate(() => {
-          const { dock } = document.querySelector('slicc-app');
-          const id = dock.api.panels
-            .map((panel) => panel.id)
-            .findLast((each) => each.startsWith('terminal:'));
-          dock.content(id).screen.focus();
-        });
-        await page.insert(step);
-      }
-    }
-    await shows(page, 'once-22', 30000);
-    const text = await screen(page);
-    const seen = count(text, 'echo once-$((20+2))');
-    console.log(
-      `PROBE repro ${name}: ${seen === 1 ? 'clean' : 'garbled'} ${JSON.stringify(log)} ${JSON.stringify(text.replace(/\s+$/, '').slice(-400))}`
+    await shows(page, prompt);
+    const sizes = await page.evaluate(
+      async ([line, delay]) => {
+        const { dock } = document.querySelector('slicc-app');
+        const id = dock.api.panels
+          .map((panel) => panel.id)
+          .findLast((each) => each.startsWith('terminal:'));
+        const term = dock.content(id).screen;
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const before = { cols: term.cols, rows: term.rows };
+        term.send(`${line}\r`);
+        if (delay) await wait(delay);
+        term.resize(Math.max(20, before.cols - 24), before.rows);
+        const narrow = { cols: term.cols, rows: term.rows };
+        await wait(550);
+        term.fit();
+        return { before, narrow, after: { cols: term.cols, rows: term.rows } };
+      },
+      [line, delay]
     );
-    assert.equal(seen, 1, text);
-  });
+    await shows(page, `${mark}-22`, 30000);
+    const text = await screen(page);
+    const seen = text.split(line).length - 1;
+    const tail = text.replace(/\s+$/, '').replace(/ {4,}/g, ' ~ ').slice(-300);
+    results.push({ delay, seen, sizes, tail });
+    console.log(
+      `PROBE burst ${delay} ms: ${seen === 1 ? 'clean' : 'garbled'} ${JSON.stringify(sizes)} ${JSON.stringify(tail)}`
+    );
+  }
+  assert.deepEqual(
+    results.filter((one) => one.seen !== 1).map((one) => one.delay),
+    [],
+    JSON.stringify(results)
+  );
+});
