@@ -1,6 +1,10 @@
+import { SCRIPTS } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 import { stricter } from './guard-stricter.mjs';
 
+const BINDING_ISSUE =
+  'https://github.com/ai-ecoverse/slicc-bios/issues/2765: emulate stock bindings on ordinary pages; seven refuses unscoped bindings and the protected navigation never commits.';
+const BINDING_ROWS = ['E7.binding-protected', 'E7.binding-protected.page-nav'];
 export const KNOWN = {};
 const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
@@ -62,6 +66,19 @@ export function witness(book, key, method, params, answer, forwarded, sessionId)
     method,
     sessionId,
     reason: refusal ? answer.error.message : undefined,
+    ...(method === 'Runtime.addBinding'
+      ? {
+          bindingScope:
+            params?.executionContextId !== undefined
+              ? 'id'
+              : params?.executionContextName === undefined
+                ? 'unscoped'
+                : params.executionContextName === ''
+                  ? 'empty'
+                  : 'named',
+          accepted: !answer?.error && answer?.result !== undefined,
+        }
+      : {}),
     targetId: params?.targetId,
     refused: Boolean(refusal),
     listed: Array.isArray(list) ? list.map((info) => info?.targetId) : null,
@@ -230,8 +247,74 @@ function linked(row, listed, bundledCli) {
   return found?.[0] ?? null;
 }
 
+function bindingGap(row, listed, seen) {
+  if (
+    !BINDING_ROWS.includes(row.id) ||
+    listed ||
+    seen?.exposed?.length !== 0 ||
+    row.control !== 'pass' ||
+    row.live !== 'pass' ||
+    row.guarded !== 'fail' ||
+    !Array.isArray(row.errors) ||
+    row.errors.length ||
+    row.incomplete?.length
+  )
+    return null;
+  const g = row.observations?.guarded;
+  const history = seen.bindingHistory;
+  const blocked = row.id.endsWith('.page-nav')
+    ? 'net::ERR_BLOCKED_BY_CLIENT; sealed error document'
+    : 'Page.navigate refused; retained ordinary document';
+  const skipped = `not-applicable: protected navigation blocked (${blocked})`;
+  if (
+    !history ||
+    history.ambiguous ||
+    history.live !== true ||
+    history.blockedClean !== false ||
+    history.forward?.wide !== false ||
+    history.forward?.empty !== false ||
+    history.forward?.named !== true ||
+    history.back !== skipped ||
+    history.cached !== skipped
+  )
+    return null;
+  if (
+    g?.none !== true ||
+    g.empty !== true ||
+    g.admitted !== true ||
+    g.forwardHidden !== false ||
+    g.blockedClean !== false ||
+    g.backHidden !== skipped ||
+    g.cachedHidden !== skipped
+  )
+    return null;
+  const calls = (seen.calls ?? []).filter((c) => c.method === 'Runtime.addBinding');
+  if (
+    calls.length !== 3 ||
+    !calls[0].sessionId ||
+    !calls.every((c) => c.sessionId === calls[0].sessionId)
+  )
+    return null;
+  if (
+    !['unscoped', 'empty'].every(
+      (scope, i) =>
+        calls[i].bindingScope === scope && calls[i].refused && calls[i].reason === SCRIPTS
+    )
+  )
+    return null;
+  if (calls[2].bindingScope !== 'named' || calls[2].accepted !== true) return null;
+  const why = [
+    'forwardHidden: got false, want true',
+    ...['backHidden', 'cachedHidden'].map(
+      (key) => `${key}: got ${JSON.stringify(skipped)}, want true`
+    ),
+  ];
+  return row.why === why.join('; ') ? BINDING_ISSUE : null;
+}
+
 export function known(row, { listed = false, bundledCli, seen } = {}) {
-  const named = retired(row, listed, seen) ?? stricter(row, listed, seen);
+  const named =
+    retired(row, listed, seen) ?? stricter(row, listed, seen) ?? bindingGap(row, listed, seen);
   if (named) return named;
   if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);

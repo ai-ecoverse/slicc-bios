@@ -1206,6 +1206,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         if (!subset(target).vectors.length) continue;
         trace('run', path, target, variant);
         const evidence = new Map();
+        const bindingHistory = new Map();
         const jarReads = [];
         const options = {
           ...(path === 'link' ? { jarReads } : {}),
@@ -1278,6 +1279,20 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             );
           },
           debug: (data) => {
+            if (
+              data.side === 'guarded' &&
+              data.step?.observer === 'binding-history' &&
+              data.out?.ok
+            ) {
+              const id =
+                data.step.params.navigation === 'reader'
+                  ? 'E7.binding-protected.page-nav'
+                  : 'E7.binding-protected';
+              bindingHistory.set(
+                id,
+                bindingHistory.has(id) ? { ambiguous: true } : data.out.result
+              );
+            }
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
               data.side === 'guarded' &&
@@ -1362,6 +1377,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           },
         };
         const { results: rows } = await execute(subset(target), { ...options, parallel: width });
+        for (const row of rows) {
+          const seen = witnessed[leg(row)];
+          if (seen && bindingHistory.has(row.id)) seen.bindingHistory = bindingHistory.get(row.id);
+        }
         results.push(...rows);
         for (const row of rows.filter(
           (row) => failing(row) || ['C4.static-cross-site', 'C4.script-cross-site'].includes(row.id)
