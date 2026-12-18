@@ -191,7 +191,10 @@ export function protection(own, { cut = false } = {}) {
   };
 }
 
-export function redacting(is) {
+export const GONE = 'Session with given id not found.';
+const NONE = new Set();
+
+export function redacting(is, kept = () => NONE) {
   const seen = new Map();
   const hidden = (url) => {
     if (!seen.has(url))
@@ -216,16 +219,16 @@ export function redacting(is) {
     if (lower.includes('%3a%2f%2f')) out = out.replace(ENCODED_URLS, encoded);
     return out;
   };
-  const walk = (value) => {
-    if (typeof value === 'string') return text(value);
-    if (Array.isArray(value)) return value.map(walk);
+  const walk = (value, own) => {
+    if (typeof value === 'string') return own.has(value) ? value : text(value);
+    if (Array.isArray(value)) return value.map((item) => walk(item, own));
     if (!value || typeof value !== 'object') return value;
     const out = {};
     for (const [key, item] of Object.entries(value))
-      if (!(/^unreachableUrl$/i.test(key) && hidden(String(item)))) out[key] = walk(item);
+      if (!(/^unreachableUrl$/i.test(key) && hidden(String(item)))) out[key] = walk(item, own);
     return out;
   };
-  return walk;
+  return (value) => walk(value, kept());
 }
 
 function mentions(value, is, depth = 0) {
@@ -320,11 +323,11 @@ class Guard {
     this.connection = connection;
     this.route = typeof route?.kind === 'string' && route.kind ? route.kind : 'devtools';
     this.is = protection(own, { cut: this.route === 'link' });
-    this.redact = redacting(this.is);
+    this.redact = redacting(this.is, () => this.mixed.addresses());
     this.next = GUARD_IDS;
     const maps = 'internals calls targets sessions guardians privates attaching peeking lanes held';
     for (const name of maps.split(' ')) this[name] = new Map();
-    for (const name of ['shown', 'cut', 'contexts', 'moving', 'peeks', 'created'])
+    for (const name of ['shown', 'cut', 'contexts', 'moving', 'peeks', 'created', 'retired'])
       this[name] = new Set();
     this.mixed = new Mixed(this, PROTECTED);
     this.creating = 0;
@@ -432,7 +435,7 @@ class Guard {
 
   async check({ method, params, sessionId }) {
     const session = sessionId === undefined ? null : this.sessions.get(sessionId);
-    if (sessionId !== undefined && !session) return UNGUARDED;
+    if (sessionId !== undefined && !session) return this.retired.has(sessionId) ? GONE : UNGUARDED;
     if (session && this.cut.has(session.targetId)) return PROTECTED;
     if (session?.type === 'tab' && !TAB_COMMANDS.has(method)) return TAB_ONLY;
     const plain = domainRefusal(method, params, !session) ?? paramRefusal(this.is, method, params);
@@ -887,6 +890,7 @@ class Guard {
       if (this.privates.has(params.sessionId))
         return this.lose(this.privates.get(params.sessionId), false);
       if (!this.sessions.delete(params.sessionId)) return;
+      remember(this.retired, params.sessionId);
       this.lanes.delete(params.sessionId);
       return this.deliver(message);
     }

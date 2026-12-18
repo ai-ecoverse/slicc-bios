@@ -108,6 +108,18 @@ export class Mixed {
     });
   }
 
+  addresses() {
+    const own = new Set();
+    for (const [targetId, guardian] of this.g.guardians) {
+      const { frames, decision } = this.decide(guardian, targetId);
+      for (const { id, url } of frames) {
+        const verdict = decision?.frames[id];
+        if (verdict && !verdict.protected && !verdict.sealed && !this.signsIn(url)) own.add(url);
+      }
+    }
+    return own;
+  }
+
   opener({ openerId, openerFrameId }) {
     const guardian = this.g.guardians.get(openerId);
     if (!guardian || typeof openerFrameId !== 'string') return false;

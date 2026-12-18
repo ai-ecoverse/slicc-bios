@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FAILED, NO_AUTO_ATTACH, PROTECTED, UNGUARDED } from '../../src/seed/guard.js';
+import { FAILED, GONE, NO_AUTO_ATTACH, PROTECTED, UNGUARDED } from '../../src/seed/guard.js';
 import { hold, isHeld } from '../../src/seed/held.js';
 import {
   fakeBrowser,
@@ -146,7 +146,7 @@ test('a crash or a target change that turns a driven tab protected cuts it; a pr
   );
 });
 
-test('target events about targets the client never saw stay out, the rest pass', async (t) => {
+test('target events about targets the client never saw stay out, the rest pass, and a session the browser ended is answered as the browser would', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('ordinary', ORDINARY);
   browser.page('seven', SEVEN);
@@ -174,7 +174,8 @@ test('target events about targets the client never saw stay out, the rest pass',
     browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
     [session]
   );
-  await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+  await refused(browser, 'Runtime.evaluate', {}, session, GONE);
+  await refused(browser, 'Runtime.evaluate', {}, 'never-handed-out', UNGUARDED);
 });
 
 test('an attach answered without an attach event still gets a session', async (t) => {

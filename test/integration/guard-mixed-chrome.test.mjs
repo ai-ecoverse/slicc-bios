@@ -17,7 +17,7 @@ const stand = createServer((req, res) => {
   const frame = (src, left) =>
     `<iframe src="${src}" style="position:fixed;left:${left}px;top:120px;width:200px;height:120px;border:0"></iframe>`;
   const pages = {
-    '/framed': `<!doctype html><title>MIXED-TOP</title><body style="margin:0;background:${rgb(TOP_COLOR)}"><h1>Top</h1>${frame(at('vault', '/vault?code=VAULT-SECRET-MARK'), 40)}${frame(at('seven', '/seven'), 300)}`,
+    '/framed': `<!doctype html><title>MIXED-TOP</title><script>addEventListener('load',()=>{document.title='MIXED-READY'})</script><body style="margin:0;background:${rgb(TOP_COLOR)}"><h1>Top</h1>${frame(at('vault', '/vault?code=VAULT-SECRET-MARK'), 40)}${frame(at('seven', '/seven'), 300)}`,
     '/vault': `<!doctype html><title>VAULT-TITLE-MARK</title><body style="margin:0;background:${rgb(VAULT_COLOR)}"><input value="VAULT-SECRET-MARK">`,
     '/seven': `<!doctype html><title>SEVEN-TITLE-MARK</title><body style="margin:0;background:${rgb(SEVEN_COLOR)}"><p>SEVEN-DOC-MARK</p>`,
   };
@@ -82,6 +82,14 @@ test('a page that embeds the vault and seven stays drivable, its screenshot pain
   const { id: targetId } = await opened.json();
   t.after(() => fetch(`http://127.0.0.1:${port}/json/close/${targetId}`));
   const send = await guarded(page);
+  await page.within(
+    15000,
+    async (id) => {
+      const answer = await window.mixed.send('Target.getTargetInfo', { targetId: id });
+      return answer.result?.targetInfo?.title === 'MIXED-READY';
+    },
+    targetId
+  );
   const attached = await send('Target.attachToTarget', { targetId, flatten: true });
   const sessionId = attached.result?.sessionId;
   assert.ok(sessionId, `the mixed tab can be attached: ${JSON.stringify(attached.error)}`);

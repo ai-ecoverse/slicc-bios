@@ -1,5 +1,6 @@
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { passed, refused } from './guard-fake.mjs';
+import { fakeBrowser, passed, refused } from './guard-fake.mjs';
 import { mixedBrowser, VAULT_FRAME } from './guard-mixed-fixture.mjs';
 
 const REFUSED = /^slicc: refused: /;
@@ -88,4 +89,29 @@ test('input on a page without a protected frame goes straight through', async (t
   const session = await browser.attach('top');
   await passed(browser, 'Input.dispatchMouseEvent', click(60, 50), session);
   await passed(browser, 'Input.dispatchKeyEvent', key, session);
+});
+
+test('an ordinary page’s own address reads back whole, even when it names seven; any other mention of seven stays an origin', async (t) => {
+  const nested = encodeURIComponent('https://seven.sliccy.ai/oopif-mid?n=secret');
+  const top = `https://ordinary.example/oopif-nest?mid=${nested}`;
+  const browser = fakeBrowser(t);
+  browser.page('top', top);
+  const session = await browser.attach('top');
+  browser.replies.set('Runtime.evaluate', ({ expression }) => ({
+    result: { type: 'string', value: expression === 'location.href' ? top : `${top}#other` },
+  }));
+  const href = await passed(browser, 'Runtime.evaluate', { expression: 'location.href' }, session);
+  assert.equal(href.result.result.value, top);
+  const tree = await passed(browser, 'Page.getFrameTree', {}, session);
+  assert.equal(tree.result.frameTree.frame.url, top);
+  const other = await passed(browser, 'Runtime.evaluate', { expression: 'document.URL' }, session);
+  assert.equal(other.result.result.value.includes('secret'), false);
+  const elsewhere = fakeBrowser(t);
+  elsewhere.page('top', top);
+  const { result } = await elsewhere.request('Target.getTargets');
+  assert.equal(
+    JSON.stringify(result).includes('secret'),
+    false,
+    'a tab nobody attached keeps its address redacted'
+  );
 });
