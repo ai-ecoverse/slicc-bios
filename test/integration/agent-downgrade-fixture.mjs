@@ -48,6 +48,27 @@ export const marker = (page, data) =>
     await writable.close();
   }, data);
 
+export function countStarts() {
+  if (window !== window.top) return;
+  let store;
+  try {
+    store = sessionStorage;
+  } catch {
+    return;
+  }
+  const warn = console.warn;
+  console.warn = function (...args) {
+    if (String(args[0]).startsWith('the agent did not start')) {
+      const seen = Number(store.getItem('slicc-test.agent-did-not-start') ?? 0);
+      store.setItem('slicc-test.agent-did-not-start', String(seen + 1));
+    }
+    return warn.apply(this, args);
+  };
+}
+
+export const notStarted = (page) =>
+  page.evaluate(() => Number(sessionStorage.getItem('slicc-test.agent-did-not-start') ?? 0));
+
 export async function refused(page) {
   await page.goto('/');
   await ready(page);
@@ -336,7 +357,7 @@ export function automaticCheckKeepsRefusal({ page }) {
     await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
     await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
     t.after(() => marker(page, null).catch(() => {}));
-    const before = page.console.filter((line) => line.includes('the agent did not start')).length;
+    const before = await notStarted(page);
     const seen = await refused(page);
     assert.equal(seen.error, OLDER);
     assert.equal(seen.agents, 0);
@@ -383,7 +404,7 @@ export function automaticCheckKeepsRefusal({ page }) {
     assert.equal(after.agents, 0);
     assert.equal(after.states.includes('current'), false, after.states.join(','));
     assert.equal(
-      page.console.filter((line) => line.includes('the agent did not start')).length - before,
+      (await notStarted(page)) - before,
       1,
       page.console.filter((line) => line.includes('the agent did not start')).join('\n')
     );
@@ -402,7 +423,7 @@ export function overlappingChecksRefuse({ page }) {
       await page.evaluate(() => window.sliccStartGate?.release()).catch(() => {});
       await marker(page, null).catch(() => {});
     });
-    const before = page.console.filter((line) => line.includes('the agent did not start')).length;
+    const before = await notStarted(page);
     const seen = await refused(page);
     assert.equal(seen.error, OLDER);
     const booted = await checkedBoot(page);
@@ -477,7 +498,7 @@ export function overlappingChecksRefuse({ page }) {
     assert.equal(later.calls[2].state, 'fulfilled', seenLater);
     assert.equal(later.warned, 2, seenLater);
     assert.equal(
-      page.console.filter((line) => line.includes('the agent did not start')).length - before,
+      (await notStarted(page)) - before,
       2,
       page.console.filter((line) => line.includes('the agent did not start')).join('\n')
     );
