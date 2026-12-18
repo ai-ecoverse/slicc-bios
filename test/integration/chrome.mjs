@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { argv, env } from 'node:process';
@@ -7,11 +7,32 @@ import { serve, launch as start } from '@ai-ecoverse/slicc-shared-web/harness';
 import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 import { startFakeGitHub } from './fake-github.mjs';
 import { startFakeVault } from './fake-vault.mjs';
+import { fixtureFont } from './fixture-font.mjs';
 
 env.SLICC_CDP_PORTS ??= '9300-9309';
 
-const options = {
-  roots: [['/', 'src/']],
+export const FONT_FACES = [
+  ['Regular', 400],
+  ['Medium', 500],
+  ['Bold', 700],
+  ['ExtraBold', 800],
+];
+const FONTS = fileURLToPath(
+  new URL('../../node_modules/.cache/slicc-bios-fonts/', import.meta.url)
+);
+mkdirSync(FONTS, { recursive: true });
+for (const [style, weight] of FONT_FACES) {
+  const file = join(FONTS, `AdobeClean-${style}.otf`);
+  const part = `${file}.${process.pid}`;
+  writeFileSync(part, fixtureFont({ style, weight }));
+  renameSync(part, file);
+}
+
+export const options = {
+  roots: [
+    ['/fonts/', FONTS],
+    ['/', 'src/'],
+  ],
   aliases: [['/os/', 'src/seed/']],
   intercept: [
     'https://cdn.jsdelivr.net/',
