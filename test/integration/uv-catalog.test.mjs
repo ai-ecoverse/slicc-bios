@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createPackages, loadCatalog, RETIRED } from '../../src/seed/packages.js';
 import { catalog as listed } from './catalog.mjs';
-import { differs, PYTHON, recorded, recordedNpm, UV, uvDrift } from './uv-drift.mjs';
+import { drifted, PYTHON, recorded, recordedNpm, UV, uvDrift } from './uv-drift.mjs';
 
 const OPTIONAL = new URL('../../src/packages/optional/', import.meta.url);
 const GLOBAL = 'usr/local/share/pnpm/global/v11';
@@ -16,21 +16,27 @@ test('on the recorded npm, seven offers Astral’s uv as uv with uv and uvx, on 
     [entry?.id, entry?.label, entry?.requires, entry?.replaces],
     ['uv', 'uv', ['python'], [SHIM]]
   );
+  const [uv] = record[UV];
+  const pin = uv.dependencies[PYTHON];
+  assert.ok(
+    record[PYTHON].some(({ version }) => version === pin),
+    `the recording has wasix-python ${pin}`
+  );
   assert.deepEqual(await uvDrift(recordedNpm(record)), {
-    uv: '0.13.14-2',
-    python: '3.15.3-3',
-    pin: '3.15.3-3',
+    uv: uv.version,
+    python: pin,
+    pin,
     problems: [],
   });
 });
 
 test('a wasix-python release that wasi-uv doesn’t pin yet, or a wasi-uv that needs a newer kernel, is drift that names its cause', async () => {
-  const later = { ...record[PYTHON].at(-1), version: '3.15.3-4' };
-  const python = await uvDrift(recordedNpm({ ...record, [PYTHON]: [...record[PYTHON], later] }));
-  assert.deepEqual(python.problems, [differs('0.13.14-2', '3.15.3-3', '3.15.3-4')]);
-  assert.match(
-    python.problems[0],
-    /^wasi-uv 0\.13\.14-2's python pin 3\.15\.3-3 differs from the catalog's offer 3\.15\.3-4, so uv would bring a second Python \(expected after a wasix-python release until homescoop re-pins wasi-uv\)$/
+  const later = drifted(record);
+  const python = await uvDrift(recordedNpm(later.record));
+  assert.deepEqual(python.problems, [later.cause]);
+  assert.equal(
+    later.cause,
+    `wasi-uv ${later.uv}'s python pin ${later.pin} differs from the catalog's offer ${later.offer}, so uv would bring a second Python (expected after a wasix-python release until homescoop re-pins wasi-uv)`
   );
   const uv = { ...record[UV][0], engines: { 'slicc-kernel': '>=99.0.0' } };
   const kernel = await uvDrift(recordedNpm({ ...record, [UV]: [uv] }));
@@ -96,7 +102,11 @@ function memory(files) {
   return dir('');
 }
 
-const PINS = { [PYTHON]: '3.15.3-3', [UV]: '0.13.14-2', [SHIM]: '0.1.0-6' };
+const PINS = {
+  [PYTHON]: record[UV][0].dependencies[PYTHON],
+  [UV]: record[UV][0].version,
+  [SHIM]: '0.1.0-6',
+};
 const NEEDS = { [UV]: PYTHON, [SHIM]: PYTHON };
 
 function globalAdd(files, name, version) {
