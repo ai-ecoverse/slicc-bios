@@ -64,7 +64,7 @@ Your terminals are root; agents aren't. When a cone runs `sudo`, the agent's jud
 
 **Optional packages** lists tools SLICC doesn't preinstall, each at npm's latest release that passes SLICC's gate: npm provenance from its publisher's release workflow on `main`, not deprecated, and fit for SLICC's kernel. Otherwise the row says why and offers the newest older release that passes:
 
-git, the GitHub CLI, OpenSSH, Biome, Node.js, Python and its data tools, Ruby, Perl, zip, xxd, ImageMagick, poppler, qpdf, libheif, SQLite, rsync, screen, the BIND tools, websocat, ntfy, GnuPG, mcpcat, `slicc`, `serve`, and the Linux, Windows and macOS runtimes.
+git, the GitHub CLI, OpenSSH, Biome, Node.js, Python and its data tools, uv (Astral's, with `uvx`), Ruby, Perl, zip, xxd, ImageMagick, poppler, qpdf, libheif, SQLite, rsync, screen, the BIND tools, websocat, ntfy, GnuPG, mcpcat, `slicc`, `serve`, and the Linux, Windows and macOS runtimes.
 
 `pnpm add -g` in the terminal still installs anything; SLICC just doesn't vouch for it. **Your own packages** for every agent (skills, prompt templates, roles, commands) go in `/opt/user`, which only root can change:
 

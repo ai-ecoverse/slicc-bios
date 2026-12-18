@@ -178,7 +178,7 @@ test('homescoop packages but Python are one daily PR; the kernel, slicc-agent an
 
 test('every py-* of the Python data tools is one PR, opened from the dependency dashboard and never automerged, so 3.14 and 3.15 builds never mix; the catalog’s Python follows its range', async () => {
   const catalog = JSON.parse(await read('src/packages/optional/catalog.json'));
-  assert.equal(catalog[PYTHON].range, '3.15.0');
+  assert.equal(catalog[PYTHON].range, '3.15.3');
   assert.equal(catalog[PYTHON].abi, 'cp315');
   const tools = Object.keys(JSON.parse(await read(DATA_TOOLS)).dependencies);
   assert.ok(
