@@ -39,39 +39,7 @@
       "edge"
     ],
     "suiteLines": {
-      "limit": 500,
-      "exceptions": {
-        "agent-downgrade.test.mjs": 733,
-        "approvals-run-now.test.mjs": 1387,
-        "approvals-survivors.test.mjs": 724,
-        "ble.test.mjs": 576,
-        "bridge-trust.test.mjs": 890,
-        "capture-camera.test.mjs": 538,
-        "capture-composer.test.mjs": 1168,
-        "capture-switch-click.test.mjs": 547,
-        "chat.test.mjs": 1582,
-        "cutover.test.mjs": 746,
-        "extension-connection-sessions.test.mjs": 1322,
-        "follow-guests.test.mjs": 1029,
-        "follow-pi.test.mjs": 727,
-        "guard-network.test.mjs": 525,
-        "guard-targets.test.mjs": 883,
-        "installer-receipt.test.mjs": 526,
-        "midi.test.mjs": 562,
-        "page-frames.test.mjs": 529,
-        "panel-subscribers.test.mjs": 555,
-        "security-forward.test.mjs": 530,
-        "security-scrub-hold.test.mjs": 680,
-        "serial.test.mjs": 709,
-        "seven-host-boot.test.mjs": 1431,
-        "seven-host-worker.test.mjs": 1565,
-        "sign-in-held.test.mjs": 566,
-        "sign-in-link.test.mjs": 549,
-        "six-upgrade.test.mjs": 894,
-        "stock-clients.test.mjs": 988,
-        "support.test.mjs": 638,
-        "usb.test.mjs": 573
-      }
+      "limit": 500
     }
   },
   "scripts": {
