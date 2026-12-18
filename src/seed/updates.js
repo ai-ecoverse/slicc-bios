@@ -67,6 +67,10 @@ function noted(item, notes) {
   return list ? { ...rest, releases: list } : rest;
 }
 
+export function bootOpens({ owner, launching, shared }) {
+  return owner ? !launching : !shared;
+}
+
 export function createUpdates({
   ready = false,
   opens = true,
