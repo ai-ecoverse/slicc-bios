@@ -311,6 +311,10 @@ async function seven(t) {
   const page = await chrome.page(t);
   await page.init(faux);
   await boot(page);
+  await page.within(120000, () => {
+    const app = document.querySelector('slicc-app');
+    return app?.model?.updates?.ready?.() && !app.dock.api.getPanel('updates')?.params?.boot;
+  });
   return page;
 }
 
