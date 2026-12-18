@@ -21,7 +21,10 @@ export const integrityOf = (key) =>
 
 const hexOf = (integrity) => Buffer.from(integrity.slice(7), 'base64').toString('hex');
 
-export function fakeNpm(releases, { live = null, tags = {}, failing = new Set() } = {}) {
+export function fakeNpm(
+  releases,
+  { live = null, tags = {}, failing = new Set(), answers = new Map() } = {}
+) {
   const asked = [];
   const byKey = new Map(releases.map((one) => [`${one.name}@${one.version}`, one]));
   const doc = (one) => ({
@@ -74,6 +77,9 @@ export function fakeNpm(releases, { live = null, tags = {}, failing = new Set() 
   const fetcher = async (url, init = {}) => {
     asked.push({ url, accept: init.headers?.accept ?? null });
     if (failing.has(url)) throw new TypeError('Failed to fetch');
+    const answer = answers.get(url)?.shift();
+    if (answer instanceof Error) throw answer;
+    if (answer) return new Response('{}', { status: answer });
     if (url === LIVE_EXCEPTIONS) return live ? respond(live) : respond({}, 503);
     const path = decodeURIComponent(new URL(url).pathname).slice(1);
     const attested = path.match(/^-\/npm\/v1\/attestations\/(.+)$/);
@@ -135,7 +141,7 @@ export function gate(releases, options = {}) {
   };
   return {
     ...npm,
-    npm: createNpm({ base, sources, bundled, have, fetcher: npm.fetcher }),
+    npm: createNpm({ base, sources, bundled, have, fetcher: npm.fetcher, sleep: options.sleep }),
   };
 }
 

@@ -111,14 +111,41 @@ function sha512hex(integrity) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function provenance(doc, { name, repository, workflow, refs }, fetcher = fetch) {
+export const ATTESTATION_WAITS = [500, 1500, 4000];
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const timedOut = (error) => error?.name === 'TimeoutError' || error?.name === 'AbortError';
+
+async function attestation(url, fetcher, { waits = ATTESTATION_WAITS, sleep = pause } = {}) {
+  for (let attempt = 0; ; attempt += 1) {
+    const again = attempt < waits.length;
+    let response;
+    try {
+      response = await fetcher(url, { cache: 'no-cache' });
+    } catch (error) {
+      if (!again || timedOut(error)) throw error;
+      await sleep(waits[attempt]);
+      continue;
+    }
+    if (response.ok || response.status === 404) return response;
+    await response.body?.cancel().catch(() => {});
+    if (!again) throw new Error(`npm answered ${response.status}`);
+    await sleep(waits[attempt]);
+  }
+}
+
+export async function provenance(
+  doc,
+  { name, repository, workflow, refs },
+  fetcher = fetch,
+  retries = {}
+) {
   const { integrity, attestations } = doc.dist ?? {};
   if (typeof integrity !== 'string' || !integrity.startsWith('sha512-')) return 'no integrity';
   if (attestations?.provenance?.predicateType !== SLSA || typeof attestations.url !== 'string')
     return 'no provenance';
   const url = new URL(attestations.url);
   if (url.origin !== new URL(REGISTRY).origin) return 'no provenance';
-  const response = await fetcher(url.href, { cache: 'no-cache' });
+  const response = await attestation(url.href, fetcher, retries);
   if (!response.ok) return 'no provenance';
   const found = ((await response.json())?.attestations ?? []).find(
     (one) => one?.predicateType === SLSA

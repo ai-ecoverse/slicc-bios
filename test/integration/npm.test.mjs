@@ -103,14 +103,15 @@ test('a throw anywhere in the check refuses, never passes: npm’s version answe
   const it = key(GIT);
   const version = `${REGISTRY}${GIT.name}/${encodeURIComponent(GIT.version)}`;
   const attestation = `${REGISTRY}-/npm/v1/attestations/${GIT.name.replace('/', '%2f')}@${GIT.version}`;
+  const sleep = async () => {};
   for (const url of [version, attestation]) {
-    const { npm } = gate([GIT], { failing: new Set([url]) });
+    const { npm } = gate([GIT], { failing: new Set([url]), sleep });
     assert.deepEqual(await npm.gate(lockOf(it), it), {
       why: `couldn't check ${it} on npm (Failed to fetch)`,
     });
   }
   const entry = { id: 'git', label: 'git', package: GIT.name };
-  const listing = gate([GIT], { failing: new Set([attestation]) }).npm;
+  const listing = gate([GIT], { failing: new Set([attestation]), sleep }).npm;
   const info = (await listing.lookAll([entry], new Map())).get(GIT.name);
   assert.ok(!info || info.withheld, 'a listing whose attestation fetch throws offers nothing');
   const exact = { name: '@ai-ecoverse/wasi-slicc', version: '1.44.7' };
@@ -125,6 +126,56 @@ test('a throw anywhere in the check refuses, never passes: npm’s version answe
     ),
     [key(exact)]
   );
+});
+
+test('a passing release whose attestation npm answers 503 or 429 at first is checked again and admitted, one npm keeps answering 503 is refused as unchecked, never as unbuilt, and its row offers nothing, a timeout is refused as unchecked too without a retry, and a 404 refuses at once as no provenance', async () => {
+  const it = key(GIT);
+  const attestation = `${REGISTRY}-/npm/v1/attestations/${GIT.name.replace('/', '%2f')}@${GIT.version}`;
+  const entry = { id: 'git', label: 'git', package: GIT.name };
+  const attests = (asked) => asked.filter(({ url }) => url === attestation).length;
+  const waited = [];
+  const sleep = async (ms) => {
+    waited.push(ms);
+  };
+  for (const early of [[503], [429], [503, 502, 500]]) {
+    waited.length = 0;
+    const { npm, asked } = gate([GIT], { answers: new Map([[attestation, [...early]]]), sleep });
+    assert.equal(await npm.gate(lockOf(it), it), null, JSON.stringify(early));
+    assert.equal(attests(asked), early.length + 1, JSON.stringify(early));
+    assert.deepEqual(
+      waited,
+      [500, 1500, 4000].slice(0, early.length),
+      'it backs off before each retry'
+    );
+    const listing = gate([GIT], { answers: new Map([[attestation, [...early]]]), sleep }).npm;
+    const info = (await listing.lookAll([entry], new Map())).get(GIT.name);
+    assert.deepEqual([info?.version, info?.withheld], [GIT.version, undefined]);
+  }
+  const down = () => new Map([[attestation, [503, 503, 503, 503]]]);
+  const kept = gate([GIT], { answers: down(), sleep });
+  assert.deepEqual(await kept.npm.gate(lockOf(it), it), {
+    why: `couldn't check ${it} on npm (npm answered 503)`,
+  });
+  assert.equal(attests(kept.asked), 4);
+  const shown = await gate([GIT], { answers: down(), sleep }).npm.lookAll([entry], new Map());
+  assert.equal(
+    shown.get(GIT.name),
+    null,
+    'the row has no npm data, so it offers nothing and shows Retry'
+  );
+  const late = Object.assign(new Error('The operation was aborted due to timeout'), {
+    name: 'TimeoutError',
+  });
+  const slow = gate([GIT], { answers: new Map([[attestation, [late]]]), sleep });
+  assert.deepEqual(await slow.npm.gate(lockOf(it), it), {
+    why: `couldn't check ${it} on npm (The operation was aborted due to timeout)`,
+  });
+  assert.equal(attests(slow.asked), 1, 'a timeout is not retried');
+  const gone = gate([GIT], { answers: new Map([[attestation, [404]]]), sleep });
+  assert.deepEqual(await gone.npm.gate(lockOf(it), it), {
+    why: 'npm has no record of where it was built',
+  });
+  assert.equal(attests(gone.asked), 1);
 });
 
 test('homescoop’s certification exceptions deny: the bundled copy always, the live one too, and a live file can never grant', async () => {

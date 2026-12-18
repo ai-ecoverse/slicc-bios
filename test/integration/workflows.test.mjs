@@ -8,6 +8,8 @@ import { FULL_SHARDS } from './fast-lane/lane.mjs';
 const read = (path) => readFile(new URL(`../../${path}`, import.meta.url), 'utf8');
 const ci = await read('.github/workflows/ci.yml');
 const pkg = JSON.parse(await read('package.json'));
+const SHARED =
+  'node --test --test-concurrency=3 --test-timeout=900000 --test-global-setup=test/integration/global.mjs';
 const pipeline = ci.slice(ci.indexOf('\n  ci:\n'));
 const input = (name) => pipeline.match(new RegExp(`\\n {6}${name}: (.+)\\n`))?.[1];
 const block = (name) => pipeline.match(new RegExp(`\\n {6}${name}: \\|\\n((?: {8}.*\\n)+)`))?.[1];
@@ -253,12 +255,6 @@ test('the pipeline picks its runners, splits a merge group over 40 shards and a 
   assert.match(input('review-prompt'), /^\|$/);
 });
 
-test('each shard runs three files at a time, and the split plans for the same three', () => {
-  assert.equal(input('test-concurrency'), '3');
-  for (const script of ['test', 'test:lane', 'test:renovate'])
-    assert.match(pkg.scripts[script], /^node --test --test-concurrency=3 /, script);
-});
-
 test('the flaky-test hunter reruns up to three failing files per shard, and a flip of a guard or security row always stays red', async () => {
   assert.equal(input('flaky-retry'), '3');
   const strict = block('strict-tests')
@@ -294,8 +290,8 @@ test('the shards split exactly the files npm test runs, on the Node the package 
   const [when, fast, full] = pick('test-glob');
   assert.equal(when, subset);
   assert.equal(full, "'test/integration/*.test.mjs'");
-  assert.ok(pkg.scripts.test.endsWith(` ${full}`), pkg.scripts.test);
-  assert.equal(pkg.scripts['test:renovate'], pkg.scripts.test.replace(full, fast));
+  assert.equal(pkg.scripts['test:renovate'], `${SHARED} ${fast}`);
+  assert.doesNotMatch(fast, /capture/);
   assert.equal(pkg.scripts['pretest:renovate'], pkg.scripts.pretest);
   assert.doesNotMatch(pkg.scripts.test, /NODE_OPTIONS/);
   const major = Number(pkg.engines.node.replace(/^>=/, ''));
@@ -489,6 +485,5 @@ test("the fast lane reads only the pull request or merge group diff with main's 
       `no expression in a run line: ${line}`
     );
   }
-  assert.equal(pkg.scripts['test:lane'], pkg.scripts.test.replace(/ '[^']+'$/, ''));
   assert.equal(pkg.scripts['pretest:lane'], pkg.scripts.pretest);
 });

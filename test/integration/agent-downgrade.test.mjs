@@ -3,8 +3,10 @@ import { test } from 'node:test';
 import {
   automaticCheckKeepsRefusal,
   chrome,
+  countStarts,
   marker,
   markerAboveThreeRefuses,
+  notStarted,
   OLDER,
   overlappingChecksRefuse,
   ownRecordRefuses,
@@ -25,6 +27,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
   timeout: 20 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
+  await page.init(countStarts);
   await boot(page);
   await agentUp(page);
   assert.match(pinned, /^10\./);
@@ -173,7 +176,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
       await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
       t.after(() => marker(page, null).catch(() => {}));
-      const before = page.console.filter((line) => line.includes('the agent did not start')).length;
+      const before = await notStarted(page);
       const seen = await refused(page);
       assert.equal(seen.error, OLDER);
       assert.equal(seen.agents, 0);
@@ -202,7 +205,7 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
       assert.equal(after.notice, true);
       assert.equal(after.agents, 0);
       assert.equal(
-        page.console.filter((line) => line.includes('the agent did not start')).length - before,
+        (await notStarted(page)) - before,
         2,
         page.console.filter((line) => line.includes('the agent did not start')).join('\n')
       );
