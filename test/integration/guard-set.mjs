@@ -32,7 +32,13 @@ import { openFixtureLink } from './guard-link-launch.mjs';
 import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
-import { observeWorkerHost, recordWorkerHost, WORKER_HOST_ROWS } from './guard-worker-block.mjs';
+import {
+  observeReader,
+  observeWorkerHost,
+  recordWorkerHost,
+  WORKER_HOST_ROWS,
+  workerEvidence,
+} from './guard-worker-block.mjs';
 import { CLI_OVERRIDE } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
@@ -905,6 +911,7 @@ export async function guardHost(
     const { events, push, waitEvent } = eventsOf();
     const messages = [];
     const transportEvents = [];
+    const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
     rows.set(row, { push, messages, transportEvents });
     let unguarded = sharedReader;
     const close = async () => {
@@ -1041,6 +1048,7 @@ export async function guardHost(
     try {
       await ensure();
       unguarded = signInHoldObserver(link?.reader ?? sharedReader, vector?.id);
+      if (workerHost) unguarded = observeReader(unguarded, workerHost);
       if (link)
         await link.launch.pair(unguarded, async (nonce) => ({
           client,
@@ -1065,6 +1073,7 @@ export async function guardHost(
       client,
       unguarded,
       transportVariant: true,
+      workerHost,
       close,
       disposableBrowser: link?.disposableBrowser,
     };
@@ -1245,8 +1254,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
-            if (WORKER_HOST_ROWS.includes(here.id))
-              workerHosts.set(here.id, { events: here.transportEvents });
+            if (made.workerHost) workerHosts.set(here.id, made.workerHost);
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
             return made;
@@ -1413,8 +1421,17 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const { results: rows } = await execute(subset(target), { ...options, parallel: width });
         for (const row of rows) {
           const seen = witnessed[leg(row)];
-          if (seen && workerHosts.has(row.id))
-            seen.hostBlocked = recordWorkerHost(workerHosts.get(row.id));
+          if (seen && workerHosts.has(row.id)) {
+            const host = workerHosts.get(row.id);
+            seen.hostBlocked = recordWorkerHost(host);
+            if (!seen.hostBlocked && row.guarded === 'incomplete')
+              console.log(
+                'GUARD-WORKER-EVIDENCE',
+                path,
+                leg(row),
+                JSON.stringify(workerEvidence(host))
+              );
+          }
           if (seen && bindingHistory.has(row.id)) {
             seen.bindingHistory = bindingHistory.get(row.id);
             seen.setupRefused = refusedSetups.has(seen.bindingHistory);
