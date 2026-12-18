@@ -252,6 +252,12 @@ test('the pipeline picks its runners, splits a merge group over 40 shards and a 
   assert.match(input('review-prompt'), /^\|$/);
 });
 
+test('each shard runs three files at a time, and the split plans for the same three', () => {
+  assert.equal(input('test-concurrency'), '3');
+  for (const script of ['test', 'test:lane', 'test:renovate'])
+    assert.match(pkg.scripts[script], /^node --test --test-concurrency=3 /, script);
+});
+
 test('the flaky-test hunter reruns up to three failing files per shard, and a flip of a guard or security row always stays red', async () => {
   assert.equal(input('flaky-retry'), '3');
   const strict = block('strict-tests')
