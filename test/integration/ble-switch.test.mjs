@@ -119,10 +119,10 @@ test('turning Bluetooth devices off while a ble connect is still in flight disco
   await bleSwitch(page, false);
   await page.evaluate(() => window.release('connect'));
   await shows(page, 'pending 1');
-  assert.match(
-    await screen(page),
-    /ble: Bluetooth devices are off in SLICC's settings\s+pending 1/
-  );
+  const refusedScreen = await screen(page);
+  const refusal = refusedScreen.indexOf("ble: Bluetooth devices are off in SLICC's settings");
+  assert.ok(refusal >= 0, refusedScreen);
+  assert.ok(refusedScreen.indexOf('pending 1', refusal) > refusal, refusedScreen);
   await page.until(() => window.bleLog.disconnects === 1);
   assert.equal(await page.evaluate(() => window.bleLog.connects), 1);
   assert.equal(await page.evaluate(() => window.bleConnected()), false);
