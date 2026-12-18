@@ -154,7 +154,7 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     unguarded.sessionId
   );
   assert.equal(loaded.result?.value, 'loaded', 'unguarded, the marker frame loads');
-  const controlTree = await committedFrames(unguarded.sessionId);
+  const controlTree = await unguarded.frameURLs();
   const captured = await chrome.cdp.send(
     'Page.captureScreenshot',
     { format: 'png' },
@@ -230,11 +230,11 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     watched.blocked.includes(moved.href),
     `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
   );
-  const drivenTree = await committedFrames(watched.sessionId);
+  const drivenTree = await watched.frameURLs();
   assert.equal(
     [...watched.committed, ...drivenTree].includes(moved.href),
     false,
-    `no frame committed the protected marker while the frame moved and the screenshot ran: ${JSON.stringify({ committed: watched.committed, tree: drivenTree, discovered: watched.discovered })}`
+    `no frame committed the protected marker while the frame moved and the screenshot ran: ${JSON.stringify({ committed: watched.committed, tree: drivenTree })}`
   );
 });
 
@@ -282,17 +282,19 @@ async function committedFrames(sessionId) {
 
 async function frames(t, targetId) {
   const { sessionId } = await chrome.cdp.send('Target.attachToTarget', { targetId, flatten: true });
-  const watch = { sessionId, committed: [], discovered: [], blocked: [] };
-  const children = new Set();
+  const sessions = new Set([sessionId]);
+  const watch = {
+    sessionId,
+    committed: [],
+    blocked: [],
+    frameURLs: async () => (await Promise.all([...sessions].map(committedFrames))).flat(),
+  };
   const urls = new Map();
   t.after(
     chrome.cdp.on(({ method, params, sessionId: from }) => {
-      const info = params?.targetInfo;
-      if (/^Target\.(?:targetCreated|targetInfoChanged)$/.test(method) && info?.type === 'iframe') {
-        if (info.parentId === targetId || children.has(info.parentId)) children.add(info.targetId);
-        if (children.has(info.targetId) && info.url) watch.discovered.push(info.url);
-      }
-      if (from !== sessionId) return;
+      if (!sessions.has(from)) return;
+      if (method === 'Target.attachedToTarget') sessions.add(params.sessionId);
+      if (method === 'Target.detachedFromTarget') sessions.delete(params.sessionId);
       if (method === 'Page.frameNavigated') watch.committed.push(params.frame.url);
       if (method === 'Network.requestWillBeSent') urls.set(params.requestId, params.request.url);
       if (method === 'Network.loadingFailed' && /BLOCKED_BY_CLIENT/.test(params.errorText))
@@ -300,7 +302,16 @@ async function frames(t, targetId) {
     })
   );
   t.after(() => chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}));
-  await chrome.cdp.send('Target.setDiscoverTargets', { discover: true });
+  await chrome.cdp.send(
+    'Target.setAutoAttach',
+    {
+      autoAttach: true,
+      flatten: true,
+      waitForDebuggerOnStart: false,
+      filter: [{ type: 'iframe' }, { exclude: true }],
+    },
+    sessionId
+  );
   for (const method of ['Page.enable', 'Network.enable'])
     await chrome.cdp.send(method, {}, sessionId);
   return watch;
