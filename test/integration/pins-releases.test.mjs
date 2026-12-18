@@ -106,7 +106,6 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
   assert.deepEqual(base, [
     '@ai-ecoverse/slicc-audio',
     '@ai-ecoverse/slicc-browsers',
-    '@ai-ecoverse/slicc-browsers-engine',
     '@ai-ecoverse/slicc-capture',
     '@ai-ecoverse/slicc-devices',
     '@ai-ecoverse/slicc-kernel',
@@ -120,6 +119,15 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
     '@ai-ecoverse/wasm-tls-engine',
   ]);
   const lock = JSON.parse(await read('package-lock.json'));
+  const browsers = 'node_modules/@ai-ecoverse/slicc-browsers';
+  const ws = `${browsers}/node_modules/ws`;
+  assert.deepEqual(
+    Object.entries(lock.packages)
+      .filter(([, entry]) => !entry.optional && entry.dependencies?.ws)
+      .map(([path, entry]) => [path, entry.version, entry.dependencies.ws]),
+    [[browsers, '1.83.4', '8.23.2']]
+  );
+  assert.equal(lock.packages[ws]?.version, '8.23.2');
   const needed = new Set();
   const need = (name) => {
     if (needed.has(name)) return;
@@ -130,8 +138,8 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
   for (const name of base) need(name);
   assert.deepEqual(
     [...needed].filter((name) => !base.includes(name)).sort(),
-    ['atob-lite', 'esptool-js', 'pako'],
-    'slicc-devices brings esptool-js for esptool, and nothing else brings a dependency'
+    ['atob-lite', 'esptool-js', 'pako', 'ws'],
+    'only esptool and the slicc-browsers fixture dependency are in the base install'
   );
   assert.deepEqual(
     Object.entries(lock.packages)

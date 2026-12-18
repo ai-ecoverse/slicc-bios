@@ -37,17 +37,7 @@ export const RETIRED = {
 const UNRESTORED = ['guarded bfcacheRestore: bfcache-restore: inbound delay not acknowledged'];
 const RESTORES = new Set(['C8.protected-bfcache-restore', 'C8.protected-bfcache-restore.history']);
 const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
-export const UNSENT = {
-  'not sent, not refused: slicc-browsers 1.46.0 reports the refused Page.getFrameTree prerequisite as an unresolved reference, so Page.createIsolatedWorld never ran (ai-ecoverse/slicc-browsers#638)':
-    {
-      id: 'E7.isolated-foreign.script',
-      step: 'tree',
-      operation: 'foreign',
-      method: 'Page.createIsolatedWorld',
-    },
-};
 const REFUSED = /^slicc: refused:/;
-const UNRESOLVED = (step) => `unresolved reference ${step} result.frameTree.frame.id`;
 
 const protectedInfo = (info) => {
   const url = URL.parse(info?.url ?? '');
@@ -123,21 +113,6 @@ function retired(row, listed, seen) {
   return failed.length > 0 && failed.every((check) => RECOVERED.has(check)) ? reason : null;
 }
 
-function unsent(row, seen) {
-  const reason = Object.keys(UNSENT).find((key) => UNSENT[key].id === row.id);
-  if (!reason || row.control !== 'pass' || row.guarded !== 'fail' || row.live !== 'pass')
-    return null;
-  const { step, operation, method } = UNSENT[reason];
-  const errors = row.errors ?? [];
-  const only = `${operation} failed without a refusal: ${UNRESOLVED(step)}`;
-  if (row.why || errors.length !== 1 || errors[0] !== only) return null;
-  if (row.observations?.guarded?.noContext !== true || row.observations?.guarded?.world !== false)
-    return null;
-  if (!seen?.refused['Page.getFrameTree']) return null;
-  if (seen.sent.includes(method) || seen.forwarded.includes(method)) return null;
-  return seen.exposed.length ? null : reason;
-}
-
 function titleDisclosesUrl(title) {
   if (typeof title !== 'string') return false;
   for (const [, host] of title.matchAll(/([a-z\d][a-z\d.-]*\.[a-z\d-]+)\.?(?::\d+)?[/\\?#]/gi))
@@ -204,7 +179,7 @@ function linked(row, listed, bundledCli) {
 }
 
 export function known(row, { listed = false, bundledCli, seen } = {}) {
-  const named = retired(row, listed, seen) ?? unsent(row, seen);
+  const named = retired(row, listed, seen);
   if (named) return named;
   if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);
@@ -226,7 +201,6 @@ export function stale(results) {
   const lists = [
     ...Object.entries(KNOWN).map(([reason, ids]) => [reason, ids, () => true]),
     ...Object.entries(RETIRED).map(([reason, ids]) => [reason, ids, () => true]),
-    ...Object.entries(UNSENT).map(([reason, { id }]) => [reason, [id], () => true]),
     ...Object.entries(LINK).map(([reason, { ids }]) => [
       reason,
       ids,

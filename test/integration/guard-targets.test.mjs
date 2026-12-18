@@ -23,9 +23,11 @@ test('the target list shows ordinary pages and hides seven, the vault, SLICC and
   browser.page('own', `${OWN}/os`);
   browser.page('settings', 'chrome://settings/passwords');
   browser.page('ui', 'https://ordinary.example/', { type: 'browser_ui' });
+  browser.page('blank-tab', 'about:blank', { type: 'tab' });
+  browser.page('sealed', 'chrome-error://chromewebdata/', { unreachableURL: SEVEN });
   browser.page('signin', 'https://www.sliccy.ai/auth/callback?code=secret');
   const { result } = await passed(browser, 'Target.getTargets');
-  assert.deepEqual(ids(result.targetInfos), ['ordinary']);
+  assert.deepEqual(ids(result.targetInfos), ['blank-tab', 'ordinary']);
 });
 
 test('discovery events never mention a protected target', async (t) => {
@@ -107,8 +109,11 @@ test('a tab that holds a seven frame cannot be attached; one that showed seven e
       },
     ],
   });
+  browser.page('sealed-root', ORDINARY, {
+    frames: [{ id: 'sealed-root', url: 'chrome-error://chromewebdata/', unreachableURL: VAULT }],
+  });
   await browser.attach('history');
-  for (const targetId of ['framed', 'inherited'])
+  for (const targetId of ['framed', 'inherited', 'sealed-root'])
     await refused(
       browser,
       'Target.attachToTarget',

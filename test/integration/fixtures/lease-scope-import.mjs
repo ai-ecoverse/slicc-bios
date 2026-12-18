@@ -123,7 +123,22 @@ if (process.argv[2] === 'calibrate') {
   expose(Symbol('probe'), 1);
   assert.notDeepEqual(Reflect.ownKeys(globalThis), Reflect.ownKeys(baseline));
 } else {
-  await import(scope);
+  const compile = WebAssembly.compile;
+  let compiled = 0;
+  WebAssembly.compile = async (bytes) => {
+    const result = await compile(bytes);
+    compiled++;
+    return result;
+  };
+  WebAssembly.Module = new Proxy(WebAssembly.Module, {
+    construct() {
+      throw new Error('synchronous WebAssembly compilation on the guard path');
+    },
+  });
+  const { retainedOffer } = await import(scope);
+  const url = 'https://ordinary.example';
+  assert.equal(retainedOffer({ allow: [{ kind: 'origin', url }] }).allow[0].url, url);
+  assert.equal(compiled, 1, 'the realm compiles the guard once, asynchronously');
   await new Promise((resolve) => settle(resolve));
   assert.deepEqual({ edge, loaded }, { edge: 1, loaded: 1 });
   assert.deepEqual(stats, { timer: 0, listener: 0, write: 0, network: 0 });

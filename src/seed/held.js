@@ -1,5 +1,6 @@
-import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
+import { guardOf } from './guard-engine.js';
+
+export { guardOf };
 
 export const CHANNEL = 'slicc-held';
 export const KEY = 'slicc-os.held-targets';
@@ -70,7 +71,6 @@ export function inFlight(now = Date.now, storage = globalThis.localStorage, link
   return Object.values(flights(storage, now)).some((entry) => linked || !entry.linked);
 }
 
-export const guardOf = (own) => protectedOrigins(catalog.protectedOrigins, own ? [own] : []);
 export const emptyNoAccess = (info) => info.url === '' && info.canAccessOpener === false;
 
 export function crossOriginPage(info, openerUrl) {

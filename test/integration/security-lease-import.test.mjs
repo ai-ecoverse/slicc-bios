@@ -11,7 +11,6 @@ const pkg = 'node_modules/@ai-ecoverse/slicc-browsers/';
 const paths = {
   C: pkg + 'catalog.json',
   P: pkg + 'protected.mjs',
-  E: 'node_modules/@ai-ecoverse/slicc-browsers-engine/protected.mjs',
   S: 'src/sw/seven-rule.js',
 };
 const name = (s) => paths[s] ?? seed + s + '.js';
@@ -23,9 +22,10 @@ const adjacency = {
   tray: 'bridge-cdp lease-peer link',
   link: 'exits link-placement link-udp link-ws redirects',
   exits: 'link-udp placeholders redirects',
-  guard: 'C P adobe held idna',
+  guard: 'C adobe guard-engine held',
+  'guard-engine': 'C P',
   adobe: 'held seven-host vault',
-  held: 'C P',
+  held: 'guard-engine',
   'seven-host': 'C handoff seven-rule',
   'seven-rule': 'export:S',
   vault: 'causes kernel-oauth policy scrub-receipts secrets site',

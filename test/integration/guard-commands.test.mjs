@@ -29,6 +29,7 @@ async function attached(t, options) {
 test('browser-wide commands that could reach seven never pass', async (t) => {
   const { browser, session } = await attached(t);
   for (const method of [
+    'UnrecognizedDomain.enable',
     'Browser.close',
     'Browser.getBrowserCommandLine',
     'Tracing.start',
@@ -212,6 +213,23 @@ test('a browser extension’s frames block screenshots and input, not reads', as
   });
   await flush();
   await passed(browser, 'Page.captureScreenshot', {}, session);
+});
+
+test('an inherited extension origin still blocks capture', async (t) => {
+  const { browser, session } = await attached(t);
+  browser.emit({
+    method: 'Page.frameNavigated',
+    sessionId: browser.guardian('ordinary'),
+    params: {
+      frame: {
+        id: 'inherited',
+        parentId: 'ordinary',
+        url: 'about:blank',
+        securityOrigin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
+      },
+    },
+  });
+  await refused(browser, 'Page.captureScreenshot', {}, session, SHOWN_REFUSAL);
 });
 
 test('a browser extension’s isolated world stays hidden', async (t) => {

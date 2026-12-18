@@ -1,8 +1,7 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { protectedOrigins } from '@ai-ecoverse/slicc-browsers/protected.mjs';
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
+import { guardOf, never } from './guard-engine.js';
 import { hold, isHeld } from './held.js';
-import { wellFormedHost } from './idna.js';
 
 export const PROTECTED =
   'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
@@ -48,19 +47,6 @@ export const SETUP_MS = 5000;
 export const WATCH_MS = 3000;
 
 const words = (text) => new Set(text.trim().split(/\s+/));
-export const NEVER = words(`
-  BackgroundService.* Cast.* Extensions.* Memory.* PWA.* SystemInfo.* Tethering.* Tracing.*
-  Browser.addMockCamera Browser.addPrivacySandboxEnrollmentOverride Browser.cancelDownload
-  Browser.close Browser.crash Browser.crashGpuProcess Browser.executeBrowserCommand
-  Browser.getBrowserCommandLine Browser.getGlobalPrivacyControl Browser.getHistogram
-  Browser.getHistograms Browser.setContentsSize Browser.setDockTile Browser.setGlobalPrivacyControl
-  Emulation.addScreen Emulation.removeScreen Emulation.setPrimaryScreen Emulation.updateScreen
-  Network.clearBrowserCache Network.clearBrowserCookies Network.deleteDeviceBoundSession
-  Network.enableDeviceBoundSessions Network.loadNetworkResource Page.setDownloadBehavior
-  Security.setIgnoreCertificateErrors Security.setOverrideCertificateErrors
-  ServiceWorker.stopAllWorkers Storage.getPrivateVerificationTokens Storage.getTrustTokens
-  Target.attachToBrowserTarget Target.exposeDevToolsProtocol Target.getDevToolsTarget
-  Target.openDevTools Target.sendMessageToTarget Target.setRemoteLocations`);
 const LATER = words('Page.addScriptToEvaluateOnLoad Page.setBypassCSP');
 const STICKY = words(`
   Network.setExtraHTTPHeaders Network.setUserAgentOverride Network.setCacheDisabled
@@ -106,8 +92,6 @@ const ORIGIN_KEYS = words(`
 const CONTEXT_KEYS = ['contextId', 'executionContextId'];
 const UNIQUE_KEYS = ['uniqueContextId', 'executionContextUniqueId'];
 const OBJECT_ID = /^-?\d+\.(\d+)\.\d+$/;
-const EXTENSIONS =
-  /^(?:chrome-extension|moz-extension|safari-web-extension|ms-browser-extension):/i;
 const NO_CODE_LINE = /^[ \t]*(?:\/\/[^\r\u2028\u2029]*)?$/;
 const COOKIE_HEADER = /^(?:set-)?cookie2?$/i;
 const COOKIE_LINE = /^(?:set-)?cookie2?\s*:/i;
@@ -117,19 +101,12 @@ const DEFAULT_FILTER = [{ type: 'browser', exclude: true }, { type: 'tab', exclu
 const URLS = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi;
 const ENCODED_URLS = /[a-z][a-z0-9+.-]*%3a%2f%2f[^\s"'<>`&]+/gi;
 
-const owned = (own) => [own ?? []].flat().filter(Boolean);
 const errorFrame = (frame) => /^chrome-error:/i.test(frame?.url ?? '');
-const never = (method) => NEVER.has(method) || NEVER.has(`${method.split('.')[0]}.*`);
 const sticky = (method) =>
   STICKY.has(method) ||
   (/^Emulation\.(set|add|update|remove)[A-Z]/.test(method) && !DISPLAY.has(method));
 const noCode = (source) =>
   typeof source === 'string' && source.split('\n').every((line) => NO_CODE_LINE.test(line));
-const inherits = (url) => {
-  const parsed = URL.parse(url);
-  return !parsed || parsed.protocol === 'about:' || parsed.protocol === 'javascript:';
-};
-const opaque = (origin) => [undefined, '', 'null', '://', 'about://'].includes(origin);
 const requestKey = ({ id, sessionId }) => JSON.stringify([sessionId ?? null, id]);
 const answerOf = (message) => ({ error: { code: -32000, message } });
 const scoped = (sessionId) => (sessionId === undefined ? {} : { sessionId });
@@ -204,7 +181,7 @@ export function signsIn(url, { cut = false } = {}) {
 }
 
 export function protection(own, { cut = false } = {}) {
-  const matcher = protectedOrigins(catalog.protectedOrigins, owned(own));
+  const matcher = guardOf(own);
   const safe =
     (decide) =>
     (...args) =>
@@ -215,29 +192,41 @@ export function protection(own, { cut = false } = {}) {
     if (typeof text !== 'string') return false;
     const key = `${options?.readOnly ? 1 : 0}${text}`;
     if (cache.has(key)) return cache.get(key);
-    const verdict = web(text.replace(/^ws(s?):/i, 'http$1:'), options) || signsIn(text, { cut });
+    const verdict = web(text, options) || signsIn(text, { cut });
     return bounded(cache, key, verdict, 512);
   };
   const cookieDomain = safe(matcher.cookieDomain);
   const siteDomain = (text) =>
     typeof text === 'string' && cookieDomain(URL.parse(text)?.hostname ?? '');
-  const contextOrigin = (origin) =>
-    !opaque(origin) &&
-    (typeof origin !== 'string' || origin.toLowerCase().startsWith('about:') || url(origin));
+  const hidden = (classify, facts, includeExtension = true) => {
+    const verdict = facts && attempt(() => classify(facts), null);
+    return (
+      !verdict ||
+      verdict.sealed ||
+      (verdict.protected && (includeExtension || verdict.role !== 'extension'))
+    );
+  };
   const storageKey = (key) => typeof key !== 'string' || safe(matcher.storageKey)(key);
   return {
     ...matcher,
     url,
     target: (info) =>
-      safe(matcher.target)(info) || (!WORKERS.has(info?.type) && signsIn(info?.url, { cut })),
-    frame: (facts) =>
-      url(facts?.url) || url(facts?.unreachableUrl) || contextOrigin(facts?.securityOrigin),
-    contextOrigin,
+      hidden(matcher.targetClass, info) || (!WORKERS.has(info.type) && signsIn(info.url, { cut })),
+    frame: (facts, includeExtension) =>
+      hidden(matcher.frameClass, facts, includeExtension) ||
+      [
+        facts.url,
+        facts.unreachableURL ?? facts.unreachableUrl,
+        facts.securityOrigin,
+        facts.contextOrigin,
+      ].some((value) => signsIn(value, { cut })),
     cookieDomain,
     storageKey,
     extensionFrame: safe(matcher.extensionFrame),
     site: (text, options) => url(text, options) || siteDomain(text),
-    foreignWorld: (origin) => typeof origin === 'string' && EXTENSIONS.test(origin),
+    foreignWorld: safe(matcher.foreignWorld),
+    unparseable: safe(matcher.unparseable),
+    inheriting: safe(matcher.inheriting),
   };
 }
 
@@ -396,11 +385,15 @@ function domainRefusal(method, params, root) {
 
 function paramRefusal(is, method, params) {
   if (method === 'Page.navigate')
-    return is.url(params.url) ? PROTECTED : inherits(params.url) ? INHERITED : null;
+    return is.url(params.url)
+      ? PROTECTED
+      : is.inheriting(params.url) ||
+          ['about:', 'javascript:'].includes(URL.parse(params.url)?.protocol)
+        ? INHERITED
+        : null;
   if (URLED.has(method) && is.url(params.url)) return PROTECTED;
-  const odd = (u, h = URL.parse(u)?.hostname) =>
-    !h || ((/%/.test(h) || !wellFormedHost(h)) && is.site(u));
-  if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some((u) => odd(u))) return PROTECTED;
+  const invalid = (url) => !URL.parse(url)?.hostname || is.unparseable(url);
+  if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some(invalid)) return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
   const batch = method === 'Network.setCookies' || method === 'Storage.setCookies';
   const cookies = !batch ? [params] : Array.isArray(params.cookies) ? params.cookies : [null];
@@ -590,7 +583,8 @@ class Guard {
   }
 
   extensionFrame(frame) {
-    return this.is.extensionFrame(frame?.url ?? '') || EXTENSIONS.test(frame?.securityOrigin ?? '');
+    const extension = this.is.extensionFrame;
+    return extension(frame?.url ?? '') || extension(frame?.securityOrigin ?? '');
   }
 
   async extensionFramed(targetId) {
@@ -611,8 +605,8 @@ class Guard {
   }
 
   protectedFrame(frame) {
-    if (errorFrame(frame)) return !frame.parentId && this.is.url(frame.unreachableUrl);
-    return Boolean(frame) && !this.extensionFrame(frame) && this.is.frame(frame);
+    if (frame?.parentId && errorFrame(frame)) return false;
+    return Boolean(frame) && this.is.frame(frame, false);
   }
 
   async known(targetId) {
@@ -662,7 +656,7 @@ class Guard {
   }
 
   twinHidden(tab) {
-    if (inherits(tab.url)) return false;
+    if (this.is.inheriting(tab.url)) return false;
     for (const other of this.targets.values())
       if (other.type === 'page' && other.url === tab.url && this.hidden(other, null)) return true;
     return false;

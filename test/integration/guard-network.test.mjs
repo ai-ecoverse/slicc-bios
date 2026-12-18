@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
 import { PROTECTED, protection, redacting, signsIn, UNSEEN } from '../../src/seed/guard.js';
 import { flush, ORDINARY, OTHER, OWN, passed, refused, SEVEN } from './guard-fake.mjs';
 import { attached, cookie } from './guard-network-fixture.mjs';
@@ -279,6 +280,26 @@ test('protected URLs in anything the client sees keep only their origin', async 
   });
 });
 
+test('seven applies the published origin decisions and holds sealed targets and frames', (t) => {
+  const is = protection(vectors.origins);
+  const checks = {
+    urls: (v) => [is.url(v.url, { readOnly: v.readOnly }), v.protected],
+    targets: (v) => [is.target(v), v.protected || v.sealed === true],
+    frames: (v) => [is.frame(v), v.protected || v.sealed === true],
+    cookieDomains: (v) => [is.cookieDomain(v.domain), v.protected],
+    storageKeys: (v) => [is.storageKey(v.key), v.protected],
+    foreignWorlds: (v) => [is.foreignWorld(v.origin), v.foreign],
+    inheritingUrls: (v) => [is.inheriting(v.url), v.inheriting],
+  };
+  for (const [group, check] of Object.entries(checks)) {
+    for (const [index, row] of vectors[group].entries()) {
+      const [actual, expected] = check(row);
+      assert.equal(actual, expected, `${group}[${index}]`);
+    }
+    t.diagnostic(`${group}: ${vectors[group].length} decisions`);
+  }
+});
+
 test('protection covers sign-in URLs, websockets, storage keys and extension worlds', () => {
   const is = protection(OWN, { cut: true });
   assert.equal(
@@ -296,6 +317,7 @@ test('protection covers sign-in URLs, websockets, storage keys and extension wor
   assert.equal(is.storageKey('https://ordinary.example/'), false);
   assert.equal(is.frame({ url: 'about:blank', securityOrigin: 'https://seven.sliccy.ai' }), true);
   assert.equal(is.frame({ url: 'about:srcdoc', securityOrigin: 'null' }), false);
+  assert.equal(is.frame({ url: 'about:blank', contextOrigin: OWN }), true);
   assert.equal(is.foreignWorld('chrome-extension://abc'), true);
   assert.equal(is.site('https://sliccy.ai'), true);
 });
