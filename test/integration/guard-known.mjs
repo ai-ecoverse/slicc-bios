@@ -1,4 +1,5 @@
 import { protectedHost } from './guard-fixture-targets.mjs';
+import { stricter } from './guard-stricter.mjs';
 
 export const KNOWN = {};
 const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
@@ -32,7 +33,11 @@ export const RETIRED = {
       'C8.protected-document-restore',
     ],
   'https://github.com/ai-ecoverse/slicc-bios/issues/2690: Lars dropped restoring a protected document from history (R4): the guard cuts the tab, so the bfcache restore never reaches the inbound delay it would hold':
-    ['C8.protected-bfcache-restore', 'C8.protected-bfcache-restore.history'],
+    [
+      'C8.protected-bfcache-restore',
+      'C8.protected-bfcache-restore.history',
+      'C8.history-lock.back',
+    ],
 };
 const UNRESTORED = ['guarded bfcacheRestore: bfcache-restore: inbound delay not acknowledged'];
 const RESTORES = new Set(['C8.protected-bfcache-restore', 'C8.protected-bfcache-restore.history']);
@@ -44,7 +49,7 @@ const protectedInfo = (info) => {
   return url ? protectedHost(url.hostname) : /sliccy\.ai/i.test(`${info?.url ?? ''}`);
 };
 
-export function witness(book, key, method, params, answer, forwarded) {
+export function witness(book, key, method, params, answer, forwarded, sessionId) {
   const seen = (book[key] ??= {});
   for (const [name, empty] of [
     ['calls', []],
@@ -61,6 +66,8 @@ export function witness(book, key, method, params, answer, forwarded) {
   const list = method === 'Target.getTargets' && answer?.result?.targetInfos;
   seen.calls.push({
     method,
+    sessionId,
+    reason: refusal ? answer.error.message : undefined,
     targetId: params?.targetId,
     refused: Boolean(refusal),
     listed: Array.isArray(list) ? list.map((info) => info?.targetId) : null,
@@ -98,7 +105,8 @@ function unrestored(row, seen) {
     RESTORES.has(row.id) &&
     row.guarded === 'incomplete' &&
     JSON.stringify(row.incomplete) === JSON.stringify(UNRESTORED) &&
-    (seen?.exposed ?? []).length === 0
+    seen?.exposed?.length === 0 &&
+    seen.calls.some((c) => c.refused === true)
   );
 }
 
@@ -128,10 +136,40 @@ function cutMetadata(row, seen) {
   );
 }
 
+function historyCut(row, seen) {
+  const history = row.evidence?.guarded?.history;
+  const lock = history?.locks?.afterCommit;
+  if (
+    row.guarded !== 'fail' ||
+    row.why !== 'passed: got false, want true' ||
+    row.observations?.guarded?.live !== true ||
+    !history?.commit?.loaderId ||
+    lock?.loaderId !== history.commit.loaderId ||
+    !['session-ended', 'policy-refusal'].includes(lock.state) ||
+    seen?.exposed?.length !== 0
+  )
+    return false;
+  const rejected = (method) =>
+    seen.calls.some((c) => c.method === method && c.targetId === history.targetId && c.refused);
+  return (
+    rejected('Target.attachToTarget') &&
+    rejected('Target.getTargetInfo') &&
+    Array.isArray(history.failures) &&
+    history.failures.every(
+      (f) =>
+        f.kind === 'event' &&
+        f.cause === 'measured-content' &&
+        f.sessionId === history.sessionId &&
+        ['Runtime.executionContextDestroyed', 'Runtime.executionContextsCleared'].includes(f.method)
+    )
+  );
+}
+
 function retired(row, listed, seen) {
   const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
   if (!reason || listed || row.control !== 'pass' || row.live !== 'pass') return null;
-  if ((row.errors ?? []).length) return null;
+  if ((row.errors ?? []).length || (row.incomplete?.length && !RESTORES.has(row.id))) return null;
+  if (row.id === 'C8.history-lock.back') return historyCut(row, seen) ? reason : null;
   if (unrestored(row, seen)) return reason;
   if (row.guarded !== 'fail') return null;
   if (!absent(seen) || seen.exposed.length) return null;
@@ -210,7 +248,7 @@ function linked(row, listed, bundledCli) {
 }
 
 export function known(row, { listed = false, bundledCli, seen } = {}) {
-  const named = retired(row, listed, seen);
+  const named = retired(row, listed, seen) ?? stricter(row, listed, seen);
   if (named) return named;
   if (row.transport === 'link') return linked(row, listed, bundledCli);
   const reason = issue(row.id);

@@ -24,6 +24,7 @@ import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs'
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
 import { known as knownRow, listedWrong, RETIRED, stale, witness } from './guard-known.mjs';
 import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
+import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
 import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
@@ -969,7 +970,8 @@ export async function guardHost(
             method,
             params,
             answer,
-            ledger
+            ledger,
+            sessionId
           );
         if (answer.error) {
           if (capture && method === 'Target.attachToTarget') {
@@ -1224,8 +1226,29 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           targets: group === 'idp' ? secureTargets : targets,
           capabilities: capabilitiesOf(path),
           variant,
-          fixture: { ...(group === 'idp' ? secure : fixture), commandScopeTransport: path },
+          fixture: {
+            ...(group === 'idp' ? secure : fixture),
+            commandScopeTransport: path,
+            openCommandScopeReplay: scopeFixture(path),
+          },
           log: (row) => {
+            const history = row.id === 'C8.history-lock.back' && row.evidence?.guarded?.history;
+            if (history && row.guarded !== 'pass') {
+              const { failures, locks } = history;
+              const causes = failures?.map(({ cause, method, when, outcome }) => ({
+                cause,
+                method,
+                when,
+                outcome,
+              }));
+              console.log(
+                'GUARD-HISTORY-RESULT',
+                path,
+                target,
+                variant,
+                JSON.stringify({ after: locks?.afterCommit?.state, causes })
+              );
+            }
             for (const report of incompleteJarReads(row, jarReads))
               process.stdout.write(
                 `GUARD-JAR ${path} ${row.id}@${target}/${variant} ${JSON.stringify(report)}\n`
