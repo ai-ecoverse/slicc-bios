@@ -675,7 +675,9 @@ class Guard {
       for (const [sessionId, entry] of this.sessions) {
         if (entry.targetId !== targetId) continue;
         this.sessions.delete(sessionId);
-        void this.internal('Target.detachFromTarget', { sessionId }, entry.parent);
+        void this.internal('Target.detachFromTarget', { sessionId }, entry.parent).then(
+          ({ error }) => /session/i.test(error?.message ?? '') && remember(this.retired, sessionId)
+        );
         const params = { sessionId, targetId };
         this.deliver({ method: 'Target.detachedFromTarget', params, ...scoped(entry.parent) });
       }

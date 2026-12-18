@@ -146,7 +146,7 @@ test('a crash or a target change that turns a driven tab protected cuts it; a pr
   );
 });
 
-test('target events about targets the client never saw stay out, the rest pass, and a session the browser ended is answered as the browser would', async (t) => {
+test('target events about targets the client never saw stay out, the rest pass, and a session the browser ended, also under a guardian it lost, is answered as the browser would', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('ordinary', ORDINARY);
   browser.page('seven', SEVEN);
@@ -176,6 +176,19 @@ test('target events about targets the client never saw stay out, the rest pass, 
   );
   await refused(browser, 'Runtime.evaluate', {}, session, GONE);
   await refused(browser, 'Runtime.evaluate', {}, 'never-handed-out', UNGUARDED);
+  browser.page('closing', ORDINARY);
+  const closing = await browser.attach('closing');
+  const guardian = browser.guardian('closing');
+  browser.sessions.delete(closing);
+  browser.replies.set('Target.detachFromTarget', ({ sessionId }) => {
+    if (!browser.sessions.delete(sessionId))
+      return { error: { code: -32602, message: 'No session with given id' } };
+    browser.emit({ method: 'Target.detachedFromTarget', params: { sessionId } });
+    return {};
+  });
+  browser.emit({ method: 'Target.detachedFromTarget', params: { sessionId: guardian } });
+  for (let i = 0; i < 4; i += 1) await flush();
+  await refused(browser, 'Page.enable', {}, closing, GONE);
 });
 
 test('an attach answered without an attach event still gets a session', async (t) => {
