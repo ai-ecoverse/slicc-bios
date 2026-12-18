@@ -1,6 +1,6 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
-import { guardOf, never } from './guard-engine.js';
+import { guardOf, never, protectedDefault } from './guard-engine.js';
 import { hold, isHeld } from './held.js';
 
 export const PROTECTED = catalog.refusals['surface.protected'];
@@ -298,7 +298,7 @@ const worlds = () => ({
   w: { contexts: new Set(), isolated: new Set(), foreign: new Set(), names: new Set() },
 });
 
-function learn({ w }, is, method, params) {
+function learn({ w }, is, method, params, cut) {
   if (method === 'Runtime.executionContextsCleared')
     for (const set of Object.values(w)) set.clear();
   if (method !== 'Runtime.executionContextCreated') {
@@ -306,6 +306,10 @@ function learn({ w }, is, method, params) {
     return w.foreign.has(context) || w.foreign.has(params.executionContextUniqueId);
   }
   const { id, uniqueId, origin, name, auxData } = params.context ?? {};
+  if (protectedDefault(is, auxData, origin)) {
+    cut();
+    return true;
+  }
   const foreign = auxData?.type === 'isolated' && is.foreignWorld(origin);
   for (const key of [id, uniqueId]) remember(foreign ? w.foreign : w.contexts, key);
   if (foreign) remember(w.names, name);
@@ -760,7 +764,8 @@ class Guard {
         : ['Fetch.failRequest', { errorReason: 'BlockedByClient' }];
       return void this.internal(answer, { requestId, ...how }, sessionId);
     }
-    if (method.startsWith('Runtime.')) return learn(guardian, this.is, method, params);
+    if (method.startsWith('Runtime.'))
+      return learn(guardian, this.is, method, params, () => this.lose(targetId, true));
     if (method === 'Page.frameAttached')
       guardian.frames.set(params.frameId, { id: params.frameId, parentId: params.parentFrameId });
     if (method === 'Page.frameDetached') guardian.frames.delete(params.frameId);
@@ -842,7 +847,8 @@ class Guard {
     if (sessionId === undefined) return this.deliver(message);
     const session = this.sessions.get(sessionId);
     if (!session || this.cut.has(session.targetId)) return;
-    if (method.startsWith('Runtime.') && learn(session, this.is, method, params)) return;
+    const cut = () => this.lose(session.targetId, true);
+    if (method.startsWith('Runtime.') && learn(session, this.is, method, params, cut)) return;
     if (/^(?:Network|Fetch)\./.test(method)) return this.networkEvent(session, message);
     if (method === 'Page.frameNavigated' && this.protectedFrame(params.frame))
       return this.cutTarget(session.targetId);

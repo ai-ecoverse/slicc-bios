@@ -6,6 +6,10 @@ await loadEngine();
 export const guardOf = (own) =>
   protectedOrigins(catalog.protectedOrigins, [own ?? []].flat().filter(Boolean));
 
+export const protectedDefault = (is, aux, origin) =>
+  (aux?.isDefault === true || aux?.type === 'default') &&
+  is.frame({ url: 'about:blank', contextOrigin: origin }, false);
+
 const DOMAINS = new Set(catalog.commandScope.knownDomains);
 const NEVER = new Set([
   ...catalog.commandScope.neverForward,
