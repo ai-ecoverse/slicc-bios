@@ -200,6 +200,7 @@ export function registry(
     latest,
     packument: (name) => once(`${REGISTRY}${name}`, { headers: { accept: ABBREVIATED } }),
     attest: (url, init) => fetcher(url, { ...init, signal: AbortSignal.timeout(TIMEOUT) }),
+    retries: { sleep },
     exceptions: () => json(fetcher, LIVE_EXCEPTIONS),
   };
 }
@@ -288,7 +289,8 @@ async function published(name, version, doc, source, ctx) {
   const found = await provenance(
     doc,
     { name, repository, workflow: source.workflow, refs: MAIN },
-    ctx.npm.attest
+    ctx.npm.attest,
+    ctx.npm.retries
   );
   const subject = ctx.dep ? `its ${it}` : 'it';
   const why = found && (PROVENANCE[found]?.(subject) ?? `${it}: ${found}`);
@@ -418,9 +420,9 @@ export function collided(entries, infos) {
   return found;
 }
 
-export function createNpm({ base, shipped = base, sources, bundled, have, fetcher }) {
+export function createNpm({ base, shipped = base, sources, bundled, have, fetcher, sleep }) {
   const context = async (verdicts = null) => {
-    const npm = registry(fetcher);
+    const npm = registry(fetcher, sleep ? { sleep } : {});
     const exceptions = await loadExceptions(bundled, npm);
     return { npm, base, shipped, sources, have, verdicts, exceptions };
   };
