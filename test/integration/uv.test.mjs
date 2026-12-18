@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { actPackage, boot } from './bios.mjs';
-import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 import { fakePypi, SIX } from './fake-pypi.mjs';
-import { differs, PYTHON, UV, uvDoc } from './uv-fixture.mjs';
+import { PYTHON, recorded, recordedNpm, UV, uvDrift } from './uv-drift.mjs';
 
 const chrome = await launch({ timeout: 120000, intercept: [] });
-const pypi = await fakePypi(chrome.cdp);
+const docs = new Map();
+const pypi = await fakePypi(chrome.cdp, docs);
 after(() => chrome.close());
 
+const REGISTRY = 'https://registry.npmjs.org/';
 const RUN = 5 * 60 * 1000;
 const upstream = (version) => version.split('-')[0];
 const literal = (text) => text.replaceAll('.', '\\.');
@@ -49,9 +51,17 @@ async function sh(page, script) {
 test('the catalog’s uv installs next to the catalog’s Python as one Python: uv and uvx run, uv finds only that Python, and uv venv && uv pip install fetch six from PyPI through the kernel’s proxy', {
   timeout: 30 * 60 * 1000,
 }, async (t) => {
-  const [uvAt, pythonAt] = await Promise.all([offered(UV), offered(PYTHON)]);
-  const doc = await uvDoc(uvAt);
-  assert.equal(doc.dependencies?.[PYTHON], pythonAt, differs(doc, pythonAt));
+  const record = await recorded();
+  const { uv: uvAt, python: pythonAt, problems } = await uvDrift(recordedNpm(record));
+  assert.deepEqual(problems, []);
+  for (const name of [UV, PYTHON]) {
+    const kept = record[name].map(({ version }) => version);
+    const all = JSON.parse(await download(`${REGISTRY}${name}`));
+    const versions = Object.fromEntries(kept.map((version) => [version, all.versions[version]]));
+    const latest = kept.at(-1);
+    docs.set(`${REGISTRY}${name}`, JSON.stringify({ ...all, 'dist-tags': { latest }, versions }));
+    docs.set(`${REGISTRY}${name}/latest`, JSON.stringify(all.versions[latest]));
+  }
   const page = await chrome.page(t);
   await page.init('() => { globalThis.sliccKernelDebug = true; }');
   await boot(page);

@@ -47,14 +47,15 @@ async function pinned(url) {
   return body;
 }
 
-function answer(url) {
+function answer(url, docs) {
+  if (docs.has(url)) return [async () => docs.get(url), 'application/json'];
   if (url === SIX.index) return [async () => INDEX, 'application/vnd.pypi.simple.v1+json'];
   if (Object.hasOwn(SHA256, url)) return [() => pinned(url), 'application/octet-stream'];
   if (PYPI.some((at) => url.startsWith(at))) return null;
   return [() => download(url), type(new URL(url).pathname)];
 }
 
-export async function fakePypi(cdp) {
+export async function fakePypi(cdp, docs = new Map()) {
   const asked = [];
   const fulfil = (requestId, responseCode, headers = [], body = null) =>
     cdp
@@ -70,7 +71,7 @@ export async function fakePypi(cdp) {
     const { requestId, request } = params;
     if (PYPI.some((at) => request.url.startsWith(at)))
       asked.push(`${request.method} ${request.url}`);
-    const found = answer(request.url);
+    const found = answer(request.url, docs);
     if (!found) return fulfil(requestId, 404);
     const [load, kind] = found;
     let refused = 0;

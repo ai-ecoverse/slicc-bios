@@ -1,35 +1,40 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { satisfies } from '../../src/seed/beta.js';
 import { createPackages, loadCatalog, RETIRED } from '../../src/seed/packages.js';
-import { npmOf } from './catalog.mjs';
-import { differs, PYTHON, UV, uvDoc } from './uv-fixture.mjs';
+import { catalog as listed } from './catalog.mjs';
+import { differs, PYTHON, recorded, recordedNpm, UV, uvDrift } from './uv-drift.mjs';
 
 const OPTIONAL = new URL('../../src/packages/optional/', import.meta.url);
 const GLOBAL = 'usr/local/share/pnpm/global/v11';
 const SHIM = '@ai-ecoverse/wasix-uv-shim';
-const KERNEL = '@ai-ecoverse/slicc-kernel';
+const record = await recorded();
 
-test('seven offers Astral’s uv as uv: wasi-uv at npm’s latest that passes the gate, with uv and uvx, on a kernel that meets its engines, pinning the very wasix-python the catalog offers', async () => {
-  const { entries, npm } = await npmOf();
-  const entry = entries[UV];
+test('on the recorded npm, seven offers Astral’s uv as uv with uv and uvx, on a kernel that meets its engines, pinning the very wasix-python the catalog’s range offers', async () => {
+  const entry = (await listed())[UV];
   assert.deepEqual(
     [entry?.id, entry?.label, entry?.requires, entry?.replaces],
     ['uv', 'uv', ['python'], [SHIM]]
   );
-  const [uv, python] = await Promise.all(
-    [UV, PYTHON].map((name) => npm.offer({ ...entries[name], package: name }))
+  assert.deepEqual(await uvDrift(recordedNpm(record)), {
+    uv: '0.13.14-2',
+    python: '3.15.3-3',
+    pin: '3.15.3-3',
+    problems: [],
+  });
+});
+
+test('a wasix-python release that wasi-uv doesn’t pin yet, or a wasi-uv that needs a newer kernel, is drift that names its cause', async () => {
+  const later = { ...record[PYTHON].at(-1), version: '3.15.3-4' };
+  const python = await uvDrift(recordedNpm({ ...record, [PYTHON]: [...record[PYTHON], later] }));
+  assert.deepEqual(python.problems, [differs('0.13.14-2', '3.15.3-3', '3.15.3-4')]);
+  assert.match(
+    python.problems[0],
+    /^wasi-uv 0\.13\.14-2's python pin 3\.15\.3-3 differs from the catalog's offer 3\.15\.3-4, so uv would bring a second Python \(expected after a wasix-python release until homescoop re-pins wasi-uv\)$/
   );
-  assert.equal(uv.withheld, undefined, uv.withheld);
-  assert.equal(python.withheld, undefined, python.withheld);
-  assert.deepEqual(uv.commands, ['uv', 'uvx']);
-  const doc = await uvDoc(uv.version);
-  assert.equal(doc.dependencies?.[PYTHON], python.version, differs(doc, python.version));
-  const lock = JSON.parse(await readFile(new URL('../package-lock.json', OPTIONAL), 'utf8'));
-  const kernel = lock.packages[`node_modules/${KERNEL}`].version;
-  const floor = doc.engines?.['slicc-kernel'];
-  assert.ok(satisfies(kernel, floor), `slicc-kernel ${kernel} doesn't meet wasi-uv's ${floor}`);
+  const uv = { ...record[UV][0], engines: { 'slicc-kernel': '>=99.0.0' } };
+  const kernel = await uvDrift(recordedNpm({ ...record, [UV]: [uv] }));
+  assert.deepEqual(kernel.problems, [`seven offers no ${UV}: needs slicc-kernel 99.0.0 or newer`]);
 });
 
 async function catalog() {
