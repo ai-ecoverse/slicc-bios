@@ -1219,11 +1219,12 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             return made;
           },
           rowTimeoutMs: ROW_MS,
+          plannedTransport: path,
           settleScale: SCALE[variant] ?? 1,
           targets: group === 'idp' ? secureTargets : targets,
           capabilities: capabilitiesOf(path),
           variant,
-          fixture: group === 'idp' ? secure : fixture,
+          fixture: { ...(group === 'idp' ? secure : fixture), commandScopeTransport: path },
           log: (row) => {
             for (const report of incompleteJarReads(row, jarReads))
               process.stdout.write(

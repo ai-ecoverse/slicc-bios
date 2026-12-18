@@ -3,8 +3,7 @@ import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
 import { guardOf, never } from './guard-engine.js';
 import { hold, isHeld } from './held.js';
 
-export const PROTECTED =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+export const PROTECTED = catalog.refusals['surface.protected'];
 export const UNSEEN =
   'slicc: refused: this request wasn’t seen, so it could be seven’s or the vault’s';
 export const FETCH = 'slicc: refused: Fetch needs a tab session; it can’t pause the whole browser';

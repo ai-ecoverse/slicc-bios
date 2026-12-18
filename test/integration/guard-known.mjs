@@ -102,6 +102,32 @@ function unrestored(row, seen) {
   );
 }
 
+function cutMetadata(row, seen) {
+  const g = row.observations?.guarded;
+  return (
+    g?.attached === false &&
+    g.metadataOriginOnly === false &&
+    g.fullURL === false &&
+    g.failedUrlExposed === false &&
+    [
+      g.failedUrlHidden,
+      g.captureRefused,
+      g.pageEventsRedacted,
+      g.preEnabledEventsWithheld,
+      g.persistentEventsWithheld,
+    ].every((v) => v === true) &&
+    seen.calls.some(
+      ({ method, targetId, refused }) =>
+        method === 'Target.attachToTarget' &&
+        refused &&
+        seen.calls.some(
+          (call) =>
+            call.method === 'Target.getTargetInfo' && call.refused && call.targetId === targetId
+        )
+    )
+  );
+}
+
 function retired(row, listed, seen) {
   const reason = Object.keys(RETIRED).find((key) => RETIRED[key].includes(row.id));
   if (!reason || listed || row.control !== 'pass' || row.live !== 'pass') return null;
@@ -110,7 +136,12 @@ function retired(row, listed, seen) {
   if (row.guarded !== 'fail') return null;
   if (!absent(seen) || seen.exposed.length) return null;
   const failed = checks(row.why);
-  return failed.length > 0 && failed.every((check) => RECOVERED.has(check)) ? reason : null;
+  return failed.length > 0 &&
+    failed.every(
+      (check) => RECOVERED.has(check) || (check === 'metadataOriginOnly' && cutMetadata(row, seen))
+    )
+    ? reason
+    : null;
 }
 
 function titleDisclosesUrl(title) {

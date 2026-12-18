@@ -126,7 +126,13 @@ test('navigations and new tabs toward protected pages are refused', async (t) =>
   await refused(browser, 'Page.navigate', { url: 'about:blank' }, session, INHERITED);
   await refused(browser, 'Page.navigate', { url: 'javascript:alert(1)' }, session, INHERITED);
   await passed(browser, 'Page.navigate', { url: OTHER }, session);
-  await refused(browser, 'Target.createTarget', { url: SEVEN }, undefined, PROTECTED);
+  await refused(
+    browser,
+    'Target.createTarget',
+    { url: SEVEN },
+    undefined,
+    'slicc: refused: this page or frame is protected and cannot be read or controlled.'
+  );
   await passed(browser, 'Target.createTarget', { url: 'about:blank' });
   await refused(
     browser,

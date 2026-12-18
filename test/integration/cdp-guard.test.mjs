@@ -225,7 +225,7 @@ test('the guard keeps seven’s tabs and the vault out of reach, and a protected
     page.evaluate(([m, p, s]) => window.guarded.send(m, p, s), [method, params, sessionId]);
   const events = () => page.evaluate(() => window.guarded.events);
   const REFUSAL =
-    'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+    'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 
   assert.equal(
     (await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })).error?.message,

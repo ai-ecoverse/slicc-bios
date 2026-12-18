@@ -31,7 +31,7 @@ import {
 import { bounded, clientPages, linkedTarget, socketOpen } from './remote-cdp-waits.mjs';
 
 export const OUT_OF_REACH =
-  'slicc: refused: seven’s own pages and the vault are out of reach of browser automation';
+  'slicc: refused: this page or frame is protected and cannot be read or controlled.';
 export const SCRIPTS =
   'slicc: refused: scripts and bindings for later documents could run in seven’s pages or the vault, so the guard doesn’t allow them; run a script in the page you see with Runtime.evaluate instead';
 export const SETTINGS =

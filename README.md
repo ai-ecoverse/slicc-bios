@@ -190,7 +190,7 @@ Seven uses the same slicc-browsers engine as the CLI and extension to classify U
 - **Blocked loads:** in a tab a program drives, a protected page or frame doesn't load; the browser shows its error page in its place. A frame's error page leaves its ordinary page drivable. A tab whose page is that error page is cut, as below.
 - **Tabs that turn protected:** if a driven tab turns protected anyway, its sessions are detached and stay closed.
 - **Popups and frames that start blank:** they're shown to a program only after their first page loads, and only if that page is ordinary.
-- **No way back from a protected tab:** a tab that is currently on a protected page, including a browser error page for a blocked protected URL, stays out of reach. A `goto` there is refused with the usual `slicc: refused:` message; open a new tab instead.
+- **No way back from a protected tab:** a tab that is currently on a protected page, including a browser error page for a blocked protected URL, stays out of reach. A `goto` there is refused: “this page or frame is protected and cannot be read or controlled.” Open a new tab instead.
 - **Extension frames:** while a browser extension's frame (a password manager's autofill list, say) is in a tab, screenshots, screencasts and input there are refused.
 - **Refused outright:** commands in unrecognized DevTools domains, debugger and profiler commands, scripts or settings that outlive the current document, and anything browser-wide that could reach a protected page. A cookie read with a malformed URL is refused rather than sent to the browser.
 

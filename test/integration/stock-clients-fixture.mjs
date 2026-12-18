@@ -14,7 +14,8 @@ const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
 
 const SETTINGS = /slicc: refused: settings for a whole session/;
 
-const OUT_OF_REACH = /slicc: refused: seven’s own pages and the vault are out of reach/;
+const OUT_OF_REACH =
+  /slicc: refused: this page or frame is protected and cannot be read or controlled\./;
 
 export const STEP_MS = 30000;
 
