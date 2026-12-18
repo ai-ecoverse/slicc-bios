@@ -301,6 +301,7 @@ export const TINY = { cols: 20, rows: 4 };
 export const QUIET = 250;
 const encoder = new TextEncoder();
 
+globalThis.tabsProbeLoaded = (globalThis.tabsProbeLoaded ?? 0) + 1;
 const probeT0 = performance.now();
 const probeNote = (what, extra = {}) => {
   globalThis.tabsProbe ??= [];

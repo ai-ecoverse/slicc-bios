@@ -20,16 +20,25 @@ const watch = () => {
     window.pageProbe.push({ t: Math.round(performance.now() - t0), what, ...extra });
   window.probeMark = (what) => note(what);
   const app = document.querySelector('slicc-app');
+  const { dock } = app;
+  const find = () => {
+    const id = dock.api.panels
+      .map((panel) => panel.id)
+      .findLast((each) => each.startsWith('terminal:'));
+    return id ? (dock.content(id)?.screen ?? null) : null;
+  };
   const seen = new WeakSet();
   let last = '';
+  let line = '';
   setInterval(() => {
     const now = JSON.stringify(app.model.tabs?.state() ?? null);
     if (now !== last) note('role', { state: now });
     last = now;
-    for (const term of document.querySelectorAll('slicc-terminal')) {
-      if (seen.has(term)) continue;
+    const term = find();
+    if (!term) return;
+    if (!seen.has(term)) {
       seen.add(term);
-      note('terminal', { cols: term.cols, rows: term.rows });
+      note('terminal', { tag: term.localName, cols: term.cols, rows: term.rows });
       term.addEventListener('resize', (event) => note('term resize', event.detail));
       term.addEventListener('ready', (event) => note('term ready', event.detail));
       new ResizeObserver(() => {
@@ -42,8 +51,13 @@ const watch = () => {
         });
       }).observe(term);
     }
+    if (window.probeLines) {
+      const text = (term.textContent ?? '').replace(/\s+$/, '');
+      const tail = text.slice(-240);
+      if (tail !== line) note('screen', { tail: tail.replace(/ {4,}/g, ' ~ ') });
+      line = tail;
+    }
   }, 10);
-  const dock = app.dock;
   for (const event of [
     'onDidAddPanel',
     'onDidRemovePanel',
@@ -56,6 +70,7 @@ const watch = () => {
 const dump = async (page, label) => {
   const out = await page
     .evaluate(() => ({
+      loaded: globalThis.tabsProbeLoaded ?? null,
       kernel: globalThis.tabsProbe ?? [],
       page: globalThis.pageProbe ?? [],
     }))
@@ -91,7 +106,10 @@ test('a second tab follows the first on one kernel, and takes over when the firs
 
     await a.close();
     await shows(b, 'SLICC closed', 30000);
-    await b.evaluate(() => window.probeMark('typing'));
+    await b.evaluate(() => {
+      window.probeLines = true;
+      window.probeMark('typing');
+    });
     await run(b, 'echo once-$((20+2))');
     await b.evaluate(() => window.probeMark('typed'));
     await b.within(
