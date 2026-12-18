@@ -38,6 +38,17 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
   );
   assert.match(log, new RegExp(`pnpm wrote nothing for ${IDLE} s`), log);
   const later = (await rows(page)).filter((row) => !listed[row.name]?.first);
+  if (!later.every((row) => row.state === 'installed')) {
+    const logs = await page.evaluate(() =>
+      document
+        .querySelector('slicc-app')
+        .model.updates.packages()
+        .filter((row) => row.id.startsWith('tools:') && row.state === 'failed')
+        .map((row) => `${row.id}:\n${String(row.log ?? '').slice(-3000)}`)
+    );
+    const locks = await page.evaluate(async () => JSON.stringify(await navigator.locks.query()));
+    console.log(`TOOLS-PROBE failed rows logs:\n${logs.join('\n----\n')}\nlocks ${locks}`);
+  } else console.log('TOOLS-PROBE clean');
   assert.ok(
     later.every((row) => row.state === 'installed'),
     `the second round still installs: ${JSON.stringify(later)}`
