@@ -157,7 +157,8 @@ export class Mixed {
       guardian &&
         call.stamp !== undefined &&
         call.stamp !== guardian.revision &&
-        this.strict(guardian, session.targetId)
+        this.strict(guardian, session.targetId) &&
+        !call.method.startsWith('Input.')
     );
   }
 
