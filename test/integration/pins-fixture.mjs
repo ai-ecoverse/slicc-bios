@@ -5,11 +5,7 @@ const packages = new URL('../../src/packages/', import.meta.url);
 
 export const read = async (path) => readFile(new URL(path, packages), 'utf8');
 
-export const SHIPPED_AT_ROOT = [
-  '@ai-ecoverse/slicc-spectrum',
-  '@ai-ecoverse/slicc-browsers',
-  '@ai-ecoverse/slicc-browsers-engine',
-];
+export const SHIPPED_AT_ROOT = ['@ai-ecoverse/slicc-spectrum', '@ai-ecoverse/slicc-browsers'];
 
 function parts(version) {
   const [main, ...pre] = version.split('-');

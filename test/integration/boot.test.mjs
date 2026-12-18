@@ -16,7 +16,18 @@ const shipped = JSON.parse(
 test('boots through every step into the UI served from OPFS', async (t) => {
   const page = await chrome.page(t);
   const bios = await watch(page);
+  const started = performance.now();
   await boot(page);
+  const bootMs = Math.round(performance.now() - started);
+  const module = '/node_modules/@ai-ecoverse/slicc-browsers/protected.mjs';
+  const policy = page.responses.find((reply) => new URL(reply.url).pathname === module);
+  assert.equal(policy?.fromServiceWorker, true, 'the booted guard loaded its installed engine');
+  const bytes = await readFile(
+    new URL(import.meta.resolve('@ai-ecoverse/slicc-browsers/protected.mjs'))
+  );
+  t.diagnostic(
+    `boot: ${bootMs} ms; engine: ${bytes.length} B; seed: ${bios.texts('seed').at(-1)?.split(' ').at(-1)}`
+  );
 
   assert.deepEqual(bios.states(), booted);
   const ui = page.responses.find((response) => new URL(response.url).pathname === '/os/');
@@ -38,6 +49,39 @@ test('boots through every step into the UI served from OPFS', async (t) => {
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
   assert.equal(ui.headers['cross-origin-opener-policy'], 'same-origin');
   assert.equal(ui.headers['cross-origin-embedder-policy'], 'require-corp');
+});
+
+test('a module worker can classify with the same installed guard as the booted page', async (t) => {
+  const page = await chrome.page(t);
+  await boot(page);
+  const report = await page.evaluate(async () => {
+    const module = new URL('guard-engine.js', location.href).href;
+    const code = `const started = performance.now();
+      const { guardOf } = await import(${JSON.stringify(module)});
+      const is = guardOf();
+      postMessage({ ordinary: is.url('https://ordinary.example/'),
+        protected: is.url('https://seven.sliccy.ai/'), ms: performance.now() - started });`;
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const worker = new Worker(url, { type: 'module' });
+    let timer;
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => resolve(data);
+        worker.onerror = (event) =>
+          reject(new Error(`worker importing ${module}: ${event.message}`));
+        timer = setTimeout(
+          () => reject(new Error(`no guard verdict from ${module} in 20 s`)),
+          20000
+        );
+      });
+    } finally {
+      clearTimeout(timer);
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  });
+  assert.deepEqual([report.ordinary, report.protected], [false, true]);
+  t.diagnostic(`installed guard: ${report.ms.toFixed(1)} ms from worker import to first verdicts`);
 });
 
 test('reports each step and the download as it happens', async (t) => {

@@ -77,7 +77,13 @@ test('a cookie read naming an unparseable URL is refused; one naming seven is fi
     { urls: [ORDINARY, 'https://xn--bcher-kva.sliccy.ai/'] },
     session
   );
-  await passed(browser, 'Network.getCookies', { urls: ['https://xn--a.example/'] }, session);
+  await refused(
+    browser,
+    'Network.getCookies',
+    { urls: ['https://xn--a.example/'] },
+    session,
+    PROTECTED
+  );
   await refused(browser, 'Network.getCookies', { urls: [7] }, session, PROTECTED);
   await passed(
     browser,

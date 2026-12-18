@@ -66,6 +66,35 @@ test('a tab session only takes tab commands', async (t) => {
   );
 });
 
+for (const source of ['guardian', 'client']) {
+  test(`a protected default context on the ${source} session cuts a driven tab before a frame commit is reported`, async (t) => {
+    const browser = fakeBrowser(t);
+    browser.page('driven', ORDINARY);
+    const session = await browser.attach('driven');
+    const sessionId = source === 'guardian' ? browser.guardian('driven') : session;
+    browser.emit({
+      method: 'Runtime.executionContextCreated',
+      sessionId,
+      params: {
+        context: {
+          id: 37,
+          uniqueId: 'new-context',
+          origin: 'https://vault.sliccy.ai',
+          name: '',
+          auxData: { type: 'default', isDefault: true, frameId: 'driven' },
+        },
+      },
+    });
+    await flush();
+    assert.deepEqual(browser.events('Runtime.executionContextCreated'), []);
+    assert.deepEqual(
+      browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
+      [session]
+    );
+    await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+  });
+}
+
 test('a frame, a crash or a target change that turns a driven tab protected cuts it', async (t) => {
   const browser = fakeBrowser(t);
   for (const id of ['framed', 'crashed', 'changed']) browser.page(id, ORDINARY);

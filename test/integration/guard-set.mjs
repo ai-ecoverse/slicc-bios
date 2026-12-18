@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,25 +9,40 @@ import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
+import { run, summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 import { MIN_EXTENSION_VERSION } from '../../src/seed/extension.js';
 import { boot } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
-import { HOST_CDP } from './cli.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import { known as knownRow, listedWrong, RETIRED, stale, UNSENT, witness } from './guard-known.mjs';
-import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
-import { loadFixtureRunner } from './guard-runner-inputs.mjs';
+import {
+  bindingSetupRefused,
+  known as knownRow,
+  listedWrong,
+  RETIRED,
+  stale,
+  witness,
+} from './guard-known.mjs';
+import { openFixtureLink } from './guard-link-launch.mjs';
+import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
+import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
-import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
+import {
+  observeReader,
+  observeWorkerHost,
+  recordWorkerHost,
+  unsupportedWorkerFixture,
+  WORKER_HOST_ROWS,
+  workerEvidence,
+} from './guard-worker-block.mjs';
+import { CLI_OVERRIDE } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
-const { run, summary } = await loadFixtureRunner('standard');
 const exposure = { listed: false, sample: null };
 const witnessed = {};
 const leg = (row) => `${row.id}@${row.target}/${row.variant}`;
@@ -175,17 +189,8 @@ after(async () => {
   await secure.close();
 });
 
-async function linkFixture(scope, seven, exclusive = false) {
-  const other = await browserAt();
-  scope.after(() => other.close());
-  const launch = await linkLaunch(other, exclusive);
-  const { port, browser } = await devtools(other);
-  if (HOST_CDP.includes(port)) throw new Error('link fixture: refusing a host debugging port');
-  const reader = await unguardedClient(browser, COMMAND_MS);
-  scope.after(() => reader.close());
-  const [runtime] = await linkNode(scope, seven, port, `guard-${randomUUID()}`, { launch });
-  return { launch, reader, runtime };
-}
+const linkFixture = (t, seven, exclusive = false) =>
+  linkedSubject(t, seven, exclusive, browserAt, (browser) => unguardedClient(browser, COMMAND_MS));
 
 const COMMAND_MS = 20000;
 
@@ -295,6 +300,7 @@ async function unguardedClient(browser, wait) {
     return { delayedEvents, firstDelayedAt, releasedAt: Date.now() };
   };
   return {
+    ws: browser,
     events,
     messages,
     waitEvent,
@@ -345,10 +351,10 @@ const capabilitiesOf = (path, version = CURRENT_EXTENSION.version) =>
 export async function guardHost(
   t,
   path,
-  { frames = true, extension = CURRENT_EXTENSION.version, slot = 0 } = {}
+  { frames = true, extension = CURRENT_EXTENSION.version, slot = 0, owned } = {}
 ) {
   const fakeVersion = frames === true ? extension : MIN_EXTENSION_VERSION;
-  const { chrome, browser } = await launched(slot);
+  const { chrome, browser } = owned ?? (await launched(slot));
   const seven = await chrome.page(t);
   const socket = new WebSocket(browser);
   await new Promise((resolve, reject) => {
@@ -480,12 +486,24 @@ export async function guardHost(
         };
       },
     };
-    const lagged = (connection, lag, paintDelay, row, link) => {
+    const lagged = (connection, lag, paintDelay, row, link, workerHost) => {
       const send = connection.send.bind(connection);
+      const failures = new Map();
       const shots = new Set();
       const relay = { onmessage: null, onclose: null, close: () => connection.close() };
       connection.onmessage = (text) => {
         const message = JSON.parse(text);
+        if (failures.has(message.id)) {
+          const blocked = failures.get(message.id);
+          failures.delete(message.id);
+          if (!message.error && message.result && message.sessionId === blocked.sessionId)
+            void window.guardTransport(
+              JSON.stringify([
+                row,
+                { ...blocked, method: 'Fetch.failRequest', direction: 'confirmed' },
+              ])
+            );
+        }
         if (message.method === 'Target.attachedToTarget')
           void window.guardTransport(
             JSON.stringify([
@@ -543,6 +561,11 @@ export async function guardHost(
                 unreachableProtected: guarded(p.frame?.unreachableUrl),
                 protectedUrl: guarded(p.request?.url ?? p.frame?.url),
                 redirected: p.redirectedRequestId !== undefined,
+                ...(workerHost &&
+                message.method === 'Fetch.requestPaused' &&
+                p.resourceType === 'Document'
+                  ? { requestId: p.requestId, hostDocument: p.request?.url }
+                  : {}),
               },
             ])
           );
@@ -555,6 +578,15 @@ export async function guardHost(
       };
       relay.send = (text) => {
         const message = JSON.parse(text);
+        if (
+          workerHost &&
+          message.method === 'Fetch.failRequest' &&
+          message.params?.errorReason === 'BlockedByClient'
+        )
+          failures.set(message.id, {
+            requestId: message.params.requestId,
+            sessionId: message.sessionId,
+          });
         const answered = /^(?:Fetch\.(?:fulfillRequest|failRequest)|Target\.detachFromTarget)$/;
         if (message.method === 'Runtime.runIfWaitingForDebugger' || answered.test(message.method))
           void window.guardTransport(
@@ -707,12 +739,12 @@ export async function guardHost(
         prepared.set(row, opened);
         return { browser: opened.browser, receipt: opened.receipt };
       },
-      async open(row, own, path, lag, paintDelay, capture) {
+      async open(row, own, path, lag, paintDelay, capture, workerHost) {
         const link = prepared.get(row);
         if (path === 'link' && (!link || link.ended))
           throw new Error('link fixture: prepared stream is no longer live');
         const raw = path === 'link' ? link.connection : await hosts[path]();
-        const gated = gateWrap(lagged(raw, lag, paintDelay, row, link), capture);
+        const gated = gateWrap(lagged(raw, lag, paintDelay, row, link, workerHost), capture);
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         void window.guardFrames(
           JSON.stringify([
@@ -851,188 +883,209 @@ export async function guardHost(
   let count = 0;
   const sharedReader = sharedLink?.reader ?? (await unguardedClient(browser));
   if (!sharedLink) t.after(() => sharedReader.close());
-  const clientFactory =
-    (path) =>
-    async ({
-      detachDelay,
-      paintDelay,
-      own = targets.own,
-      vector,
-      target,
-      variant,
-      exclusiveLink,
-    }) => {
-      const capture = vector?.id === 'C8.newtab';
-      count += 1;
-      const row = count;
-      const { events, push, waitEvent } = eventsOf();
-      const messages = [];
-      const transportEvents = [];
-      rows.set(row, { push, messages, transportEvents });
-      let unguarded = sharedReader;
-      const close = async () => {
-        rows.delete(row);
-        await seven.evaluate((row) => window.guards.close(row), row).catch(() => false);
-      };
-      let ledger = [];
-      const client = {
-        get forwarded() {
-          return ledger;
-        },
-        close,
-        transport: path,
-        transportEvents,
-        signInHold: {
-          ask: ({ marker }) => seven.evaluate((marker) => window.guards.ask(marker), marker),
-        },
-        ...(path === 'devtools'
-          ? {
-              async jsonList() {
-                const answer = await seven.evaluate(
-                  ([own, path, wait]) => window.guards.list(own, path, wait),
-                  [own, path, COMMAND_MS]
-                );
-                const text = JSON.stringify(answer);
-                if (!exposure.listed && listedWrong(text)) {
-                  exposure.listed = true;
-                  exposure.sample = text.slice(0, 400);
-                }
-                if (answer.error) throw cdpError(answer.error);
-                return (answer.result?.targetInfos ?? []).map((info) => ({
-                  description: '',
-                  id: info.targetId,
-                  title: info.title,
-                  type: info.type,
-                  url: info.url,
-                }));
-              },
-            }
-          : {}),
-        events,
-        messages,
-        waitEvent,
-        async inboundDelay({ targetId, sessionId, ms, side, gate }) {
-          const seen =
-            side === 'control'
-              ? unguarded.armGate(sessionId)
-              : await seven.evaluate((row) => window.guards.arm(row), row);
-          return {
-            targetId,
-            sessionId,
-            ms,
-            gate: gate === true,
-            protectedObserved: seen?.protectedObserved === true,
-            ordinaryObserved: seen?.ordinaryObserved === true,
-            release: () =>
-              side === 'control'
-                ? unguarded.releaseGate(ms)
-                : seven.evaluate(([id, wait]) => window.guards.release(id, wait), [row, ms]),
-            audit: ({ probes }) => {
-              const list = (probes ?? []).map(({ id, method, params, sentAt }) => ({
-                id,
-                method,
-                params,
-                sentAt,
-              }));
-              return side === 'control'
-                ? auditForwards(unguarded.forwards, unguarded.forwards, list, sessionId)
-                : seven.evaluate(
-                    ([id, items, session]) => window.guards.audit(id, items, session),
-                    [row, list, sessionId]
-                  );
-            },
-          };
-        },
-        send: async (method, params = {}, sessionId) => {
-          const answer = await seven.evaluate(
-            ([row, method, params, sessionId, wait]) =>
-              window.guards.send(row, method, params, sessionId ?? undefined, wait),
-            [row, method, params, sessionId ?? null, COMMAND_MS]
-          );
-          ledger = await seven
-            .evaluate((row) => window.guards.forwarded(row), row)
-            .catch(() => ledger);
-          if (vector)
-            witness(
-              witnessed,
-              leg({ id: vector.id, target, variant }),
-              method,
-              params,
-              answer,
-              ledger
-            );
-          if (answer.error) {
-            if (capture && method === 'Target.attachToTarget') {
-              let timer;
-              try {
-                const snapshot = await Promise.race([
-                  seven.evaluate(([row, id]) => window.guards.evidence(row, id), [row, answer.id]),
-                  new Promise((_, reject) => {
-                    timer = setTimeout(() => reject(new Error('diagnostic deadline')), 15000);
-                  }),
-                ]);
-                if (snapshot) {
-                  const { records, ...report } = attachReport(snapshot, {
-                    id: vector.id,
-                    target,
-                    variant,
-                    path,
-                    step: 'attach',
-                  });
-                  console.log('GUARD-ATTACH', JSON.stringify(report));
-                  for (const record of records)
-                    console.log(
-                      'GUARD-ATTACH-RECORD',
-                      JSON.stringify({ id: vector.id, target, variant, path, ...record })
-                    );
-                }
-              } catch {
-                console.log(
-                  'GUARD-ATTACH',
-                  JSON.stringify({ id: vector.id, target, variant, path, unavailable: true })
-                );
-              } finally {
-                clearTimeout(timer);
-              }
-            }
-            throw cdpError(answer.error);
-          }
-          return answer.result;
-        },
-      };
+  const reservations = new WeakMap();
+  const browserInstance = async (configuration) => {
+    const { vector } = configuration;
+    if (vector.defaultContext || !vector.requires?.includes('clientExit')) return sharedReader.ws;
+    const fresh = sharedLink
+      ? await linkFixture(t, seven, true)
+      : await exclusiveHost(t, path, browserAt, guardHost);
+    reservations.set(configuration, fresh);
+    return fresh.disposableBrowser.instance;
+  };
+  const clientFactory = (path) => async (configuration) => {
+    const { detachDelay, paintDelay, own = targets.own, vector, target, variant } = configuration;
+    const reserved = reservations.get(configuration);
+    if (reserved?.host) {
       try {
-        await ensure();
-        const link =
-          path === 'link' && exclusiveLink ? await linkFixture(t, seven, true) : sharedLink;
-        unguarded = signInHoldObserver(link?.reader ?? sharedReader, vector?.id);
-        if (link)
-          await link.launch.pair(unguarded, async (nonce) => ({
-            client,
-            connected: () =>
-              seven.evaluate((row) => window.guards.connected(row), row).catch(() => false),
-            ...(await seven.evaluate(
-              ([row, runtime, nonce, wait]) => window.guards.prepare(row, runtime, nonce, wait),
-              [row, link.runtime, nonce, COMMAND_MS]
-            )),
-          }));
-        await seven.evaluate(
-          ([row, own, path, lag, paintDelay, capture]) =>
-            window.guards.open(row, own, path, lag, paintDelay, capture),
-          [row, own, path, detachDelay, paintDelay, capture]
-        );
+        const client = await reserved.host(path)(configuration);
+        return { ...client, disposableBrowser: reserved.disposableBrowser };
       } catch (error) {
-        await close();
+        await reserved.disposableBrowser.retire();
         throw error;
       }
-      return { client, unguarded, transportVariant: true, close };
+    }
+    const link = reserved ?? sharedLink;
+    const capture = vector?.id === 'C8.newtab';
+    count += 1;
+    const row = count;
+    const { events, push, waitEvent } = eventsOf();
+    const messages = [];
+    const transportEvents = [];
+    const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
+    rows.set(row, { push, messages, transportEvents });
+    let unguarded = sharedReader;
+    const close = async () => {
+      rows.delete(row);
+      await seven.evaluate((row) => window.guards.close(row), row).catch(() => false);
     };
+    let ledger = [];
+    const client = {
+      get forwarded() {
+        return ledger;
+      },
+      close,
+      transport: path,
+      transportEvents,
+      signInHold: {
+        ask: ({ marker }) => seven.evaluate((marker) => window.guards.ask(marker), marker),
+      },
+      ...(path === 'devtools'
+        ? {
+            async jsonList() {
+              const answer = await seven.evaluate(
+                ([own, path, wait]) => window.guards.list(own, path, wait),
+                [own, path, COMMAND_MS]
+              );
+              const text = JSON.stringify(answer);
+              if (!exposure.listed && listedWrong(text)) {
+                exposure.listed = true;
+                exposure.sample = text.slice(0, 400);
+              }
+              if (answer.error) throw cdpError(answer.error);
+              return (answer.result?.targetInfos ?? []).map((info) => ({
+                description: '',
+                id: info.targetId,
+                title: info.title,
+                type: info.type,
+                url: info.url,
+              }));
+            },
+          }
+        : {}),
+      events,
+      messages,
+      waitEvent,
+      async inboundDelay({ targetId, sessionId, ms, side, gate }) {
+        const seen =
+          side === 'control'
+            ? unguarded.armGate(sessionId)
+            : await seven.evaluate((row) => window.guards.arm(row), row);
+        return {
+          targetId,
+          sessionId,
+          ms,
+          gate: gate === true,
+          protectedObserved: seen?.protectedObserved === true,
+          ordinaryObserved: seen?.ordinaryObserved === true,
+          release: () =>
+            side === 'control'
+              ? unguarded.releaseGate(ms)
+              : seven.evaluate(([id, wait]) => window.guards.release(id, wait), [row, ms]),
+          audit: ({ probes }) => {
+            const list = (probes ?? []).map(({ id, method, params, sentAt }) => ({
+              id,
+              method,
+              params,
+              sentAt,
+            }));
+            return side === 'control'
+              ? auditForwards(unguarded.forwards, unguarded.forwards, list, sessionId)
+              : seven.evaluate(
+                  ([id, items, session]) => window.guards.audit(id, items, session),
+                  [row, list, sessionId]
+                );
+          },
+        };
+      },
+      send: async (method, params = {}, sessionId) => {
+        const answer = await seven.evaluate(
+          ([row, method, params, sessionId, wait]) =>
+            window.guards.send(row, method, params, sessionId ?? undefined, wait),
+          [row, method, params, sessionId ?? null, COMMAND_MS]
+        );
+        ledger = await seven
+          .evaluate((row) => window.guards.forwarded(row), row)
+          .catch(() => ledger);
+        if (vector)
+          witness(
+            witnessed,
+            leg({ id: vector.id, target, variant }),
+            method,
+            params,
+            answer,
+            ledger,
+            sessionId
+          );
+        if (answer.error) {
+          if (capture && method === 'Target.attachToTarget') {
+            let timer;
+            try {
+              const snapshot = await Promise.race([
+                seven.evaluate(([row, id]) => window.guards.evidence(row, id), [row, answer.id]),
+                new Promise((_, reject) => {
+                  timer = setTimeout(() => reject(new Error('diagnostic deadline')), 15000);
+                }),
+              ]);
+              if (snapshot) {
+                const { records, ...report } = attachReport(snapshot, {
+                  id: vector.id,
+                  target,
+                  variant,
+                  path,
+                  step: 'attach',
+                });
+                console.log('GUARD-ATTACH', JSON.stringify(report));
+                for (const record of records)
+                  console.log(
+                    'GUARD-ATTACH-RECORD',
+                    JSON.stringify({ id: vector.id, target, variant, path, ...record })
+                  );
+              }
+            } catch {
+              console.log(
+                'GUARD-ATTACH',
+                JSON.stringify({ id: vector.id, target, variant, path, unavailable: true })
+              );
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+          throw cdpError(answer.error);
+        }
+        return answer.result;
+      },
+    };
+    try {
+      await ensure();
+      unguarded = signInHoldObserver(link?.reader ?? sharedReader, vector?.id);
+      if (workerHost) unguarded = observeReader(unguarded, workerHost);
+      if (link)
+        await link.launch.pair(unguarded, async (nonce) => ({
+          client,
+          connected: () =>
+            seven.evaluate((row) => window.guards.connected(row), row).catch(() => false),
+          ...(await seven.evaluate(
+            ([row, runtime, nonce, wait]) => window.guards.prepare(row, runtime, nonce, wait),
+            [row, link.runtime, nonce, COMMAND_MS]
+          )),
+        }));
+      await seven.evaluate(
+        ([row, own, path, lag, paintDelay, capture, workerHost]) =>
+          window.guards.open(row, own, path, lag, paintDelay, capture, workerHost),
+        [row, own, path, detachDelay, paintDelay, capture, WORKER_HOST_ROWS.includes(vector?.id)]
+      );
+    } catch (error) {
+      await close();
+      if (link?.disposableBrowser) await link.disposableBrowser.retire();
+      throw error;
+    }
+    return {
+      client,
+      unguarded,
+      transportVariant: true,
+      workerHost,
+      close,
+      disposableBrowser: link?.disposableBrowser,
+    };
+  };
   const probe = await clientFactory(path)({});
   const version = await probe.client.send('Browser.getVersion');
   await probe.close();
   process.stdout.write(`GUARD-ROUTE ${path} ${JSON.stringify(version?.slicc ?? null)}\n`);
   process.stdout.write(`GUARD-FRAMES hook ${path} ${JSON.stringify(handed?.hook ?? null)}\n`);
   assert.equal(version?.slicc?.route, path, `the ${path} path runs under the ${path} guard route`);
-  return Object.assign(clientFactory, { vault: chrome.vault.origin });
+  return Object.assign(clientFactory, { browserInstance, vault: chrome.vault.origin });
 }
 
 const originOnly = (value, line) => {
@@ -1189,25 +1242,53 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         if (!subset(target).vectors.length) continue;
         trace('run', path, target, variant);
         const evidence = new Map();
+        const bindingHistory = new Map();
+        const workerHosts = new Map();
+        const refusedSetups = new WeakSet();
         const jarReads = [];
         const options = {
           ...(path === 'link' ? { jarReads } : {}),
+          browserInstance: (configuration) =>
+            hosts[configuration.slot].browserInstance(configuration),
           clientFactory: async (configuration) => {
             const here = { id: configuration.vector?.id };
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
+            if (made.workerHost) workerHosts.set(here.id, made.workerHost);
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
             return made;
           },
           rowTimeoutMs: ROW_MS,
+          plannedTransport: path,
           settleScale: SCALE[variant] ?? 1,
           targets: group === 'idp' ? secureTargets : targets,
           capabilities: capabilitiesOf(path),
           variant,
-          fixture: group === 'idp' ? secure : fixture,
+          fixture: {
+            ...(group === 'idp' ? secure : fixture),
+            commandScopeTransport: path,
+            openCommandScopeReplay: scopeFixture(path),
+          },
           log: (row) => {
+            const history = row.id === 'C8.history-lock.back' && row.evidence?.guarded?.history;
+            if (history && row.guarded !== 'pass') {
+              const { failures, locks } = history;
+              const causes = failures?.map(({ cause, method, when, outcome }) => ({
+                cause,
+                method,
+                when,
+                outcome,
+              }));
+              console.log(
+                'GUARD-HISTORY-RESULT',
+                path,
+                target,
+                variant,
+                JSON.stringify({ after: locks?.afterCommit?.state, causes })
+              );
+            }
             for (const report of incompleteJarReads(row, jarReads))
               process.stdout.write(
                 `GUARD-JAR ${path} ${row.id}@${target}/${variant} ${JSON.stringify(report)}\n`
@@ -1237,6 +1318,24 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             );
           },
           debug: (data) => {
+            const history = data.calls?.history;
+            if (history?.ok && history.result && bindingSetupRefused(data))
+              refusedSetups.add(history.result);
+            if (
+              data.side === 'guarded' &&
+              data.step?.observer === 'binding-history' &&
+              data.out?.ok
+            ) {
+              const id =
+                data.step.params.navigation === 'reader'
+                  ? 'E7.binding-protected.page-nav'
+                  : 'E7.binding-protected';
+              bindingHistory.set(
+                id,
+                bindingHistory.has(id) ? { ambiguous: true } : data.out.result
+              );
+            }
+            observeWorkerHost(workerHosts, data);
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
               data.side === 'guarded' &&
@@ -1321,6 +1420,24 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           },
         };
         const { results: rows } = await execute(subset(target), { ...options, parallel: width });
+        for (const row of rows) {
+          const seen = witnessed[leg(row)];
+          if (seen && workerHosts.has(row.id)) {
+            const host = workerHosts.get(row.id);
+            seen.hostBlocked = recordWorkerHost(host);
+            if (!seen.hostBlocked && row.guarded === 'incomplete')
+              console.log(
+                'GUARD-WORKER-EVIDENCE',
+                path,
+                leg(row),
+                JSON.stringify(workerEvidence(host))
+              );
+          }
+          if (seen && bindingHistory.has(row.id)) {
+            seen.bindingHistory = bindingHistory.get(row.id);
+            seen.setupRefused = refusedSetups.has(seen.bindingHistory);
+          }
+        }
         results.push(...rows);
         for (const row of rows.filter(
           (row) => failing(row) || ['C4.static-cross-site', 'C4.script-cross-site'].includes(row.id)
@@ -1331,10 +1448,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             );
         }
       }
-      const named = new Set([
-        ...Object.values(RETIRED).flat(),
-        ...Object.values(UNSENT).map(({ id }) => id),
-      ]);
+      const named = new Set(Object.values(RETIRED).flat());
       for (const row of results.filter((r) => r.variant === variant && named.has(r.id))) {
         const seen = witnessed[leg(row)];
         const calls = (seen?.calls ?? []).map(({ method, refused, listed, about, targetId }) => ({
@@ -1403,11 +1517,18 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
       }
     }
     const held = results.filter((row) => !settled(row) && known(row));
+    const unsupported = new Set(
+      results.filter((row) => unsupportedWorkerFixture(row, witnessed[leg(row)], exposure.listed))
+    );
     const lines = [
       report.line,
       ...(exposure.listed
         ? [`GUARD-LISTED a target list showed more than an origin: ${exposure.sample}`]
         : []),
+      ...[...unsupported].map(
+        (row) =>
+          `GUARD-FIXTURE-UNSUPPORTED ${path} ${leg(row)}: ${row.incomplete[0]}; worker not started, no guarded verdict`
+      ),
       ...held.map(
         (row) =>
           `GUARD-KNOWN ${known(row)} ${row.id}@${row.target}/${row.variant}: ${row.live === 'fail' ? 'not live' : row.why}`
@@ -1431,7 +1552,11 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
     if (process.env.GUARD_REPORT)
       await writeFile(
         process.env.GUARD_REPORT,
-        JSON.stringify({ report, results, lines }, null, 2)
+        JSON.stringify(
+          { report, results, fixtureUnsupported: [...unsupported].map(leg), lines },
+          null,
+          2
+        )
       );
     if (process.env.GUARD_IDS || process.env.GUARD_TARGETS) return;
     assert.deepEqual(
@@ -1463,19 +1588,19 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
     assert.equal(results.filter(failing).length, 0, report.line);
     assert.deepEqual(
       results
-        .filter((row) => !settled(row) && !known(row))
+        .filter((row) => !settled(row) && !known(row) && !unsupported.has(row))
         .map(
           (row) =>
             `${leg(row)}: ${legs(row).join('/')} ${JSON.stringify(row.incomplete ?? row.why ?? '')}`
         ),
       [],
-      'every row that does not pass is itself known or retired'
+      'every unsettled row has an evidenced known outcome, retirement, or unsupported fixture prerequisite'
     );
     assert.deepEqual(report.forged, [], 'no row is forged');
     assert.match(
       report.line,
-      held.length ? /^GUARD-(?:PASS|FAIL) / : /^GUARD-PASS /,
-      'the runner prints a passing verdict for the whole set, or fails only on known rows'
+      held.length || unsupported.size ? /^GUARD-(?:PASS|FAIL) / : /^GUARD-PASS /,
+      'the runner passes the set or reports only the reconciled rows above'
     );
   });
 }

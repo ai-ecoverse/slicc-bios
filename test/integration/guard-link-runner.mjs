@@ -1,29 +1,25 @@
-import assert from 'node:assert/strict';
-import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
-
+import { run as execute } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import { traceJarReads } from './guard-jar-reads.mjs';
 import { requireLinkPair } from './guard-link-launch.mjs';
-import { loadFixtureRunner } from './guard-runner-inputs.mjs';
-
-assert.equal(set.setVersion, '1.46.0', 'recheck the link fixture patch when the runner changes');
-const { run: execute } = await loadFixtureRunner('link');
 
 export function run(vectors, { jarReads, ...options }) {
-  const caps = options.capabilities;
-  const contexts = Array.isArray(caps) ? caps.includes('browserContexts') : caps?.browserContexts;
   return execute(vectors, {
     ...options,
     async clientFactory(configuration) {
-      const { vector } = configuration;
-      const exclusiveLink =
-        contexts === true && !vector.defaultContext && vector.id === 'X1.after-exit';
-      const bundle = await options.clientFactory({ ...configuration, exclusiveLink });
-      const linkPairLive = requireLinkPair(bundle, exclusiveLink);
+      const bundle = await options.clientFactory(configuration);
+      try {
+        const live = requireLinkPair(bundle, Boolean(bundle.disposableBrowser));
+        if (!(await live())) throw new Error('link fixture: launch pair is no longer live');
+      } catch (error) {
+        await bundle.close();
+        await bundle.disposableBrowser?.retire();
+        throw error;
+      }
       const unguarded =
-        jarReads && vector.id === 'C10.cookie-plant'
+        jarReads && configuration.vector.id === 'C10.cookie-plant'
           ? traceJarReads(bundle.unguarded, jarReads)
           : bundle.unguarded;
-      return { ...bundle, unguarded, exclusiveLink, linkPairLive };
+      return { ...bundle, unguarded };
     },
   });
 }
