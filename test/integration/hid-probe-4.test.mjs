@@ -77,12 +77,58 @@ const faux = () => {
     if (screen && screen !== found) {
       found = screen;
       note('found');
+      const dock = document.querySelector('slicc-app').dock;
+      const groups = () =>
+        dock.api.groups.map((group) => ({
+          w: Math.round(group.width),
+          h: Math.round(group.height),
+          panels: group.panels.map((panel) => panel.id),
+          active: group.activePanel?.id,
+        }));
+      for (const event of [
+        'onDidAddPanel',
+        'onDidRemovePanel',
+        'onDidActivePanelChange',
+        'onDidLayoutChange',
+        'onDidAddGroup',
+        'onDidRemoveGroup',
+        'onDidActiveGroupChange',
+        'onDidMovePanel',
+        'onDidMaximizedGroupChange',
+      ])
+        dock.api[event]?.((detail) =>
+          note(event, {
+            panel: detail?.id ?? detail?.panel?.id ?? null,
+            groups: groups(),
+            stack: stack(),
+          })
+        );
+      const panels = document.querySelector('slicc-app');
+      new MutationObserver((changes) =>
+        note('dom', {
+          changes: changes
+            .map(
+              (change) =>
+                `${change.type} ${change.target.localName ?? ''} ${change.attributeName ?? ''}`
+            )
+            .slice(0, 6),
+        })
+      ).observe(panels, { attributes: true, childList: true });
       screen.addEventListener('resize', (event) =>
         note('resize', { cols: event.detail.cols, rows: event.detail.rows, stack: stack() })
       );
       new ResizeObserver(() => {
         const { width, height } = screen.getBoundingClientRect();
-        note('box', { width: Math.round(width), height: Math.round(height) });
+        note('box', {
+          width: Math.round(width),
+          height: Math.round(height),
+          groups: document
+            .querySelector('slicc-app')
+            .dock.api.groups.map(
+              (group) =>
+                `${Math.round(group.width)}:${group.panels.map((panel) => panel.id).join('+')}`
+            ),
+        });
       }).observe(screen);
     }
     if (screen && `${screen.cols}x${screen.rows}` !== size) {
@@ -471,6 +517,7 @@ test('the HID devices switch sits after USB devices and before Bluetooth and MID
 
 test('turning HID devices off while a hid open is still in flight closes the device again and refuses the open with no chip, and after turning it back on the device is listed closed and opens afresh', async (t) => {
   const page = await seven(t);
+  await page.evaluate(() => window.mark('before grant'));
   await page.evaluate(() => window.grant());
   await page.evaluate(() => window.hold('open'));
   await page.evaluate(() => window.mark('before run'));
