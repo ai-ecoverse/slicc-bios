@@ -37,7 +37,7 @@
   "@ai-ecoverse/wasix-python": {
     "id": "python",
     "label": "Python",
-    "range": "3.15.0",
+    "range": "3.15.3",
     "abi": "cp315"
   },
   "slicc-py-datatools": {
@@ -49,6 +49,16 @@
     "size": 52219093,
     "requires": ["python"],
     "notes": ["scipy lacks only the deprecated scipy.odr."]
+  },
+  "@ai-ecoverse/wasi-uv": {
+    "id": "uv",
+    "label": "uv",
+    "requires": ["python"],
+    "replaces": ["@ai-ecoverse/wasix-uv-shim"],
+    "notes": [
+      "Astral's uv, with uvx, on the catalog's Python. PyPI has no wheels built for it, so only pure-Python packages install; numpy, pandas, matplotlib and scipy come with Python data tools.",
+      "No git dependencies, uv python install or uv self update."
+    ]
   },
   "@ai-ecoverse/slicc-jsh": {
     "id": "node",

@@ -140,10 +140,16 @@ test('the optional catalog lists packages and pins none: no package.json or lock
   );
 });
 
-test('every catalog entry has a unique id and a label, and requires only other entries without cycles; a project keeps its description, commands and size', async () => {
+test('every catalog entry has a unique id and a label, and requires only other entries without cycles; a project keeps its description, commands and size; no retired row takes a catalog id', async () => {
   const entries = Object.values(await read('catalog.json'));
   const ids = entries.map(({ id }) => id);
   assert.equal(new Set(ids).size, ids.length);
+  const gone = Object.values(await read('retired.json')).map(({ id }) => id);
+  assert.deepEqual(
+    gone.filter((id, at) => ids.includes(id) || gone.indexOf(id) !== at),
+    [],
+    'a retired row and a catalog entry with one id would be one row'
+  );
   for (const entry of entries) {
     assert.match(entry.id, /^[a-z][a-z0-9-]*$/);
     assert.ok(entry.label, entry.id);
@@ -259,7 +265,7 @@ test('Python data tools are homescoop’s attested CI builds for the catalog’s
   ]);
   assert.match(manifest.dependencies['@ai-ecoverse/py-numpy'], /^2\.5\.4-\d+$/);
   assert.match(manifest.dependencies['@ai-ecoverse/py-pandas'], /^3\.0\.\d+-\d+$/);
-  assert.equal(catalog['@ai-ecoverse/wasix-python'].range, '3.15.0');
+  assert.equal(catalog['@ai-ecoverse/wasix-python'].range, '3.15.3');
   assert.equal(catalog['@ai-ecoverse/wasix-python'].abi, 'cp315');
   const lock = await readFile(new URL('projects/pydata/pnpm-lock.yaml', optional), 'utf8');
   const packages = lock.slice(lock.indexOf('\npackages:\n'), lock.indexOf('\nsnapshots:\n'));
@@ -315,12 +321,11 @@ test('Python data tools are homescoop’s attested CI builds for the catalog’s
   assert.deepEqual(withdrawn, []);
 });
 
-test('uv, esbuild, tsc and buf are withdrawn until attested rebuilds (homescoop#864): retired rows, not listed and no certs, while git and gh are homescoop’s, gated as its ladder builds', async () => {
+test('esbuild, tsc and buf are withdrawn until attested rebuilds (homescoop#864): retired rows, not listed and no certs, while git and gh are homescoop’s, gated as its ladder builds', async () => {
   const catalog = await read('catalog.json');
   const retired = await read('retired.json');
   const certs = JSON.parse(await readFile(new URL('../certs.json', optional), 'utf8'));
   for (const [name, id] of [
-    ['@ai-ecoverse/wasix-uv-shim', 'uv'],
     ['@ai-ecoverse/wasi-esbuild', 'esbuild'],
     ['@ai-ecoverse/wasi-typescript', 'tsc'],
     ['@ai-ecoverse/wasi-buf', 'buf'],

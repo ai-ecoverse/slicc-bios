@@ -431,6 +431,7 @@ test('the Install / Update panel offers the catalog, in every state', async (t) 
       'slicc available',
       'python available',
       'pydata available',
+      'uv available',
       'node installed',
       'jsh-browser installed',
       'ruby available',
