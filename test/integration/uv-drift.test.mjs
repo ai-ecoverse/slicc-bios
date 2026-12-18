@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { promisify } from 'node:util';
-import { differs, PYTHON, recorded, TITLE } from './uv-drift.mjs';
+import { drifted, recorded, TITLE } from './uv-drift.mjs';
 
 const node = promisify(execFile);
 const read = (path) => readFile(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -110,15 +110,13 @@ const writes = (state) =>
 test('a scheduled drift opens one issue that names the cause, leaves it alone while nothing changes, closes it when npm and the catalog agree again, and reopens it on the next drift', async () => {
   const { state, api } = await github();
   const record = await recorded();
-  const later = { ...record[PYTHON].at(-1), version: '3.15.3-4' };
-  const drifted = { ...record, [PYTHON]: [...record[PYTHON], later] };
-  const cause = differs('0.13.14-2', '3.15.3-3', '3.15.3-4');
+  const { record: drift, cause } = drifted(record);
 
   assert.equal((await alert(api, record)).code, 0);
   assert.deepEqual(writes(state), [], 'no drift and no issue writes nothing');
 
   state.calls = [];
-  const red = await alert(api, drifted);
+  const red = await alert(api, drift);
   assert.equal(red.code, 1);
   assert.ok(red.stdout.includes(`::error::${cause}`), red.stdout);
   assert.deepEqual(writes(state), ['POST /repos/o/r/issues']);
@@ -128,7 +126,7 @@ test('a scheduled drift opens one issue that names the cause, leaves it alone wh
   assert.match(opened.body, /expected until homescoop re-pins wasi-uv/);
 
   state.calls = [];
-  assert.equal((await alert(api, drifted)).code, 1);
+  assert.equal((await alert(api, drift)).code, 1);
   assert.deepEqual(writes(state), [], 'the same drift writes nothing more');
 
   state.calls = [];
@@ -141,7 +139,7 @@ test('a scheduled drift opens one issue that names the cause, leaves it alone wh
   assert.equal(state.issues[0].state, 'closed');
 
   state.calls = [];
-  assert.equal((await alert(api, drifted)).code, 1);
+  assert.equal((await alert(api, drift)).code, 1);
   assert.deepEqual(writes(state), [
     'PATCH /repos/o/r/issues/7',
     'POST /repos/o/r/issues/7/comments',

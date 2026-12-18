@@ -19,6 +19,19 @@ export async function recorded(file = RECORD) {
   return JSON.parse(await readFile(file, 'utf8'));
 }
 
+export function drifted(record) {
+  const [uv] = record[UV];
+  const last = record[PYTHON].at(-1);
+  const offer = last.version.replace(/-(\d+)$/, (_, build) => `-${Number(build) + 1}`);
+  return {
+    record: { ...record, [PYTHON]: [...record[PYTHON], { ...last, version: offer }] },
+    cause: differs(uv.version, uv.dependencies[PYTHON], offer),
+    uv: uv.version,
+    pin: uv.dependencies[PYTHON],
+    offer,
+  };
+}
+
 export function recordedNpm(record) {
   const releases = [UV, PYTHON].flatMap((name) =>
     record[name].map(({ commands, abi, ...release }) => ({

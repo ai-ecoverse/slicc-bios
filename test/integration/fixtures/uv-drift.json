@@ -2,9 +2,9 @@
   "recorded": "2026-12-18",
   "@ai-ecoverse/wasi-uv": [
     {
-      "version": "0.13.14-2",
+      "version": "0.13.14-3",
       "dependencies": {
-        "@ai-ecoverse/wasix-python": "3.15.3-3"
+        "@ai-ecoverse/wasix-python": "3.15.3-4"
       },
       "engines": {
         "slicc-kernel": ">=1.195.29"
@@ -127,6 +127,14 @@
     },
     {
       "version": "3.15.3-3",
+      "engines": {
+        "slicc-kernel": ">=1.195.29"
+      },
+      "commands": ["pip", "pip3", "python", "python3"],
+      "abi": "cp315"
+    },
+    {
+      "version": "3.15.3-4",
       "engines": {
         "slicc-kernel": ">=1.195.29"
       },
