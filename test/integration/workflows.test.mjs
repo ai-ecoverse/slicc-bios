@@ -244,12 +244,12 @@ test('CI runs on pull requests, merge groups and pushes to main, cancels a super
   );
 });
 
-test('the pipeline picks its runners, splits a merge group over 40 shards and a pull request over 20, and reviews no Renovate pull request', () => {
+test('the pipeline picks its runners, splits a merge group over 40 shards and a pull request over 30, and reviews no Renovate pull request', () => {
   for (const name of ['runs-on', 'review-renovate']) assert.equal(input(name), undefined, name);
   assert.doesNotMatch(ci, /vars\./);
   assert.equal(
     input('shards'),
-    `\${{ ${LANE.shards}${subset} && 4 || github.event_name == 'merge_group' && 40 || 20 }}`
+    `\${{ ${LANE.shards}${subset} && 4 || github.event_name == 'merge_group' && 40 || 30 }}`
   );
   assert.equal(input('timeout-minutes'), '90');
   assert.match(input('review-prompt'), /^\|$/);
