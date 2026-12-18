@@ -2,7 +2,7 @@
   "shards": 2,
   "packages": {
     ".github/slicc-extension-sign-in.json": {
-      "tests": []
+      "tests": ["guard-sign-in-extension-real"]
     },
     "@ai-ecoverse/slicc": {
       "tests": [

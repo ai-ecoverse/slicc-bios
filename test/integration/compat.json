@@ -33,6 +33,14 @@
       "guards": null
     },
     {
+      "file": "test/integration/guard-sign-in-extension-real.test.mjs",
+      "pinned": "slicc-extension 7.17.1",
+      "uses": ["slicc-extension 7.17.1"],
+      "introduced": "2026-12-07",
+      "expires": "2027-01-07",
+      "guards": null
+    },
+    {
       "file": "test/integration/lease-interop/broker.test.mjs",
       "pinned": "the slicc-cli v1.73.0 lease broker",
       "uses": ["lease-interop/pins.json"],
