@@ -103,7 +103,31 @@ const faux = () => {
             stack: stack(),
           })
         );
-      const panels = document.querySelector('slicc-app');
+      const app = document.querySelector('slicc-app');
+      const updates = app.model.updates;
+      note('updates at found', {
+        ready: updates.ready(),
+        boot: dock.api.getPanel('updates')?.params?.boot ?? null,
+        states: updates.list().map((item) => `${item.id}:${item.state}`),
+      });
+      updates.on('items', () =>
+        note('updates items', {
+          ready: updates.ready(),
+          boot: dock.api.getPanel('updates')?.params?.boot ?? null,
+          states: updates.list().map((item) => `${item.id}:${item.state}`),
+          stack: stack(),
+        })
+      );
+      const request = app.requestUpdate.bind(app);
+      let pending = 0;
+      app.requestUpdate = (...args) => {
+        if (args.length === 0 && pending < 400) {
+          pending += 1;
+          note('app requestUpdate', { stack: stack().slice(0, 4) });
+        }
+        return request(...args);
+      };
+      const panels = app;
       new MutationObserver((changes) =>
         note('dom', {
           changes: changes
