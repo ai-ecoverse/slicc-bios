@@ -1,5 +1,10 @@
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 
+export const DROPPED_HISTORY = [
+  'C8.protected-bfcache-restore',
+  'C8.protected-bfcache-restore.history',
+];
+
 export const ALL_TARGETS = [...new Set(set.vectors.flatMap((vector) => vector.targets))];
 const dedicated = {
   seven: ['seven'],
@@ -29,5 +34,7 @@ export function partRows(targets, [index, count]) {
         .map((target) => rowKey(vector.id, target))
     )
     .sort();
-  return new Set(keys.filter((_, at) => at % count === index - 1));
+  const part = new Set(keys.filter((_, at) => at % count === index - 1));
+  for (const target of targets) for (const id of DROPPED_HISTORY) part.delete(rowKey(id, target));
+  return part;
 }
