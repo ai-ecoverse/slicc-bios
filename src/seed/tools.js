@@ -10,7 +10,7 @@ export const PENDING_MODULES = `/${PENDING}/node_modules`;
 const SHIMS = `${PENDING}/node_modules/slicc-pending-tools`;
 const SHIMMED = /^[A-Za-z0-9][\w.+-]*$/;
 export const CAP = 2 * 60 * 1000;
-export const LIMIT = PNPM_IDLE;
+export const idleLimit = () => PNPM_IDLE;
 export const RETIRE = 30 * 1000;
 export const NOTE = 'SLICC installs it after boot, at the newest version that passes its checks.';
 const deployed = new URL('packages/', BIOS);
@@ -189,7 +189,7 @@ async function installTools({ root, kernel, npm }, wanted, batch) {
       null,
       argv,
       true,
-      PNPM_IDLE
+      idleLimit()
     ).catch((error) => {
       throw Object.assign(error, { log: error.log ?? log });
     });

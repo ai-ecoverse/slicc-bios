@@ -4,7 +4,7 @@ import { mock, test } from 'node:test';
 import { indexedDB } from 'fake-indexeddb';
 import { BODY_IDLE_MS, PNPM_IDLE, STUCK_MS } from '../../src/seed/limits.js';
 import { LIMIT as RUNTIMES } from '../../src/seed/runtime-project.js';
-import { LIMIT as TOOLS } from '../../src/seed/tools.js';
+import { idleLimit } from '../../src/seed/tools.js';
 import { pickTransport } from '../../src/seed/transport.js';
 import { STALL } from '../../src/seed/update.js';
 import { seedFiles } from './seed.mjs';
@@ -18,7 +18,7 @@ test('seven ships a 180 s pnpm idle limit, a 120 s response body idle limit and 
       STUCK_MS: 120000,
     }
   );
-  assert.deepEqual([STALL, TOOLS, RUNTIMES], [180, 180, 180]);
+  assert.deepEqual([STALL, idleLimit(), RUNTIMES], [180, 180, 180]);
   assert.ok((await seedFiles()).includes('limits.js'));
   const bios = await readFile(new URL('../../src/bios.js', import.meta.url), 'utf8');
   assert.match(bios, /^import \{ STUCK_MS as STUCK \} from '\.\/seed\/limits\.js';$/m);
