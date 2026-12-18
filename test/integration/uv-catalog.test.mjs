@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { satisfies } from '../../src/seed/beta.js';
 import { createPackages, loadCatalog, RETIRED } from '../../src/seed/packages.js';
 import { npmOf } from './catalog.mjs';
+import { differs, PYTHON, UV, uvDoc } from './uv-fixture.mjs';
 
 const OPTIONAL = new URL('../../src/packages/optional/', import.meta.url);
-const REGISTRY = 'https://registry.npmjs.org/';
 const GLOBAL = 'usr/local/share/pnpm/global/v11';
-const UV = '@ai-ecoverse/wasi-uv';
 const SHIM = '@ai-ecoverse/wasix-uv-shim';
-const PYTHON = '@ai-ecoverse/wasix-python';
 const KERNEL = '@ai-ecoverse/slicc-kernel';
 
 test('seven offers Astral’s uv as uv: wasi-uv at npm’s latest that passes the gate, with uv and uvx, on a kernel that meets its engines, pinning the very wasix-python the catalog offers', async () => {
@@ -27,12 +24,8 @@ test('seven offers Astral’s uv as uv: wasi-uv at npm’s latest that passes th
   assert.equal(uv.withheld, undefined, uv.withheld);
   assert.equal(python.withheld, undefined, python.withheld);
   assert.deepEqual(uv.commands, ['uv', 'uvx']);
-  const doc = JSON.parse(await download(`${REGISTRY}${UV}/${encodeURIComponent(uv.version)}`));
-  assert.equal(
-    doc.dependencies?.[PYTHON],
-    python.version,
-    `wasi-uv ${uv.version} pins wasix-python ${doc.dependencies?.[PYTHON]}; the catalog's Python (${entries[PYTHON].range}) offers ${python.version}`
-  );
+  const doc = await uvDoc(uv.version);
+  assert.equal(doc.dependencies?.[PYTHON], python.version, differs(doc, python.version));
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', OPTIONAL), 'utf8'));
   const kernel = lock.packages[`node_modules/${KERNEL}`].version;
   const floor = doc.engines?.['slicc-kernel'];
