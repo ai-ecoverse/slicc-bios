@@ -16,6 +16,52 @@ const CLICK = 'dialog[data-kind="click"]';
 
 const faux = () => {
   globalThis.sliccKernelDebug = true;
+  const t0 = performance.now();
+  window.resizeLog = [];
+  const note = (what, extra = {}) =>
+    window.resizeLog.push({ t: Math.round(performance.now() - t0), what, ...extra });
+  window.mark = (what) => note(what);
+  const stack = () =>
+    (new Error().stack ?? '')
+      .split('\n')
+      .slice(2, 12)
+      .map((line) => line.trim());
+  document.fonts?.addEventListener?.('loadingdone', (event) =>
+    note('fonts', { faces: event.fontfaces.map((face) => `${face.family} ${face.weight}`) })
+  );
+  const hook = () => {
+    const Terminal = customElements.get('slicc-terminal');
+    if (!Terminal) return false;
+    for (const name of ['fit', 'resize']) {
+      const original = Terminal.prototype[name];
+      Terminal.prototype[name] = function (...args) {
+        note(`call ${name}`, { args, stack: stack() });
+        return original.apply(this, args);
+      };
+    }
+    if (Terminal.prototype.sliccProbe) return true;
+    Terminal.prototype.sliccProbe = true;
+    const connected = Terminal.prototype.connectedCallback;
+    Terminal.prototype.connectedCallback = function () {
+      this.addEventListener('resize', (event) =>
+        note('resize', { cols: event.detail.cols, rows: event.detail.rows, stack: stack() })
+      );
+      this.addEventListener('ready', (event) => note('ready', event.detail));
+      const box = () => {
+        const { width, height } = this.getBoundingClientRect();
+        return { width: Math.round(width), height: Math.round(height) };
+      };
+      new ResizeObserver(() => note('box', box())).observe(this);
+      return connected.call(this);
+    };
+    return true;
+  };
+  const define = customElements.define.bind(customElements);
+  customElements.define = (name, constructor, options) => {
+    define(name, constructor, options);
+    if (name === 'slicc-terminal') hook();
+  };
+  hook();
   window.hidLog = {
     chooser: [],
     opened: 0,
@@ -396,12 +442,19 @@ test('turning HID devices off while a hid open is still in flight closes the dev
   const page = await seven(t);
   await page.evaluate(() => window.grant());
   await page.evaluate(() => window.hold('open'));
+  await page.evaluate(() => window.mark('before run'));
   await run(page, 'hid open hid1; echo "pending $?"');
+  await page.evaluate(() => window.mark('after run'));
+
   await page.until(() => window.hidLog.held.includes('open'));
   await hidSwitch(page, false);
   await page.evaluate(() => window.release('open'));
   await shows(page, 'pending 1');
-  assert.match(await screen(page), /hid: HID devices are off in SLICC's settings\s+pending 1/);
+  const probed = await screen(page);
+  console.log(
+    `resize probe ${/settings"/.test(probed) ? 'STALE' : 'clean'}: ${JSON.stringify(await page.evaluate(() => window.resizeLog))}`
+  );
+  assert.match(probed, /hid: HID devices are off in SLICC's settings\s+pending 1/);
   await page.until(() => window.hidLog.closed === 1);
   assert.equal(await page.evaluate(() => window.hidLog.opened), 1);
   assert.equal(await page.evaluate(() => window.hidOpen()), false);
