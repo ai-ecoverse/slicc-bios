@@ -306,6 +306,13 @@ export async function rowSettled(page, id, ms = 10 * 60 * 1000) {
     });
 }
 
+export function bootSettled(page, ms = 120000) {
+  return page.within(ms, () => {
+    const app = document.querySelector('slicc-app');
+    return app?.model?.updates?.ready?.() && !app.dock.api.getPanel('updates')?.params?.boot;
+  });
+}
+
 export async function settled(page, ms = 120000) {
   await page.within(ms, () => {
     const app = document.querySelector('slicc-app');
