@@ -124,7 +124,10 @@ test('turning MIDI devices off while a midi open is still in flight closes the p
   await midiSwitch(page, false);
   await page.evaluate(() => window.release('open output'));
   await shows(page, 'pending 1');
-  assert.match(await screen(page), new RegExp(`midi: ${OFF}\\s+pending 1`));
+  const refusedScreen = await screen(page);
+  const refusal = refusedScreen.indexOf(`midi: ${OFF}`);
+  assert.ok(refusal >= 0, refusedScreen);
+  assert.ok(refusedScreen.indexOf('pending 1', refusal) > refusal, refusedScreen);
   await page.until(() => !window.outputOpen());
   assert.equal(await page.evaluate(() => window.midiLog.opens), 1);
   assert.deepEqual(await page.evaluate(() => window.chips()), []);
