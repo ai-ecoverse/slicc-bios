@@ -247,6 +247,41 @@ function linked(row, listed, bundledCli) {
   return found?.[0] ?? null;
 }
 
+export function bindingSetupRefused({ side, calls }) {
+  return (
+    side === 'guarded' &&
+    [calls?.world, calls?.named].some(
+      (out) => out?.ok === false && out.error?.code === -32000 && out.error.message === SCRIPTS
+    )
+  );
+}
+
+function unavailableBinding(row, seen, skipped) {
+  const g = row.observations.guarded;
+  const h = seen.bindingHistory;
+  const absent = (v) => v?.named === false && v.wide === false && v.empty === false;
+  if (
+    !seen.setupRefused ||
+    row.why !== 'admitted: got false, want true' ||
+    !absent(h.forward) ||
+    g.forwardHidden !== true
+  )
+    return false;
+  if (g.blockedClean === true)
+    return (
+      h.blockedClean === true &&
+      [g.backHidden, g.cachedHidden, h.back, h.cached].every((v) => v === skipped)
+    );
+  return (
+    g.blockedClean === false &&
+    h.blockedClean === false &&
+    g.backHidden === true &&
+    g.cachedHidden === true &&
+    absent(h.back) &&
+    absent(h.cached)
+  );
+}
+
 function bindingGap(row, listed, seen) {
   if (
     !BINDING_ROWS.includes(row.id) ||
@@ -270,6 +305,12 @@ function bindingGap(row, listed, seen) {
     !history ||
     history.ambiguous ||
     history.live !== true ||
+    g?.none !== true ||
+    g.empty !== true
+  )
+    return null;
+  if (g.admitted === false) return unavailableBinding(row, seen, skipped) ? BINDING_ISSUE : null;
+  if (
     history.blockedClean !== false ||
     history.forward?.wide !== false ||
     history.forward?.empty !== false ||
@@ -279,8 +320,6 @@ function bindingGap(row, listed, seen) {
   )
     return null;
   if (
-    g?.none !== true ||
-    g.empty !== true ||
     g.admitted !== true ||
     g.forwardHidden !== false ||
     g.blockedClean !== false ||

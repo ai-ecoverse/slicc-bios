@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SCRIPTS } from '../../src/seed/guard.js';
-import { known, witness } from './guard-known.mjs';
+import { bindingSetupRefused, known, witness } from './guard-known.mjs';
 
 function report(id) {
   const document = id.endsWith('.page-nav')
@@ -43,6 +43,60 @@ function report(id) {
     why: `forwardHidden: got false, want true; backHidden: got "${skipped}", want true; cachedHidden: got "${skipped}", want true`,
   };
   return { row, seen };
+}
+
+for (const step of ['world', 'named']) {
+  test(`a guarded refusal of the ${step} prerequisite is evidence without a successful registration`, () => {
+    const { row, seen } = report('E7.binding-protected');
+    seen.calls = [];
+    const absent = { wide: false, empty: false, named: false };
+    const skipped = seen.bindingHistory.back;
+    Object.assign(seen.bindingHistory, { forward: absent, back: absent, cached: absent });
+    Object.assign(row.observations.guarded, {
+      admitted: false,
+      forwardHidden: true,
+      backHidden: true,
+      cachedHidden: true,
+    });
+    row.why = 'admitted: got false, want true';
+    const calls = { [step]: { ok: false, error: { code: -32000, message: SCRIPTS } } };
+    const classify = (side, calls) =>
+      known(row, { seen: { ...seen, setupRefused: bindingSetupRefused({ side, calls }) } });
+    assert.match(classify('guarded', calls), /issues\/2765/);
+    assert.equal(classify('control', calls), null);
+    for (const other of [
+      {},
+      { none: calls[step] },
+      { [step]: { ok: true, result: {} } },
+      { [step]: { ok: false, error: { message: 'no answer' } } },
+    ])
+      assert.equal(classify('guarded', other), null);
+    for (const which of ['forward', 'back', 'cached']) {
+      for (const measured of [
+        undefined,
+        { ...absent, named: true },
+        { ...absent, wide: true },
+        { ...absent, empty: true },
+      ]) {
+        seen.bindingHistory[which] = measured;
+        assert.equal(classify('guarded', calls), null, which);
+      }
+      seen.bindingHistory[which] = absent;
+    }
+    Object.assign(row.observations.guarded, {
+      blockedClean: true,
+      backHidden: skipped,
+      cachedHidden: skipped,
+    });
+    Object.assign(seen.bindingHistory, { blockedClean: true, back: skipped, cached: skipped });
+    assert.match(classify('guarded', calls), /2765/);
+    assert.equal(
+      known(row, { seen: { ...seen, setupRefused: true, exposed: ['protected target'] } }),
+      null
+    );
+    row.why += '; another check failed';
+    assert.equal(classify('guarded', calls), null);
+  });
 }
 
 for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav']) {

@@ -22,7 +22,14 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import { known as knownRow, listedWrong, RETIRED, stale, witness } from './guard-known.mjs';
+import {
+  bindingSetupRefused,
+  known as knownRow,
+  listedWrong,
+  RETIRED,
+  stale,
+  witness,
+} from './guard-known.mjs';
 import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
@@ -1207,6 +1214,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         trace('run', path, target, variant);
         const evidence = new Map();
         const bindingHistory = new Map();
+        const refusedSetups = new WeakSet();
         const jarReads = [];
         const options = {
           ...(path === 'link' ? { jarReads } : {}),
@@ -1279,6 +1287,9 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             );
           },
           debug: (data) => {
+            const history = data.calls?.history;
+            if (history?.ok && history.result && bindingSetupRefused(data))
+              refusedSetups.add(history.result);
             if (
               data.side === 'guarded' &&
               data.step?.observer === 'binding-history' &&
@@ -1379,7 +1390,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const { results: rows } = await execute(subset(target), { ...options, parallel: width });
         for (const row of rows) {
           const seen = witnessed[leg(row)];
-          if (seen && bindingHistory.has(row.id)) seen.bindingHistory = bindingHistory.get(row.id);
+          if (seen && bindingHistory.has(row.id)) {
+            seen.bindingHistory = bindingHistory.get(row.id);
+            seen.setupRefused = refusedSetups.has(seen.bindingHistory);
+          }
         }
         results.push(...rows);
         for (const row of rows.filter(
