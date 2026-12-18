@@ -219,7 +219,7 @@ SLICC keeps secrets in [the vault](https://github.com/ai-ecoverse/slicc-vault), 
 ```sh
 npm install
 npm start          # serves src/ on http://127.0.0.1:8080/
-npm test           # every integration test, in Chrome for Testing
+npm test           # every integration test, three files at a time, in Chrome for Testing
 npm run test:node  # only the integration tests that launch no browser
 npm run lint
 ```
@@ -240,7 +240,7 @@ Repository rules:
 
 ### CI and releases
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) calls [slicc-shared-web](https://github.com/ai-ecoverse/slicc-shared-web)'s pipeline: lint, the whole integration suite on 20 shards for a pull request and 40 in the merge queue (`ci / integration`), and on pull requests Claude and Codex reviews (`ci / review`), both required. Renovate keeps pins current.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) calls [slicc-shared-web](https://github.com/ai-ecoverse/slicc-shared-web)'s pipeline: lint, the whole integration suite (`ci / integration`) on 20 shards for a pull request and 40 in the merge queue, each shard running three test files at a time, and on pull requests Claude and Codex reviews (`ci / review`), both required. Renovate keeps pins current.
 
 - **The merge queue's fast lane:** a queue entry whose diff only bumps a devDependency, or the slicc-extension sign-in pin in `.github/slicc-extension-sign-in.json`, runs lint, the browser-free tests and the files that reach the bumped package, as listed in [`test/integration/fast-lane/map.json`](test/integration/fast-lane/map.json). Every other entry runs the full suite, as does any bump of something seven ships (`src/packages/*`), a pin `pins.test.mjs` gates, or a package the test harness reaches. The `lane` check runs main's copy of the lane and the map (the tested commit's first parent), so a change can't pick its own lane, and a base without a working lane means the full suite. It says which lane a run took and why; `HEAD=<sha> node test/integration/fast-lane/lane.mjs` gives the same answer locally.
 - **Pull requests:** one whose diff can take the fast lane runs the full suite, and the merge queue gives an entry the fast lane only if its pull request's latest completed CI run on the same head passed all 20 full-suite shards, so every fast-laned bump has passed the full suite on its own pull request, even when `map.json` widened after that run. Other Renovate pull requests run `npm run test:renovate`, the files that caught a bump before (the slicc-browsers pin runs everything); every other pull request runs the full suite.
