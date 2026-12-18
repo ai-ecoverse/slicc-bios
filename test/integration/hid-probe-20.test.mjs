@@ -62,6 +62,37 @@ const faux = () => {
     if (name === 'slicc-terminal') hook();
   };
   hook();
+  const find = () => {
+    const dock = document.querySelector('slicc-app')?.dock;
+    if (!dock?.api) return null;
+    const id = dock.api.panels
+      .map((panel) => panel.id)
+      .findLast((each) => each.startsWith('terminal:'));
+    return id ? (dock.content(id)?.screen ?? null) : null;
+  };
+  let found = null;
+  let size = '';
+  setInterval(() => {
+    const screen = find();
+    if (screen && screen !== found) {
+      found = screen;
+      note('found');
+      screen.addEventListener('resize', (event) =>
+        note('resize', { cols: event.detail.cols, rows: event.detail.rows, stack: stack() })
+      );
+      new ResizeObserver(() => {
+        const { width, height } = screen.getBoundingClientRect();
+        note('box', { width: Math.round(width), height: Math.round(height) });
+      }).observe(screen);
+    }
+    if (screen && `${screen.cols}x${screen.rows}` !== size) {
+      size = `${screen.cols}x${screen.rows}`;
+      note('size', { size });
+    }
+  }, 5);
+  window.addEventListener('resize', () =>
+    note('window', { width: innerWidth, height: innerHeight })
+  );
   window.hidLog = {
     chooser: [],
     opened: 0,
