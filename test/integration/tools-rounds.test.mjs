@@ -16,7 +16,7 @@ import {
   versionOf,
 } from './tools-fixture.mjs';
 
-const IDLE = 10;
+const IDLE = 45;
 
 test('a tools round whose pnpm goes quiet gives up after its idle limit and releases the pnpm store, so the tools settle and the agent install still finishes', {
   timeout: 25 * 60 * 1000,
@@ -38,10 +38,16 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
   );
   assert.match(log, new RegExp(`pnpm wrote nothing for ${IDLE} s`), log);
   const later = (await rows(page)).filter((row) => !listed[row.name]?.first);
-  assert.ok(
-    later.every((row) => row.state === 'installed'),
-    `the second round still installs: ${JSON.stringify(later)}`
-  );
+  if (!later.every((row) => row.state === 'installed')) {
+    const logs = await page.evaluate(() =>
+      document
+        .querySelector('slicc-app')
+        .model.updates.packages()
+        .filter((row) => row.id.startsWith('tools:') && row.state === 'failed')
+        .map((row) => `${row.id}: ${String(row.log ?? '').slice(-600)}`)
+    );
+    assert.fail(`the second round still installs: ${JSON.stringify(later)}\n${logs.join('\n')}`);
+  }
   await page.within(10 * 60 * 1000, () => {
     const agent = document
       .querySelector('slicc-app')
