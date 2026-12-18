@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 import { MIN_EXTENSION_VERSION } from '../../src/seed/extension.js';
@@ -22,21 +21,20 @@ import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
 import { known as knownRow, listedWrong, RETIRED, stale, UNSENT, witness } from './guard-known.mjs';
+import { checkLinkRedirects, linkRedirect, protectedErrorCut } from './guard-link-cuts.mjs';
 import { linkLaunch, openFixtureLink } from './guard-link-launch.mjs';
 import { loadFixtureRunner } from './guard-runner-inputs.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
-import { CLI_OVERRIDE, linkNode } from './linked-node.mjs';
+import { linkNode } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 
 const { run, summary } = await loadFixtureRunner('standard');
 const exposure = { listed: false, sample: null };
 const witnessed = {};
 const leg = (row) => `${row.id}@${row.target}/${row.variant}`;
-const bundledCli = CLI_OVERRIDE === undefined ? cli.version : undefined;
 const known = (row) =>
   knownRow(row, {
     listed: exposure.listed,
-    bundledCli,
     seen: witnessed[leg(row)],
   });
 
@@ -1162,6 +1160,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
     group ? `, ${group === 'rest' ? 'the other targets' : `target ${grouped.join(', ')}`}` : ''
   }${part[1] > 1 ? `, part ${part[0]} of ${part[1]}` : ''}`;
   const results = [];
+  const linkCuts = [];
   const subset = (target) => ({
     ...set,
     vectors: set.vectors
@@ -1256,6 +1255,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
               );
             if (process.env.GUARD_TRACE)
               trace('debug', JSON.stringify(data).slice(0, Number(process.env.GUARD_TRACE) || 300));
+            if (data.side === 'guarded' && data.calls && linkRedirect(path, current)) {
+              evidence.set(current, protectedErrorCut(transportEvents, data));
+              return;
+            }
             if (data.calls && current === 'C8.iframe-error') {
               const answer = data.calls.snapshot;
               process.stdout.write(
@@ -1320,7 +1323,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             });
           },
         };
-        const { results: rows } = await execute(subset(target), { ...options, parallel: width });
+        const selected = subset(target);
+        const { results: all } = await execute(selected, { ...options, parallel: width });
+        linkCuts.push(...checkLinkRedirects(path, selected.vectors, all, evidence, variant));
+        const rows = all.filter((row) => !linkRedirect(path, row.id));
         results.push(...rows);
         for (const row of rows.filter(
           (row) => failing(row) || ['C4.static-cross-site', 'C4.script-cross-site'].includes(row.id)
@@ -1378,6 +1384,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
   const covered = {
     ...set,
     vectors: set.vectors
+      .filter((v) => !linkRedirect(path, v.id))
       .map((vector) => ({
         ...vector,
         targets: vector.targets.filter((target) => mine.has(rowKey(vector.id, target))),
@@ -1405,6 +1412,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
     const held = results.filter((row) => !settled(row) && known(row));
     const lines = [
       report.line,
+      ...linkCuts.map((row) => `GUARD-LINK-CUT ${leg(row)}: protected-error root detached`),
       ...(exposure.listed
         ? [`GUARD-LISTED a target list showed more than an origin: ${exposure.sample}`]
         : []),
@@ -1431,7 +1439,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
     if (process.env.GUARD_REPORT)
       await writeFile(
         process.env.GUARD_REPORT,
-        JSON.stringify({ report, results, lines }, null, 2)
+        JSON.stringify({ report, results, linkCuts, lines }, null, 2)
       );
     if (process.env.GUARD_IDS || process.env.GUARD_TARGETS) return;
     assert.deepEqual(
