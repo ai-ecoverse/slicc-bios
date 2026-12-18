@@ -1,7 +1,11 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { RELAY, SIGN_IN_CLIENTS } from './adobe.js';
+import { cookieless, setsProtectedCookie, unsafeCookie } from './guard-cookies.js';
 import { guardOf, never, protectedDefault } from './guard-engine.js';
+import { GUARD_WORLD, Mixed } from './guard-mixed.js';
+import { decodeOnce, signsIn } from './guard-sign-in.js';
 import { hold, isHeld } from './held.js';
+
+export { signsIn };
 
 export const PROTECTED = catalog.refusals['surface.protected'];
 export const UNSEEN =
@@ -92,10 +96,6 @@ const CONTEXT_KEYS = ['contextId', 'executionContextId'];
 const UNIQUE_KEYS = ['uniqueContextId', 'executionContextUniqueId'];
 const OBJECT_ID = /^-?\d+\.(\d+)\.\d+$/;
 const NO_CODE_LINE = /^[ \t]*(?:\/\/[^\r\u2028\u2029]*)?$/;
-const COOKIE_HEADER = /^(?:set-)?cookie2?$/i;
-const COOKIE_LINE = /^(?:set-)?cookie2?\s*:/i;
-const COOKIE_DOMAIN = /(?:^|;)\s*domain\s*=\s*"?([^;"]*)/gi;
-const LINES = /\r\n|[\r\n\0]/;
 const DEFAULT_FILTER = [{ type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {}];
 const URLS = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi;
 const ENCODED_URLS = /[a-z][a-z0-9+.-]*%3a%2f%2f[^\s"'<>`&]+/gi;
@@ -120,7 +120,6 @@ const parse = (text) => {
   const message = attempt(() => JSON.parse(text), {});
   return message && typeof message === 'object' && !Array.isArray(message) ? message : {};
 };
-const decoded = (text) => attempt(() => atob(text), '');
 const header = (headers, name) =>
   Array.isArray(headers)
     ? headers.find((entry) => entry?.name?.toLowerCase() === name)?.value
@@ -140,43 +139,6 @@ export function admits(filter, type) {
   for (const entry of Array.isArray(filter) ? filter : DEFAULT_FILTER)
     if (entry?.type === undefined || entry.type === type) return entry?.exclude !== true;
   return false;
-}
-
-const CALLBACK_NAMED = RELAY.replace(/^https?:\/\//, '').toLowerCase();
-const CALLBACK_ORIGIN = new URL(RELAY).origin;
-const CALLBACK_CUT = new RegExp(
-  `(?:^|[^a-z0-9.-])${new URL(RELAY).host.toLowerCase().replaceAll('.', '\\.')}(?::443)?/?(?:[?&#;\\s]|$)`
-);
-const callbackOrigin = (uri) => {
-  const parsed = URL.parse(uri);
-  if (!parsed) return false;
-  parsed.hostname = parsed.hostname.replace(/\.$/, '');
-  return parsed.origin === CALLBACK_ORIGIN;
-};
-const byte = (_, hex) => String.fromCharCode(Number.parseInt(hex, 16));
-const decodeOnce = (text) =>
-  text
-    .replace(/\+/g, ' ')
-    .replace(/(?:%[0-9a-f]{2})+/gi, (run) =>
-      attempt(() => decodeURIComponent(run), run.replace(/%([0-9a-f]{2})/gi, byte))
-    );
-const named = (lower, key, test) =>
-  [...lower.matchAll(new RegExp(`[?&#]${key}=([^&#\\s]*)`, 'g'))].some(([, value]) => test(value));
-const signInClient = (id) => [...SIGN_IN_CLIENTS].some((client) => client.toLowerCase() === id);
-
-export function signsIn(url, { cut = false } = {}) {
-  if (typeof url !== 'string' || !/^https?:/i.test(url)) return false;
-  let text = url;
-  for (let i = 0; i < 5; i += 1) {
-    const lower = text.toLowerCase();
-    if (lower.includes(CALLBACK_NAMED) || (cut && CALLBACK_CUT.test(lower))) return true;
-    if (named(lower, 'redirect_uri', callbackOrigin) || named(lower, 'client_id', signInClient))
-      return true;
-    const next = decodeOnce(text);
-    if (next === text) return false;
-    text = next;
-  }
-  return true;
 }
 
 export function protection(own, { cut = false } = {}) {
@@ -307,65 +269,15 @@ function learn({ w }, is, method, params, cut) {
   }
   const { id, uniqueId, origin, name, auxData } = params.context ?? {};
   if (protectedDefault(is, auxData, origin)) {
-    cut();
+    for (const key of [id, uniqueId]) remember(w.foreign, key);
+    cut(auxData?.frameId);
     return true;
   }
-  const foreign = auxData?.type === 'isolated' && is.foreignWorld(origin);
+  const foreign = auxData?.type === 'isolated' && (is.foreignWorld(origin) || name === GUARD_WORLD);
   for (const key of [id, uniqueId]) remember(foreign ? w.foreign : w.contexts, key);
   if (foreign) remember(w.names, name);
   else if (auxData?.isDefault === false) remember(w.isolated, id);
   return foreign;
-}
-
-function setsProtectedCookie(is, { responseHeaders, binaryResponseHeaders }) {
-  const lines = [];
-  for (const entry of Array.isArray(responseHeaders) ? responseHeaders : [])
-    if (COOKIE_HEADER.test(entry?.name ?? ''))
-      lines.push(...String(entry.value ?? '').split(LINES));
-  if (typeof binaryResponseHeaders === 'string')
-    for (const line of decoded(binaryResponseHeaders).split(LINES))
-      if (COOKIE_LINE.test(line)) lines.push(line.slice(line.indexOf(':') + 1));
-  return lines.some((line) => setsProtected(is, line));
-}
-
-function cookieless(params, is, safe) {
-  const clean = { ...params };
-  const hidden = new Set();
-  for (const key of ['associatedCookies', 'blockedCookies', 'exemptedCookies'])
-    if (Array.isArray(clean[key]))
-      clean[key] = clean[key].filter(({ cookie, cookieLine } = {}) => {
-        const line = !cookie && (typeof cookieLine !== 'string' || setsProtected(is, cookieLine));
-        if (line || is.cookieDomain(cookie?.domain ?? '')) return !hidden.add(cookie?.name);
-        return true;
-      });
-    else delete clean[key];
-  const named = safe || Array.isArray(params.associatedCookies);
-  const scrub = (name, value) => {
-    if (!COOKIE_HEADER.test(name)) return value;
-    const sent = /^cookie2?$/i.test(name);
-    const parts = `${value}`.trim().split(sent ? /;\s*/ : LINES);
-    const kept = sent
-      ? named && parts.filter((pair) => !hidden.has(pair.split('=')[0].trim())).join('; ')
-      : parts.filter((line) => !setsProtected(is, line)).join('\n');
-    return kept || undefined;
-  };
-  const entries = Object.entries(Object(clean.headers)).map(([n, v]) => [n, scrub(n, v)]);
-  if (clean.headers) clean.headers = Object.fromEntries(entries.filter(([, v]) => v !== undefined));
-  const line = (l) => (safe ? !setsProtected(is, l) : !COOKIE_LINE.test(l));
-  if (typeof params.headersText === 'string')
-    clean.headersText = params.headersText.split('\n').filter(line).join('\n');
-  if (!safe) delete clean.cookiePartitionKey;
-  return clean;
-}
-
-const setsProtected = (is, line) =>
-  [...line.matchAll(COOKIE_DOMAIN)].some(([, domain]) => is.cookieDomain(domain.trim()));
-
-function unsafeCookie(is, cookie) {
-  if (!cookie || typeof cookie !== 'object') return true;
-  if (cookie.url !== undefined && is.url(cookie.url)) return true;
-  if (cookie.domain !== undefined && is.cookieDomain(cookie.domain)) return true;
-  return cookie.url === undefined && cookie.domain === undefined;
 }
 
 function domainRefusal(method, params, root) {
@@ -410,9 +322,12 @@ class Guard {
     this.is = protection(own, { cut: this.route === 'link' });
     this.redact = redacting(this.is);
     this.next = GUARD_IDS;
-    const maps = 'internals calls targets sessions guardians privates attaching lanes held';
+    const maps = 'internals calls targets sessions guardians privates attaching peeking lanes held';
     for (const name of maps.split(' ')) this[name] = new Map();
-    for (const name of ['shown', 'cut', 'contexts', 'moving']) this[name] = new Set();
+    for (const name of ['shown', 'cut', 'contexts', 'moving', 'peeks', 'created'])
+      this[name] = new Set();
+    this.mixed = new Mixed(this, PROTECTED);
+    this.creating = 0;
     this.events = Promise.resolve();
     this.closed = false;
     this.guarded = { onmessage: null, onclose: null };
@@ -499,9 +414,18 @@ class Guard {
     if (method === 'Target.createTarget') params.background ??= true;
     if (method === 'Page.createIsolatedWorld')
       for (const key of ['grantUniveralAccess', 'contentSecurityPolicy']) delete params[key];
-    const refusal = await this.check(message);
+    const session = this.sessions.get(message.sessionId);
+    const refusal = (await this.check(message)) ?? (await this.mixed.plan(message, session));
     if (this.closed) return;
-    if (!refusal) return this.connection.send(JSON.stringify(message));
+    if (!refusal) {
+      this.mixed.drive(session, method);
+      message.stamp = this.guardians.get(session?.targetId)?.revision;
+      if (method === 'Target.createTarget') this.creating += 1;
+      const { id, sessionId } = message;
+      return this.connection.send(
+        JSON.stringify({ id, method, params: message.params, ...scoped(sessionId) })
+      );
+    }
     this.calls.delete(requestKey(message));
     if (message.id !== undefined) this.refuse(message, refusal);
   }
@@ -603,10 +527,6 @@ class Guard {
     return !tree.result?.root || walk(tree.result.root);
   }
 
-  framesProtected(guardian) {
-    return [...guardian.frames.values()].some((frame) => this.protectedFrame(frame));
-  }
-
   protectedFrame(frame) {
     if (frame?.parentId && errorFrame(frame)) return false;
     return Boolean(frame) && this.is.frame(frame, false);
@@ -629,6 +549,12 @@ class Guard {
     this.note(info);
   }
 
+  drove(targetId) {
+    remember(this.created, targetId);
+    const guardian = this.guardians.get(targetId);
+    if (guardian) guardian.driven = guardian.drove = true;
+  }
+
   note(info) {
     if (!info?.targetId) return;
     const first = !this.targets.has(info.targetId);
@@ -636,7 +562,8 @@ class Guard {
     if (!first || info.type !== 'page' || !info.openerId) return;
     const opener = this.targets.get(info.openerId);
     const noopener = info.canAccessOpener === false;
-    if (this.heldLine(info) || (opener && this.is.target(opener) && !noopener)) hold(info.targetId);
+    const protectedOpener = opener && (this.is.target(opener) || this.mixed.opener(info));
+    if (this.heldLine(info) || (protectedOpener && !noopener)) hold(info.targetId);
   }
 
   heldLine(info, depth = 0) {
@@ -652,7 +579,10 @@ class Guard {
     if (info.type === 'browser') return true;
     if (info.type === 'tab') return this.twinHidden(info);
     if (info.type === 'iframe' && !parent) {
-      const owner = this.targets.get(info.parentId ?? info.parentFrameId);
+      const ownerOf = (child) => this.targets.get(child?.parentId ?? child?.parentFrameId);
+      let owner = ownerOf(info);
+      for (let i = 0; i < 16 && owner?.type === 'iframe' && this.is.target(owner); i += 1)
+        owner = ownerOf(owner);
       return !owner || owner.targetId === info.targetId || this.hidden(owner, null);
     }
     return WORKERS.has(info.type) && !(parent && parent.type !== 'tab');
@@ -668,7 +598,15 @@ class Guard {
   guardian(targetId, mode = undefined) {
     let guardian = this.guardians.get(targetId);
     if (!guardian) {
-      guardian = { sessionId: null, frames: new Map(), ...worlds() };
+      const driven = this.creating > 0 || this.created.has(targetId);
+      guardian = {
+        sessionId: null,
+        frames: new Map(),
+        revision: 0,
+        driven,
+        drove: driven,
+        ...worlds(),
+      };
       ({ promise: guardian.attached, resolve: guardian.armed } = Promise.withResolvers());
       guardian.checked = this.arm(targetId, guardian, mode);
       guardian.ready = mode === 'paused' ? guardian.attached : guardian.checked;
@@ -711,7 +649,8 @@ class Guard {
       if (node?.frame) guardian.frames.set(node.frame.id, node.frame);
       nodes.push(...(node?.childFrames ?? []));
     }
-    if (this.framesProtected(guardian)) return this.lose(targetId, true);
+    guardian.revision += 1;
+    if (this.mixed.cut(guardian, targetId)) return this.lose(targetId, true);
     return !this.cut.has(targetId);
   }
 
@@ -746,6 +685,7 @@ class Guard {
     const message = parse(text);
     if (this.internals.has(message.id)) return this.internals.get(message.id)(message);
     if (message.id !== undefined) return this.serial(() => this.reply(message));
+    if (this.peeks.has(message.sessionId)) return;
     if (this.privates.has(message.sessionId)) return this.guardianEvent(message);
     this.serial(() => this.event(message));
   }
@@ -756,7 +696,7 @@ class Guard {
     if (!guardian) return;
     if (method === 'Fetch.requestPaused') {
       const { requestId } = params;
-      if (!this.is.url(params.request?.url))
+      if (!this.is.url(params.request?.url) || this.mixed.admits(guardian, targetId, params))
         return void this.internal('Fetch.continueRequest', { requestId }, sessionId);
       const hop = !guardian.frames.get(params.frameId)?.parentId && params.redirectedRequestId;
       const [answer, how] = hop
@@ -764,14 +704,18 @@ class Guard {
         : ['Fetch.failRequest', { errorReason: 'BlockedByClient' }];
       return void this.internal(answer, { requestId, ...how }, sessionId);
     }
-    if (method.startsWith('Runtime.'))
-      return learn(guardian, this.is, method, params, () => this.lose(targetId, true));
+    if (method.startsWith('Runtime.')) {
+      this.mixed.evidence(guardian, method, params);
+      const cut = (frameId) => this.mixed.rooted(targetId, frameId) && this.lose(targetId, true);
+      return learn(guardian, this.is, method, params, cut);
+    }
+    this.mixed.moved(guardian, targetId, method, params);
     if (method === 'Page.frameAttached')
       guardian.frames.set(params.frameId, { id: params.frameId, parentId: params.parentFrameId });
     if (method === 'Page.frameDetached') guardian.frames.delete(params.frameId);
     if (method === 'Page.frameNavigated' && params.frame?.id) {
       guardian.frames.set(params.frame.id, params.frame);
-      if (this.framesProtected(guardian)) this.lose(targetId, true);
+      if (this.mixed.cut(guardian, targetId)) this.lose(targetId, true);
       if (params.frame.parentId) return;
       guardian.committed?.();
       for (const e of this.sessions.values()) if (e.targetId === targetId) e.moving.clear();
@@ -792,9 +736,14 @@ class Guard {
     const emulated = call.method === 'Target.setAutoAttach' && session?.type !== 'tab';
     if (session && emulated && message.error?.message === NO_AUTO_ATTACH)
       return this.deliver({ id: message.id, ...scoped(call.sessionId), result: {} });
+    if (call.method === 'Target.createTarget') this.creating = Math.max(0, this.creating - 1);
+    if (call.project) return this.mixed.reply(call, message, session);
+    if (this.mixed.stale(call, session))
+      return this.refuse(call, this.mixed.refusal('reply.unprojectable'));
     if (message.error) return this.deliver({ ...message, ...scoped(call.sessionId) });
     const result = this.post(call, message.result ?? {}, session);
     if (typeof result === 'string') return this.refuse(call, result);
+    if (call.method === 'Target.createTarget') this.drove(result.targetId);
     const attached = [...this.sessions.values()].some((e) => e.targetId === result.targetId);
     const created = call.method === 'Target.createTarget' && !attached;
     if (!created || !this.autoAttach) return this.deliver({ ...message, result });
@@ -834,8 +783,9 @@ class Guard {
   adopt(sessionId, targetId, parent = undefined, type = this.targets.get(targetId)?.type) {
     if (this.sessions.has(sessionId)) return;
     const entry = { targetId, parent, type, ...worlds() };
-    for (const name of 'requests extras hops'.split(' ')) entry[name] = new Map();
-    for (const name of words('hiddenRequests unread paused streams moving'))
+    for (const name of 'requests extras hops realms realmIds receipts'.split(' '))
+      entry[name] = new Map();
+    for (const name of words('hiddenRequests unread paused streams moving handles'))
       entry[name] = new Set();
     this.sessions.set(sessionId, entry);
   }
@@ -847,11 +797,18 @@ class Guard {
     if (sessionId === undefined) return this.deliver(message);
     const session = this.sessions.get(sessionId);
     if (!session || this.cut.has(session.targetId)) return;
-    const cut = () => this.lose(session.targetId, true);
+    const seen = await this.mixed.event(message, session);
+    if (seen) this.sessionEvent(session, seen);
+  }
+
+  sessionEvent(session, message) {
+    const { method, params = {} } = message;
+    const { targetId } = session;
+    const cut = (frameId) => this.mixed.rooted(targetId, frameId) && this.lose(targetId, true);
     if (method.startsWith('Runtime.') && learn(session, this.is, method, params, cut)) return;
     if (/^(?:Network|Fetch)\./.test(method)) return this.networkEvent(session, message);
     if (method === 'Page.frameNavigated' && this.protectedFrame(params.frame))
-      return this.cutTarget(session.targetId);
+      return params.frame.id === session.targetId ? this.cutTarget(session.targetId) : undefined;
     if (method.startsWith('Page.') && this.is.url(params.url)) return;
     this.deliver(message);
   }
@@ -926,6 +883,7 @@ class Guard {
     const { method, params = {}, sessionId } = message;
     if (method === 'Target.attachedToTarget') return this.attachedEvent(message);
     if (method === 'Target.detachedFromTarget') {
+      if (this.peeks.delete(params.sessionId)) return;
       if (this.privates.has(params.sessionId))
         return this.lose(this.privates.get(params.sessionId), false);
       if (!this.sessions.delete(params.sessionId)) return;
@@ -955,7 +913,8 @@ class Guard {
     const { params = {}, sessionId: parentId } = message;
     const { sessionId, targetInfo: info = {}, waitingForDebugger } = params;
     await this.attaching.get(info.targetId);
-    if (this.privates.has(sessionId)) return;
+    await this.peeking.get(info.targetId);
+    if (this.privates.has(sessionId) || this.peeks.has(sessionId)) return;
     if (this.sessions.has(sessionId)) return this.deliver(message);
     const parent = parentId === undefined ? null : this.sessions.get(parentId);
     if (parentId !== undefined && !parent) return;

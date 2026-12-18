@@ -113,9 +113,7 @@ const holding = (url) => `(() => {
   };
 })();`;
 
-test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot after the guard blocks the frame from loading seven either paints without it or is refused', {
-  skip: 'https://github.com/ai-ecoverse/slicc-bios/issues/2685',
-}, async (t) => {
+test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot after the guard blocks the frame from loading seven paints the frame over or is refused', async (t) => {
   const page = await chrome.page(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: define(browser) });
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: holding(browser) });

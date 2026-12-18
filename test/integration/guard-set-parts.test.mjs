@@ -27,7 +27,7 @@ shared('${path}', { group: '${group}', ${key}: ['lagging']${index ? `, part: [${
   const variants = Object.keys(set.variants).filter((variant) =>
     key === 'variants' ? variant === 'lagging' : variant !== 'lagging'
   );
-  return { name, path, variants, rows: [...partRows(groupTargets(group), part)] };
+  return { name, path, variants, rows: [...partRows(groupTargets(group), part, group)] };
 }
 
 test('every shared guard row except the dropped bfcache restores runs in exactly one guard-set file on each path and detach', () => {

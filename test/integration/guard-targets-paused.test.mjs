@@ -12,7 +12,7 @@ import {
   VAULT,
 } from './guard-fake.mjs';
 
-test('a frame that loads seven is failed into an error page, and the tab stays driven', async (t) => {
+test('a frame that loads seven in a page the program loaded is failed into an error page, and the tab stays driven', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('ordinary', ORDINARY, {
     frames: [
@@ -27,6 +27,8 @@ test('a frame that loads seven is failed into an error page, and the tab stays d
   });
   const session = await browser.attach('ordinary');
   const guardian = browser.guardian('ordinary');
+  await passed(browser, 'Page.navigate', { url: ORDINARY }, session);
+  browser.navigate('ordinary', ORDINARY);
   browser.emit({
     method: 'Fetch.requestPaused',
     sessionId: guardian,

@@ -95,7 +95,7 @@ for (const source of ['guardian', 'client']) {
   });
 }
 
-test('a frame, a crash or a target change that turns a driven tab protected cuts it', async (t) => {
+test('a crash or a target change that turns a driven tab protected cuts it; a protected frame leaves it attached to the engine’s mixed-page projection', async (t) => {
   const browser = fakeBrowser(t);
   for (const id of ['framed', 'crashed', 'changed']) browser.page(id, ORDINARY);
   await passed(browser, 'Target.setDiscoverTargets', { discover: true });
@@ -116,6 +116,7 @@ test('a frame, a crash or a target change that turns a driven tab protected cuts
         parentId: 'framed',
         url: SEVEN,
         securityOrigin: 'https://seven.sliccy.ai',
+        loaderId: 'seven-loader',
       },
     },
   });
@@ -128,13 +129,21 @@ test('a frame, a crash or a target change that turns a driven tab protected cuts
   browser.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
   await flush();
   await flush();
-  for (const id of ['framed', 'crashed', 'changed'])
+  for (const id of ['crashed', 'changed'])
     await refused(browser, 'Runtime.evaluate', {}, sessions[id], UNGUARDED);
   const detached = browser
     .events('Target.detachedFromTarget')
     .map((m) => m.params.targetId)
     .sort();
-  assert.deepEqual(detached, ['changed', 'crashed', 'framed']);
+  assert.deepEqual(detached, ['changed', 'crashed']);
+  await passed(browser, 'Page.enable', {}, sessions.framed);
+  await refused(
+    browser,
+    'Runtime.evaluate',
+    { expression: 'document.body.innerHTML' },
+    sessions.framed,
+    /^slicc: refused: /
+  );
 });
 
 test('target events about targets the client never saw stay out, the rest pass', async (t) => {
