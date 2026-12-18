@@ -25,6 +25,47 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
   timeout: 20 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
+  await page.init(() => {
+    const key = 'probeStarts';
+    const note = (entry) => {
+      const list = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+      list.push({
+        at: Date.now(),
+        doc: performance.timeOrigin,
+        vis: document.visibilityState,
+        ...entry,
+      });
+      sessionStorage.setItem(key, JSON.stringify(list));
+    };
+    window.probeNote = note;
+    const warn = console.warn;
+    console.warn = function (...args) {
+      const text = String(args[0]);
+      if (/the agent did not/.test(text))
+        note({
+          warn: text.slice(0, 120),
+          stack: String(new Error().stack)
+            .split('\n')
+            .slice(2, 9)
+            .map((line) => line.trim()),
+        });
+      return warn.apply(this, args);
+    };
+    const request = LockManager.prototype.request;
+    LockManager.prototype.request = function (...args) {
+      const [name, options, callback] = args;
+      if (typeof callback !== 'function' || !/agent|owner/i.test(name))
+        return request.apply(this, args);
+      return request.call(this, name, options, (lock) => {
+        note({ lock: name, options: JSON.stringify(options), taken: Boolean(lock) });
+        return callback(lock);
+      });
+    };
+    document.addEventListener('visibilitychange', () =>
+      note({ visibility: document.visibilityState })
+    );
+    note({ loaded: location.href });
+  });
   await boot(page);
   await agentUp(page);
   assert.match(pinned, /^10\./);
@@ -126,10 +167,13 @@ test('a profile a 6.x agent last opened upgrades to the pinned agent one way, an
 
   await t.test('a marker above 3 refuses the pinned agent', markerAboveThreeRefuses({ page }));
 
+  await page.evaluate(() => window.probeNote({ mark: 'automatic check starts' }));
   await t.test(
     'an automatic check keeps a refused row failed, keeps the notice, and does not launch again',
     automaticCheckKeepsRefusal({ page })
   );
+  await page.evaluate(() => window.probeNote({ mark: 'automatic check ends' }));
+  console.log(`starts probe: ${await page.evaluate(() => sessionStorage.getItem('probeStarts'))}`);
 
   await t.test(
     'after a profile change, two overlapping automatic checks, called as the 15-minute timer calls them, try the refused agent once between them, even with storage held right after the refusal, and a later one not at all',
