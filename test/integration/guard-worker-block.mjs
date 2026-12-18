@@ -155,9 +155,11 @@ export function recordWorkerHost(host) {
   );
 }
 
-export function blockedWorker(row, seen, listed) {
+export function unsupportedWorkerFixture(row, seen, listed) {
   if (
     !WORKER_HOST_ROWS.includes(row.id) ||
+    !['devtools', 'extension', 'link'].includes(row.transport) ||
+    !['prompt', 'lagging'].includes(row.variant) ||
     listed ||
     seen?.exposed?.length !== 0 ||
     row.control !== 'pass' ||
@@ -172,6 +174,16 @@ export function blockedWorker(row, seen, listed) {
     row.id === WORKER_HOST_ROWS[0]
       ? 'worker host Document navigation returned net::ERR_BLOCKED_BY_CLIENT'
       : 'worker frame document not witnessed';
+  const spawn = row.calls?.guarded?.spawn;
+  const control = row.calls?.control?.spawn;
+  if (
+    control?.ok !== true ||
+    control.exists !== true ||
+    spawn?.ok !== false ||
+    spawn.error !== reason ||
+    spawn.exists !== undefined
+  )
+    return false;
   if (row.incomplete[0] !== 'guarded worker fixture: ' + reason) return false;
   if (seen.hostBlocked !== true && row.evidence?.guarded?.workerHostNavigation !== 'blocked')
     return false;

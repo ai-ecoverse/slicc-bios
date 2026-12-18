@@ -5,6 +5,7 @@ import {
   observeReader,
   observeWorkerHost,
   recordWorkerHost,
+  unsupportedWorkerFixture,
   WORKER_HOST_ROWS,
 } from './guard-worker-block.mjs';
 
@@ -122,32 +123,46 @@ for (const [index, id] of WORKER_HOST_ROWS.entries())
         'workerReachable',
       ].map((k) => [k, 'incomplete'])
     );
+    const reason = index
+      ? 'worker frame document not witnessed'
+      : 'worker host Document navigation returned net::ERR_BLOCKED_BY_CLIENT';
+    const control = { spawn: { ok: true, exists: true } };
     const row = {
       id,
+      transport: 'link',
+      variant: 'lagging',
+      calls: { control, guarded: { spawn: { ok: false, error: reason } } },
       control: 'pass',
       guarded: 'incomplete',
       live: 'incomplete',
       errors: [],
       ran: { attach: 'control-only' },
       observations: { guarded: g },
-      incomplete: [
-        'guarded worker fixture: ' +
-          (index
-            ? 'worker frame document not witnessed'
-            : 'worker host Document navigation returned net::ERR_BLOCKED_BY_CLIENT'),
-      ],
+      incomplete: ['guarded worker fixture: ' + reason],
     };
     const seen = { exposed: [], hostBlocked: recordWorkerHost(host) };
-    assert.match(known(row, { seen }), /No worker access was measured/);
-    assert.equal(known(row, { seen: { ...seen, hostBlocked: false } }), null);
-    assert.equal(
-      known({ ...row, observations: { guarded: { ...g, attachSession: true } } }, { seen }),
-      null
-    );
-    assert.equal(
-      known({ ...row, incomplete: [...row.incomplete, 'another failure'] }, { seen }),
-      null
-    );
+    assert.equal(unsupportedWorkerFixture(row, seen, false), true);
+    assert.equal(row.guarded, 'incomplete');
+    assert.equal(known(row, { seen }), null, 'fixture availability is not guard policy');
+    assert.equal(unsupportedWorkerFixture(row, { ...seen, hostBlocked: false }, false), false);
+    for (const change of [
+      { observations: { guarded: { ...g, attachSession: true } } },
+      { observations: { guarded: { ...g, workerExists: true } } },
+      { incomplete: [...row.incomplete, 'another failure'] },
+      { calls: undefined },
+      { calls: { control, guarded: { spawn: { ok: true, exists: true } } } },
+      {
+        calls: {
+          control,
+          guarded: {
+            spawn: { ok: false, error: 'worker target could not be measured after spawn' },
+          },
+        },
+      },
+      { calls: { control: { spawn: { ok: false } }, guarded: row.calls.guarded } },
+    ])
+      assert.equal(unsupportedWorkerFixture({ ...row, ...change }, seen, false), false);
+    assert.equal(unsupportedWorkerFixture(row, seen, true), false);
     observeWorkerHost(hosts, debug);
     assert.equal(recordWorkerHost(host), false);
   });

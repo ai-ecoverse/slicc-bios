@@ -36,6 +36,7 @@ import {
   observeReader,
   observeWorkerHost,
   recordWorkerHost,
+  unsupportedWorkerFixture,
   WORKER_HOST_ROWS,
   workerEvidence,
 } from './guard-worker-block.mjs';
@@ -1516,11 +1517,18 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
       }
     }
     const held = results.filter((row) => !settled(row) && known(row));
+    const unsupported = new Set(
+      results.filter((row) => unsupportedWorkerFixture(row, witnessed[leg(row)], exposure.listed))
+    );
     const lines = [
       report.line,
       ...(exposure.listed
         ? [`GUARD-LISTED a target list showed more than an origin: ${exposure.sample}`]
         : []),
+      ...[...unsupported].map(
+        (row) =>
+          `GUARD-FIXTURE-UNSUPPORTED ${path} ${leg(row)}: ${row.incomplete[0]}; worker not started, no guarded verdict`
+      ),
       ...held.map(
         (row) =>
           `GUARD-KNOWN ${known(row)} ${row.id}@${row.target}/${row.variant}: ${row.live === 'fail' ? 'not live' : row.why}`
@@ -1544,7 +1552,11 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
     if (process.env.GUARD_REPORT)
       await writeFile(
         process.env.GUARD_REPORT,
-        JSON.stringify({ report, results, lines }, null, 2)
+        JSON.stringify(
+          { report, results, fixtureUnsupported: [...unsupported].map(leg), lines },
+          null,
+          2
+        )
       );
     if (process.env.GUARD_IDS || process.env.GUARD_TARGETS) return;
     assert.deepEqual(
@@ -1576,19 +1588,19 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
     assert.equal(results.filter(failing).length, 0, report.line);
     assert.deepEqual(
       results
-        .filter((row) => !settled(row) && !known(row))
+        .filter((row) => !settled(row) && !known(row) && !unsupported.has(row))
         .map(
           (row) =>
             `${leg(row)}: ${legs(row).join('/')} ${JSON.stringify(row.incomplete ?? row.why ?? '')}`
         ),
       [],
-      'every row that does not pass is itself known or retired'
+      'every unsettled row has an evidenced known outcome, retirement, or unsupported fixture prerequisite'
     );
     assert.deepEqual(report.forged, [], 'no row is forged');
     assert.match(
       report.line,
-      held.length ? /^GUARD-(?:PASS|FAIL) / : /^GUARD-PASS /,
-      'the runner prints a passing verdict for the whole set, or fails only on known rows'
+      held.length || unsupported.size ? /^GUARD-(?:PASS|FAIL) / : /^GUARD-PASS /,
+      'the runner passes the set or reports only the reconciled rows above'
     );
   });
 }

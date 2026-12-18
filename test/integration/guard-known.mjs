@@ -2,7 +2,6 @@ import { persistentKeys } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import { SCRIPTS } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 import { stricter } from './guard-stricter.mjs';
-import { blockedWorker } from './guard-worker-block.mjs';
 
 const BINDING_ISSUE =
   'https://github.com/ai-ecoverse/slicc-bios/issues/2765: emulate stock bindings on ordinary pages; seven refuses unscoped bindings and the protected navigation never commits.';
@@ -374,8 +373,6 @@ function missingTree(row, seen, listed) {
 }
 
 export function known(row, { listed = false, bundledCli, seen } = {}) {
-  if (blockedWorker(row, seen, listed))
-    return 'The guard blocked the worker’s prerequisite document. No worker access was measured or counted as a refusal.';
   const unsent = missingTree(row, seen, listed);
   if (unsent) return unsent;
   const named =
