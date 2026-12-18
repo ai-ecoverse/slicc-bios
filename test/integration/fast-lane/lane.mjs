@@ -6,7 +6,7 @@ import { browserFree, DIR } from '../browser-free.mjs';
 
 export const MAP = JSON.parse(readFileSync(new URL('map.json', import.meta.url), 'utf8'));
 export const SIGN_IN = '.github/slicc-extension-sign-in.json';
-export const FULL_SHARDS = 20;
+export const FULL_SHARDS = 30;
 const FILES = new Set(['package.json', 'package-lock.json', SIGN_IN]);
 const EDGES = ['dependencies', 'optionalDependencies', 'peerDependencies'];
 
