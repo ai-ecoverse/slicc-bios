@@ -23,7 +23,7 @@ const shipped = Object.entries(lock.packages)
   .map(([path, entry]) => ({
     name: path.split('node_modules/').at(-1),
     version: entry.version,
-    at: path.slice(0, path.lastIndexOf('node_modules/') + 'node_modules'.length),
+    at: 'node_modules',
   }));
 
 async function offeredBase(fetch) {
