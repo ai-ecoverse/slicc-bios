@@ -275,7 +275,7 @@ export class Scene {
       : undefined;
   }
 
-  async measure({ boxes = false, point = null, focus = false }) {
+  async measure({ boxes = false, point = null, focus = false, visibility = false }) {
     this.stamp = this.guardian.revision;
     if (!(await this.discover()) || !this.classify()) return null;
     const mixed = this.decided.mixed;
@@ -304,6 +304,18 @@ export class Scene {
     const page = { frames: this.shown, revision: this.revision };
     if (this.viewport) page.viewport = this.viewport;
     const alone = this.frames.length === 1;
-    return { page, mixed, alone, visual: this.visual, addressed, stamp: this.stamp };
+    let hidden = false;
+    if (visibility) {
+      const contextId = await this.world(this.root.id);
+      if (contextId !== undefined) {
+        const read = await this.ask('Runtime.evaluate', {
+          expression: 'document.hidden',
+          contextId,
+          returnByValue: true,
+        });
+        hidden = read.result?.value === true;
+      }
+    }
+    return { page, mixed, alone, hidden, visual: this.visual, addressed, stamp: this.stamp };
   }
 }

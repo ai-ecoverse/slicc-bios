@@ -213,9 +213,10 @@ test('with browser auto-attach on, a created tab is answered only after its atta
     order.indexOf('Target.attachedToTarget') < order.indexOf(`reply ${reply.id}`),
     JSON.stringify(order)
   );
-  assert.ok(
-    browser.internal('Emulation.setFocusEmulationEnabled').some((m) => m.params.enabled),
-    'the guardian keeps a background tab focused'
+  assert.deepEqual(
+    browser.internal('Emulation.setFocusEmulationEnabled'),
+    [],
+    'attaching does not focus a background tab'
   );
 });
 

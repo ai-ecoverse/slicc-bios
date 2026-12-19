@@ -1,27 +1,11 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { boot, eventually, run, screen, shows } from './bios.mjs';
-import { devtools as boundPort, debuggerUrl, launch } from './chrome.mjs';
+import { browser, chrome, define, elsewhere, opfsFile } from './browser-port-fixture.mjs';
 import { countColor, decodePng } from './png.mjs';
 
-const chrome = await launch({
-  args: ['--remote-allow-origins=*', '--host-resolver-rules=MAP *.frame.test 127.0.0.1'],
-});
-const { port } = await boundPort(chrome);
-const browser = await debuggerUrl(port);
-after(() => chrome.close());
-
-const elsewhere = (path) => {
-  const at = new URL(path, chrome.url);
-  at.hostname = 'localhost';
-  return at.href;
-};
 const automation = (page) =>
   page.evaluate(() => document.querySelector('slicc-app').model.network.status().browser);
-const define = (url) => `Object.defineProperty(globalThis, 'crestDevTools', {
-  configurable: true,
-  value: Object.freeze({ webSocketDebuggerUrl: ${JSON.stringify(url)} }),
-});`;
 
 test('a browser that offers its own DevTools port is driven through the guard, and seven stays out of reach', async (t) => {
   const page = await chrome.page(t);
@@ -275,23 +259,6 @@ function colors(bytes) {
     ordinary: countColor(image, ORDINARY),
     marker: countColor(image, MARKER),
   };
-}
-
-async function opfsFile(page, path) {
-  const data = await page.evaluate(async (path) => {
-    let dir = await navigator.storage.getDirectory();
-    const names = path.split('/').filter(Boolean);
-    const name = names.pop();
-    for (const part of names) dir = await dir.getDirectoryHandle(part);
-    const bytes = new Uint8Array(
-      await (await (await dir.getFileHandle(name)).getFile()).arrayBuffer()
-    );
-    let text = '';
-    for (let i = 0; i < bytes.length; i += 0x8000)
-      text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return btoa(text);
-  }, path);
-  return Buffer.from(data, 'base64');
 }
 
 async function committedFrames(sessionId) {

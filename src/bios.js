@@ -270,6 +270,7 @@ await step('seed', async () => {
     'guard.js',
     'guard-cookies.js',
     'guard-engine.js',
+    'guard-focus.js',
     'guard-inside.js',
     'guard-mixed.js',
     'guard-pixels.js',

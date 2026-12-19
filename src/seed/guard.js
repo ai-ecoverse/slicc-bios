@@ -1,6 +1,7 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { cookieless, setsProtectedCookie, unsafeCookie } from './guard-cookies.js';
 import { guardOf, never, protectedDefault } from './guard-engine.js';
+import { backgroundShot, planCommand, releaseFocus, wrongShot } from './guard-focus.js';
 import { Inside } from './guard-inside.js';
 import { GUARD_WORLD, Mixed } from './guard-mixed.js';
 import { decodeOnce, signsIn } from './guard-sign-in.js';
@@ -371,6 +372,7 @@ class Guard {
     const timer = setTimeout(() => this.internals.get(id)?.(answerOf('timeout')), ms);
     timer.unref?.();
     this.internals.set(id, (answer) => {
+      if (wrongShot(method, answer, sessionId)) return;
       clearTimeout(timer);
       this.internals.delete(id);
       resolve(answer);
@@ -384,6 +386,7 @@ class Guard {
   }
 
   refuse(message, error) {
+    releaseFocus(message);
     this.deliver({ id: message.id, ...scoped(message.sessionId), ...answerOf(error) });
   }
 
@@ -420,13 +423,14 @@ class Guard {
     if (method === 'Page.createIsolatedWorld')
       for (const key of ['grantUniveralAccess', 'contentSecurityPolicy']) delete params[key];
     const session = this.sessions.get(message.sessionId);
-    const refusal = (await this.check(message)) ?? (await this.mixed.plan(message, session));
+    const refusal = await planCommand(this, message, session);
     if (this.closed) return;
     if (!refusal) {
       this.mixed.drive(session, method);
       message.stamp = this.guardians.get(session?.targetId)?.revision;
       if (method === 'Target.createTarget') this.creating += 1;
       const { id, sessionId } = message;
+      if (backgroundShot(this, message)) return;
       return this.connection.send(
         JSON.stringify({ id, method, params: message.params, ...scoped(sessionId) }),
         message.project?.before?.mixed === true
@@ -642,7 +646,6 @@ class Guard {
       await committed;
       if (!current()) return false;
     }
-    void this.internal('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
     const fetching = this.internal('Fetch.enable', { patterns: ARM }, sessionId);
     guardian.armed(current());
     const steps = await Promise.all([
@@ -755,6 +758,7 @@ class Guard {
     const owners = [...this.calls.values()].filter((c) => lost && c.id === message.id);
     const call = this.calls.get(requestKey(message)) ?? (owners.length === 1 && owners[0]);
     if (!call) return;
+    releaseFocus(call);
     this.calls.delete(requestKey(call));
     const session = call.sessionId === undefined ? null : this.sessions.get(call.sessionId);
     if (lost && session && this.sessions.delete(call.sessionId)) {
