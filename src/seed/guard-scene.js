@@ -269,7 +269,8 @@ export class Scene {
     const owner = owners.get(node?.backendNodeId);
     if (owner)
       return this.shown.some((f) => f.parentId === owner.id) ? undefined : this.receipt(owner);
-    return node?.nodeType === 1 && !FRAMED.test(node.nodeName ?? '')
+    const closed = node?.shadowRoots?.some((root) => root.shadowRootType === 'closed');
+    return node?.nodeType === 1 && !FRAMED.test(node.nodeName ?? '') && !closed
       ? this.receipt(this.root)
       : undefined;
   }

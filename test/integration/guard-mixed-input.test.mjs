@@ -9,7 +9,7 @@ const click = (x, y) => ({ type: 'mousePressed', x, y, button: 'left', clickCoun
 const key = { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 };
 const FRAME_OWNER = { backendNodeId: 11, nodeType: 1, nodeName: 'IFRAME' };
 
-test('a click or key that would reach the vault frame is refused; one on the page passes', async (t) => {
+test('a click or key that would reach the vault frame is refused, and so is a key while focus sits in a closed shadow root; one on the page passes', async (t) => {
   const browser = mixedBrowser(t);
   browser.scene.hits.push({
     x: 32,
@@ -22,6 +22,25 @@ test('a click or key that would reach the vault frame is refused; one on the pag
   const session = await browser.attach('top');
   await passed(browser, 'Input.dispatchMouseEvent', click(5, 5), session);
   await refused(browser, 'Input.dispatchMouseEvent', click(60, 50), session, REFUSED);
+  await passed(browser, 'Input.dispatchKeyEvent', key, session);
+  const host = (shadowRootType, nodeName = 'DIV') => ({
+    backendNodeId: 12,
+    nodeType: 1,
+    nodeName,
+    shadowRoots: [{ nodeType: 11, nodeName: '#document-fragment', shadowRootType }],
+  });
+  browser.scene.focus = host('closed');
+  await refused(browser, 'Input.dispatchKeyEvent', key, session, REFUSED);
+  await refused(
+    browser,
+    'Input.dispatchKeyEvent',
+    { ...key, type: 'char', text: 'a' },
+    session,
+    REFUSED
+  );
+  browser.scene.focus = host('user-agent', 'INPUT');
+  await passed(browser, 'Input.dispatchKeyEvent', key, session);
+  browser.scene.focus = host('open');
   await passed(browser, 'Input.dispatchKeyEvent', key, session);
   browser.scene.focus = FRAME_OWNER;
   await refused(browser, 'Input.dispatchKeyEvent', key, session, REFUSED);
