@@ -219,6 +219,16 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
       `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
     )
   );
+  const { result: paintState } = await chrome.cdp.send(
+    'Runtime.evaluate',
+    {
+      expression:
+        '({visibility:document.visibilityState,ready:document.readyState,focused:document.hasFocus()})',
+      returnByValue: true,
+    },
+    watched.sessionId
+  );
+  t.diagnostic(`parent before the screenshot after the block: ${JSON.stringify(paintState.value)}`);
   await run(
     page,
     `rm -f /tmp/moved.png; out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png 2>&1); code=$?; clear; echo "shot-exit-$code"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -Eqi 'timed out|timeout' && echo shot-timed-out; [ -s /tmp/moved.png ] && echo shot-file-written; echo "ended-$((40 + 2))"`
