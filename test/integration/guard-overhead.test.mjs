@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { boot, ready } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { attach, CLI } from './cli.mjs';
-import { bounded, median, ratios } from './guard-overhead.mjs';
+import { bounded, LIMITS, median, own, ratios } from './guard-overhead.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -285,7 +285,7 @@ async function shell(page) {
   };
 }
 
-test('guard overhead: snapshot and screenshot through seven, the link and the CLI take at most 10x what they take unguarded in Chrome', {
+test('guard overhead: snapshot and screenshot through seven, the link and the CLI take at most 15x what they take unguarded in Chrome, and their cost beyond an eval on the same path in the same round is at most 6x and 4.5x their unguarded cost', {
   skip: !CLI,
 }, async (t) => {
   const site = await fixture();
@@ -380,9 +380,10 @@ test('guard overhead: snapshot and screenshot through seven, the link and the CL
       guardedMs: median(guarded),
       unguardedMs: median(unguarded),
       ratio: tenth(median(ratios(samples[name]))),
+      ...(LIMITS[name] ? { own: tenth(median(own(samples[name], samples.eval))) } : {}),
     };
   }
   console.table(report);
   console.log(`guard overhead samples: ${JSON.stringify(samples)}`);
-  for (const name of ['snapshot', 'screenshot']) bounded(name, samples[name], WARMUP);
+  for (const name of ['snapshot', 'screenshot']) bounded(name, samples[name], samples.eval, WARMUP);
 });
