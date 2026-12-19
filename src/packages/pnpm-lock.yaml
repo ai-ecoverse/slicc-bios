@@ -12,8 +12,8 @@ importers:
         specifier: 1.2.1
         version: 1.2.1
       '@ai-ecoverse/slicc-browsers':
-        specifier: 1.83.7
-        version: 1.83.7(ws@8.22.0)
+        specifier: 1.84.0
+        version: 1.84.0(ws@8.22.0)
       '@ai-ecoverse/slicc-capture':
         specifier: 1.5.0
         version: 1.5.0
@@ -55,9 +55,9 @@ packages:
     engines: {node: '>=24', slicc-kernel: '>=1.153.0'}
     hasBin: true
 
-  '@ai-ecoverse/slicc-browsers@1.83.7':
-    resolution: {integrity: sha512-NjYJrwT3QQxTvhWUZGITruyprFmDj+gGzWmLNyRv2vJLZ81J6uBSiKgpaiQJb2R9DCj72v3RlWZxzCNadeI+vg==}
-    engines: {node: '>=24'}
+  '@ai-ecoverse/slicc-browsers@1.84.0':
+    resolution: {integrity: sha512-93stke5x1JMxz7UiLr2ugAz0NnPHVleZDxGZXOmckn7/x2Bf7EGfXdT9aifv2tvDAQdA+LraPvXcNB3ib6cijQ==}
+    engines: {node: '>=24.20'}
     peerDependencies:
       ws: ^8.0.0
     peerDependenciesMeta:
@@ -276,7 +276,7 @@ snapshots:
       - utf-8-validate
       - webgpu
 
-  '@ai-ecoverse/slicc-browsers@1.83.7(ws@8.22.0)':
+  '@ai-ecoverse/slicc-browsers@1.84.0(ws@8.22.0)':
     optionalDependencies:
       ws: 8.22.0
 
