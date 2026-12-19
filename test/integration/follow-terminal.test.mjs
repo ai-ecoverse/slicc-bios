@@ -198,35 +198,72 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
   assert.deepEqual(device, { id: device.id, state: 'connected', done: true });
   await page.until(() => document.querySelector('slicc-app').model.follow.state().access.view);
 
-  const refused = await page.evaluate(async (url) => {
-    const { createFollow, hubClient, certificate, hubOrigin } = await import('/os/follow.js');
-    const hub = hubOrigin(url);
-    const probe = createFollow({
-      kept: { hub, url },
-      storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-      post: hubClient({ origin: null, fetch: (...args) => fetch(...args) }),
-      makePeer: (config) => new RTCPeerConnection(config),
-      cert: () => certificate(hub),
-      forget: async () => undefined,
-      hello: () => ({
-        name: 'probe',
-        mode: 'remote',
-        kind: 'seven',
-        caps: ['join', 'permissions'],
-        node: 'probe',
-      }),
+  await page.evaluate((url) => {
+    const seen = { step: 'importing', steps: [], result: null, error: null };
+    globalThis.streamProbe = seen;
+    const step = (name) => {
+      seen.step = name;
+      seen.steps.push(`${name} at ${Math.round(performance.now())} ms`);
+    };
+    (async () => {
+      const { createFollow, hubClient, certificate, hubOrigin } = await import('/os/follow.js');
+      const hub = hubOrigin(url);
+      const probe = createFollow({
+        kept: { hub, url },
+        storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        post: hubClient({ origin: null, fetch: (...args) => fetch(...args) }),
+        makePeer: (config) => new RTCPeerConnection(config),
+        cert: () => certificate(hub),
+        forget: async () => undefined,
+        hello: () => ({
+          name: 'probe',
+          mode: 'remote',
+          kind: 'seven',
+          caps: ['join', 'permissions'],
+          node: 'probe',
+        }),
+      });
+      seen.leave = () => probe.leave();
+      step('linking');
+      probe.start();
+      await new Promise((resolve) => {
+        const off = probe.on(() => {
+          seen.link = probe.status().link;
+          if (!probe.session()) return;
+          off();
+          resolve();
+        });
+        if (probe.session()) resolve();
+      });
+      step('opening');
+      seen.result = await probe.open({ kind: 'terminal', cols: 80, rows: 24 }).then(
+        () => 'opened',
+        (error) => error.code
+      );
+      step('answered');
+    })().catch((error) => {
+      seen.error = error.message;
     });
-    probe.start();
-    for (let i = 0; i < 400 && !probe.session(); i += 1)
-      await new Promise((r) => setTimeout(r, 50));
-    const result = await probe.open({ kind: 'terminal', cols: 80, rows: 24 }).then(
-      () => 'opened',
-      (error) => error.code
-    );
-    await probe.leave();
-    return result;
   }, joinUrl);
-  assert.equal(refused, 'EACCES');
+  t.after(() => page.evaluate(() => globalThis.streamProbe?.leave?.()).catch(() => {}));
+  let refused;
+  try {
+    refused = await page.within(
+      3 * 60 * 1000,
+      () => globalThis.streamProbe.result ?? (globalThis.streamProbe.error && 'error')
+    );
+  } catch (error) {
+    const seen = await page.evaluate(() => JSON.stringify(globalThis.streamProbe));
+    throw new Error(`the probe follower's terminal stream got no answer: ${seen}`, {
+      cause: error,
+    });
+  }
+  assert.equal(
+    refused,
+    'EACCES',
+    await page.evaluate(() => JSON.stringify(globalThis.streamProbe))
+  );
+  await page.evaluate(() => globalThis.streamProbe.leave());
 
   const viewOnly = await openPort(page);
   await new Promise((resolve) => setTimeout(resolve, 2000));
