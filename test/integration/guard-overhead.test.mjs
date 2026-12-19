@@ -285,7 +285,7 @@ async function shell(page) {
   };
 }
 
-test('guard overhead: what snapshot and screenshot cost through seven, the link and the CLI, beyond an eval on the same path in the same round, is at most 6x and 4.5x what they cost unguarded in Chrome', {
+test('guard overhead: snapshot and screenshot through seven, the link and the CLI take at most 15x what they take unguarded in Chrome, and their cost beyond an eval on the same path in the same round is at most 6x and 4.5x their unguarded cost', {
   skip: !CLI,
 }, async (t) => {
   const site = await fixture();

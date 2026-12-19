@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bounded, LIMITS } from './guard-overhead.mjs';
+import { bounded, END_TO_END, LIMITS } from './guard-overhead.mjs';
 
 const rounds = (guarded, unguarded) => ({
   guarded: Array(9).fill(guarded),
@@ -8,8 +8,17 @@ const rounds = (guarded, unguarded) => ({
 });
 const EVAL = rounds(400, 4);
 
-test('the guard overhead limits are 6x for a snapshot and 4.5x for a screenshot', () => {
+test('the guard overhead limits are 6x for a snapshot and 4.5x for a screenshot beyond a same-round eval, and 15x end to end', () => {
   assert.deepEqual(LIMITS, { snapshot: 6, screenshot: 4.5 });
+  assert.equal(END_TO_END, 15);
+});
+
+test('a slowdown on every guarded call, eval included, that takes a screenshot past 15x end to end fails, though its cost beyond the eval stays the same', () => {
+  assert.throws(() => bounded('screenshot', rounds(553 + 600, 76), rounds(400 + 600, 4), 2), {
+    message:
+      /^screenshot took 15\.17x unguarded end to end, above 15x: the median of 9 interleaved rounds after 2 warm-up rounds of guarded \/ unguarded \(median 1153 ms guarded, 76 ms unguarded\); per round, /,
+  });
+  bounded('screenshot', rounds(1140, 76), rounds(400 + 587, 4), 2);
 });
 
 test('the bound takes each round’s own cost through the guard: guarded, less the same round’s guarded eval, plus its unguarded eval, over unguarded; 6x passes and 6.01x fails', () => {
