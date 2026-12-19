@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { passed, refused } from './guard-fake.mjs';
+import { IDNA_ZONE, passed, refused } from './guard-fake.mjs';
 import {
   CAST,
   canvas,
@@ -56,6 +56,29 @@ test('a screenshot of a page that embeds seven keeps seven’s pixels, and a pla
   await passed(plain, 'Page.captureSnapshot', {}, other);
   assert.deepEqual(fills, []);
 });
+
+for (const { origin, seven } of IDNA_ZONE) {
+  test(`one-label zone hosts that fail IDNA: a mixed page with a frame at ${origin}`, async (t) => {
+    canvas(t);
+    const url = `${origin}/document`;
+    const child = {
+      id: 'child',
+      parentId: 'top',
+      url,
+      securityOrigin: origin,
+      loaderId: 'child-1',
+    };
+    const browser = mixedBrowser(t, { child: null, frames: [child] });
+    const session = await browser.attach('top');
+    const tree = await passed(browser, 'Page.getFrameTree', {}, session);
+    assert.equal(tree.result.frameTree.childFrames[0].frame.url, origin);
+    await refused(browser, 'Page.createIsolatedWorld', { frameId: 'child' }, session, REFUSED);
+    await refused(browser, 'Page.getResourceContent', { frameId: 'child', url }, session, REFUSED);
+    const shot = await passed(browser, 'Page.captureScreenshot', {}, session);
+    if (seven) assert.equal(shot.result.data, browser.scene.shot);
+    else assert.deepEqual(painted(shot.result.data).fills, [[32, 32, 96, 64]]);
+  });
+}
 
 test('a PDF that would need the vault blanked is refused; one of a page with a seven frame prints', async (t) => {
   const browser = mixedBrowser(t);

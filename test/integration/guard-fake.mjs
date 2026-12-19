@@ -6,6 +6,13 @@ export const SEVEN = 'https://seven.sliccy.ai/chat/7f3a';
 export const VAULT = 'https://vault.sliccy.ai/unlock';
 export const ORDINARY = 'https://ordinary.example/page';
 export const OTHER = 'https://other.example/next';
+export const IDNA_ZONE = ['xn--a.sliccy.ai', 'xn--1ug.sliccy.ai'].flatMap((host) =>
+  ['https', 'http'].map((scheme) => ({
+    host,
+    origin: `${scheme}://${host}`,
+    seven: scheme === 'https',
+  }))
+);
 export const flush = () => new Promise((resolve) => setImmediate(resolve));
 const originOf = (url) => URL.parse(url)?.origin ?? 'null';
 
