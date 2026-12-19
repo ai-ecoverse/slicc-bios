@@ -66,10 +66,15 @@ test('a tab session only takes tab commands', async (t) => {
   );
 });
 
-for (const source of ['guardian', 'client']) {
-  test(`a protected default context on the ${source} session cuts a driven tab before a frame commit is reported`, async (t) => {
+for (const [source, main] of [
+  ['guardian', 'driven'],
+  ['client', 'driven'],
+  ['client (main frame id unlike the target id, as on the extension route)', 'main-frame'],
+]) {
+  test(`a protected default context in the main frame on the ${source} session cuts a driven tab before a frame commit is reported`, async (t) => {
     const browser = fakeBrowser(t);
-    browser.page('driven', ORDINARY);
+    const frames = [{ id: main, url: ORDINARY, securityOrigin: 'https://ordinary.example' }];
+    browser.page('driven', ORDINARY, { frames });
     const session = await browser.attach('driven');
     const sessionId = source === 'guardian' ? browser.guardian('driven') : session;
     browser.emit({
@@ -81,7 +86,7 @@ for (const source of ['guardian', 'client']) {
           uniqueId: 'new-context',
           origin: 'https://vault.sliccy.ai',
           name: '',
-          auxData: { type: 'default', isDefault: true, frameId: 'driven' },
+          auxData: { type: 'default', isDefault: true, frameId: main },
         },
       },
     });
