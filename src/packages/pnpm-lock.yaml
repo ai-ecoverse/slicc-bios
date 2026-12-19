@@ -36,11 +36,11 @@ importers:
         specifier: 12.9.1-21
         version: 12.9.1-21
       '@ai-ecoverse/wasm-bash':
-        specifier: 5.3.0-24
-        version: 5.3.0-24
+        specifier: 5.3.0-25
+        version: 5.3.0-25
       '@ai-ecoverse/wasm-coreutils':
-        specifier: 9.12.0-18
-        version: 9.12.0-18
+        specifier: 9.12.0-19
+        version: 9.12.0-19
       '@ai-ecoverse/wasm-findutils':
         specifier: 4.11.0-5
         version: 4.11.0-5
@@ -136,12 +136,12 @@ packages:
     resolution: {integrity: sha512-9UmGRnBXtZpRSH+9+X5LUeafqURymTnP0OZuN3h3Tf4bdin6H103zYnvMjiXm9I7XKi0CcfHlDOtLeHwxDTtnQ==}
     engines: {slicc-kernel: '>=1.7.2'}
 
-  '@ai-ecoverse/wasm-bash@5.3.0-24':
-    resolution: {integrity: sha512-IFiA3/pGOtNFyrwSE+lkqK4sWsa3gUdj9O77b6DPDBBm03rCKZRNRjjlrtzdiI4wpTK0EAZ32unFk9T6g85t9w==}
+  '@ai-ecoverse/wasm-bash@5.3.0-25':
+    resolution: {integrity: sha512-DIBWhFDQwUcWwowVtdo5Sug+dP5QuFLwgKA18cCXnC+9i0Ba/XZ4scNuo+CDZ2dWMAGs6BvAoQK7jsivv3LssQ==}
     engines: {slicc-kernel: '>=1.130.2'}
 
-  '@ai-ecoverse/wasm-coreutils@9.12.0-18':
-    resolution: {integrity: sha512-ji6CAW17/0JUZSqtvPQ0i4s4pQpkWjnjzU80XRktKllSLGSz/GkAXcAeLWvLi/pP99cXrHnB9fBDEeqUyvuSlQ==}
+  '@ai-ecoverse/wasm-coreutils@9.12.0-19':
+    resolution: {integrity: sha512-PWrD9aUgNfmfrAtS8H6XQO4K4oQto+VYDuoS1bjlscAlW6fBnwodaCB63rKtSe8V6Rzz4Y/OWjWgyhpYDFQ0pQ==}
     engines: {slicc-kernel: '>=1.44.0'}
 
   '@ai-ecoverse/wasm-findutils@4.11.0-5':
@@ -312,9 +312,9 @@ snapshots:
 
   '@ai-ecoverse/wasi-pnpm@12.9.1-21': {}
 
-  '@ai-ecoverse/wasm-bash@5.3.0-24': {}
+  '@ai-ecoverse/wasm-bash@5.3.0-25': {}
 
-  '@ai-ecoverse/wasm-coreutils@9.12.0-18': {}
+  '@ai-ecoverse/wasm-coreutils@9.12.0-19': {}
 
   '@ai-ecoverse/wasm-findutils@4.11.0-5': {}
 
