@@ -30,7 +30,7 @@ jobs:
         run: |
           set -eu
           changes=$(git diff --name-only --no-renames "$BASE...$HEAD" -- \
-            '.github/workflows/lease-interop.yml' 'src/seed/lease-*.js' src/seed/tray.js src/seed/facade.js src/seed/link.js src/seed/os.js src/seed/requests.js src/bios.js \
+            '.github/workflows/lease-interop.yml' 'src/seed/lease-*.js' src/seed/tray.js src/seed/ntfy.js src/seed/facade.js src/seed/link.js src/seed/os.js src/seed/requests.js src/bios.js \
             'test/integration/lease-interop/' 'test/integration/lease-*.mjs' 'test/integration/security-lease-*.test.mjs' \
             test/integration/fake-hub.mjs package.json package-lock.json)
           if [ -n "$changes" ]; then echo 'selected=true'; else echo 'selected=false'; fi >> "$GITHUB_OUTPUT"

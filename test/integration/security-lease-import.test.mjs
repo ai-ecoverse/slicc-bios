@@ -19,7 +19,7 @@ const adjacency = {
   'lease-scope': 'lease-wire guard C',
   'lease-peer': 'lease-build link',
   'lease-wire': 'lease-peer link',
-  tray: 'bridge-cdp lease-peer link',
+  tray: 'bridge-cdp lease-peer link ntfy',
   link: 'exits link-placement link-udp link-ws redirects',
   exits: 'link-udp placeholders redirects',
   guard: 'C guard-cookies guard-engine guard-mixed guard-sign-in held',

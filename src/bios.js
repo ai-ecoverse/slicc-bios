@@ -303,6 +303,7 @@ await step('seed', async () => {
     'mounts.js',
     'network.js',
     'notices.js',
+    'ntfy.js',
     'os.css',
     'os.js',
     'packages.js',
