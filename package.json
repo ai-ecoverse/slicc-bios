@@ -57,7 +57,7 @@
     "format": "biome check --write ."
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc": "1.95.1",
+    "@ai-ecoverse/slicc": "1.95.2",
     "@ai-ecoverse/slicc-browsers": "1.83.4",
     "@ai-ecoverse/slicc-cdp": "2.17.4",
     "@ai-ecoverse/slicc-kernel": "1.205.2",
