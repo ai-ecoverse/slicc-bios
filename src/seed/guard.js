@@ -605,6 +605,7 @@ class Guard {
       guardian = {
         sessionId: null,
         frames: new Map(),
+        early: [],
         revision: 0,
         driven,
         drove: driven,
@@ -652,6 +653,11 @@ class Guard {
       if (node?.frame) guardian.frames.set(node.frame.id, node.frame);
       nodes.push(...(node?.childFrames ?? []));
     }
+    const early = guardian.early;
+    guardian.early = null;
+    for (const { method, params } of early)
+      if (current()) this.runtime(guardian, targetId, method, params);
+    if (!current()) return false;
     guardian.revision += 1;
     if (this.mixed.cut(guardian, targetId)) return this.lose(targetId, true);
     return !this.cut.has(targetId);
@@ -714,11 +720,10 @@ class Guard {
         : ['Fetch.failRequest', { errorReason: 'BlockedByClient' }];
       return void this.internal(answer, { requestId, ...how }, sessionId);
     }
-    if (method.startsWith('Runtime.')) {
-      this.mixed.evidence(guardian, method, params);
-      const cut = (frameId) => this.mixed.rooted(targetId, frameId) && this.lose(targetId, true);
-      return learn(guardian, this.is, method, params, cut);
-    }
+    if (method.startsWith('Runtime.'))
+      return guardian.early
+        ? void guardian.early.push({ method, params })
+        : this.runtime(guardian, targetId, method, params);
     this.mixed.moved(guardian, targetId, method, params);
     if (method === 'Page.frameAttached')
       guardian.frames.set(params.frameId, { id: params.frameId, parentId: params.parentFrameId });
@@ -731,6 +736,12 @@ class Guard {
       for (const e of this.sessions.values()) if (e.targetId === targetId) e.moving.clear();
     }
     if (/^Inspector\.(?:detached|targetCrashed)$/.test(method)) this.lose(targetId, false);
+  }
+
+  runtime(guardian, targetId, method, params) {
+    this.mixed.evidence(guardian, method, params);
+    const cut = (frameId) => this.mixed.rooted(targetId, frameId) && this.lose(targetId, true);
+    return learn(guardian, this.is, method, params, cut);
   }
 
   reply(message) {

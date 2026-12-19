@@ -141,7 +141,9 @@ export class Mixed {
   }
 
   rooted(targetId, frameId) {
-    return !this.g.guardians.get(targetId)?.frames.get(frameId)?.parentId;
+    const frames = this.g.guardians.get(targetId)?.frames;
+    if (!frames || frameId === undefined || frameId === targetId) return true;
+    return frames.has(frameId) && !frames.get(frameId).parentId;
   }
 
   evidence(guardian, method, params) {

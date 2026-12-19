@@ -13,6 +13,7 @@ import {
   SEVEN,
   VAULT,
 } from './guard-fake.mjs';
+import { context, mixedBrowser, settled, TOP, VAULT_FRAME } from './guard-mixed-fixture.mjs';
 import { ids } from './guard-targets-fixture.mjs';
 
 test('the guardian fails protected documents as blocked by the client and lets the rest through', async (t) => {
@@ -97,6 +98,44 @@ for (const [source, main] of [
       [session]
     );
     await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+  });
+}
+
+for (const [where, frameId, kept] of [
+  ['an already loaded vault child', 'child', true],
+  ['the main frame (its id is not the target id)', 'main-frame', false],
+]) {
+  test(`a protected context that Runtime.enable replays for ${where} before the guard has the frame tree ${kept ? 'keeps the tab' : 'cuts the tab'}`, async (t) => {
+    const browser = mixedBrowser(t, { child: null });
+    browser.page('top', TOP, {
+      frames: [
+        { id: 'main-frame', url: TOP, securityOrigin: 'https://echo.sliccy.ai', loaderId: 'm-1' },
+        {
+          id: 'child',
+          parentId: 'main-frame',
+          url: VAULT_FRAME,
+          securityOrigin: 'https://vault.sliccy.ai',
+          loaderId: 'child-1',
+        },
+      ],
+    });
+    browser.replies.set('Runtime.enable', (_, sessionId) => {
+      const params = context(8, frameId, 'https://vault.sliccy.ai');
+      browser.emit({ method: 'Runtime.executionContextCreated', sessionId, params });
+      return {};
+    });
+    const reply = await browser.request('Target.attachToTarget', {
+      targetId: 'top',
+      flatten: true,
+    });
+    await settled(browser);
+    if (!kept) {
+      assert.equal(reply.error?.message, PROTECTED, 'the attach is refused');
+      return assert.equal(browser.guardian('top'), undefined, 'the guard lets go of the cut tab');
+    }
+    assert.equal(reply.error, undefined, `the tab is attached: ${reply.error?.message}`);
+    assert.deepEqual(browser.events('Target.detachedFromTarget'), [], 'the tab is not cut');
+    await passed(browser, 'Page.getFrameTree', {}, reply.result.sessionId);
   });
 }
 
