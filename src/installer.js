@@ -631,22 +631,17 @@ async function replay(from, progress, base, work = {}) {
   });
 }
 
-const repairFiles = new Set(['os/guard.js', 'os/seven-host.js', 'opt/slicc/os-release']);
 const versionOf = (bytes) =>
   /^VERSION_ID=(\d{1,10}\.\d{1,10}\.\d{1,10}(?:-(?:alpha|beta|rc)\.\d{1,10})?)\r?$/m.exec(
     new TextDecoder().decode(bytes.slice(0, 4096))
   )?.[1] ?? 'unknown';
 
-async function repairNote(path, data, digest, sha256) {
-  const version = path === 'opt/slicc/os-release';
-  const expected = version ? versionOf(data) : digest;
-  const before = read(path).then(async (file) => {
-    if (version) return versionOf(await file.slice(0, 4096).arrayBuffer());
-    return file.size > 1024 * 1024 ? 'unknown' : sha256(await file.arrayBuffer());
-  });
-  const installed = await bounded(before, 1000, 'the previous seed').catch(() => 'unknown');
-  const name = version ? 'version' : path.replace('os/', '/seed/');
-  return `seed repair: ${name} installed=${installed} expected=${expected}`;
+async function versionNote(path, data) {
+  const before = read(path).then(async (file) =>
+    versionOf(await file.slice(0, 4096).arrayBuffer())
+  );
+  const installed = await bounded(before, 1000, 'the previous seed version').catch(() => 'unknown');
+  return `seed repair: version installed=${installed} expected=${versionOf(data)}`;
 }
 
 async function copy({ from, to, files, sources = {}, hostRepair }, progress, keep = new Set()) {
@@ -656,11 +651,10 @@ async function copy({ from, to, files, sources = {}, hostRepair }, progress, kee
   for (const file of files) {
     const data = await download(new URL(Object.hasOwn(sources, file) ? sources[file] : file, from));
     const path = to + file;
-    const digest = await sha256(data);
-    if (hostRepair && repairFiles.has(path))
-      progress({ repair: await repairNote(path, data, digest, sha256) });
+    if (hostRepair && path === 'opt/slicc/os-release')
+      progress({ repair: await versionNote(path, data) });
     if (!keep.has(`/${path}`)) await save(path, data);
-    hashed.push({ path: `/${path}`, size: data.byteLength, sha256: digest });
+    hashed.push({ path: `/${path}`, size: data.byteLength, sha256: await sha256(data) });
     bytes += data.byteLength;
     progress({ file, bytes });
   }

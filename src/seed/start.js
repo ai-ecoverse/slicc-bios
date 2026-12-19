@@ -82,15 +82,38 @@ export function controlled(container = globalThis.navigator?.serviceWorker) {
   return !container || Boolean(container.controller);
 }
 
+function servedHost() {
+  try {
+    const url = new URL('./seven-host.js', import.meta.url).href;
+    const entry = performance
+      .getEntriesByName(url, 'resource')
+      .findLast((item) => item.initiatorType === 'script');
+    const digest = entry?.serverTiming?.find(({ name }) => name === 'host')?.description;
+    if (typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest)) return digest;
+  } catch {}
+  return 'unknown';
+}
+
+function clearTrip(store) {
+  const previous = /^host:([a-f0-9]{64}|unknown)$/.exec(store.getItem(RETRIED));
+  store.removeItem(RETRIED);
+  if (previous)
+    console.warn(`seed repair: ./seven-host.js served=${previous[1]} expected=${servedHost()}`);
+}
+
 export function tripped(worker, storage, incomplete = false) {
   try {
     const store = storage();
     if (!incomplete && worker()) {
-      store.removeItem(RETRIED);
+      clearTrip(store);
       return false;
     }
     if (store.getItem(RETRIED)) return false;
-    store.setItem(RETRIED, incomplete ? 'host' : String(Date.now()));
+    if (incomplete) {
+      const digest = servedHost();
+      store.setItem(RETRIED, `host:${digest}`);
+      console.warn(`seed repair: ./seven-host.js served=${digest} expected=unknown`);
+    } else store.setItem(RETRIED, String(Date.now()));
     return true;
   } catch {
     return false;
@@ -99,7 +122,7 @@ export function tripped(worker, storage, incomplete = false) {
 
 function forgetTrip(storage) {
   try {
-    storage().removeItem(RETRIED);
+    clearTrip(storage());
   } catch {}
 }
 

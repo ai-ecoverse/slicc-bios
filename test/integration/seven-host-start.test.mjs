@@ -105,7 +105,17 @@ test('start(): when the host check can’t load on a page seven’s service work
   ]);
 });
 
-test('start(): an incomplete host module gets one BIOS repair before the real host check decides whether to boot', async () => {
+test('start(): an incomplete host module gets one BIOS repair before the real host check decides whether to boot', async (t) => {
+  const seen = [];
+  t.mock.method(console, 'warn', (line) => seen.push(line));
+  const before = 'a'.repeat(64);
+  const after = 'b'.repeat(64);
+  let digest = before;
+  t.mock.method(performance, 'getEntriesByName', (url, kind) => {
+    assert.equal(new URL(url).pathname.endsWith('/seven-host.js'), true);
+    assert.equal(kind, 'resource');
+    return [{ initiatorType: 'script', serverTiming: [{ name: 'host', description: digest }] }];
+  });
   const trip = memory();
   const visits = [];
   const options = { storage: () => trip, go: (url) => visits.push(url) };
@@ -113,12 +123,17 @@ test('start(): an incomplete host module gets one BIOS repair before the real ho
   const first = await boot(href, { ...options, host: async () => ({}) });
   assert.deepEqual(visits, ['https://bios.test/#keep=1']);
   assert.deepEqual(first.calls, ['host', 'target']);
-  assert.equal(trip.getItem('slicc-os.uncontrolled'), 'host');
+  assert.equal(trip.getItem('slicc-os.uncontrolled'), `host:${before}`);
+  digest = after;
   const second = await boot(href, options);
   assert.deepEqual(second.shown, refusal('https://lease-pilot.sliccy.ai'));
   assert.deepEqual(trip.keys(), []);
   const allowed = await boot('https://seven.sliccy.ai/os/', options);
   assert.equal(allowed.calls.at(-1), 'os');
+  assert.deepEqual(seen, [
+    `seed repair: ./seven-host.js served=${before} expected=unknown`,
+    `seed repair: ./seven-host.js served=${before} expected=${after}`,
+  ]);
 });
 
 test('start(): a host module still incomplete after repair fails closed without redirecting again', async (t) => {

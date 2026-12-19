@@ -1,8 +1,9 @@
 const digest = '(?:[a-f0-9]{64}|unknown)';
 const version = '(?:\\d{1,10}\\.\\d{1,10}\\.\\d{1,10}(?:-(?:alpha|beta|rc)\\.\\d{1,10})?|unknown)';
-const note = (name, value) =>
-  new RegExp(`^seed repair: ${name} installed=${value} expected=${value}$`);
-const notes = [note('/seed/(?:seven-host|guard)\\.js', digest), note('version', version)];
+const notes = [
+  new RegExp(`^seed repair: \\./seven-host\\.js served=${digest} expected=${digest}$`),
+  new RegExp(`^seed repair: version installed=${version} expected=${version}$`),
+];
 
 export function seedRepairNotes(cdp, report) {
   return cdp.on(({ method, params }) => {

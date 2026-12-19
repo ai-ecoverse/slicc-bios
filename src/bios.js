@@ -224,7 +224,9 @@ await step('packages', async (report) => {
 function seedInstaller() {
   let hostRepair = false;
   try {
-    hostRepair = sessionStorage.getItem('slicc-os.uncontrolled') === 'host';
+    hostRepair = /^host:(?:[a-f0-9]{64}|unknown)$/.test(
+      sessionStorage.getItem('slicc-os.uncontrolled')
+    );
   } catch {}
   return (args) =>
     installer('install', { ...args, hostRepair }, ({ repair }) => {

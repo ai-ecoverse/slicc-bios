@@ -250,24 +250,17 @@ async function shots(page, name) {
 test('the BIOS restores an incomplete host check once and reaches the terminal without a manual reload', async (t) => {
   const page = await chrome.page(t);
   const policy = '/seed/seven-host.js';
-  const guard = '/seed/guard.js';
   const [release, current] = RELEASE;
-  const [guardBytes, hostBytes] = await Promise.all(
-    [guard, policy].map((path) => readFile(new URL(`../../src${path}`, import.meta.url)))
-  );
-  const previousGuard = Buffer.concat([guardBytes, Buffer.from('\n')]);
-  const broken = 'export {};';
+  const broken = "import './handoff.js'; export {};";
   const notes = [];
   t.after(seedRepairNotes(chrome.cdp, (line) => notes.push(line)));
   const restore = () => {
-    chrome.overrides.delete(guard);
     chrome.overrides.delete(policy);
     chrome.overrides.set(...RELEASE);
   };
   t.after(restore);
   await page.expose('repairingHost', restore);
   chrome.overrides.set(policy, broken);
-  chrome.overrides.set(guard, previousGuard);
   chrome.overrides.set(release, 'VERSION_ID=3.7.5\n');
   await page.init(() => {
     if (location.pathname.startsWith('/os/') && !sessionStorage.getItem('slicc-os.uncontrolled'))
@@ -280,10 +273,12 @@ test('the BIOS restores an incomplete host check once and reaches the terminal w
       ?.dock?.api?.panels.some((panel) => panel.id.startsWith('terminal:'))
   );
   const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  const before = sha(broken.replace('./handoff.js', '/os/handoff.js'));
+  const restored = await page.evaluate(async () => (await fetch('./seven-host.js')).text());
   const expected = [
-    `seed repair: /seed/guard.js installed=${sha(previousGuard)} expected=${sha(guardBytes)}`,
-    `seed repair: /seed/seven-host.js installed=${sha(broken)} expected=${sha(hostBytes)}`,
+    `seed repair: ./seven-host.js served=${before} expected=unknown`,
     `seed repair: version installed=3.7.5 expected=${/^VERSION_ID=(.+)$/m.exec(current)[1]}`,
+    `seed repair: ./seven-host.js served=${before} expected=${sha(restored)}`,
   ];
   assert.deepEqual(notes, expected);
   assert.equal(chrome.requests.filter((path) => path === policy).length, 2);

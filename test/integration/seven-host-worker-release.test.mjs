@@ -114,6 +114,43 @@ test('Seven pages still import /os/seven-rule.js and the BIOS inventories its /s
   );
 });
 
+test('only the host module response names the SHA-256 of the bytes served after import rewriting, including on a cache hit', async (t) => {
+  const host = '/os/seven-host.js';
+  const rule = '/os/seven-rule.js';
+  const sources = [
+    [host, "import './seven-rule.js'; export {};"],
+    [rule, 'export {};'],
+  ];
+  for (const [path, source] of sources) files.set(path, source);
+  await ledger.record(
+    'os',
+    sources.map(([path, source]) => ({
+      path,
+      size: Buffer.byteLength(source),
+      sha256: hash(source),
+    }))
+  );
+  await ledger.bump('os');
+  const running = await worker();
+  for (const path of [host, host, rule]) {
+    const response = await running.fetchFile(path);
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    const timing = response.headers.get('server-timing');
+    if (path === rule) assert.doesNotMatch(timing, /host;desc/);
+    else {
+      assert.equal(body, "import '/os/seven-rule.js'; export {};");
+      assert.ok(timing.endsWith(`, host;desc="${hash(body)}"`), timing);
+    }
+  }
+  t.mock.method(crypto.subtle, 'digest', async () => {
+    throw new Error('receipt unavailable');
+  });
+  const stillServed = await running.fetchFile(host);
+  assert.equal(stillServed.status, 200);
+  assert.match(stillServed.headers.get('server-timing'), /host;desc="unknown"$/);
+});
+
 test('the installer records the SHA-256 of the published classifier in the /os ledger', async (t) => {
   const plan = await seedPlan();
   const from = new URL('seed/', SRC);

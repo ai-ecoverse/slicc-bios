@@ -23,13 +23,12 @@ async function install(to, files, hostRepair) {
   return messages.flatMap(({ progress }) => progress?.repair ?? []);
 }
 
-test('the repair compares only both raw seed scripts and the release version before replacing them; other installs are quiet', async (t) => {
+test('the repair compares only the release version in the installer, and other installs are quiet', async (t) => {
   await profile();
-  const files = ['guard.js', 'seven-host.js', 'other.js'];
+  const files = ['guard.js', 'seven-host.js'];
   const source = new Map([
-    ['guard.js', 'g'.repeat(1024 * 1024 + 1)],
+    ['guard.js', 'guard'],
     ['seven-host.js', 'export {};'],
-    ['other.js', secret],
     ['os-release', `NAME=${secret}\nVERSION_ID=3.7.5\n`],
   ]);
   t.mock.method(
@@ -39,13 +38,8 @@ test('the repair compares only both raw seed scripts and the release version bef
   );
   assert.deepEqual(await install('os/', files, false), []);
   assert.deepEqual(await install('opt/slicc/', ['os-release'], false), []);
-  source.set('guard.js', 'current guard');
-  source.set('seven-host.js', 'current host');
   source.set('os-release', `VERSION_ID=3.8.0-rc.1\nBUILD_ID=${secret}\n`);
-  assert.deepEqual(await install('os/', files, true), [
-    `seed repair: /seed/guard.js installed=unknown expected=${sha('current guard')}`,
-    `seed repair: /seed/seven-host.js installed=${sha('export {};')} expected=${sha('current host')}`,
-  ]);
+  assert.deepEqual(await install('os/', files, true), []);
   assert.deepEqual(await install('opt/slicc/', ['os-release'], true), [
     'seed repair: version installed=3.7.5 expected=3.8.0-rc.1',
   ]);
@@ -54,8 +48,9 @@ test('the repair compares only both raw seed scripts and the release version bef
     'seed repair: version installed=3.8.0-rc.1 expected=unknown',
   ]);
   await profile();
-  assert.deepEqual(await install('os/', ['guard.js'], true), [
-    `seed repair: /seed/guard.js installed=unknown expected=${sha('current guard')}`,
+  source.set('os-release', 'VERSION_ID=3.8.0\n');
+  assert.deepEqual(await install('opt/slicc/', ['os-release'], true), [
+    'seed repair: version installed=unknown expected=3.8.0',
   ]);
 });
 
@@ -68,7 +63,7 @@ test('row diagnostics forward only complete repair warnings containing digests o
       method: 'Runtime.consoleAPICalled',
       params: { type, args: values.map((value) => ({ value })) },
     });
-  const good = `seed repair: /seed/guard.js installed=unknown expected=${sha('fresh')}`;
+  const good = `seed repair: ./seven-host.js served=unknown expected=${sha('fresh')}`;
   const version = 'seed repair: version installed=3.7.5 expected=3.8.0-rc.1';
   event({ method: 'Network.responseReceived' });
   log('log', good);
@@ -76,6 +71,7 @@ test('row diagnostics forward only complete repair warnings containing digests o
   log('warning', {});
   log('warning', `${good}\n${secret}`);
   log('warning', good.replace('unknown', secret));
+  log('warning', good.replace('seven-host.js', 'guard.js'));
   log('warning', version.replace('3.7.5', secret));
   log('warning', good);
   log('warning', version);

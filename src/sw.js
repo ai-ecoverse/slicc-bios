@@ -671,7 +671,11 @@ async function serve(request, controller, asker, resulting) {
     if (!script.test(file.name)) return plainFile(request, path, at, file, type);
     const run = path.startsWith(AGENT) ? url.searchParams.get('run') : null;
     const { text, timing } = await rewrite(path, file, base, run);
-    return respond(text, type, 'opfs', 200, { 'server-timing': timing });
+    const receipt =
+      path === '/os/seven-host.js'
+        ? `, host;desc="${await sha256(new TextEncoder().encode(text)).catch(() => 'unknown')}"`
+        : '';
+    return respond(text, type, 'opfs', 200, { 'server-timing': timing + receipt });
   } catch (error) {
     return refuse(error, request, scope);
   }
