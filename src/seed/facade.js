@@ -1,3 +1,5 @@
+import { NTFY_OPS, ntfyRequest, UNREADY } from './ntfy.js';
+
 export const LINK_PORT = 7400;
 export const LINK_URL = `tcp://127.0.0.1:${LINK_PORT}`;
 export const CONTROL = 1;
@@ -12,7 +14,9 @@ const NOT_AGENT =
   'EOPNOTSUPP: the link facade opens only agent prompt, watch, abort and approvals streams and tray requests';
 export const NO_DECIDE = "EACCES: a program in SLICC's kernel can't decide approvals";
 export const NO_TRAY = 'EOPNOTSUPP: this SLICC has no tray';
-const TRAY_OPS = ['status', 'url', 'rotate', 'unlink', 'retry'];
+const TRAY_OPS = ['status', 'url', 'rotate', 'unlink', 'retry', ...NTFY_OPS];
+export const TRAY_OPS_TEXT =
+  'a tray request is status, url, rotate, unlink, retry, ntfy, ntfy-hooks, ntfy-hook or ntfy-unhook';
 const DEVICE = [
   'id',
   'name',
@@ -115,7 +119,7 @@ export function trayRequests({ tray, network, hub, ask }) {
   const devices = () => (network.status().links?.devices ?? []).map(shown);
   const ready = () => {
     if (tray.status().state !== 'ready' || !tray.status().joinUrl)
-      throw failure('ENOTCONN', "this SLICC's tray isn't connected");
+      throw failure('ENOTCONN', UNREADY);
   };
   const device = (id) => {
     const found = devices().find((item) => item.id === id);
@@ -152,17 +156,17 @@ export function trayRequests({ tray, network, hub, ask }) {
     },
   };
   return async (open, stamp, signal) => {
-    if (!TRAY_OPS.includes(open?.op))
-      throw failure('EINVAL', 'a tray request is status, url, rotate, unlink or retry');
+    if (!TRAY_OPS.includes(open?.op)) throw failure('EINVAL', TRAY_OPS_TEXT);
     if (open.op === 'unlink' && (typeof open.id !== 'string' || !open.id))
       throw failure('EINVAL', 'unlink needs the id of a linked device');
+    const gateway = NTFY_OPS.includes(open.op) ? ntfyRequest(open, stamp) : null;
     const found = open.op === 'unlink' ? device(open.id) : undefined;
-    if (open.op === 'url') ready();
+    if (open.op === 'url' || gateway) ready();
     const asked = ASKED.includes(open.op) && stamp?.uid !== 0;
     if (asked && !(await ask({ op: open.op, stamp, device: found, signal })))
       throw failure('EACCES', UNAPPROVED);
     if (signal?.aborted) throw failure('ECONNRESET', 'the caller went away');
-    return answers[open.op](open);
+    return gateway ? tray.ntfy.answer(gateway) : answers[open.op](open);
   };
 }
 

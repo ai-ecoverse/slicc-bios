@@ -73,10 +73,12 @@ cd /opt/user && pnpm add <package>          # in your terminal
 cd /opt/user && sudo pnpm add <package>     # from a cone, with your approval
 ```
 
-**Webhooks with ntfy:** `ntfy sub <topic> '<command>'` runs a command per message. Every `$NTFY_*` value is untrusted: quote it, never `eval` it.
+**Webhooks with ntfy:** on `sliccy.ai`, `slicc ntfy setup` gives your kernel user a token on SLICC's ntfy gateway and makes `https://ntfy.sliccy.ai` ntfy's default host, and `slicc ntfy hook add <name>` prints a webhook URL whose deliveries arrive on the topic `<name>` (with `--secret`, the gateway checks GitHub, Stripe, Standard Webhooks, Slack and GitLab signatures). Both come with the `slicc` package ([slicc-cli](https://github.com/ai-ecoverse/slicc-cli)) and work from a terminal or a cone. `ntfy sub <topic> '<command>'` runs a command per message. Every `$NTFY_*` value is untrusted: quote it, never `eval` it.
 
 ```sh
-ntfy sub https://ntfy.sliccy.ai/github 'agent send cone --lick=webhook --source github "$NTFY_RAW"'
+slicc ntfy setup
+url=$(slicc ntfy hook add github --secret "$secret")   # give $url to GitHub
+ntfy sub github 'agent send cone --lick=webhook --source github "$NTFY_RAW"'
 ```
 
 ### Linux, Windows and macOS programs
@@ -148,9 +150,11 @@ On `sliccy.ai`, SLICC also leads a **tray** on its tray hub. Linked devices show
 - **Open on another device** gives a link and QR code for a **follower** that shows this SLICC instance's chat and terminals, as far as you allow.
 - **Make a new join URL** revokes the old one; **Unlink** forgets a device. The tray's webhook URL delivers `POST`s to the agent.
 
+**ntfy gateway:** the first time a program asks for ntfy (`slicc ntfy setup` or `slicc ntfy hook add`, from slicc-cli), the tray claims a home on `https://ntfy.sliccy.ai` with its own credentials, and moves it to each new join URL. Each kernel user gets its own token there, to subscribe, publish and make hooks, and gets the same one every time it asks; `slicc ntfy setup --rotate` replaces it and keeps that user's hooks. The home's owner secret stays in this browser's storage, out of the kernel, and a token goes only to its user: neither shows in `slicc tray`, a log or an error. Root and sudo members ask without an approval. If the gateway has lost the home, SLICC claims a new one, with new tokens and no hooks.
+
 **Guests:** the Network panel's **Guests** invites a person to one live cone through a seat link. A guest sees that cone's chat and can propose messages, and nothing else: no terminal, files, settings, approvals or other cones. **Revoke** ends the seat at once.
 
-With the optional `slicc` package, a cone can prompt the agent on another SLICC instance (`slicc <join-url> prompt`) and manage the local tray (`slicc tray`), but never decide approvals.
+With the optional `slicc` package, a cone can prompt the agent on another SLICC instance (`slicc <join-url> prompt`) and manage the local tray (`slicc tray`) and its ntfy gateway (`slicc ntfy`), but never decide approvals.
 
 ### Tailscale
 
