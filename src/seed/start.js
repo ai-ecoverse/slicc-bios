@@ -131,7 +131,13 @@ function osTripped(storage, entry, error) {
       typeof error?.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name)
         ? error.name
         : 'unknown';
-    console.warn(`seed repair: ./${entry} cause=import-rejected error=${name}`);
+    const message = (typeof error?.message === 'string' ? error.message : '')
+      .replace(/(['"`]).*?\1|\b[a-z][\w+.-]*:\/\/\S*/gi, '…')
+      .replace(/[^\w ,.:;()…-]/g, '')
+      .slice(0, 120);
+    console.warn(
+      `seed repair: ./${entry} cause=os-import-rejected error=${name} message=${message}`
+    );
     return true;
   } catch {
     return false;

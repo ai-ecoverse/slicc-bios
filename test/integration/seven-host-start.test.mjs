@@ -206,20 +206,37 @@ test('start(): on a page without seven’s service worker, where the check can�
 
 const unparsed = () => Promise.reject(new SyntaxError('missing ) after argument list'));
 
-for (const [entry, modules, failed] of [
-  ['os.js', { os: unparsed }, 'SyntaxError: missing ) after argument list'],
+const fetchFailed =
+  'Failed to fetch dynamically imported module: https://seven.sliccy.ai/os/follow.js';
+
+for (const [entry, label, modules, failed, logged] of [
+  [
+    'os.js',
+    'a SyntaxError',
+    { os: unparsed },
+    'SyntaxError: missing ) after argument list',
+    'error=SyntaxError message=missing ) after argument list',
+  ],
   [
     'follow.js',
-    { follow: () => Promise.reject(new TypeError('Failed to fetch dynamically imported module')) },
-    'TypeError: Failed to fetch dynamically imported module',
+    'a failed fetch',
+    { follow: () => Promise.reject(new TypeError(fetchFailed)) },
+    `TypeError: ${fetchFailed}`,
+    'error=TypeError message=Failed to fetch dynamically imported module: …',
   ],
   [
     'follower.js',
-    { follow: async () => ({ takeFollow: () => true }), follower: () => Promise.reject() },
-    'undefined',
+    'a quoted token',
+    {
+      follow: async () => ({ takeFollow: () => true }),
+      follower: () => Promise.reject(new SyntaxError("Unexpected identifier 'hunter2'")),
+    },
+    "SyntaxError: Unexpected identifier 'hunter2'",
+    'error=SyntaxError message=Unexpected identifier …',
   ],
+  ['os.js', 'no reason', { os: () => Promise.reject() }, 'undefined', 'error=unknown message='],
 ]) {
-  test(`start(): ${entry} that fails to import gets one BIOS restore that names it, then the refusal with Reload`, async (t) => {
+  test(`start(): ${entry} rejected with ${label} gets one BIOS restore that names it, then the refusal with Reload`, async (t) => {
     const warned = [];
     t.mock.method(console, 'warn', (line) => warned.push(line));
     t.mock.method(console, 'error', () => {});
@@ -232,8 +249,7 @@ for (const [entry, modules, failed] of [
     assert.equal(first.calls.includes('forgetHandOffs'), false);
     assert.equal(first.calls.at(-1), 'target');
     assert.equal(trip.getItem('slicc-os.uncontrolled'), `os:${entry}`);
-    const name = failed === 'undefined' ? 'unknown' : failed.split(':')[0];
-    assert.deepEqual(warned, [`seed repair: ./${entry} cause=import-rejected error=${name}`]);
+    assert.deepEqual(warned, [`seed repair: ./${entry} cause=os-import-rejected ${logged}`]);
     const second = await boot(href, options);
     assert.deepEqual(visits, ['https://bios.test/#handoff=h1']);
     assert.deepEqual(second.calls.slice(-3), ['forgetHandOffs', 'check', 'fail']);

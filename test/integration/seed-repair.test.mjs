@@ -79,9 +79,12 @@ test('row diagnostics forward only complete repair warnings containing digests o
   const rejected = `${good} cause=import-rejected`;
   log('warning', rejected);
   log('warning', version);
-  const os = 'seed repair: ./os.js cause=import-rejected error=SyntaxError';
+  const os =
+    'seed repair: ./os.js cause=os-import-rejected error=SyntaxError message=missing ) after argument list';
   log('warning', os.replace('SyntaxError', secret));
+  log('warning', os.replace('after argument list', secret));
   log('warning', os.replace('os.js', 'guard.js'));
+  log('warning', `${os}${'.'.repeat(100)}`);
   log('warning', os);
   assert.deepEqual(notes, [good, rejected, version, os]);
 });

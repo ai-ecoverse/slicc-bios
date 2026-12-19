@@ -310,7 +310,9 @@ test('the BIOS restores a UI module that doesn’t parse once and reaches the te
       ?.dock?.api?.panels.some((panel) => panel.id.startsWith('terminal:'))
   );
   await stopParses();
-  assert.deepEqual(notes, ['seed repair: ./os.js cause=import-rejected error=SyntaxError']);
+  assert.deepEqual(notes, [
+    'seed repair: ./os.js cause=os-import-rejected error=SyntaxError message=missing ) after argument list',
+  ]);
   assert.equal(chrome.requests.filter((path) => path === module).length, 2);
   const sha = (text) => createHash('sha256').update(text).digest('hex');
   const shipped = sha(await readFile(new URL('../../src/seed/os.js', import.meta.url)));
