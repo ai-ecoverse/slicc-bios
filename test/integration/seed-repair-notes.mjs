@@ -5,6 +5,7 @@ const notes = [
     `^seed repair: \\./seven-host\\.js served=${digest} expected=${digest}(?: cause=(?:import-rejected|missing-exports))?$`
   ),
   new RegExp(`^seed repair: version installed=${version} expected=${version}$`),
+  /^seed repair: \.\/(?:follow|follower|os)\.js cause=os-import-rejected error=[A-Za-z]{1,40} message=[\w ,.:;()…-]{0,120}$/,
 ];
 
 export function seedRepairNotes(cdp, report) {

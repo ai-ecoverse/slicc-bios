@@ -101,19 +101,43 @@ function clearTrip(store) {
     console.warn(`seed repair: ./seven-host.js served=${previous[1]} expected=${servedHost()}`);
 }
 
+const OS_TRIP = /^os:(?:follow|follower|os)\.js$/;
+
 export function tripped(worker, storage, cause) {
   try {
     const store = storage();
+    const previous = store.getItem(RETRIED);
     if (!cause && worker()) {
+      if (OS_TRIP.test(previous)) return 'os';
       clearTrip(store);
-      return false;
+      return previous ? 'restored' : 'fresh';
     }
-    if (store.getItem(RETRIED)) return false;
+    if (previous) return 'restored';
     if (cause) {
       const digest = servedHost();
       store.setItem(RETRIED, `host:${digest}`);
       console.warn(`seed repair: ./seven-host.js served=${digest} expected=unknown cause=${cause}`);
     } else store.setItem(RETRIED, String(Date.now()));
+    return 'restore';
+  } catch {
+    return 'restored';
+  }
+}
+
+function osTripped(storage, entry, error) {
+  try {
+    storage().setItem(RETRIED, `os:${entry}`);
+    const name =
+      typeof error?.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name)
+        ? error.name
+        : 'unknown';
+    const message = (typeof error?.message === 'string' ? error.message : '')
+      .replace(/(['"`]).*?\1|\b[a-z][\w+.-]*:\/\/\S*/gi, '…')
+      .replace(/[^\w ,.:;()…-]/g, '')
+      .slice(0, 120);
+    console.warn(
+      `seed repair: ./${entry} cause=os-import-rejected error=${name} message=${message}`
+    );
     return true;
   } catch {
     return false;
@@ -160,7 +184,8 @@ export async function start({
     forgetTrip(storage);
     return guard.module.notSeven(doc, at.origin);
   }
-  if (tripped(worker, storage, guard.cause)) return go(`${await target()}${at.hash}`);
+  const trip = tripped(worker, storage, guard.cause);
+  if (trip === 'restore') return go(`${await target()}${at.hash}`);
   if (!guard.module) {
     await Promise.resolve()
       .then(handoff)
@@ -187,13 +212,22 @@ export async function start({
     clear();
     return go(guest);
   }
+  const asked = at.hash;
+  let entry = 'follow.js';
   try {
     const { takeFollow } = await follow();
     if (takeFollow()) {
       clear();
+      entry = 'follower.js';
       await follower();
-    } else await os();
+    } else {
+      entry = 'os.js';
+      await os();
+    }
+    if (trip === 'os') forgetTrip(storage);
   } catch (error) {
+    if (trip === 'fresh' && osTripped(storage, entry, error))
+      return go(`${await target()}${asked}`);
     hand.forgetHandOffs();
     console.error(error);
     fail(undefined, undefined, explain(error, await check(), worker()));

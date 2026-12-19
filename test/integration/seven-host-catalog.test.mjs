@@ -207,6 +207,7 @@ test('start cleans up hand-offs on a dropped link or a failed app import and sti
   assert.equal(cleared, 1);
   const appFailed = await boot(href, {
     handoff: () => ({ ...hand, dropped: () => null }),
+    storage: () => memory({ 'slicc-os.uncontrolled': 'os:os.js' }),
     os: async () => {
       throw new Error('app failed');
     },
