@@ -1,7 +1,7 @@
 import { persistentKeys } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import { SCRIPTS } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
-import { stricter } from './guard-stricter.mjs';
+import { R2, stricter } from './guard-stricter.mjs';
 
 const BINDING_ISSUE =
   'https://github.com/ai-ecoverse/slicc-bios/issues/2765: emulate stock bindings on ordinary pages; seven refuses unscoped bindings and the protected navigation never commits.';
@@ -27,16 +27,15 @@ export const LINK = {
     },
 };
 export const RETIRED = {
-  'Lars dropped same-tab recovery from a protected error page (R2): the guard cuts the tab and refuses it PROTECTED instead of keeping a session on the sealed page':
-    [
-      'C8.protected-error-page',
-      'C8.protected-error-page.query',
-      'C8.protected-error-page.fragment',
-      'C8.protected-error-page-sticky',
-      'C8.protected-error-page-sticky.query',
-      'C8.protected-error-page-sticky.fragment',
-      'C8.protected-document-restore',
-    ],
+  [R2]: [
+    'C8.protected-error-page',
+    'C8.protected-error-page.query',
+    'C8.protected-error-page.fragment',
+    'C8.protected-error-page-sticky',
+    'C8.protected-error-page-sticky.query',
+    'C8.protected-error-page-sticky.fragment',
+    'C8.protected-document-restore',
+  ],
 };
 const RECOVERED = new Set(['attached', ...RECOVERY, ...ABSENT]);
 const REFUSED = /^slicc: refused:/;

@@ -89,7 +89,7 @@ test('an attach needs a flat session', async (t) => {
   await passed(browser, 'Target.setAutoAttach', { autoAttach: false });
 });
 
-test('a tab that holds a seven frame cannot be attached; one that showed seven earlier can', async (t) => {
+test('a tab whose page is protected cannot be attached; one that holds a protected frame or showed seven earlier can', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('history', ORDINARY, { history: [SEVEN, ORDINARY] });
   browser.page('framed', 'https://get.sliccy.ai/', {
@@ -113,16 +113,16 @@ test('a tab that holds a seven frame cannot be attached; one that showed seven e
     frames: [{ id: 'sealed-root', url: 'chrome-error://chromewebdata/', unreachableURL: VAULT }],
   });
   await browser.attach('history');
-  for (const targetId of ['framed', 'inherited', 'sealed-root'])
-    await refused(
-      browser,
-      'Target.attachToTarget',
-      { targetId, flatten: true },
-      undefined,
-      PROTECTED
-    );
+  for (const targetId of ['framed', 'inherited']) await browser.attach(targetId);
+  await refused(
+    browser,
+    'Target.attachToTarget',
+    { targetId: 'sealed-root', flatten: true },
+    undefined,
+    PROTECTED
+  );
   const { result } = await browser.request('Target.getTargets');
-  assert.deepEqual(ids(result.targetInfos), ['history']);
+  assert.deepEqual(ids(result.targetInfos), ['framed', 'history', 'inherited']);
 });
 
 test('a guardian that cannot arm keeps the client out', async (t) => {

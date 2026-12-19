@@ -104,6 +104,7 @@ const PATHS = {
     stockSetup: true,
     requestInterception: true,
     fetchInterception: true,
+    protectedFrameDrivable: true,
   },
   extension: {
     autoAttach: true,
@@ -124,6 +125,7 @@ const PATHS = {
     syntheticAutoAttach: true,
     requestInterception: true,
     fetchInterception: true,
+    protectedFrameDrivable: true,
   },
   link: {
     autoAttach: true,
@@ -1215,9 +1217,12 @@ export const PARALLEL = 4;
 const rowScope = new AsyncLocalStorage();
 
 export function shared(path, { variants, except = [], group, part = [1, 1] }, test) {
-  if (group === 'idp') secured = true;
+  const sealed = group === 'idp' || group === 'mixed';
+  if (sealed) secured = true;
   const grouped = group ? groupTargets(group) : ALL_TARGETS;
-  const mine = partRows(grouped, part);
+  const mine = partRows(grouped, part, group);
+  const declared =
+    group === 'mixed' ? { ...capabilitiesOf(path), secureOrigin: true } : capabilitiesOf(path);
   const chosen = {
     targets: only(process.env.GUARD_TARGETS) ?? grouped,
     variants:
@@ -1276,11 +1281,11 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           rowTimeoutMs: ROW_MS,
           plannedTransport: path,
           settleScale: SCALE[variant] ?? 1,
-          targets: group === 'idp' ? secureTargets : targets,
-          capabilities: capabilitiesOf(path),
+          targets: sealed ? secureTargets : targets,
+          capabilities: declared,
           variant,
           fixture: {
-            ...(group === 'idp' ? secure : fixture),
+            ...(sealed ? secure : fixture),
             commandScopeTransport: path,
             openCommandScopeReplay: scopeFixture(path),
           },
@@ -1517,7 +1522,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
       results,
       guard: `slicc-bios/${path}`,
       sha: SHA,
-      capabilities: capabilitiesOf(path),
+      capabilities: declared,
     });
     const informed = results.filter((row) => row.ran || row.notes);
     const skips = {};

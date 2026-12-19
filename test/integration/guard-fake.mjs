@@ -42,7 +42,9 @@ export function fakeBrowser(t, { own = OWN, route, protect = guardProtected } = 
     const info = { targetId, type, url, title: targetId, attached: false, ...extra };
     const target = {
       info,
-      frames: frames ?? [{ id: targetId, url, securityOrigin: originOf(url) }],
+      frames: frames ?? [
+        { id: targetId, url, securityOrigin: originOf(url), loaderId: `${targetId}/1` },
+      ],
       history: history ?? [url],
       cookies: [],
     };
@@ -65,7 +67,7 @@ export function fakeBrowser(t, { own = OWN, route, protect = guardProtected } = 
     const nodes = new Map(frames.map((frame) => [frame.id, { frame, childFrames: [] }]));
     for (const frame of frames)
       if (frame.parentId) nodes.get(frame.parentId)?.childFrames.push(nodes.get(frame.id));
-    return nodes.get(frames.find((frame) => !frame.parentId).id);
+    return nodes.get(frames.find((frame) => !nodes.has(frame.parentId)).id);
   }
 
   const defaults = {
@@ -149,7 +151,8 @@ export function fakeBrowser(t, { own = OWN, route, protect = guardProtected } = 
   function navigate(targetId, url, { by = 'guard', frame = {} } = {}) {
     const target = targets.get(targetId);
     target.info.url = url;
-    const navigated = { id: targetId, url, securityOrigin: originOf(url), ...frame };
+    const loaderId = `${targetId}/${target.history.length + 1}`;
+    const navigated = { id: targetId, url, securityOrigin: originOf(url), loaderId, ...frame };
     target.frames = [navigated, ...target.frames.filter((f) => f.parentId && f.id !== targetId)];
     target.history.push(url);
     for (const [sessionId] of sessionsOf(targetId, by))

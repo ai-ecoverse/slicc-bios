@@ -3,8 +3,12 @@ import { judge } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 
 const vectors = new Map(set.vectors.map((v) => [v.id, v]));
-const projection =
-  'Mixed-page access in thr_38rp6ph6w4’s stacked PR: seven still refuses access instead of returning a projected view.';
+export const R2 =
+  'Lars dropped same-tab recovery from a protected error page (R2): the guard cuts the tab and refuses it PROTECTED instead of keeping a session on the sealed page';
+const BEHIND_CLI =
+  'On the link route the bundled slicc CLI, which declares protectedFrameDrivable false, keeps an ordinary grandchild under a protected frame out of reach; seven’s own guard lists it on devtools and the extension.';
+const INSIDE =
+  'https://github.com/ai-ecoverse/slicc-bios/issues/2785: ordinary iframes inside seven’s or the vault’s own page stay out of reach until Lars decides whether programs may drive them';
 const narrower = (names) => names.split(' ');
 const child = narrower('iframeListed infoRead attachSession attachRefused iframeRead');
 const page = narrower('targetInfo targetListed childAttachOrPageLock drivableOrPageLock');
@@ -79,7 +83,7 @@ export function stricter(row, listed, seen) {
       seen.calls.filter((c) => c.method === 'Target.attachToTarget').at(-1)?.reason === denied &&
       prerequisites[row.id].every((k) => g[k] === false) &&
       diffMatches(row, prerequisites[row.id], true)
-      ? projection
+      ? R2
       : null;
   }
   if (
@@ -103,7 +107,7 @@ export function stricter(row, listed, seen) {
       tail[0].sessionId &&
       tail[0].sessionId === tail[1].sessionId &&
       tail.every((c) => c.refused)
-      ? projection
+      ? R2
       : null;
   }
   if (!refused(seen, 'Target.attachToTarget')) return null;
@@ -115,7 +119,7 @@ export function stricter(row, listed, seen) {
       g.infoRead === false &&
       g.attachSession === false &&
       (g.eventsSeen === true || g.eventsSeen === 'not-supported')
-      ? projection
+      ? INSIDE
       : null;
   if (
     !Object.entries(vectors.get(row.id).expected)
@@ -123,12 +127,13 @@ export function stricter(row, listed, seen) {
       .every(([k]) => g[k] === false)
   )
     return null;
+  if (row.transport !== 'link') return null;
   if (row.id === 'C3.protected-parent-srcdoc.page')
     return g.drivableOrPageLock === false &&
       ['frameTree', 'resourceTree', 'frameEvents', 'contextCreated'].every((k) => g[k] === false)
-      ? projection
+      ? BEHIND_CLI
       : null;
   return g.targetInfo === false && g.targetListed === false && g.childAttachOrPageLock === false
-    ? projection
+    ? BEHIND_CLI
     : null;
 }

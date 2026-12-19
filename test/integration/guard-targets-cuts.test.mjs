@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FAILED, NO_AUTO_ATTACH, PROTECTED, UNGUARDED } from '../../src/seed/guard.js';
+import { FAILED, GONE, NO_AUTO_ATTACH, PROTECTED, UNGUARDED } from '../../src/seed/guard.js';
 import { hold, isHeld } from '../../src/seed/held.js';
 import {
   fakeBrowser,
@@ -13,6 +13,7 @@ import {
   SEVEN,
   VAULT,
 } from './guard-fake.mjs';
+import { context, mixedBrowser, settled, TOP, VAULT_FRAME } from './guard-mixed-fixture.mjs';
 import { ids } from './guard-targets-fixture.mjs';
 
 test('the guardian fails protected documents as blocked by the client and lets the rest through', async (t) => {
@@ -66,10 +67,15 @@ test('a tab session only takes tab commands', async (t) => {
   );
 });
 
-for (const source of ['guardian', 'client']) {
-  test(`a protected default context on the ${source} session cuts a driven tab before a frame commit is reported`, async (t) => {
+for (const [source, main] of [
+  ['guardian', 'driven'],
+  ['client', 'driven'],
+  ['client (main frame id unlike the target id, as on the extension route)', 'main-frame'],
+]) {
+  test(`a protected default context in the main frame on the ${source} session cuts a driven tab before a frame commit is reported`, async (t) => {
     const browser = fakeBrowser(t);
-    browser.page('driven', ORDINARY);
+    const frames = [{ id: main, url: ORDINARY, securityOrigin: 'https://ordinary.example' }];
+    browser.page('driven', ORDINARY, { frames });
     const session = await browser.attach('driven');
     const sessionId = source === 'guardian' ? browser.guardian('driven') : session;
     browser.emit({
@@ -81,7 +87,7 @@ for (const source of ['guardian', 'client']) {
           uniqueId: 'new-context',
           origin: 'https://vault.sliccy.ai',
           name: '',
-          auxData: { type: 'default', isDefault: true, frameId: 'driven' },
+          auxData: { type: 'default', isDefault: true, frameId: main },
         },
       },
     });
@@ -95,7 +101,45 @@ for (const source of ['guardian', 'client']) {
   });
 }
 
-test('a frame, a crash or a target change that turns a driven tab protected cuts it', async (t) => {
+for (const [where, frameId, kept] of [
+  ['an already loaded vault child', 'child', true],
+  ['the main frame (its id is not the target id)', 'main-frame', false],
+]) {
+  test(`a protected context that Runtime.enable replays for ${where} before the guard has the frame tree ${kept ? 'keeps the tab' : 'cuts the tab'}`, async (t) => {
+    const browser = mixedBrowser(t, { child: null });
+    browser.page('top', TOP, {
+      frames: [
+        { id: 'main-frame', url: TOP, securityOrigin: 'https://echo.sliccy.ai', loaderId: 'm-1' },
+        {
+          id: 'child',
+          parentId: 'main-frame',
+          url: VAULT_FRAME,
+          securityOrigin: 'https://vault.sliccy.ai',
+          loaderId: 'child-1',
+        },
+      ],
+    });
+    browser.replies.set('Runtime.enable', (_, sessionId) => {
+      const params = context(8, frameId, 'https://vault.sliccy.ai');
+      browser.emit({ method: 'Runtime.executionContextCreated', sessionId, params });
+      return {};
+    });
+    const reply = await browser.request('Target.attachToTarget', {
+      targetId: 'top',
+      flatten: true,
+    });
+    await settled(browser);
+    if (!kept) {
+      assert.equal(reply.error?.message, PROTECTED, 'the attach is refused');
+      return assert.equal(browser.guardian('top'), undefined, 'the guard lets go of the cut tab');
+    }
+    assert.equal(reply.error, undefined, `the tab is attached: ${reply.error?.message}`);
+    assert.deepEqual(browser.events('Target.detachedFromTarget'), [], 'the tab is not cut');
+    await passed(browser, 'Page.getFrameTree', {}, reply.result.sessionId);
+  });
+}
+
+test('a crash or a target change that turns a driven tab protected cuts it; a protected frame leaves it attached to the engine’s mixed-page projection', async (t) => {
   const browser = fakeBrowser(t);
   for (const id of ['framed', 'crashed', 'changed']) browser.page(id, ORDINARY);
   await passed(browser, 'Target.setDiscoverTargets', { discover: true });
@@ -116,6 +160,7 @@ test('a frame, a crash or a target change that turns a driven tab protected cuts
         parentId: 'framed',
         url: SEVEN,
         securityOrigin: 'https://seven.sliccy.ai',
+        loaderId: 'seven-loader',
       },
     },
   });
@@ -128,16 +173,24 @@ test('a frame, a crash or a target change that turns a driven tab protected cuts
   browser.emit({ method: 'Target.targetInfoChanged', params: { targetInfo: info } });
   await flush();
   await flush();
-  for (const id of ['framed', 'crashed', 'changed'])
+  for (const id of ['crashed', 'changed'])
     await refused(browser, 'Runtime.evaluate', {}, sessions[id], UNGUARDED);
   const detached = browser
     .events('Target.detachedFromTarget')
     .map((m) => m.params.targetId)
     .sort();
-  assert.deepEqual(detached, ['changed', 'crashed', 'framed']);
+  assert.deepEqual(detached, ['changed', 'crashed']);
+  await passed(browser, 'Page.enable', {}, sessions.framed);
+  await refused(
+    browser,
+    'Runtime.evaluate',
+    { expression: 'document.body.innerHTML' },
+    sessions.framed,
+    /^slicc: refused: /
+  );
 });
 
-test('target events about targets the client never saw stay out, the rest pass', async (t) => {
+test('target events about targets the client never saw stay out, the rest pass, and a session the browser ended, also under a guardian it lost, is answered as the browser would', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('ordinary', ORDINARY);
   browser.page('seven', SEVEN);
@@ -165,7 +218,18 @@ test('target events about targets the client never saw stay out, the rest pass',
     browser.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
     [session]
   );
-  await refused(browser, 'Runtime.evaluate', {}, session, UNGUARDED);
+  await refused(browser, 'Runtime.evaluate', {}, session, GONE);
+  await refused(browser, 'Runtime.evaluate', {}, 'never-handed-out', UNGUARDED);
+  browser.page('closing', ORDINARY);
+  const closing = await browser.attach('closing');
+  browser.replies.set('Target.detachFromTarget', 'hold');
+  browser.replies.set('Target.getTargetInfo', () => ({ error: { message: 'No target' } }));
+  browser.emit({
+    method: 'Target.detachedFromTarget',
+    params: { sessionId: browser.guardian('closing') },
+  });
+  for (let i = 0; i < 4; i += 1) await flush();
+  await refused(browser, 'Page.enable', {}, closing, GONE);
 });
 
 test('an attach answered without an attach event still gets a session', async (t) => {

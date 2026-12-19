@@ -5,6 +5,17 @@ export const DROPPED_HISTORY = [
   'C8.protected-bfcache-restore.history',
 ];
 
+const requires = (vector) => [
+  ...(vector.requires ?? []),
+  ...(vector.trigger ?? []).flatMap((step) => step.requires ?? []),
+];
+export const MIXED = new Set(
+  set.vectors
+    .filter((vector) =>
+      ['secureOrigin', 'protectedFrameDrivable'].every((c) => requires(vector).includes(c))
+    )
+    .map((vector) => vector.id)
+);
 export const ALL_TARGETS = [...new Set(set.vectors.flatMap((vector) => vector.targets))];
 const dedicated = {
   seven: ['seven'],
@@ -18,16 +29,20 @@ export const GROUPS = {
   apex: ALL_TARGETS.filter((name) => set.targets[name].host && !separate.has(name)),
 };
 const named = new Set(Object.values(GROUPS).flat());
+GROUPS.mixed = [
+  ...new Set(set.vectors.filter((vector) => MIXED.has(vector.id)).flatMap((v) => v.targets)),
+];
 
 export const groupTargets = (group) =>
   group === 'rest' ? ALL_TARGETS.filter((target) => !named.has(target)) : GROUPS[group];
 
 export const rowKey = (id, target) => `${id}@${target}`;
 
-export function partRows(targets, [index, count]) {
+export function partRows(targets, [index, count], group = undefined) {
   if (!Number.isInteger(count) || !Number.isInteger(index) || index < 1 || index > count)
     throw new TypeError(`part [${index}, ${count}] is not one of 1 to ${count}`);
   const keys = set.vectors
+    .filter((vector) => MIXED.has(vector.id) === (group === 'mixed'))
     .flatMap((vector) =>
       vector.targets
         .filter((target) => targets.includes(target))
