@@ -212,6 +212,7 @@ export async function start({
     clear();
     return go(guest);
   }
+  const asked = at.hash;
   let entry = 'follow.js';
   try {
     const { takeFollow } = await follow();
@@ -226,7 +227,7 @@ export async function start({
     if (trip === 'os') forgetTrip(storage);
   } catch (error) {
     if (trip === 'fresh' && osTripped(storage, entry, error))
-      return go(`${await target()}${at.hash}`);
+      return go(`${await target()}${asked}`);
     hand.forgetHandOffs();
     console.error(error);
     fail(undefined, undefined, explain(error, await check(), worker()));

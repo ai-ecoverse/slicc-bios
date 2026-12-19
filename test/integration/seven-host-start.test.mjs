@@ -258,6 +258,30 @@ for (const [entry, label, modules, failed, logged] of [
   });
 }
 
+test('start(): a follower that fails to import keeps its follow link for the restore, though the page already took it from the address', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const here = new URL(
+    'https://seven.sliccy.ai/os/#follow=https%3A%2F%2Fwww.sliccy.ai%2Fjoin%2Fj1&keep=1'
+  );
+  const visits = [];
+  const { calls } = await boot(here.href, {
+    at: here,
+    storage: () => memory(),
+    go: (url) => visits.push(url),
+    follow: async () => ({
+      takeFollow: () => {
+        here.hash = 'keep=1';
+        return true;
+      },
+    }),
+    follower: unparsed,
+  });
+  assert.deepEqual(calls.slice(-3), ['seat', 'clearHandOff', 'target']);
+  assert.deepEqual(visits, [
+    'https://bios.test/#follow=https%3A%2F%2Fwww.sliccy.ai%2Fjoin%2Fj1&keep=1',
+  ]);
+});
+
 test('start(): once the restored UI loads it clears the marker, so a later failure gets its own restore', async (t) => {
   t.mock.method(console, 'warn', () => {});
   const trip = memory();
