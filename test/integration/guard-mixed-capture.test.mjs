@@ -110,6 +110,24 @@ test('a screenshot the guard can’t measure, or that the page changes under, is
   });
   const again = await archived.request('Page.captureSnapshot', {}, third);
   assert.match(again.error?.message ?? '', REFUSED, 'an archive of a page that turned mixed');
+  const swapped = mixedBrowser(t, { child: null });
+  swapped.targets.get('top').frames.push({ id: 'blank', parentId: 'top', url: 'about:blank' });
+  const fourth = await swapped.attach('top');
+  swapped.replies.set('Page.captureScreenshot', () => {
+    const frames = swapped.targets.get('top').frames;
+    frames.splice(
+      frames.findIndex((frame) => frame.id === 'blank'),
+      1
+    );
+    swapped.page('blank', LATE.url, { type: 'iframe', parentId: 'top', parentFrameId: 'top' });
+    return { data: swapped.scene.shot };
+  });
+  const moved = await swapped.request('Page.captureScreenshot', {}, fourth);
+  assert.match(
+    moved.error?.message ?? '',
+    REFUSED,
+    'a child that moved out of process unannounced'
+  );
 });
 
 test('a screencast frame the guard can’t repaint is dropped and acknowledged', async (t) => {

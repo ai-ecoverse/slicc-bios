@@ -277,8 +277,8 @@ export class Mixed {
   }
 
   seen(measured) {
-    const { page, mixed, remote, stamp } = measured;
-    return { seen: page.revision, mixed, remote, stamp };
+    const { page, mixed, alone, stamp } = measured;
+    return { seen: page.revision, mixed, alone, stamp };
   }
 
   shown(cast, message) {
@@ -386,7 +386,7 @@ export class Mixed {
   }
 
   settled(seen, guardian) {
-    return !seen.mixed && !seen.remote && seen.stamp === guardian.revision;
+    return seen.alone && !seen.mixed && seen.stamp === guardian.revision;
   }
 
   async frame(message, session, guardian) {

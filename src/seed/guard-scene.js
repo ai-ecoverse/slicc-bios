@@ -302,7 +302,7 @@ export class Scene {
     }
     const page = { frames: this.shown, revision: this.revision };
     if (this.viewport) page.viewport = this.viewport;
-    const remote = this.frames.some((frame) => this.docs.get(frame.id) !== this.host);
-    return { page, mixed, remote, visual: this.visual, addressed, stamp: this.stamp };
+    const alone = this.frames.length === 1;
+    return { page, mixed, alone, visual: this.visual, addressed, stamp: this.stamp };
   }
 }
