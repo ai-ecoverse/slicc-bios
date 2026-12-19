@@ -428,7 +428,8 @@ class Guard {
       if (method === 'Target.createTarget') this.creating += 1;
       const { id, sessionId } = message;
       return this.connection.send(
-        JSON.stringify({ id, method, params: message.params, ...scoped(sessionId) })
+        JSON.stringify({ id, method, params: message.params, ...scoped(sessionId) }),
+        message.project?.before?.mixed === true
       );
     }
     this.calls.delete(requestKey(message));

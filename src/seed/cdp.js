@@ -21,6 +21,8 @@ export const MISSING = {
 export const PORT_CLOSED = "this browser's DevTools port didn't answer: it may have closed";
 export const OPEN_WAIT = 10000;
 const ANNOUNCED = -1;
+const CAPTURE_IDS = 0x60000000;
+const PAINT_WAIT = 10000;
 const NOT_FOUND = -32601;
 
 function command(text) {
@@ -563,6 +565,51 @@ export function extensionConnection(host, every) {
   return connection;
 }
 
+function portCaptures(ws, timers, deliver) {
+  const pending = new Map();
+  let next = CAPTURE_IDS;
+  return {
+    send(text, message, mixed) {
+      const { id, method, sessionId } = message;
+      const shot = mixed && method === 'Page.captureScreenshot' && id !== undefined;
+      if (!shot && !(id >= CAPTURE_IDS)) {
+        ws.send(text);
+        return id;
+      }
+      if (next > 0x7fffffff) throw new Error('DevTools port capture IDs exhausted');
+      const wire = next++;
+      ws.send(JSON.stringify({ ...message, id: wire }));
+      const timer =
+        shot &&
+        timers.setTimeout(() => {
+          pending.delete(wire);
+          const error = {
+            code: -32000,
+            message: `slicc: refused: the browser did not return a screenshot within ${PAINT_WAIT / 1000} seconds`,
+          };
+          deliver(JSON.stringify({ id, sessionId, error }));
+        }, PAINT_WAIT);
+      pending.set(wire, { id, sessionId, timer });
+      return wire;
+    },
+    restore(message) {
+      const request = pending.get(message.id);
+      if (!request) return false;
+      if (message.sessionId === undefined && message.error?.code === -32001)
+        message.sessionId = request.sessionId;
+      if (message.sessionId !== request.sessionId) return false;
+      pending.delete(message.id);
+      timers.clearTimeout(request.timer);
+      message.id = request.id;
+      return true;
+    },
+    close() {
+      for (const { timer } of pending.values()) timers.clearTimeout(timer);
+      pending.clear();
+    },
+  };
+}
+
 export function devtoolsConnection(
   url,
   { socket = (at) => new WebSocket(at), timers = globalThis } = {}
@@ -570,7 +617,12 @@ export function devtoolsConnection(
   return new Promise((resolve, reject) => {
     const ws = socket(url);
     const attaching = new Set();
+    const captures = portCaptures(ws, timers, (text) => connection.onmessage?.(text));
     let open = false;
+    const stop = () => {
+      open = false;
+      captures.close();
+    };
     const refuse = () => {
       timers.clearTimeout(timer);
       ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
@@ -581,15 +633,15 @@ export function devtoolsConnection(
     const connection = {
       onmessage: null,
       onclose: null,
-      send(text) {
+      send(text, mixed = false) {
         if (!open) return;
-        const { id, method } = command(text);
-        if (method === 'Target.setAutoAttach') attaching.add(id);
-        ws.send(text);
+        const message = command(text);
+        const wire = captures.send(text, message, mixed);
+        if (message.method === 'Target.setAutoAttach') attaching.add(wire);
       },
       close() {
         if (!open) return;
-        open = false;
+        stop();
         ws.close();
       },
     };
@@ -601,18 +653,18 @@ export function devtoolsConnection(
       open = true;
       ws.onclose = ({ reason }) => {
         if (!open) return;
-        open = false;
+        stop();
         connection.onclose?.(reason || PORT_CLOSED);
       };
       ws.onmessage = ({ data }) => {
         const message = command(data);
         if (message.id === ANNOUNCED) return;
-        const refused = attaching.delete(message.id) && message.error?.code === NOT_FOUND;
-        connection.onmessage?.(
-          refused
-            ? JSON.stringify({ ...message, error: { ...message.error, message: NO_AUTO_ATTACH } })
-            : data
-        );
+        const wire = message.id;
+        const remapped = wire >= CAPTURE_IDS;
+        if (remapped && !captures.restore(message)) return;
+        const refused = attaching.delete(wire) && message.error?.code === NOT_FOUND;
+        if (refused) message.error.message = NO_AUTO_ATTACH;
+        connection.onmessage?.(remapped || refused ? JSON.stringify(message) : data);
       };
       ws.send(JSON.stringify({ id: ANNOUNCED, method: 'Slicc.action', params: {} }));
       resolve(connection);

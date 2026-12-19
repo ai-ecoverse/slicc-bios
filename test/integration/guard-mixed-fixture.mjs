@@ -33,8 +33,8 @@ const box = (x, y, width = 96, height = 64) => ({
   flat: true,
 });
 
-export function mixedBrowser(t, { child = VAULT_FRAME, frames = [], route } = {}) {
-  const browser = fakeBrowser(t, { route });
+export function mixedBrowser(t, { child = VAULT_FRAME, frames = [], route, protect } = {}) {
+  const browser = fakeBrowser(t, { route, protect });
   browser.page('top', TOP, {
     frames: [
       { id: 'top', url: TOP, securityOrigin: origin(TOP), loaderId: 'top-1' },

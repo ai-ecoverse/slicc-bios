@@ -66,6 +66,14 @@ test('a DevTools port that arrives late is picked up when the browser announces 
 
 const holding = (url) => `(() => {
   const Real = globalThis.WebSocket;
+  const recent = [];
+  let next = 0;
+  const note = (line) => {
+    recent.push(line);
+    if (recent.length > 120) recent.shift();
+  };
+  const pending = new Map();
+  globalThis.portMethods = () => ({ pending: [...pending], recent });
   globalThis.WebSocket = class extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -76,6 +84,7 @@ const holding = (url) => `(() => {
       if (at !== ${JSON.stringify(url)}) return new Real(at, protocols);
       const asked = new Map();
       this.asked = asked;
+      this.port = ++next;
       this.real = new Real(at);
       this.real.onopen = (event) => this.onopen?.(event);
       this.real.onerror = (event) => this.onerror?.(event);
@@ -90,21 +99,29 @@ const holding = (url) => `(() => {
         const message = JSON.parse(data);
         const method = asked.get(message.id);
         asked.delete(message.id);
+        const key = this.port + ':' + (message.sessionId ?? '') + ':' + message.id;
+        pending.delete(key);
+        if (method && method !== 'Target.getTargets') note(key + ' ' + method + ' ' + (message.error?.code ?? 'answered'));
         if (method === 'Fetch.enable' && message.result) message.result.holdsDocuments = true;
         if (method === 'DOM.getDocument') crestLike(message.result?.root);
-        this.onmessage?.({ data: method ? JSON.stringify(message) : data });
+        const changed = method === 'Fetch.enable' || method === 'DOM.getDocument';
+        this.onmessage?.({ data: changed ? JSON.stringify(message) : data });
       };
     }
     send(text) {
       const { id, method, sessionId } = JSON.parse(text);
+      const key = this.port + ':' + (sessionId ?? '') + ':' + id;
+      if (method !== 'Target.getTargets') note(key + ' ' + method + ' sent');
       if (method === 'Target.setAutoAttach' && sessionId) {
+        note(key + ' ' + method + ' -32601');
         const error = { code: -32601, message: "'Target.setAutoAttach' wasn't found" };
         queueMicrotask(() =>
           this.onmessage?.({ data: JSON.stringify({ id, sessionId, error }) })
         );
         return;
       }
-      if (method === 'Fetch.enable' || method === 'DOM.getDocument') this.asked.set(id, method);
+      pending.set(key, method);
+      this.asked.set(id, method);
       this.real.send(text);
     }
     close() {
@@ -113,13 +130,19 @@ const holding = (url) => `(() => {
   };
 })();`;
 
-test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot after the guard blocks the frame from loading seven either paints without it or is refused', {
-  skip: 'https://github.com/ai-ecoverse/slicc-bios/issues/2685',
-}, async (t) => {
+test('a browser that attests holdsDocuments paints past a listed frame, takes input, and its screenshot after the guard blocks the frame from loading seven either paints without it or is refused', async (t) => {
   const page = await chrome.page(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: define(browser) });
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: holding(browser) });
   await boot(page);
+  const methods = () => page.evaluate(() => JSON.stringify(globalThis.portMethods()));
+  const stage = async (text, ms) => {
+    try {
+      await shows(page, text, ms);
+    } catch (error) {
+      throw new Error(`${error.message}; DevTools commands: ${await methods()}`);
+    }
+  };
   const framed = new URL('/framed-inner.html', chrome.url);
   framed.hostname = 'inner.frame.test';
   const outer = new URL('/framed-outer.html', chrome.url);
@@ -144,14 +167,14 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
   const loaded = await chrome.cdp.send(
     'Runtime.evaluate',
     {
-      expression: `new Promise((done) => { const go = () => { const f = document.querySelectorAll('iframe')[1]; f.onload = () => done('loaded'); setTimeout(() => done('no load in 10 s'), 10000); f.src = ${JSON.stringify(control.href)}; }; document.readyState === 'complete' ? go() : addEventListener('load', go); })`,
+      expression: `new Promise((done) => { const timer = setTimeout(() => done('no marker load; parent ' + document.readyState), 10000); const go = () => { const f = document.querySelectorAll('iframe')[1]; f.onload = () => { clearTimeout(timer); done('loaded'); }; f.src = ${JSON.stringify(control.href)}; }; document.readyState === 'complete' ? go() : addEventListener('load', go); })`,
       awaitPromise: true,
       returnByValue: true,
     },
     unguarded.sessionId
   );
   assert.equal(loaded.result?.value, 'loaded', 'unguarded, the marker frame loads');
-  const controlTree = await committedFrames(unguarded.sessionId);
+  const controlTree = await unguarded.frameURLs();
   const captured = await chrome.cdp.send(
     'Page.captureScreenshot',
     { format: 'png' },
@@ -171,14 +194,14 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     page,
     `playwright-cli --runtime devtools open about:blank && playwright-cli --runtime devtools goto ${outer.href} && playwright-cli --runtime devtools screenshot --filename=/tmp/framed.png; echo painted-$?`
   );
-  await shows(page, 'painted-0');
+  await stage('painted-0');
   const framedPixels = colors(await opfsFile(page, '/tmp/framed.png'));
   assert.ok(
     framedPixels.ordinary > MIN_PIXELS && framedPixels.marker === 0,
     `the ordinary screenshot shows the parent and no marker: ${JSON.stringify(framedPixels)}`
   );
   await run(page, 'playwright-cli --runtime devtools press Tab; echo pressed-$?');
-  await shows(page, 'pressed-0');
+  await stage('pressed-0');
   const moved = marker('guarded');
   const { targetInfos } = await chrome.cdp.send('Target.getTargets');
   const driven = targetInfos.filter((info) => info.type === 'page' && info.url === outer.href);
@@ -188,7 +211,7 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     page,
     `playwright-cli --runtime devtools eval "document.querySelector('iframe').src = '${moved.href}'; 'src' + '-set'" > /tmp/eval.out 2>&1; e=$?; n=$(grep -c src-set /tmp/eval.out); echo "evaled-$((e + 100)) set-$((n + 10))"`
   );
-  await shows(page, 'evaled-1');
+  await stage('evaled-1');
   assert.match(await screen(page), /evaled-100 set-11\b/);
   await eventually(() =>
     assert.ok(
@@ -196,12 +219,25 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
       `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
     )
   );
+  const { result: paintState } = await chrome.cdp.send(
+    'Runtime.evaluate',
+    {
+      expression:
+        '({visibility:document.visibilityState,ready:document.readyState,focused:document.hasFocus()})',
+      returnByValue: true,
+    },
+    watched.sessionId
+  );
+  t.diagnostic(`parent before the screenshot after the block: ${JSON.stringify(paintState.value)}`);
   await run(
     page,
-    `rm -f /tmp/moved.png; out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png 2>&1); code=$?; clear; echo "shot-exit-$code"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -qi 'timed out' && echo shot-timed-out; [ -s /tmp/moved.png ] && echo shot-file-written; echo "ended-$((40 + 2))"`
+    `rm -f /tmp/moved.png; out=$(playwright-cli --runtime devtools screenshot --filename=/tmp/moved.png 2>&1); code=$?; clear; echo "shot-exit-$code"; echo "$out" | grep -o 'slicc: refused.*' | head -1 | sed 's/^/shot-said: /'; echo "$out" | grep -Eqi 'timed out|timeout' && echo shot-timed-out; [ -s /tmp/moved.png ] && echo shot-file-written; echo "ended-$((40 + 2))"`
   );
-  await shows(page, 'ended-42', 120000);
+  await stage('ended-42', 120000);
   const seen = await screen(page);
+  t.diagnostic(
+    `screenshot ${/shot-exit-0\b/.test(seen) ? 'painted' : 'did not paint'}; DevTools commands: ${await methods()}`
+  );
   assert.doesNotMatch(seen, /shot-timed-out/, seen);
   const painted = /shot-exit-0\b/.test(seen);
   if (painted) {
@@ -219,11 +255,11 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     watched.blocked.includes(moved.href),
     `the guard blocked the marker load: ${JSON.stringify(watched.blocked)}`
   );
-  const drivenTree = await committedFrames(watched.sessionId);
+  const drivenTree = await watched.frameURLs();
   assert.equal(
     [...watched.committed, ...drivenTree].includes(moved.href),
     false,
-    `no frame committed the protected marker while the frame moved and the screenshot ran: ${JSON.stringify({ committed: watched.committed, tree: drivenTree, discovered: watched.discovered })}`
+    `no frame committed the protected marker while the frame moved and the screenshot ran: ${JSON.stringify({ committed: watched.committed, tree: drivenTree })}`
   );
 });
 
@@ -271,17 +307,37 @@ async function committedFrames(sessionId) {
 
 async function frames(t, targetId) {
   const { sessionId } = await chrome.cdp.send('Target.attachToTarget', { targetId, flatten: true });
-  const watch = { sessionId, committed: [], discovered: [], blocked: [] };
-  const children = new Set();
+  const sessions = new Set([sessionId]);
+  const enabled = [];
+  const watch = {
+    sessionId,
+    committed: [],
+    blocked: [],
+    frameURLs: async () => {
+      const urls = (await Promise.all([...sessions].map(committedFrames))).flat();
+      assert.deepEqual(
+        (await Promise.all(enabled)).filter(Boolean),
+        [],
+        'child-frame observation failed'
+      );
+      return urls;
+    },
+  };
   const urls = new Map();
   t.after(
     chrome.cdp.on(({ method, params, sessionId: from }) => {
-      const info = params?.targetInfo;
-      if (/^Target\.(?:targetCreated|targetInfoChanged)$/.test(method) && info?.type === 'iframe') {
-        if (info.parentId === targetId || children.has(info.parentId)) children.add(info.targetId);
-        if (children.has(info.targetId) && info.url) watch.discovered.push(info.url);
+      if (!sessions.has(from)) return;
+      if (method === 'Target.attachedToTarget') {
+        sessions.add(params.sessionId);
+        enabled.push(
+          chrome.cdp.send('Page.enable', {}, params.sessionId).then(
+            () => null,
+            (error) => error.message
+          )
+        );
+        watch.committed.push(params.targetInfo.url);
       }
-      if (from !== sessionId) return;
+      if (method === 'Target.detachedFromTarget') sessions.delete(params.sessionId);
       if (method === 'Page.frameNavigated') watch.committed.push(params.frame.url);
       if (method === 'Network.requestWillBeSent') urls.set(params.requestId, params.request.url);
       if (method === 'Network.loadingFailed' && /BLOCKED_BY_CLIENT/.test(params.errorText))
@@ -289,7 +345,16 @@ async function frames(t, targetId) {
     })
   );
   t.after(() => chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}));
-  await chrome.cdp.send('Target.setDiscoverTargets', { discover: true });
+  await chrome.cdp.send(
+    'Target.setAutoAttach',
+    {
+      autoAttach: true,
+      flatten: true,
+      waitForDebuggerOnStart: false,
+      filter: [{ type: 'iframe' }, { exclude: true }],
+    },
+    sessionId
+  );
   for (const method of ['Page.enable', 'Network.enable'])
     await chrome.cdp.send(method, {}, sessionId);
   return watch;
