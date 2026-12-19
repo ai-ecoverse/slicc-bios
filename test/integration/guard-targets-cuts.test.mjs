@@ -178,15 +178,12 @@ test('target events about targets the client never saw stay out, the rest pass, 
   await refused(browser, 'Runtime.evaluate', {}, 'never-handed-out', UNGUARDED);
   browser.page('closing', ORDINARY);
   const closing = await browser.attach('closing');
-  const guardian = browser.guardian('closing');
-  browser.sessions.delete(closing);
-  browser.replies.set('Target.detachFromTarget', ({ sessionId }) => {
-    if (!browser.sessions.delete(sessionId))
-      return { error: { code: -32602, message: 'No session with given id' } };
-    browser.emit({ method: 'Target.detachedFromTarget', params: { sessionId } });
-    return {};
+  browser.replies.set('Target.detachFromTarget', 'hold');
+  browser.replies.set('Target.getTargetInfo', () => ({ error: { message: 'No target' } }));
+  browser.emit({
+    method: 'Target.detachedFromTarget',
+    params: { sessionId: browser.guardian('closing') },
   });
-  browser.emit({ method: 'Target.detachedFromTarget', params: { sessionId: guardian } });
   for (let i = 0; i < 4; i += 1) await flush();
   await refused(browser, 'Page.enable', {}, closing, GONE);
 });

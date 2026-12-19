@@ -306,5 +306,5 @@ test('a session Chrome no longer knows is answered with Chrome’s own error and
   browser.emit({ id: asked.id, error: gone });
   const reply = await pending;
   assert.deepEqual([reply.sessionId, reply.error], [session, gone]);
-  await refused(browser, 'Runtime.enable', {}, session, UNGUARDED);
+  await refused(browser, 'Runtime.enable', {}, session, gone.message);
 });

@@ -669,15 +669,20 @@ class Guard {
     return false;
   }
 
+  async ended(targetId) {
+    const dropped = [...this.sessions].filter(([, entry]) => entry.targetId === targetId);
+    const { result, error } = await this.internal('Target.getTargetInfo', { targetId });
+    if (error || result?.targetInfo?.targetId !== targetId)
+      for (const [sessionId] of dropped) remember(this.retired, sessionId);
+  }
+
   cutTarget(targetId) {
     this.cut.add(targetId);
     this.serial(() => {
       for (const [sessionId, entry] of this.sessions) {
         if (entry.targetId !== targetId) continue;
         this.sessions.delete(sessionId);
-        void this.internal('Target.detachFromTarget', { sessionId }, entry.parent).then(
-          ({ error }) => /session/i.test(error?.message ?? '') && remember(this.retired, sessionId)
-        );
+        void this.internal('Target.detachFromTarget', { sessionId }, entry.parent);
         const params = { sessionId, targetId };
         this.deliver({ method: 'Target.detachedFromTarget', params, ...scoped(entry.parent) });
       }
@@ -735,7 +740,10 @@ class Guard {
     if (!call) return;
     this.calls.delete(requestKey(call));
     const session = call.sessionId === undefined ? null : this.sessions.get(call.sessionId);
-    if (lost && session) this.sessions.delete(call.sessionId) && this.lanes.delete(call.sessionId);
+    if (lost && session && this.sessions.delete(call.sessionId)) {
+      this.lanes.delete(call.sessionId);
+      remember(this.retired, call.sessionId);
+    }
     if (call.sessionId !== undefined && (!session || this.cut.has(session.targetId)))
       return this.refuse(call, PROTECTED);
     const emulated = call.method === 'Target.setAutoAttach' && session?.type !== 'tab';
@@ -889,8 +897,11 @@ class Guard {
     if (method === 'Target.attachedToTarget') return this.attachedEvent(message);
     if (method === 'Target.detachedFromTarget') {
       if (this.peeks.delete(params.sessionId)) return;
-      if (this.privates.has(params.sessionId))
-        return this.lose(this.privates.get(params.sessionId), false);
+      const lost = this.privates.get(params.sessionId);
+      if (lost) {
+        void this.ended(lost);
+        return this.lose(lost, false);
+      }
       if (!this.sessions.delete(params.sessionId)) return;
       remember(this.retired, params.sessionId);
       this.lanes.delete(params.sessionId);
