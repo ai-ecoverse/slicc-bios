@@ -10,6 +10,7 @@ import {
   TAB_PREFIX,
 } from './guard.js';
 import { isHeld, LINKED, MARK } from './held.js';
+import { PAINT_WAIT } from './limits.js';
 
 const RUNTIMES = ['extension', 'devtools'];
 
@@ -22,7 +23,6 @@ export const PORT_CLOSED = "this browser's DevTools port didn't answer: it may h
 export const OPEN_WAIT = 10000;
 const ANNOUNCED = -1;
 const CAPTURE_IDS = 0x60000000;
-const PAINT_WAIT = 10000;
 const NOT_FOUND = -32601;
 
 function command(text) {

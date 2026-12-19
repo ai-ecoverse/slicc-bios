@@ -273,6 +273,7 @@ export class Mixed {
     if (!surface && !input) return this.facts(session, guardian, message.sessionId);
     return this.measure(session, guardian, message.sessionId, {
       boxes: CAPTURES.has(message.method),
+      visibility: message.method === 'Page.captureScreenshot',
       point: Number.isFinite(given.x) && Number.isFinite(given.y) ? given : null,
       focus: asked === 'Input.dispatchKeyEvent',
     });

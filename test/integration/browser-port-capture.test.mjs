@@ -60,7 +60,7 @@ test('a browser port that never returns the screenshot gives one refusal; a late
   ]);
 });
 
-test('only a screenshot of a protected-frame page gets a paint deadline; a slow ordinary frame still paints', async (t) => {
+test('on a visible page only a protected-frame screenshot gets a paint deadline; a slow ordinary frame still paints', async (t) => {
   const { client, ws } = await port(t);
   const browser = mixedBrowser(t, {
     protect(raw, ...args) {
@@ -75,6 +75,10 @@ test('only a screenshot of a protected-frame page gets a paint deadline; a slow 
       { id: 'inner', parentId: 'plain', url: OTHER, loaderId: 'inner' },
     ],
   });
+  const evaluate = browser.replies.get('Runtime.evaluate');
+  browser.replies.set('Runtime.evaluate', (params) =>
+    params.expression === 'document.hidden' ? { result: { value: false } } : evaluate(params)
+  );
   const plain = await browser.attach('plain');
   const mixed = await browser.attach('top');
   browser.replies.set('Page.captureScreenshot', 'hold');
@@ -84,7 +88,10 @@ test('only a screenshot of a protected-frame page gets a paint deadline; a slow 
   await flush();
   const shots = browser.sent.filter(({ method }) => method === 'Page.captureScreenshot');
   assert.deepEqual(new Set(shots.map((shot) => shot.sessionId)), new Set([plain, mixed]));
-  t.mock.timers.tick(15000);
+  t.mock.timers.tick(9999);
+  await flush();
+  assert.deepEqual(replies(), [], 'neither capture was refused before the ten-second deadline');
+  t.mock.timers.tick(5001);
   await flush();
   assert.deepEqual(
     replies().map((reply) => reply.sessionId),

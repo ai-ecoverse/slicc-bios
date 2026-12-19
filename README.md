@@ -191,6 +191,8 @@ playwright-cli open https://example.com && playwright-cli snapshot
 
 Every connection goes through SLICC's guard, which keeps SLICC's pages, the vault and `sliccy.ai` out of reach (no driving, reading, closing, cookies or storage) and holds sign-in popups for life so no program reads a token. The **Browser** panel shows the tabs programs drive and what they did. See [slicc-cdp](https://github.com/ai-ecoverse/slicc-cdp) for the commands and [slicc-browsers](https://github.com/ai-ecoverse/slicc-browsers) for what counts as protected.
 
+A driven background tab can take a Puppeteer click without being brought to the front. Attaching a client does not make the tab report that it is visible. `playwright-cli screenshot` first tries to capture it in place. If a hidden tab hasn't drawn the image in 10 seconds, SLICC refuses the screenshot and discards any late image. Run `playwright-cli tab-select <index> --foreground` and retry when you want to switch tabs.
+
 Seven uses the same slicc-browsers engine as the CLI and extension to classify URLs, targets, frames, isolated worlds, cookie domains and storage keys. Seven decides what to expose on its connections: when it can’t tell a tab apart from SLICC’s pages, it leaves the tab out.
 - **Hidden tabs:** a tab that is on a protected page doesn't show up in target lists and can't be attached. A step back in history onto a protected page is refused.
 - **During sign-in:** the popup stays hidden even after it changes sites. When slicc-extension or the browser’s DevTools port identifies the popup by its marker, an unrelated cross-origin tab SLICC opens with `noopener` stays drivable there. A linked browser or an extension that can’t identify the popup by its marker can also hold those other tabs for life.
