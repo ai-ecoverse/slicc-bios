@@ -101,18 +101,18 @@ function clearTrip(store) {
     console.warn(`seed repair: ./seven-host.js served=${previous[1]} expected=${servedHost()}`);
 }
 
-export function tripped(worker, storage, incomplete = false) {
+export function tripped(worker, storage, cause) {
   try {
     const store = storage();
-    if (!incomplete && worker()) {
+    if (!cause && worker()) {
       clearTrip(store);
       return false;
     }
     if (store.getItem(RETRIED)) return false;
-    if (incomplete) {
+    if (cause) {
       const digest = servedHost();
       store.setItem(RETRIED, `host:${digest}`);
-      console.warn(`seed repair: ./seven-host.js served=${digest} expected=unknown`);
+      console.warn(`seed repair: ./seven-host.js served=${digest} expected=unknown cause=${cause}`);
     } else store.setItem(RETRIED, String(Date.now()));
     return true;
   } catch {
@@ -147,20 +147,25 @@ export async function start({
     .then((module) =>
       typeof module?.refusesBoot === 'function' && typeof module.notSeven === 'function'
         ? { module }
-        : { incomplete: true, error: new TypeError('seven-host.js did not provide the host check') }
+        : {
+            cause: 'missing-exports',
+            error: new TypeError('seven-host.js did not provide the host check'),
+          }
     )
-    .catch((error) => ({ error }));
+    .catch((error) => ({
+      cause: 'import-rejected',
+      error: error ?? new Error('seven-host.js import was rejected without a reason'),
+    }));
   if (guard.module?.refusesBoot(at)) {
     forgetTrip(storage);
     return guard.module.notSeven(doc, at.origin);
   }
-  if ((guard.module || guard.incomplete || !worker()) && tripped(worker, storage, guard.incomplete))
-    return go(`${await target()}${at.hash}`);
+  if (tripped(worker, storage, guard.cause)) return go(`${await target()}${at.hash}`);
   if (!guard.module) {
-    const hand = await Promise.resolve()
+    await Promise.resolve()
       .then(handoff)
-      .catch(() => null);
-    hand?.forgetHandOffs();
+      .then((hand) => hand.forgetHandOffs())
+      .catch(() => {});
     console.error(guard.error);
     return fail(undefined, undefined, explain(guard.error, await check(), worker()));
   }

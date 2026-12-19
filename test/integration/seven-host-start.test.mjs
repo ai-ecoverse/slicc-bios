@@ -7,6 +7,7 @@ import {
   boot,
   ELSEWHERE,
   EXCLUDED,
+  fakeDocument,
   imported,
   memory,
   PILOT,
@@ -90,14 +91,17 @@ test('start(): a refusal removes every hand-off key and the trip marker it finds
   }
 });
 
-test('start(): when the host check can’t load on a page seven’s service worker controls, seven fails closed with its refusal page and starts nothing', async (t) => {
+test('start(): a controlled page returns through the BIOS once for a rejected host import, then refuses if the import still fails', async (t) => {
   const logged = [];
   t.mock.method(console, 'error', (error) => logged.push(error.message));
-  const { calls, shown: page } = await boot('https://seven.sliccy.ai/', {
-    host: async () => {
-      throw new TypeError('Failed to resolve module specifier');
-    },
-  });
+  const trip = memory();
+  const options = {
+    storage: () => trip,
+    host: () => Promise.reject(new TypeError('Failed to resolve module specifier')),
+  };
+  const href = 'https://seven.sliccy.ai/';
+  assert.deepEqual((await boot(href, options)).calls, ['host', 'target', 'go']);
+  const { calls, shown: page } = await boot(href, options);
   assert.deepEqual(calls, ['host', 'handoff', 'forgetHandOffs', 'check', 'fail']);
   assert.deepEqual(logged, ['Failed to resolve module specifier']);
   assert.deepEqual(page.text, [
@@ -105,35 +109,66 @@ test('start(): when the host check can’t load on a page seven’s service work
   ]);
 });
 
-test('start(): an incomplete host module gets one BIOS repair before the real host check decides whether to boot', async (t) => {
-  const seen = [];
-  t.mock.method(console, 'warn', (line) => seen.push(line));
-  const before = 'a'.repeat(64);
-  const after = 'b'.repeat(64);
-  let digest = before;
-  t.mock.method(performance, 'getEntriesByName', (url, kind) => {
-    assert.equal(new URL(url).pathname.endsWith('/seven-host.js'), true);
-    assert.equal(kind, 'resource');
-    return [{ initiatorType: 'script', serverTiming: [{ name: 'host', description: digest }] }];
+const missing = () => import('data:text/javascript,export {};');
+const rejected = () => import('data:text/javascript,throw undefined;');
+
+for (const [cause, host] of [
+  ['missing-exports', missing],
+  ['import-rejected', rejected],
+]) {
+  test(`start(): ${cause} gets one BIOS restore before the real host check decides whether to boot`, async (t) => {
+    const seen = [];
+    t.mock.method(console, 'warn', (line) => seen.push(line));
+    const before = 'a'.repeat(64);
+    const after = 'b'.repeat(64);
+    let digest = before;
+    t.mock.method(performance, 'getEntriesByName', (url, kind) => {
+      assert.equal(new URL(url).pathname.endsWith('/seven-host.js'), true);
+      assert.equal(kind, 'resource');
+      return [{ initiatorType: 'script', serverTiming: [{ name: 'host', description: digest }] }];
+    });
+    const trip = memory();
+    const visits = [];
+    const options = { storage: () => trip, go: (url) => visits.push(url) };
+    const href = 'https://lease-pilot.sliccy.ai/os/#keep=1';
+    const first = await boot(href, { ...options, host });
+    assert.deepEqual(visits, ['https://bios.test/#keep=1']);
+    assert.deepEqual(first.calls, ['host', 'target']);
+    assert.equal(trip.getItem('slicc-os.uncontrolled'), `host:${before}`);
+    digest = after;
+    const second = await boot(href, options);
+    assert.deepEqual(second.shown, refusal('https://lease-pilot.sliccy.ai'));
+    assert.deepEqual(trip.keys(), []);
+    const allowed = await boot('https://seven.sliccy.ai/os/', options);
+    assert.equal(allowed.calls.at(-1), 'os');
+    assert.deepEqual(seen, [
+      `seed repair: ./seven-host.js served=${before} expected=unknown cause=${cause}`,
+      `seed repair: ./seven-host.js served=${before} expected=${after}`,
+    ]);
   });
-  const trip = memory();
-  const visits = [];
-  const options = { storage: () => trip, go: (url) => visits.push(url) };
-  const href = 'https://lease-pilot.sliccy.ai/os/#keep=1';
-  const first = await boot(href, { ...options, host: async () => ({}) });
-  assert.deepEqual(visits, ['https://bios.test/#keep=1']);
-  assert.deepEqual(first.calls, ['host', 'target']);
-  assert.equal(trip.getItem('slicc-os.uncontrolled'), `host:${before}`);
-  digest = after;
-  const second = await boot(href, options);
-  assert.deepEqual(second.shown, refusal('https://lease-pilot.sliccy.ai'));
-  assert.deepEqual(trip.keys(), []);
-  const allowed = await boot('https://seven.sliccy.ai/os/', options);
-  assert.equal(allowed.calls.at(-1), 'os');
-  assert.deepEqual(seen, [
-    `seed repair: ./seven-host.js served=${before} expected=unknown`,
-    `seed repair: ./seven-host.js served=${before} expected=${after}`,
-  ]);
+}
+
+test('start(): an import rejected with undefined after either kind of repair renders Reload; neither the OS nor a second restore starts', async (t) => {
+  const { refused } = await import('../../src/seed/start.js');
+  t.mock.method(console, 'error', () => {});
+  const href = 'https://seven.sliccy.ai/os/';
+  for (const host of [missing, rejected]) {
+    const trip = memory();
+    const doc = fakeDocument();
+    const options = { storage: () => trip, fail: (_doc, _go, why) => refused(doc, undefined, why) };
+    const first = await boot(href, { ...options, host });
+    assert.deepEqual(first.calls, ['host', 'target', 'go']);
+    const second = await boot(href, { ...options, host: rejected });
+    assert.deepEqual(second.calls, ['host', 'handoff', 'forgetHandOffs', 'check']);
+    assert.deepEqual(shown(doc), {
+      refused: '',
+      text: [
+        'h1: SLICC couldn’t start',
+        'p: SLICC stopped while starting: Error: seven-host.js import was rejected without a reason',
+        'button: Reload',
+      ],
+    });
+  }
 });
 
 test('start(): a host module still incomplete after repair fails closed without redirecting again', async (t) => {

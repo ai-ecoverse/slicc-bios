@@ -1,7 +1,9 @@
 const digest = '(?:[a-f0-9]{64}|unknown)';
 const version = '(?:\\d{1,10}\\.\\d{1,10}\\.\\d{1,10}(?:-(?:alpha|beta|rc)\\.\\d{1,10})?|unknown)';
 const notes = [
-  new RegExp(`^seed repair: \\./seven-host\\.js served=${digest} expected=${digest}$`),
+  new RegExp(
+    `^seed repair: \\./seven-host\\.js served=${digest} expected=${digest}(?: cause=(?:import-rejected|missing-exports))?$`
+  ),
   new RegExp(`^seed repair: version installed=${version} expected=${version}$`),
 ];
 

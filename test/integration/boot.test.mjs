@@ -276,7 +276,7 @@ test('the BIOS restores an incomplete host check once and reaches the terminal w
   const before = sha(broken.replace('./handoff.js', '/os/handoff.js'));
   const restored = await page.evaluate(async () => (await fetch('./seven-host.js')).text());
   const expected = [
-    `seed repair: ./seven-host.js served=${before} expected=unknown`,
+    `seed repair: ./seven-host.js served=${before} expected=unknown cause=missing-exports`,
     `seed repair: version installed=3.7.5 expected=${/^VERSION_ID=(.+)$/m.exec(current)[1]}`,
     `seed repair: ./seven-host.js served=${before} expected=${sha(restored)}`,
   ];

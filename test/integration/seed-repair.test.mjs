@@ -72,8 +72,11 @@ test('row diagnostics forward only complete repair warnings containing digests o
   log('warning', `${good}\n${secret}`);
   log('warning', good.replace('unknown', secret));
   log('warning', good.replace('seven-host.js', 'guard.js'));
+  log('warning', `${good} cause=${secret}`);
   log('warning', version.replace('3.7.5', secret));
   log('warning', good);
+  const rejected = `${good} cause=import-rejected`;
+  log('warning', rejected);
   log('warning', version);
-  assert.deepEqual(notes, [good, version]);
+  assert.deepEqual(notes, [good, rejected, version]);
 });
