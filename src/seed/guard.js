@@ -188,6 +188,7 @@ export function protection(own, { cut = false } = {}) {
     site: (text, options) => url(text, options) || siteDomain(text),
     foreignWorld: safe(matcher.foreignWorld),
     unparseable: safe(matcher.unparseable),
+    zoneHost: safe(matcher.zoneHost),
     inheriting: safe(matcher.inheriting),
   };
 }
@@ -311,7 +312,11 @@ function paramRefusal(is, method, params) {
         ? INHERITED
         : null;
   if (URLED.has(method) && is.url(params.url)) return PROTECTED;
-  const invalid = (url) => !URL.parse(url)?.hostname || is.unparseable(url);
+  const invalid = (url) => {
+    const host = URL.parse(url)?.hostname;
+    if (!host || is.unparseable(url)) return true;
+    return is.zoneHost(host) && is.unparseable(`https://idna-check.${host}/`);
+  };
   if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some(invalid)) return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
   const batch = method === 'Network.setCookies' || method === 'Storage.setCookies';
