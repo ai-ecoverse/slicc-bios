@@ -245,6 +245,27 @@ async function shots(page, name) {
   await page.send('Emulation.setEmulatedMedia', { features: [] });
 }
 
+test('the BIOS restores an incomplete host check once and reaches the terminal without a manual reload', async (t) => {
+  const page = await chrome.page(t);
+  const policy = '/seed/seven-host.js';
+  await page.expose('repairingHost', () => chrome.overrides.delete(policy));
+  chrome.overrides.set(policy, 'export {};');
+  t.after(() => chrome.overrides.delete(policy));
+  await page.init(() => {
+    if (location.pathname.startsWith('/os/') && !sessionStorage.getItem('slicc-os.uncontrolled'))
+      void window.repairingHost('{}');
+  });
+  await page.goto('/');
+  await page.within(120000, () =>
+    document
+      .querySelector('slicc-app')
+      ?.dock?.api?.panels.some((panel) => panel.id.startsWith('terminal:'))
+  );
+  assert.equal(chrome.requests.filter((path) => path === policy).length, 2);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('slicc-os.uncontrolled')), null);
+  assert.deepEqual(page.errors, []);
+});
+
 test('a boot that fails while it runs shows the error, not a claim about its files', async (t) => {
   const page = await chrome.page(t);
   chrome.overrides.set('/seed/os.js', "throw new Error('the UI failed on purpose');\n");

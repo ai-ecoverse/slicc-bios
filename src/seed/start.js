@@ -121,14 +121,22 @@ export async function start({
 } = {}) {
   const guard = await Promise.resolve()
     .then(host)
+    .then((module) =>
+      typeof module?.refusesBoot === 'function' && typeof module.notSeven === 'function'
+        ? { module }
+        : { incomplete: true, error: new TypeError('seven-host.js did not provide the host check') }
+    )
     .catch((error) => ({ error }));
-  if (!guard.error && guard.refusesBoot(at)) {
+  if (guard.module?.refusesBoot(at)) {
     forgetTrip(storage);
-    return guard.notSeven(doc, at.origin);
+    return guard.module.notSeven(doc, at.origin);
   }
-  if ((!guard.error || !worker()) && tripped(worker, storage))
+  if (
+    (guard.module || guard.incomplete || !worker()) &&
+    tripped(guard.incomplete ? () => false : worker, storage)
+  )
     return go(`${await target()}${at.hash}`);
-  if (guard.error) {
+  if (!guard.module) {
     const hand = await Promise.resolve()
       .then(handoff)
       .catch(() => null);

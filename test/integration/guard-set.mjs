@@ -12,7 +12,7 @@ import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { run, summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 import { MIN_EXTENSION_VERSION } from '../../src/seed/extension.js';
-import { boot } from './bios.mjs';
+import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
@@ -450,7 +450,12 @@ export async function guardHost(
       }),
     });
   });
-  await boot(seven);
+  const who = `${path} slot ${slot}`;
+  await booting({ [who]: seven }, who, 'BIOS handoff', async () => {
+    await seven.goto('/');
+    await handedOff(seven);
+  });
+  await booting({ [who]: seven }, who, 'terminal readiness', () => ready(seven));
   const sharedLink = path === 'link' ? await linkFixture(t, seven) : null;
   const setup = async (sources) => {
     const auditForwards = new Function(`return (${sources.audit})`)();
