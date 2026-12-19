@@ -78,12 +78,15 @@ export class Scene {
   }
 
   async discover() {
-    this.frames = flatten((await this.ask('Page.getFrameTree')).frameTree).map(fact);
+    const [tree, { targetInfos = [] }] = await Promise.all([
+      this.ask('Page.getFrameTree'),
+      this.ask('Target.getTargets', {}, null),
+    ]);
+    this.frames = flatten(tree.frameTree).map(fact);
     const root = this.frames[0];
     if (!root?.id) return false;
     delete root.parentId;
     for (const frame of this.frames) this.docs.set(frame.id, this.host);
-    const { targetInfos = [] } = await this.ask('Target.getTargets', {}, null);
     const parentOf = (t) =>
       t.parentFrameId ?? (t.parentId === this.session.targetId ? root.id : t.parentId);
     const known = (id) => this.frames.some((frame) => frame.id === id);
@@ -272,6 +275,7 @@ export class Scene {
   }
 
   async measure({ boxes = false, point = null, focus = false }) {
+    this.stamp = this.guardian.revision;
     if (!(await this.discover()) || !this.classify()) return null;
     const mixed = this.decided.mixed;
     const measuring = mixed && (boxes || point || focus);
@@ -298,6 +302,7 @@ export class Scene {
     }
     const page = { frames: this.shown, revision: this.revision };
     if (this.viewport) page.viewport = this.viewport;
-    return { page, mixed, visual: this.visual, addressed };
+    const remote = this.frames.some((frame) => this.docs.get(frame.id) !== this.host);
+    return { page, mixed, remote, visual: this.visual, addressed, stamp: this.stamp };
   }
 }

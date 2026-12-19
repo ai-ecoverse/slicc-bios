@@ -276,14 +276,19 @@ export class Mixed {
     });
   }
 
+  seen(measured) {
+    const { page, mixed, remote, stamp } = measured;
+    return { seen: page.revision, mixed, remote, stamp };
+  }
+
+  shown(cast, message) {
+    keep(cast.frames, message.params.sessionId, true, 256);
+    return message;
+  }
+
   cast(session, params, measured) {
     if (params === undefined) return;
-    session.cast = {
-      params,
-      seen: measured.page.revision,
-      mixed: measured.mixed,
-      frames: new Map(),
-    };
+    session.cast = { params, ...this.seen(measured), frames: new Map() };
   }
 
   async plan(message, session) {
@@ -354,6 +359,8 @@ export class Mixed {
   async captured(call, message, session, guardian) {
     const { before, params } = call.project;
     if (message.error) return this.g.deliver({ ...message, ...scoped(call.sessionId) });
+    if (this.settled(before, guardian))
+      return this.release(call, message, session, message.result ?? {});
     const after = await this.measure(session, guardian, call.sessionId, {
       boxes: CAPTURES.has(call.method),
     });
@@ -378,16 +385,18 @@ export class Mixed {
     return this.release(call, message, session, { ...result, data });
   }
 
+  settled(seen, guardian) {
+    return !seen.mixed && !seen.remote && seen.stamp === guardian.revision;
+  }
+
   async frame(message, session, guardian) {
     const { params, sessionId } = message;
     const cast = session.cast;
+    if (this.settled(cast, guardian)) return this.shown(cast, message);
     const now = await this.measure(session, guardian, sessionId, { boxes: true });
     const seen = { revision: cast.seen, mixed: cast.mixed };
-    if (now) Object.assign(cast, { seen: now.page.revision, mixed: now.mixed });
-    const shown = (out) => {
-      keep(cast.frames, params.sessionId, true, 256);
-      return out;
-    };
+    if (now) Object.assign(cast, this.seen(now));
+    const shown = (out) => this.shown(cast, out);
     if (now && !now.mixed && !seen.mixed) return shown(message);
     const context = now && {
       ...now.addressed,

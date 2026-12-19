@@ -12,6 +12,13 @@ import {
 } from './guard-mixed-fixture.mjs';
 
 const REFUSED = /^slicc: refused: /;
+const LATE = {
+  id: 'late',
+  parentId: 'top',
+  url: 'https://vault.sliccy.ai/late',
+  securityOrigin: 'https://vault.sliccy.ai',
+  loaderId: 'late-1',
+};
 
 test('a screenshot of a page that embeds the vault comes back with the vault’s box blanked', async (t) => {
   const fills = canvas(t);
@@ -79,14 +86,16 @@ test('a screenshot the guard can’t measure, or that the page changes under, is
   await refused(browser, 'Page.captureScreenshot', {}, session, REFUSED);
   const plain = mixedBrowser(t, { child: null });
   const other = await plain.attach('top');
-  plain.replies.set('Page.captureScreenshot', () => {
-    plain.targets.get('top').frames.push({
-      id: 'late',
-      parentId: 'top',
-      url: 'https://vault.sliccy.ai/late',
-      securityOrigin: 'https://vault.sliccy.ai',
-      loaderId: 'late-1',
+  const arrive = (into) => {
+    into.targets.get('top').frames.push(LATE);
+    into.emit({
+      method: 'Page.frameAttached',
+      sessionId: into.guardian('top'),
+      params: { frameId: 'late', parentFrameId: 'top' },
     });
+  };
+  plain.replies.set('Page.captureScreenshot', () => {
+    arrive(plain);
     plain.scene.owners.late = 12;
     plain.scene.boxes[12] = { x: 1, y: 2, width: 3, height: 4, left: 0, top: 0, flat: true };
     return { data: plain.scene.shot };
@@ -96,13 +105,7 @@ test('a screenshot the guard can’t measure, or that the page changes under, is
   const archived = mixedBrowser(t, { child: null });
   const third = await archived.attach('top');
   archived.replies.set('Page.captureSnapshot', () => {
-    archived.targets.get('top').frames.push({
-      id: 'late',
-      parentId: 'top',
-      url: 'https://vault.sliccy.ai/late',
-      securityOrigin: 'https://vault.sliccy.ai',
-      loaderId: 'late-1',
-    });
+    arrive(archived);
     return { data: 'mhtml' };
   });
   const again = await archived.request('Page.captureSnapshot', {}, third);
