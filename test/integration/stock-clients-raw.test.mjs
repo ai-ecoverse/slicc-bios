@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
+import { INSIDE } from '../../src/seed/guard-inside.js';
 import {
   bridge,
   FRAME,
   hits,
   ORDINARY,
+  SEVEN,
   STEP_MS,
   unguarded,
   until,
@@ -66,30 +68,46 @@ async function rawClient(t, endpoint, follow = false) {
   return { send, received, leaked, mentions, attachments, attachedAt };
 }
 
-async function unreachableFrame(client, frame, ...secrets) {
+async function drivableInside(client, frame, hosts, read, ...secrets) {
   const listed = await client.send('Target.getTargets', {});
   assert.equal(listed.error, undefined);
-  assert.ok(
-    !listed.result.targetInfos.some((info) => info.targetId === frame.targetId),
-    'the frame is not listed'
-  );
+  const ids = listed.result.targetInfos.map((info) => info.targetId);
+  assert.ok(ids.includes(frame.targetId), 'the frame is listed');
+  assert.ok(hosts.length > 0 && !hosts.some((id) => ids.includes(id)), 'its page is not');
   const info = await client.send('Target.getTargetInfo', { targetId: frame.targetId });
-  assert.ok(info.error, 'its target info is refused');
+  assert.equal(info.result?.targetInfo?.targetId, frame.targetId, info.error?.message);
+  for (const targetId of hosts) {
+    const host = await client.send('Target.attachToTarget', { targetId, flatten: true });
+    assert.ok(host.error, 'attaching the page that frames it is refused');
+  }
   const attached = await client.send('Target.attachToTarget', {
     targetId: frame.targetId,
     flatten: true,
   });
-  console.log(
-    `STOCK-FRAME attach ${frame.url}: ${JSON.stringify(attached.error ?? attached.result)}`
+  const sessionId = attached.result?.sessionId;
+  assert.ok(sessionId, `the frame attaches: ${attached.error?.message}`);
+  const answer = await client.send(
+    'Runtime.evaluate',
+    { expression: read.expression, returnByValue: true },
+    sessionId
   );
-  assert.ok(attached.error, 'attaching it by id is refused');
-  assert.ok(!client.mentions(frame.targetId), 'its target id never reaches the client');
+  assert.equal(answer.result?.result?.value, read.value, 'the frame is readable');
+  for (const [method, params] of [
+    ['Page.reload', {}],
+    ['Page.bringToFront', {}],
+    ['Page.captureScreenshot', {}],
+    ['Input.dispatchKeyEvent', { type: 'keyDown', key: 'a' }],
+  ]) {
+    const refused = await client.send(method, params, sessionId);
+    assert.equal(refused.error?.message, INSIDE, `${method} on the frame's session`);
+  }
+  await client.send('Target.detachFromTarget', { sessionId });
   assert.deepEqual(client.leaked(...secrets), []);
 }
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 3000));
 
-test('a raw client on the devtools route gets no listing, discovery, target info or attach of an ordinary frame nested in the vault, or of a sandboxed srcdoc frame in seven', {
+test("a raw client on the devtools route lists, attaches and reads an ordinary frame nested in the vault and a sandboxed srcdoc frame in seven's page, but can't reload, capture or type into their tab", {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const opened = await bridge(t, 'devtools');
@@ -100,10 +118,9 @@ test('a raw client on the devtools route gets no listing, discovery, target info
   );
   const plain = await unguarded(opened.driven);
   t.after(() => plain.close());
+  const targets = async () => (await plain.send('Target.getTargets', {})).targetInfos;
   const frames = async (match) =>
-    (await plain.send('Target.getTargets', {})).targetInfos.find(
-      (info) => info.type === 'iframe' && match(info)
-    );
+    (await targets()).find((info) => info.type === 'iframe' && match(info));
 
   await t.test('an ordinary cross-site frame nested in a vault page', async () => {
     const { targetId } = await plain.send('Target.createTarget', {
@@ -118,7 +135,8 @@ test('a raw client on the devtools route gets no listing, discovery, target info
     console.log(
       `STOCK-FRAME nested: ${JSON.stringify({ url: nested.url, parentId: nested.parentId, vault: targetId })}`
     );
-    await unreachableFrame(client, nested, 'nested-in-vault', 'vault-nest', 'vault.sliccy.ai');
+    const read = { expression: 'location.href', value: nested.url };
+    await drivableInside(client, nested, [targetId], read, 'vault-nest', 'vault.sliccy.ai');
   });
 
   await t.test("a sandboxed srcdoc frame in seven's page, the shape of a sprinkle", async () => {
@@ -136,7 +154,12 @@ test('a raw client on the devtools route gets no listing, discovery, target info
     console.log(
       `STOCK-SPRINKLE own iframe target: yes ${JSON.stringify({ url: sprinkle.url, parentId: sprinkle.parentId })}`
     );
-    await unreachableFrame(client, sprinkle, marker);
+    const origin = new URL(SEVEN).origin;
+    const hosts = (await targets())
+      .filter((info) => info.type === 'page' && info.url.startsWith(origin))
+      .map((info) => info.targetId);
+    const read = { expression: "document.querySelector('#inner').textContent", value: marker };
+    await drivableInside(client, sprinkle, hosts, read, `${origin}/os`);
   });
 });
 

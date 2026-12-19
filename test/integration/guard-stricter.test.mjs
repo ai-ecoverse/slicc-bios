@@ -20,7 +20,7 @@ const failed = (id, guarded, why) => ({
   why,
 });
 
-test('an ordinary iframe inside a protected page stays held on #2785 only with a denied child attach, not just a missing observation', () => {
+test('an ordinary iframe inside seven’s or the vault’s own page is no longer held: a run that can’t list or attach it fails', () => {
   const g = {
     hostAttachRefused: true,
     attachRefused: true,
@@ -30,26 +30,12 @@ test('an ordinary iframe inside a protected page stays held on #2785 only with a
     infoRead: false,
     eventsSeen: 'not-supported',
   };
-  const row = failed(
-    'C3.protected-parent-iframes',
-    g,
-    'iframeListed: got false, want true; infoRead: got false, want true; attachSession: got false, want true; attachRefused: got true, want false; iframeRead: got false, want true'
-  );
+  const why =
+    'iframeListed: got false, want true; infoRead: got false, want true; attachSession: got false, want true; attachRefused: got true, want false; iframeRead: got false, want true';
   const seen = context('Target.attachToTarget');
-  assert.match(known(row, seen), /issues\/2785/);
-  assert.equal(known(row, context()), null);
-  assert.equal(known({ ...row, errors: ['observer timed out'] }, seen), null);
-  assert.equal(known({ ...row, live: 'incomplete' }, seen), null);
-  assert.equal(known(row, { ...seen, listed: true }), null);
-  for (const key of Object.keys(g)) {
-    const missing = { ...g };
-    delete missing[key];
-    assert.equal(known({ ...row, observations: { guarded: missing } }, seen), null, key);
-  }
-  assert.equal(
-    known({ ...row, observations: { guarded: { ...g, hostAttachRefused: false } } }, seen),
-    null
-  );
+  for (const id of ['C3.protected-parent-iframes', 'C3.protected-parent-sandboxed-srcdoc'])
+    for (const transport of ['devtools', 'extension', 'link'])
+      assert.equal(known({ ...failed(id, g, why), target: 'seven', transport }, seen), null, id);
 });
 
 test('failed sealed-tree projection needs two actual refusals on the same session', () => {

@@ -288,7 +288,7 @@ test('a broken message or check drops only itself, and a closed browser closes t
   assert.equal(browser.sent.length, before, 'nothing goes out after the browser closes');
 });
 
-test('a held tab’s tab target, its noopener children and frames of protected pages stay unlisted', async (t) => {
+test('a held tab’s tab target, its noopener children and a frame that shares seven’s origin stay unlisted; an ordinary frame in seven’s page is listed', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('seven', SEVEN);
   browser.page('ordinary', ORDINARY);
@@ -297,7 +297,11 @@ test('a held tab’s tab target, its noopener children and frames of protected p
   browser.page('tab-signin', 'https://ordinary.example/held-signin', { type: 'tab' });
   browser.page('tab-ordinary', ORDINARY, { type: 'tab' });
   browser.page('tab-blank', 'about:blank', { type: 'tab' });
-  browser.page('sprinkle', 'about:srcdoc', { type: 'iframe', parentFrameId: 'seven' });
+  browser.page('sprinkle', 'about:srcdoc', {
+    type: 'iframe',
+    parentFrameId: 'seven',
+    frames: [{ id: 'sprinkle', url: 'about:srcdoc', securityOrigin: 'https://seven.sliccy.ai' }],
+  });
   browser.page('framed', 'https://frame.example/', { type: 'iframe', parentFrameId: 'ordinary' });
   browser.page('orphan', 'https://frame.example/', { type: 'iframe', parentFrameId: 'nowhere' });
   const nested = { type: 'iframe', parentId: 'ordinary', parentFrameId: 'blank-host' };
@@ -308,18 +312,13 @@ test('a held tab’s tab target, its noopener children and frames of protected p
   assert.deepEqual(ids(result.targetInfos), [
     'framed',
     'nested',
+    'nested-seven',
     'ordinary',
     'tab-blank',
     'tab-ordinary',
   ]);
-  await passed(browser, 'Target.getTargetInfo', { targetId: 'nested' });
-  await refused(
-    browser,
-    'Target.getTargetInfo',
-    { targetId: 'nested-seven' },
-    undefined,
-    PROTECTED
-  );
+  for (const targetId of ['nested', 'nested-seven'])
+    await passed(browser, 'Target.getTargetInfo', { targetId });
   assert.equal(isHeld('child'), true, 'a held tab’s popups are held, noopener or not');
   await refused(browser, 'Target.getTargetInfo', { targetId: 'sprinkle' }, undefined, PROTECTED);
 });
