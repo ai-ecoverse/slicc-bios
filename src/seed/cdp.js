@@ -569,9 +569,9 @@ function portCaptures(ws, timers, deliver) {
   const pending = new Map();
   let next = CAPTURE_IDS;
   return {
-    send(text, message) {
+    send(text, message, mixed) {
       const { id, method, sessionId } = message;
-      const shot = method === 'Page.captureScreenshot' && id !== undefined;
+      const shot = mixed && method === 'Page.captureScreenshot' && id !== undefined;
       if (!shot && !(id >= CAPTURE_IDS)) {
         ws.send(text);
         return id;
@@ -633,10 +633,10 @@ export function devtoolsConnection(
     const connection = {
       onmessage: null,
       onclose: null,
-      send(text) {
+      send(text, mixed = false) {
         if (!open) return;
         const message = command(text);
-        const wire = captures.send(text, message);
+        const wire = captures.send(text, message, mixed);
         if (message.method === 'Target.setAutoAttach') attaching.add(wire);
       },
       close() {

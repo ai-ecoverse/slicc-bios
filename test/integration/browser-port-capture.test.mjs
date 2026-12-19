@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { devtoolsConnection } from '../../src/seed/cdp.js';
+import { guardProtected } from '../../src/seed/guard.js';
+import { flush, ORDINARY, OTHER } from './guard-fake.mjs';
+import { mixedBrowser } from './guard-mixed-fixture.mjs';
 
 async function port(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -15,8 +18,9 @@ async function port(t) {
   return {
     client,
     got,
+    ws,
     ask(id, method = 'Page.captureScreenshot', sessionId = 'page') {
-      client.send(JSON.stringify({ id, method, sessionId }));
+      client.send(JSON.stringify({ id, method, sessionId }), true);
       assert.equal(sent.at(-1).method, method);
       return sent.at(-1).id;
     },
@@ -54,6 +58,43 @@ test('a browser port that never returns the screenshot gives one refusal; a late
     { id: stalled, sessionId: 'page', result: { frameTree: {} } },
     { id: 25, sessionId: 'page', result: { data: 'retry' } },
   ]);
+});
+
+test('only a screenshot of a protected-frame page gets a paint deadline; a slow ordinary frame still paints', async (t) => {
+  const { client, ws } = await port(t);
+  const browser = mixedBrowser(t, {
+    protect(raw, ...args) {
+      ws.send = (text) => raw.send(text);
+      raw.onmessage = (data) => ws.onmessage({ data });
+      return guardProtected(client, ...args);
+    },
+  });
+  browser.page('plain', ORDINARY, {
+    frames: [
+      { id: 'plain', url: ORDINARY, loaderId: 'root' },
+      { id: 'inner', parentId: 'plain', url: OTHER, loaderId: 'inner' },
+    ],
+  });
+  const plain = await browser.attach('plain');
+  const mixed = await browser.attach('top');
+  browser.replies.set('Page.captureScreenshot', 'hold');
+  const before = browser.got.length;
+  const replies = () => browser.got.slice(before).filter(({ id }) => id !== undefined);
+  for (const session of [plain, mixed]) void browser.request('Page.captureScreenshot', {}, session);
+  await flush();
+  const shots = browser.sent.filter(({ method }) => method === 'Page.captureScreenshot');
+  assert.deepEqual(new Set(shots.map((shot) => shot.sessionId)), new Set([plain, mixed]));
+  t.mock.timers.tick(15000);
+  await flush();
+  assert.deepEqual(
+    replies().map((reply) => reply.sessionId),
+    [mixed]
+  );
+  assert.match(replies()[0].error?.message ?? '', /^slicc: refused: .*screenshot/);
+  const { id } = shots.find((shot) => shot.sessionId === plain);
+  browser.emit({ id, sessionId: plain, result: { data: browser.scene.shot } });
+  await flush();
+  assert.deepEqual(replies()[1], { id, sessionId: plain, result: { data: browser.scene.shot } });
 });
 
 test('a missing screenshot session answers its own caller, and closing the port cancels the deadline', async (t) => {
