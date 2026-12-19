@@ -1,6 +1,7 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { cookieless, setsProtectedCookie, unsafeCookie } from './guard-cookies.js';
 import { guardOf, never, protectedDefault } from './guard-engine.js';
+import { Inside } from './guard-inside.js';
 import { GUARD_WORLD, Mixed } from './guard-mixed.js';
 import { decodeOnce, signsIn } from './guard-sign-in.js';
 import { hold, isHeld } from './held.js';
@@ -330,6 +331,7 @@ class Guard {
     for (const name of ['shown', 'cut', 'contexts', 'moving', 'peeks', 'created', 'retired'])
       this[name] = new Set();
     this.mixed = new Mixed(this, PROTECTED);
+    this.inside = new Inside(this);
     this.creating = 0;
     this.events = Promise.resolve();
     this.closed = false;
@@ -449,6 +451,8 @@ class Guard {
   }
 
   async targetRefusal(method, params, session) {
+    const inside = this.inside.targeted(method, params, session);
+    if (inside) return inside;
     if (method === 'Target.detachFromTarget' && params.sessionId !== undefined)
       return this.sessions.has(params.sessionId) ? null : UNGUARDED;
     if (params.targetId === undefined) return null;
@@ -473,6 +477,8 @@ class Guard {
   }
 
   async sessionRefusal(method, params, session, sessionId) {
+    const inside = this.inside.refusal(method, params, session);
+    if (inside) return inside;
     const shown = method.startsWith('Input.') || SHOWN.has(method);
     if ((shown || PRESENT.has(method)) && (await this.extensionFramed(session.targetId)))
       return shown ? SHOWN_REFUSAL : PRESENT_REFUSAL;
@@ -550,6 +556,7 @@ class Guard {
       if (answer.result?.targetInfo) this.note(answer.result.targetInfo);
     }
     this.note(info);
+    await this.inside.prove(info);
   }
 
   drove(targetId) {
@@ -582,11 +589,9 @@ class Guard {
     if (info.type === 'browser') return true;
     if (info.type === 'tab') return this.twinHidden(info);
     if (info.type === 'iframe' && !parent) {
-      const ownerOf = (child) => this.targets.get(child?.parentId ?? child?.parentFrameId);
-      let owner = ownerOf(info);
-      for (let i = 0; i < 16 && owner?.type === 'iframe' && this.is.target(owner); i += 1)
-        owner = ownerOf(owner);
-      return !owner || owner.targetId === info.targetId || this.hidden(owner, null);
+      const owner = this.inside.owner(info);
+      if (!owner || owner.targetId === info.targetId) return true;
+      return this.hidden(owner, null) && !this.inside.shows(info, owner);
     }
     return WORKERS.has(info.type) && !(parent && parent.type !== 'tab');
   }
@@ -744,7 +749,7 @@ class Guard {
     return learn(guardian, this.is, method, params, cut);
   }
 
-  reply(message) {
+  async reply(message) {
     const lost = message.sessionId === undefined && message.error?.code === -32001;
     const owners = [...this.calls.values()].filter((c) => lost && c.id === message.id);
     const call = this.calls.get(requestKey(message)) ?? (owners.length === 1 && owners[0]);
@@ -761,6 +766,7 @@ class Guard {
     if (session && emulated && message.error?.message === NO_AUTO_ATTACH)
       return this.deliver({ id: message.id, ...scoped(call.sessionId), result: {} });
     if (call.method === 'Target.createTarget') this.creating = Math.max(0, this.creating - 1);
+    if (call.method === 'Target.getTargets') await this.inside.vet(message.result?.targetInfos);
     if (call.project) return this.mixed.reply(call, message, session);
     if (this.mixed.stale(call, session))
       return this.refuse(call, this.mixed.refusal('reply.unprojectable'));

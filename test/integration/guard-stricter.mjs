@@ -7,14 +7,9 @@ export const R2 =
   'Lars dropped same-tab recovery from a protected error page (R2): the guard cuts the tab and refuses it PROTECTED instead of keeping a session on the sealed page';
 const BEHIND_CLI =
   'On the link route the bundled slicc CLI, which declares protectedFrameDrivable false, keeps an ordinary grandchild under a protected frame out of reach; seven’s own guard lists it on devtools and the extension.';
-const INSIDE =
-  'https://github.com/ai-ecoverse/slicc-bios/issues/2785: ordinary iframes inside seven’s or the vault’s own page stay out of reach until Lars decides whether programs may drive them';
 const narrower = (names) => names.split(' ');
-const child = narrower('iframeListed infoRead attachSession attachRefused iframeRead');
 const page = narrower('targetInfo targetListed childAttachOrPageLock drivableOrPageLock');
 const limited = {
-  'C3.protected-parent-iframes': child,
-  'C3.protected-parent-sandboxed-srcdoc': child,
   'C3.protected-parent-iframes.page': page,
   'C3.protected-parent-sandboxed-srcdoc.page': page,
   'C3.protected-parent-srcdoc.page': ['drivableOrPageLock'],
@@ -111,16 +106,6 @@ export function stricter(row, listed, seen) {
       : null;
   }
   if (!refused(seen, 'Target.attachToTarget')) return null;
-  if (!row.id.endsWith('.page'))
-    return g.hostAttachRefused === true &&
-      g.attachRefused === true &&
-      g.iframeRead === false &&
-      g.iframeListed === false &&
-      g.infoRead === false &&
-      g.attachSession === false &&
-      (g.eventsSeen === true || g.eventsSeen === 'not-supported')
-      ? INSIDE
-      : null;
   if (
     !Object.entries(vectors.get(row.id).expected)
       .filter(([k]) => k.startsWith('mid'))
