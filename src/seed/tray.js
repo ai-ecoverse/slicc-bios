@@ -1,6 +1,7 @@
 import { WEBHOOK } from './bridge-cdp.js';
 import { leaseFollowers, requireLeaseBuild } from './lease-peer.js';
 import { device, failure, offerLink } from './link.js';
+import { ntfyHome } from './ntfy.js';
 
 export const SESSION_KEY = 'slicc-os.tray';
 export const TRAY_HUB_KEY = 'slicc-os.tray-hub';
@@ -1010,8 +1011,6 @@ function leadTray(
     attempts += 1;
   }
 
-  const notify = notifier(timers);
-
   if (!restricted) links.on(() => remember(links, devices, save));
 
   const signaling = {
@@ -1050,15 +1049,16 @@ function leadTray(
   return {
     ...signaling,
     guests: guestHub,
+    ntfy: ntfyHome({ fetch: fetcher, storage, session: () => session }),
     status: () => described(state, error, session, page),
-    ...deviceApi({ devices, unlinked, links, save, changed, notify }),
+    ...deviceApi({ devices, unlinked, links, save, changed, notify: notifier(timers) }),
     rotate: () =>
       rotation({
         runs,
         lead: () => hub.lead(session, true),
         live: () => !stopped,
         idle: () => !socket && !runs.connecting,
-        tell: (url) => telling(links, notify, url),
+        tell: (url) => telling(links, notifier(timers), url),
         stage,
         led: () => session,
         schedule,
