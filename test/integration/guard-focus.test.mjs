@@ -41,12 +41,15 @@ test('a hidden tab gets one actionable refusal for a stuck screenshot, and no la
   browser.emit({ id: late, sessionId: 'wrong', result: { data: 'foreign' } });
   await flush();
   assert.deepEqual(replies(), []);
-  t.mock.timers.tick(5000);
+  t.mock.timers.tick(9999);
+  await flush();
+  assert.deepEqual(replies(), [], 'the browser still has the full ten seconds to paint');
+  t.mock.timers.tick(1);
   await flush();
   assert.equal(replies().length, 1);
   assert.match(
     replies()[0].error.message,
-    /5 seconds; run playwright-cli tab-select <index> --foreground and retry/
+    /10 seconds; run playwright-cli tab-select <index> --foreground and retry/
   );
   const retry = await capture();
   browser.emit({ id: late, sessionId, result: { data: 'late' } });

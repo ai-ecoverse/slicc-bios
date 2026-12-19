@@ -1,8 +1,9 @@
+import { PAINT_WAIT } from './limits.js';
+
 const EMULATE = 'Emulation.setFocusEmulationEnabled';
 const GESTURE_MS = 5000;
 const releases = new WeakMap();
-const BACKGROUND =
-  'slicc: refused: the background tab did not draw a screenshot within 5 seconds; run playwright-cli tab-select <index> --foreground and retry';
+const BACKGROUND = `slicc: refused: the background tab did not draw a screenshot within ${PAINT_WAIT / 1000} seconds; run playwright-cli tab-select <index> --foreground and retry`;
 
 function gesture({ id, method, params }, session) {
   if (session?.type !== 'page' || id === undefined) return false;
@@ -50,7 +51,7 @@ export const wrongShot = (method, answer, sessionId) =>
 export function backgroundShot(guard, { id, method, params, sessionId, project }) {
   if (method !== 'Page.captureScreenshot' || id === undefined || !project?.before?.hidden)
     return false;
-  void guard.internal(method, params, sessionId, 5000).then((answer) => {
+  void guard.internal(method, params, sessionId, PAINT_WAIT).then((answer) => {
     if (answer.error?.message === 'timeout') answer.error.message = BACKGROUND;
     guard.serial(() => guard.reply({ ...answer, id, sessionId }));
   });
