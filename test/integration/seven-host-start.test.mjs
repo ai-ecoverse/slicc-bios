@@ -113,7 +113,7 @@ test('start(): an incomplete host module gets one BIOS repair before the real ho
   const first = await boot(href, { ...options, host: async () => ({}) });
   assert.deepEqual(visits, ['https://bios.test/#keep=1']);
   assert.deepEqual(first.calls, ['host', 'target']);
-  assert.deepEqual(trip.keys(), ['slicc-os.uncontrolled']);
+  assert.equal(trip.getItem('slicc-os.uncontrolled'), 'host');
   const second = await boot(href, options);
   assert.deepEqual(second.shown, refusal('https://lease-pilot.sliccy.ai'));
   assert.deepEqual(trip.keys(), []);

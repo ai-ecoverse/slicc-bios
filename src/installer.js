@@ -631,29 +631,52 @@ async function replay(from, progress, base, work = {}) {
   });
 }
 
-async function copy({ from, to, files, sources = {} }, progress, keep = new Set()) {
+const repairFiles = new Set(['os/guard.js', 'os/seven-host.js', 'opt/slicc/os-release']);
+const versionOf = (bytes) =>
+  /^VERSION_ID=(\d{1,10}\.\d{1,10}\.\d{1,10}(?:-(?:alpha|beta|rc)\.\d{1,10})?)\r?$/m.exec(
+    new TextDecoder().decode(bytes.slice(0, 4096))
+  )?.[1] ?? 'unknown';
+
+async function repairNote(path, data, digest, sha256) {
+  const version = path === 'opt/slicc/os-release';
+  const expected = version ? versionOf(data) : digest;
+  const before = read(path).then(async (file) => {
+    if (version) return versionOf(await file.slice(0, 4096).arrayBuffer());
+    return file.size > 1024 * 1024 ? 'unknown' : sha256(await file.arrayBuffer());
+  });
+  const installed = await bounded(before, 1000, 'the previous seed').catch(() => 'unknown');
+  const name = version ? 'version' : path.replace('os/', '/seed/');
+  return `seed repair: ${name} installed=${installed} expected=${expected}`;
+}
+
+async function copy({ from, to, files, sources = {}, hostRepair }, progress, keep = new Set()) {
   const { sha256 } = await import(INTEGRITY);
   let bytes = 0;
   const hashed = [];
   for (const file of files) {
     const data = await download(new URL(Object.hasOwn(sources, file) ? sources[file] : file, from));
-    if (!keep.has(`/${to}${file}`)) await save(to + file, data);
-    hashed.push({ path: `/${to}${file}`, size: data.byteLength, sha256: await sha256(data) });
+    const path = to + file;
+    const digest = await sha256(data);
+    if (hostRepair && repairFiles.has(path))
+      progress({ repair: await repairNote(path, data, digest, sha256) });
+    if (!keep.has(`/${path}`)) await save(path, data);
+    hashed.push({ path: `/${path}`, size: data.byteLength, sha256: digest });
     bytes += data.byteLength;
     progress({ file, bytes });
   }
   return { bytes, hashed };
 }
 
-async function install({ from, to = '', files, sources, source = null }, progress) {
+async function install({ from, to = '', files, sources, source = null, hostRepair }, progress) {
+  const input = { from, to, files, sources, hostRepair };
   if (!source) {
-    const { bytes } = await copy({ from, to, files, sources }, progress);
+    const { bytes } = await copy(input, progress);
     return { files: files.length, bytes };
   }
   const ledger = await integrity();
   return outcome(ledger, `/${to}`, async () => {
     const keep = new Set(await ledger.stopped(`/${to}`));
-    const { bytes, hashed } = await copy({ from, to, files, sources }, progress, keep);
+    const { bytes, hashed } = await copy(input, progress, keep);
     await stamp(
       hashed
         .filter(({ path }) => !keep.has(path))

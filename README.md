@@ -8,7 +8,7 @@ A browser tab is a good home for an agent: sandboxed, everywhere, and online. Bu
 
 ## Getting started
 
-Open <https://seven.sliccy.ai/> in a desktop Chromium browser (Chrome, Edge, Opera). The first boot shows its steps while it downloads from npm (open OPFS, start the installer, install packages, add the UI, register the service worker, serve the UI). Later boots reuse what is installed and work offline. If the installed UI loads without its host check, it goes through the BIOS once to restore its files. If the check is still missing, SLICC stops and offers **Reload** instead of starting unchecked. If a step fails, the page says which one and offers **Try again**. A browser without service workers for the page gets a *SLICC can’t run in this browser* card that says why.
+Open <https://seven.sliccy.ai/> in a desktop Chromium browser (Chrome, Edge, Opera). The first boot shows its steps while it downloads from npm (open OPFS, start the installer, install packages, add the UI, register the service worker, serve the UI). Later boots reuse what is installed and work offline. If the installed UI loads without its host check, it goes through the BIOS once to restore its files. During that repair the console compares the installed seed version and the SHA-256 digests of `guard.js` and `seven-host.js` with the seed the BIOS is restoring. If the check is still missing, SLICC stops and offers **Reload** instead of starting unchecked. If a step fails, the page says which one and offers **Try again**. A browser without service workers for the page gets a *SLICC can’t run in this browser* card that says why.
 
 SLICC 7 is also served next to SLICC 6 at <https://www.sliccy.ai/7/>. On that origin it offers, once, to move your SLICC 6 files into SLICC 7.
 

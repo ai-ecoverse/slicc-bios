@@ -82,15 +82,15 @@ export function controlled(container = globalThis.navigator?.serviceWorker) {
   return !container || Boolean(container.controller);
 }
 
-export function tripped(worker, storage) {
+export function tripped(worker, storage, incomplete = false) {
   try {
     const store = storage();
-    if (worker()) {
+    if (!incomplete && worker()) {
       store.removeItem(RETRIED);
       return false;
     }
     if (store.getItem(RETRIED)) return false;
-    store.setItem(RETRIED, String(Date.now()));
+    store.setItem(RETRIED, incomplete ? 'host' : String(Date.now()));
     return true;
   } catch {
     return false;
@@ -131,10 +131,7 @@ export async function start({
     forgetTrip(storage);
     return guard.module.notSeven(doc, at.origin);
   }
-  if (
-    (guard.module || guard.incomplete || !worker()) &&
-    tripped(guard.incomplete ? () => false : worker, storage)
-  )
+  if ((guard.module || guard.incomplete || !worker()) && tripped(worker, storage, guard.incomplete))
     return go(`${await target()}${at.hash}`);
   if (!guard.module) {
     const hand = await Promise.resolve()
