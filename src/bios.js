@@ -221,6 +221,19 @@ await step('packages', async (report) => {
   return `${downloaded}/${packages} downloaded from npm, ${size(bytes)}${pruned}${fixed(changed)}`;
 });
 
+function seedInstaller() {
+  let hostRepair = false;
+  try {
+    hostRepair = /^host:(?:[a-f0-9]{64}|unknown)$/.test(
+      sessionStorage.getItem('slicc-os.uncontrolled')
+    );
+  } catch {}
+  return (args) =>
+    installer('install', { ...args, hostRepair }, ({ repair }) => {
+      if (repair) console.warn(repair);
+    });
+}
+
 await step('seed', async () => {
   const files = [
     'activate.js',
@@ -344,11 +357,12 @@ await step('seed', async () => {
     'writers.js',
   ];
   const from = new URL('seed/', import.meta.url).href;
+  const install = seedInstaller();
   const {
     bytes,
     repaired: changed,
     stopped: kept,
-  } = await installer('install', {
+  } = await install({
     from,
     to: 'os/',
     files,
@@ -357,7 +371,7 @@ await step('seed', async () => {
   });
   repaired.push(...changed);
   stopped.push(...kept);
-  await installer('install', {
+  await install({
     from,
     to: 'opt/slicc/',
     files: ['os-release'],

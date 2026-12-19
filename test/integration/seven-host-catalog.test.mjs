@@ -104,9 +104,11 @@ for (const [name, seven] of Object.entries(VALID)) {
 test('a catalog import the real loader rejects fails closed: start.js shows its refusal page, the guest page and the callback show theirs, and nothing starts', async (t) => {
   t.mock.method(console, 'error', () => {});
   await assert.rejects(withPolicy('rejected'), /the catalog didn’t load/);
-  const { calls, shown: page } = await boot('https://seven.sliccy.ai/', {
-    host: () => withPolicy('rejected'),
-  });
+  const trip = memory();
+  const options = { host: () => withPolicy('rejected'), storage: () => trip };
+  const href = 'https://seven.sliccy.ai/';
+  assert.deepEqual((await boot(href, options)).calls, ['host', 'target', 'go']);
+  const { calls, shown: page } = await boot(href, options);
   assert.deepEqual(calls, ['host', 'handoff', 'forgetHandOffs', 'check', 'fail']);
   assert.match(page.text[0], /^p: SLICC stopped while starting: Error: the catalog didn’t load/);
   const doc = fakeDocument();
@@ -211,13 +213,14 @@ test('start cleans up hand-offs on a dropped link or a failed app import and sti
   });
   assert.equal(cleared, 2);
   assert.match(appFailed.shown.text[0], /app failed/);
-  const cleanupFailed = await boot(href, {
-    host: () => withPolicy('rejected'),
-    handoff: async () => {
-      throw new Error('cleanup failed');
-    },
-  });
-  assert.match(cleanupFailed.shown.text[0], /the catalog didn’t load/);
+  for (const handoff of [() => Promise.reject(new Error('cleanup failed')), () => ({})]) {
+    const trip = memory();
+    const options = { host: () => withPolicy('rejected'), storage: () => trip, handoff };
+    assert.deepEqual((await boot(href, options)).calls, ['host', 'target', 'go']);
+    const cleanupFailed = await boot(href, options);
+    assert.deepEqual(cleanupFailed.calls, ['host', 'check', 'fail']);
+    assert.match(cleanupFailed.shown.text[0], /the catalog didn’t load/);
+  }
 });
 
 test('entry wrappers: the check comes first, a refused host never loads the page’s code, an allowed one does, and a failed load shows a refusal with Reload, not a loading page', async (t) => {

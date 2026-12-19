@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { boot, booted, eventually, installable, opfs, watch } from './bios.mjs';
-import { launch } from './chrome.mjs';
+import { launch, RELEASE } from './chrome.mjs';
 import { seedFiles } from './seed.mjs';
+import { seedRepairNotes } from './seed-repair-notes.mjs';
 
 const chrome = await launch({ tools: false });
 after(() => chrome.close());
@@ -244,6 +246,45 @@ async function shots(page, name) {
   await page.send('Emulation.clearDeviceMetricsOverride');
   await page.send('Emulation.setEmulatedMedia', { features: [] });
 }
+
+test('the BIOS restores an incomplete host check once and reaches the terminal without a manual reload', async (t) => {
+  const page = await chrome.page(t);
+  const policy = '/seed/seven-host.js';
+  const [release, current] = RELEASE;
+  const broken = "import './handoff.js'; export {};";
+  const notes = [];
+  t.after(seedRepairNotes(chrome.cdp, (line) => notes.push(line)));
+  const restore = () => {
+    chrome.overrides.delete(policy);
+    chrome.overrides.set(...RELEASE);
+  };
+  t.after(restore);
+  await page.expose('repairingHost', restore);
+  chrome.overrides.set(policy, broken);
+  chrome.overrides.set(release, 'VERSION_ID=3.7.5\n');
+  await page.init(() => {
+    if (location.pathname.startsWith('/os/') && !sessionStorage.getItem('slicc-os.uncontrolled'))
+      void window.repairingHost('{}');
+  });
+  await page.goto('/');
+  await page.within(120000, () =>
+    document
+      .querySelector('slicc-app')
+      ?.dock?.api?.panels.some((panel) => panel.id.startsWith('terminal:'))
+  );
+  const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  const before = sha(broken.replace('./handoff.js', '/os/handoff.js'));
+  const restored = await page.evaluate(async () => (await fetch('./seven-host.js')).text());
+  const expected = [
+    `seed repair: ./seven-host.js served=${before} expected=unknown cause=missing-exports`,
+    `seed repair: version installed=3.7.5 expected=${/^VERSION_ID=(.+)$/m.exec(current)[1]}`,
+    `seed repair: ./seven-host.js served=${before} expected=${sha(restored)}`,
+  ];
+  assert.deepEqual(notes, expected);
+  assert.equal(chrome.requests.filter((path) => path === policy).length, 2);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('slicc-os.uncontrolled')), null);
+  assert.deepEqual(page.errors, []);
+});
 
 test('a boot that fails while it runs shows the error, not a claim about its files', async (t) => {
   const page = await chrome.page(t);

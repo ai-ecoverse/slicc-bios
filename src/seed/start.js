@@ -82,15 +82,38 @@ export function controlled(container = globalThis.navigator?.serviceWorker) {
   return !container || Boolean(container.controller);
 }
 
-export function tripped(worker, storage) {
+function servedHost() {
+  try {
+    const url = new URL('./seven-host.js', import.meta.url).href;
+    const entry = performance
+      .getEntriesByName(url, 'resource')
+      .findLast((item) => item.initiatorType === 'script');
+    const digest = entry?.serverTiming?.find(({ name }) => name === 'host')?.description;
+    if (typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest)) return digest;
+  } catch {}
+  return 'unknown';
+}
+
+function clearTrip(store) {
+  const previous = /^host:([a-f0-9]{64}|unknown)$/.exec(store.getItem(RETRIED));
+  store.removeItem(RETRIED);
+  if (previous)
+    console.warn(`seed repair: ./seven-host.js served=${previous[1]} expected=${servedHost()}`);
+}
+
+export function tripped(worker, storage, cause) {
   try {
     const store = storage();
-    if (worker()) {
-      store.removeItem(RETRIED);
+    if (!cause && worker()) {
+      clearTrip(store);
       return false;
     }
     if (store.getItem(RETRIED)) return false;
-    store.setItem(RETRIED, String(Date.now()));
+    if (cause) {
+      const digest = servedHost();
+      store.setItem(RETRIED, `host:${digest}`);
+      console.warn(`seed repair: ./seven-host.js served=${digest} expected=unknown cause=${cause}`);
+    } else store.setItem(RETRIED, String(Date.now()));
     return true;
   } catch {
     return false;
@@ -99,7 +122,7 @@ export function tripped(worker, storage) {
 
 function forgetTrip(storage) {
   try {
-    storage().removeItem(RETRIED);
+    clearTrip(storage());
   } catch {}
 }
 
@@ -121,18 +144,28 @@ export async function start({
 } = {}) {
   const guard = await Promise.resolve()
     .then(host)
-    .catch((error) => ({ error }));
-  if (!guard.error && guard.refusesBoot(at)) {
+    .then((module) =>
+      typeof module?.refusesBoot === 'function' && typeof module.notSeven === 'function'
+        ? { module }
+        : {
+            cause: 'missing-exports',
+            error: new TypeError('seven-host.js did not provide the host check'),
+          }
+    )
+    .catch((error) => ({
+      cause: 'import-rejected',
+      error: error ?? new Error('seven-host.js import was rejected without a reason'),
+    }));
+  if (guard.module?.refusesBoot(at)) {
     forgetTrip(storage);
-    return guard.notSeven(doc, at.origin);
+    return guard.module.notSeven(doc, at.origin);
   }
-  if ((!guard.error || !worker()) && tripped(worker, storage))
-    return go(`${await target()}${at.hash}`);
-  if (guard.error) {
-    const hand = await Promise.resolve()
+  if (tripped(worker, storage, guard.cause)) return go(`${await target()}${at.hash}`);
+  if (!guard.module) {
+    await Promise.resolve()
       .then(handoff)
-      .catch(() => null);
-    hand?.forgetHandOffs();
+      .then((hand) => hand.forgetHandOffs())
+      .catch(() => {});
     console.error(guard.error);
     return fail(undefined, undefined, explain(guard.error, await check(), worker()));
   }

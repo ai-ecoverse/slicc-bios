@@ -631,29 +631,46 @@ async function replay(from, progress, base, work = {}) {
   });
 }
 
-async function copy({ from, to, files, sources = {} }, progress, keep = new Set()) {
+const versionOf = (bytes) =>
+  /^VERSION_ID=(\d{1,10}\.\d{1,10}\.\d{1,10}(?:-(?:alpha|beta|rc)\.\d{1,10})?)\r?$/m.exec(
+    new TextDecoder().decode(bytes.slice(0, 4096))
+  )?.[1] ?? 'unknown';
+
+async function versionNote(path, data) {
+  const before = read(path).then(async (file) =>
+    versionOf(await file.slice(0, 4096).arrayBuffer())
+  );
+  const installed = await bounded(before, 1000, 'the previous seed version').catch(() => 'unknown');
+  return `seed repair: version installed=${installed} expected=${versionOf(data)}`;
+}
+
+async function copy({ from, to, files, sources = {}, hostRepair }, progress, keep = new Set()) {
   const { sha256 } = await import(INTEGRITY);
   let bytes = 0;
   const hashed = [];
   for (const file of files) {
     const data = await download(new URL(Object.hasOwn(sources, file) ? sources[file] : file, from));
-    if (!keep.has(`/${to}${file}`)) await save(to + file, data);
-    hashed.push({ path: `/${to}${file}`, size: data.byteLength, sha256: await sha256(data) });
+    const path = to + file;
+    if (hostRepair && path === 'opt/slicc/os-release')
+      progress({ repair: await versionNote(path, data) });
+    if (!keep.has(`/${path}`)) await save(path, data);
+    hashed.push({ path: `/${path}`, size: data.byteLength, sha256: await sha256(data) });
     bytes += data.byteLength;
     progress({ file, bytes });
   }
   return { bytes, hashed };
 }
 
-async function install({ from, to = '', files, sources, source = null }, progress) {
+async function install({ from, to = '', files, sources, source = null, hostRepair }, progress) {
+  const input = { from, to, files, sources, hostRepair };
   if (!source) {
-    const { bytes } = await copy({ from, to, files, sources }, progress);
+    const { bytes } = await copy(input, progress);
     return { files: files.length, bytes };
   }
   const ledger = await integrity();
   return outcome(ledger, `/${to}`, async () => {
     const keep = new Set(await ledger.stopped(`/${to}`));
-    const { bytes, hashed } = await copy({ from, to, files, sources }, progress, keep);
+    const { bytes, hashed } = await copy(input, progress, keep);
     await stamp(
       hashed
         .filter(({ path }) => !keep.has(path))

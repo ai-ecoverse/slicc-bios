@@ -168,18 +168,20 @@ export async function worker(script = SCRIPT) {
       listener({ ...properties, waitUntil: accept, respondWith: accept });
     return Promise.all(result);
   }
+  async function fetchFile(path, extra = {}) {
+    const url = new URL(script);
+    url.pathname = path;
+    url.search = '';
+    const [response] = await event('fetch', { request: new Request(url), ...extra });
+    return response;
+  }
   return {
     changes,
     install: () => event('install'),
     activate: () => event('activate'),
-    async request(path, extra = {}) {
-      const url = new URL(script);
-      url.pathname = path;
-      url.search = '';
-      const [response] = await event('fetch', {
-        request: new Request(url),
-        ...extra,
-      });
+    fetchFile,
+    async request(path, extra) {
+      const response = await fetchFile(path, extra);
       return { status: response.status, body: await response.text() };
     },
   };

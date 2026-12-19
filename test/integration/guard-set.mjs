@@ -12,7 +12,7 @@ import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { run, summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
 import { MIN_EXTENSION_VERSION } from '../../src/seed/extension.js';
-import { boot } from './bios.mjs';
+import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
@@ -42,6 +42,7 @@ import {
 } from './guard-worker-block.mjs';
 import { CLI_OVERRIDE } from './linked-node.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
+import { seedRepairNotes } from './seed-repair-notes.mjs';
 
 const exposure = { listed: false, sample: null };
 const witnessed = {};
@@ -450,7 +451,19 @@ export async function guardHost(
       }),
     });
   });
-  await boot(seven);
+  const who = `${path} slot ${slot}`;
+  const stopNotes = seedRepairNotes(chrome.cdp, (line) =>
+    console.log(`GUARD-BOOT ${who}: ${line}`)
+  );
+  try {
+    await booting({ [who]: seven }, who, 'BIOS handoff', async () => {
+      await seven.goto('/');
+      await handedOff(seven);
+    });
+    await booting({ [who]: seven }, who, 'terminal readiness', () => ready(seven));
+  } finally {
+    stopNotes();
+  }
   const sharedLink = path === 'link' ? await linkFixture(t, seven) : null;
   const setup = async (sources) => {
     const auditForwards = new Function(`return (${sources.audit})`)();
