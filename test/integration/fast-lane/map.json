@@ -108,7 +108,7 @@
         "vault-sealed",
         "vault-tokens"
       ],
-      "shards": 20
+      "shards": 30
     },
     "@ai-ecoverse/slicc-serve-bridge": {
       "tests": ["previews", "previews-relay", "previews-serve", "previews-snapshot", "serve-bridge"]

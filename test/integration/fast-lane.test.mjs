@@ -112,7 +112,7 @@ test('a runtime pin runs the browser-free tests and every file that reaches the 
   const files = ['quiet', ...MAP.packages['@ai-ecoverse/slicc'].tests].sort();
   assert.deepEqual(
     [ran.lane, ran.glob, ran.shards],
-    ['pins', `test/integration/{${files.join(',')}}.test.mjs`, '20'],
+    ['pins', `test/integration/{${files.join(',')}}.test.mjs`, '30'],
     ran.said
   );
 });
