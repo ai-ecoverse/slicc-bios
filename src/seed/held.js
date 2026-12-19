@@ -42,7 +42,10 @@ function flights(storage, now) {
         typeof entry === 'number' ? { until: entry, linked: true } : entry,
       ])
       .filter(([, entry]) => typeof entry?.until === 'number' && entry.until > now())
-      .map(([marker, { until, linked }]) => [marker, { until, linked: linked !== false }])
+      .map(([marker, { until, linked, extensionTarget }]) => [
+        marker,
+        { until, linked: linked !== false, extensionTarget },
+      ])
   );
 }
 
@@ -50,9 +53,13 @@ export function flying(
   now = Date.now,
   storage = globalThis.localStorage,
   marker = '',
-  linked = false
+  linked = false,
+  extensionTarget
 ) {
-  const next = { ...flights(storage, now), [marker]: { until: now() + FLIGHT, linked } };
+  const next = {
+    ...flights(storage, now),
+    [marker]: { until: now() + FLIGHT, linked, extensionTarget },
+  };
   try {
     where(storage).setItem(FLIGHT_KEY, JSON.stringify(next));
   } catch {}
@@ -67,8 +74,13 @@ export function landed(marker = '', storage = globalThis.localStorage, now = Dat
   } catch {}
 }
 
-export function inFlight(now = Date.now, storage = globalThis.localStorage, linked = false) {
-  return Object.values(flights(storage, now)).some((entry) => linked || !entry.linked);
+export function inFlight(now = Date.now, storage = globalThis.localStorage, host = '') {
+  return Object.values(flights(storage, now)).some(
+    (entry) =>
+      !entry.linked ||
+      host.startsWith(LINKED) ||
+      (host === 'extension' && !isHeld(entry.extensionTarget, storage))
+  );
 }
 
 export const emptyNoAccess = (info) => info.url === '' && info.canAccessOpener === false;
@@ -183,17 +195,20 @@ function popups(infos, url, marked, before, redacted) {
 }
 
 async function find(open, url, { deadline, now, sleep, storage, redacted, before, expect }) {
-  if (before === null) return 'missing';
+  if (before === null) return null;
   let connection;
   try {
     connection = await open();
   } catch {
-    return 'missing';
+    return null;
   }
   const seen = new Set();
   let last = null;
   let marked = !redacted;
-  const answer = () => (marked ? 'held' : 'guessed');
+  const answer = (found) => ({
+    guessed: !marked,
+    targetId: marked && found.length === 1 ? found[0].targetId : undefined,
+  });
   try {
     for (;;) {
       const result = await ask(connection, 'Target.getTargets');
@@ -206,15 +221,15 @@ async function find(open, url, { deadline, now, sleep, storage, redacted, before
       }
       const { found } = listed;
       for (const info of found) hold(info.targetId, storage);
-      if (!before && found.length) return answer();
+      if (!before && found.length) return answer(found);
       if (before) {
         const fresh = new Set(found.map((info) => info.targetId));
         const state = counted(fresh, seen, last, expect);
-        if (state === 'missing') return state;
-        if (result && state === 'held') return answer();
+        if (state === 'missing') return null;
+        if (result && state === 'held') return answer(found);
         last = fresh;
       }
-      if (!result || now() >= deadline) return 'missing';
+      if (!result || now() >= deadline) return null;
       await sleep(EVERY);
     }
   } finally {
@@ -294,13 +309,12 @@ export function watchSignIns({
       })
     );
     entry?.release();
-    const type = !found.length
-      ? 'none'
-      : found.every((state) => state === 'held' || state === 'guessed')
-        ? 'held'
-        : 'unheld';
+    const type = !found.length ? 'none' : found.every(Boolean) ? 'held' : 'unheld';
     if (type === 'none') flying(now, storage, data.marker);
-    if (type === 'held' && found.includes('guessed')) flying(now, storage, data.marker, true);
+    if (type === 'held' && found.some((answer) => answer.guessed)) {
+      const extension = asking.findIndex(([name]) => name === 'extension');
+      flying(now, storage, data.marker, true, found[extension]?.targetId);
+    }
     channel.postMessage({ type, marker: data.marker });
   };
   return () => channel.close();
@@ -384,12 +398,12 @@ function considering({ is, storage, now }) {
     if (!all && cross) return false;
     return opener !== undefined && is.url(opener.url);
   };
-  return (infos, linked = false) => {
+  return (infos, host) => {
     const known = infos.filter((info) => info?.targetId);
     const fresh = new Map(known.map((info) => [info.targetId, info]));
     for (const info of known)
       targets.set(info.targetId, { ...targets.get(info.targetId), ...info });
-    const all = inFlight(now, storage, linked);
+    const all = inFlight(now, storage, host);
     for (let added = true; added; ) {
       added = false;
       for (const info of known) {
@@ -414,14 +428,14 @@ export async function sweep({ hosts, own, is = guardOf(own), storage, now = Date
     try {
       const listed = await ask(connection, 'Target.getTargets');
       if (!Array.isArray(listed?.targetInfos)) throw new Error(UNSWEPT);
-      consider(listed.targetInfos, baselined(name));
+      consider(listed.targetInfos, name);
     } finally {
       connection.close();
     }
   }
 }
 
-function opened(connection, { is, storage, now, linked }) {
+function opened(connection, { is, storage, now, host }) {
   const consider = considering({ is, storage, now });
   let next = 0;
   connection.onmessage = (text) => {
@@ -431,7 +445,7 @@ function opened(connection, { is, storage, now, linked }) {
     } catch {
       return;
     }
-    consider(message.result?.targetInfos ?? [message.params?.targetInfo], linked);
+    consider(message.result?.targetInfos ?? [message.params?.targetInfo], host);
   };
   const send = (method, params = {}) => {
     next += 1;
@@ -466,7 +480,7 @@ export function watchOpened({
       live.set(name, null);
       try {
         const connection = await open();
-        const poll = opened(connection, { is, storage, now, linked: baselined(name) });
+        const poll = opened(connection, { is, storage, now, host: name });
         live.set(name, { connection, poll });
         connection.onclose = () => {
           live.delete(name);
