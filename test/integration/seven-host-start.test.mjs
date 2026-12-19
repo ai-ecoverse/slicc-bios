@@ -203,3 +203,95 @@ test('start(): on a page without seven’s service worker, where the check can�
   assert.deepEqual(second.calls, ['host', 'handoff', 'forgetHandOffs', 'check', 'fail']);
   assert.match(second.shown.text[0], /service worker isn’t running in this page/);
 });
+
+const unparsed = () => Promise.reject(new SyntaxError('missing ) after argument list'));
+
+for (const [entry, modules, failed] of [
+  ['os.js', { os: unparsed }, 'SyntaxError: missing ) after argument list'],
+  [
+    'follow.js',
+    { follow: () => Promise.reject(new TypeError('Failed to fetch dynamically imported module')) },
+    'TypeError: Failed to fetch dynamically imported module',
+  ],
+  [
+    'follower.js',
+    { follow: async () => ({ takeFollow: () => true }), follower: () => Promise.reject() },
+    'undefined',
+  ],
+]) {
+  test(`start(): ${entry} that fails to import gets one BIOS restore that names it, then the refusal with Reload`, async (t) => {
+    const warned = [];
+    t.mock.method(console, 'warn', (line) => warned.push(line));
+    t.mock.method(console, 'error', () => {});
+    const trip = memory();
+    const visits = [];
+    const options = { storage: () => trip, go: (url) => visits.push(url), ...modules };
+    const href = 'https://seven.sliccy.ai/os/#handoff=h1';
+    const first = await boot(href, options);
+    assert.deepEqual(visits, ['https://bios.test/#handoff=h1']);
+    assert.equal(first.calls.includes('forgetHandOffs'), false);
+    assert.equal(first.calls.at(-1), 'target');
+    assert.equal(trip.getItem('slicc-os.uncontrolled'), `os:${entry}`);
+    const name = failed === 'undefined' ? 'unknown' : failed.split(':')[0];
+    assert.deepEqual(warned, [`seed repair: ./${entry} cause=import-rejected error=${name}`]);
+    const second = await boot(href, options);
+    assert.deepEqual(visits, ['https://bios.test/#handoff=h1']);
+    assert.deepEqual(second.calls.slice(-3), ['forgetHandOffs', 'check', 'fail']);
+    assert.deepEqual(second.shown.text, [`p: SLICC stopped while starting: ${failed}`]);
+    assert.equal(warned.length, 1);
+  });
+}
+
+test('start(): once the restored UI loads it clears the marker, so a later failure gets its own restore', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const trip = memory();
+  const visits = [];
+  const options = { storage: () => trip, go: (url) => visits.push(url) };
+  const href = 'https://seven.sliccy.ai/os/';
+  await boot(href, { ...options, os: unparsed });
+  const restored = await boot(href, options);
+  assert.equal(restored.calls.at(-1), 'os');
+  assert.equal(restored.shown, null);
+  assert.deepEqual(trip.keys(), []);
+  await boot(href, { ...options, os: unparsed });
+  assert.equal(visits.length, 2);
+});
+
+test('start(): a page back from a host-check or no-worker restore, or without a usable session store, refuses a failed UI import without another trip', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const full = memory();
+  full.setItem = () => {
+    throw new DOMException('the quota is exceeded', 'QuotaExceededError');
+  };
+  const stores = [
+    () => memory({ 'slicc-os.uncontrolled': `host:${'a'.repeat(64)}` }),
+    () => memory({ 'slicc-os.uncontrolled': '1' }),
+    () => full,
+    () => {
+      throw new DOMException('storage is off', 'SecurityError');
+    },
+  ];
+  for (const storage of stores) {
+    const visits = [];
+    const { calls, shown: page } = await boot('https://seven.sliccy.ai/os/', {
+      storage,
+      go: (url) => visits.push(url),
+      os: unparsed,
+    });
+    assert.deepEqual(visits, []);
+    assert.deepEqual(calls, [
+      'host',
+      'handoff',
+      'dropped',
+      'seat',
+      'follow',
+      'forgetHandOffs',
+      'check',
+      'fail',
+    ]);
+    assert.deepEqual(page.text, [
+      'p: SLICC stopped while starting: SyntaxError: missing ) after argument list',
+    ]);
+  }
+});

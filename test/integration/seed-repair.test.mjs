@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { profile } from './installer-receipt-fixture.mjs';
+import { parseFailures, servedNow } from './parse-failures.mjs';
 import { seedRepairNotes } from './seed-repair-notes.mjs';
 
 const sha = (text) => createHash('sha256').update(text).digest('hex');
@@ -78,5 +79,62 @@ test('row diagnostics forward only complete repair warnings containing digests o
   const rejected = `${good} cause=import-rejected`;
   log('warning', rejected);
   log('warning', version);
-  assert.deepEqual(notes, [good, rejected, version]);
+  const os = 'seed repair: ./os.js cause=import-rejected error=SyntaxError';
+  log('warning', os.replace('SyntaxError', secret));
+  log('warning', os.replace('os.js', 'guard.js'));
+  log('warning', os);
+  assert.deepEqual(notes, [good, rejected, version, os]);
+});
+
+test('a module that fails to parse during a guard boot is reported by path with digests and lengths only, never its source', async () => {
+  const source = `console.log(${JSON.stringify(secret)}, 2;`;
+  const url = 'http://127.0.0.1:9/os/link.js?names=a';
+  const sent = [];
+  let event;
+  const page = {
+    send: async (method, params) => {
+      sent.push(method);
+      if (method !== 'Debugger.getScriptSource') return {};
+      if (params.scriptId === '7') return { scriptSource: source };
+      throw new Error('No script for id: 8');
+    },
+    evaluate: async (fn, at) => {
+      assert.equal(fn, servedNow);
+      assert.equal(at, url);
+      return ['200 sha256=s length=3', 'i', 'l'];
+    },
+  };
+  const lines = [];
+  const cdp = {
+    on(fn) {
+      event = fn;
+      return () => sent.push('off');
+    },
+  };
+  const stop = await parseFailures(cdp, page, (line) => lines.push(line), { own: true });
+  const failed = { url, hash: 'h', length: source.length, endLine: 0, endColumn: 9 };
+  event({ method: 'Debugger.scriptParsed', params: { ...failed, scriptId: '6', isModule: true } });
+  event({ method: 'Debugger.scriptFailedToParse', params: { ...failed, scriptId: '5' } });
+  event({
+    method: 'Debugger.scriptFailedToParse',
+    params: { ...failed, scriptId: '7', isModule: true },
+  });
+  event({
+    method: 'Debugger.scriptFailedToParse',
+    params: { ...failed, scriptId: '8', isModule: true },
+  });
+  await stop();
+  const at = `/os/link.js (V8 hash h, length ${source.length}, ends at 1:10)`;
+  assert.deepEqual(lines, [
+    `module parse failure: ${at}; parsed sha256=${sha(source)} length=${source.length}; served now 200 sha256=s length=3; installed sha256=i; ledger sha256=l`,
+    `module parse failure: ${at}; parsed unknown (No script for id: 8); served now 200 sha256=s length=3; installed sha256=i; ledger sha256=l`,
+  ]);
+  assert.ok(lines.every((line) => !line.includes('not-for-diagnostics')));
+  assert.deepEqual(sent, [
+    'Debugger.enable',
+    'Debugger.getScriptSource',
+    'Debugger.getScriptSource',
+    'off',
+    'Debugger.disable',
+  ]);
 });

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { boot, booted, eventually, installable, opfs, watch } from './bios.mjs';
 import { launch, RELEASE } from './chrome.mjs';
+import { parseFailures } from './parse-failures.mjs';
 import { seedFiles } from './seed.mjs';
 import { seedRepairNotes } from './seed-repair-notes.mjs';
 
@@ -283,6 +284,48 @@ test('the BIOS restores an incomplete host check once and reaches the terminal w
   assert.deepEqual(notes, expected);
   assert.equal(chrome.requests.filter((path) => path === policy).length, 2);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('slicc-os.uncontrolled')), null);
+  assert.deepEqual(page.errors, []);
+});
+
+test('the BIOS restores a UI module that doesn’t parse once and reaches the terminal without a manual reload', async (t) => {
+  const page = await chrome.page(t);
+  const module = '/seed/os.js';
+  const broken = 'console.log(1, 2;\n';
+  const notes = [];
+  const parsed = [];
+  t.after(seedRepairNotes(chrome.cdp, (line) => notes.push(line)));
+  const stopParses = await parseFailures(chrome.cdp, page, (line) => parsed.push(line));
+  const restore = () => chrome.overrides.delete(module);
+  t.after(restore);
+  await page.expose('repairingOs', restore);
+  chrome.overrides.set(module, broken);
+  await page.init(() => {
+    if (location.pathname === '/os/' && !sessionStorage.getItem('slicc-os.uncontrolled'))
+      void window.repairingOs('{}');
+  });
+  await page.goto('/');
+  await page.within(120000, () =>
+    document
+      .querySelector('slicc-app')
+      ?.dock?.api?.panels.some((panel) => panel.id.startsWith('terminal:'))
+  );
+  await stopParses();
+  assert.deepEqual(notes, ['seed repair: ./os.js cause=import-rejected error=SyntaxError']);
+  assert.equal(chrome.requests.filter((path) => path === module).length, 2);
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const shipped = sha(await readFile(new URL('../../src/seed/os.js', import.meta.url)));
+  assert.equal(parsed.length, 1, parsed.join('\n'));
+  assert.match(
+    parsed[0],
+    /^module parse failure: \/os\/os\.js \(V8 hash \S+, length 18, ends at \d+:\d+\); /
+  );
+  const sides = `; parsed sha256=${sha(broken)} length=18; served now 200 sha256=`;
+  assert.ok(parsed[0].includes(sides), parsed[0]);
+  assert.ok(
+    parsed[0].endsWith(`; installed sha256=${shipped}; ledger sha256=${shipped}`),
+    parsed[0]
+  );
+  await page.within(120000, () => sessionStorage.getItem('slicc-os.uncontrolled') === null);
   assert.deepEqual(page.errors, []);
 });
 

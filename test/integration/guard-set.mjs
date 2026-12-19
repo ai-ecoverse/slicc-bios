@@ -41,6 +41,7 @@ import {
   workerEvidence,
 } from './guard-worker-block.mjs';
 import { CLI_OVERRIDE } from './linked-node.mjs';
+import { parseFailures } from './parse-failures.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 import { seedRepairNotes } from './seed-repair-notes.mjs';
 
@@ -454,9 +455,9 @@ export async function guardHost(
     });
   });
   const who = `${path} slot ${slot}`;
-  const stopNotes = seedRepairNotes(chrome.cdp, (line) =>
-    console.log(`GUARD-BOOT ${who}: ${line}`)
-  );
+  const note = (line) => console.log(`GUARD-BOOT ${who}: ${line}`);
+  const stopNotes = seedRepairNotes(chrome.cdp, note);
+  const stopParses = await parseFailures(chrome.cdp, seven, note);
   try {
     await booting({ [who]: seven }, who, 'BIOS handoff', async () => {
       await seven.goto('/');
@@ -465,6 +466,7 @@ export async function guardHost(
     await booting({ [who]: seven }, who, 'terminal readiness', () => ready(seven));
   } finally {
     stopNotes();
+    await stopParses();
   }
   const sharedLink = path === 'link' ? await linkFixture(t, seven) : null;
   const setup = async (sources) => {
