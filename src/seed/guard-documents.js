@@ -134,6 +134,13 @@ export class Documents {
       : this.live.get(host)?.get(ctx.id) === doc;
   }
 
+  linkedRealm(s, doc, root) {
+    return (
+      s.published?.get(doc.ctx.id) === doc.ctx.uniqueId &&
+      (doc.frame.id === root || this.commits.has(doc.frame))
+    );
+  }
+
   facts(s, sid, doc) {
     const g = this.g;
     if (!s || g.closed || g.sessions.get(sid) !== s) return;
@@ -153,6 +160,12 @@ export class Documents {
     if (doc.ctx.name === GUARD_WORLD) return;
     const { ctx, frame } = doc;
     if (!this.current(s, host, doc)) return;
+    if (
+      g.route === 'link' &&
+      ctx.auxData.isDefault &&
+      !this.linkedRealm(s, doc, facts.addressed.frame?.frameId)
+    )
+      return;
     let at = frame;
     const visited = new Set();
     for (;;) {

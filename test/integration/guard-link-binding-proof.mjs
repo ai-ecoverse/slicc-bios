@@ -1,3 +1,27 @@
+export function customHostBindingRefusal(calls, { name, sessionId, frameId, origin }, version) {
+  if (version !== '1.96.7' || calls?.length !== 1) return null;
+  const [call] = calls;
+  if (
+    call.name !== name ||
+    !sessionId ||
+    call.sessionId !== sessionId ||
+    !frameId ||
+    call.frameId !== frameId ||
+    !origin ||
+    call.origin !== origin ||
+    !call.uniqueId ||
+    !call.loaderId ||
+    !Number.isSafeInteger(call.executionContextId) ||
+    call.executionContextId <= 0 ||
+    call.ack ||
+    call.refusal?.code !== -32000 ||
+    call.refusal.message !==
+      "slicc: refused: can't verify the binding in its ordinary isolated world"
+  )
+    return null;
+  return 'https://github.com/ai-ecoverse/slicc-cli/issues/1482';
+}
+
 export function linkBindingRecorder() {
   const frames = new Map();
   const realms = new Map();
@@ -10,16 +34,16 @@ export function linkBindingRecorder() {
   };
   return {
     sent({ method, params = {}, sessionId, id }) {
-      if (method === 'Runtime.addBinding') calls.push({ method, name: params.name });
       if (method === 'Page.getFrameTree') pending.set(key(sessionId, id), { method });
-      if (method !== 'Runtime.evaluate' || !params.throwOnSideEffect) return;
-      const name = /^!\("([\w-]+)" in this\)$/.exec(params.expression)?.[1];
-      if (!name) return;
+      if (method !== 'Runtime.addBinding') return;
       const frame = frames.get(sessionId);
-      const ctx = [...list(sessionId).values()].find((c) => c.uniqueId === params.uniqueContextId);
-      const check = { method, name, sessionId };
+      const ctx = list(sessionId).get(params.executionContextId);
+      const check = { name: params.name, sessionId, executionContextId: params.executionContextId };
       calls.push(check);
       if (
+        Object.keys(params).length === 2 &&
+        Number.isSafeInteger(params.executionContextId) &&
+        params.executionContextId > 0 &&
         frame?.loaderId &&
         !frame.unreachableUrl &&
         !frame.parentId &&
@@ -27,8 +51,15 @@ export function linkBindingRecorder() {
         ctx.auxData.frameId === frame.id &&
         ctx.origin === frame.securityOrigin &&
         ctx.uniqueId
-      )
+      ) {
+        Object.assign(check, {
+          uniqueId: ctx.uniqueId,
+          origin: ctx.origin,
+          frameId: frame.id,
+          loaderId: frame.loaderId,
+        });
         pending.set(key(sessionId, id), { method, check, ctx, frame });
+      }
     },
     received({ method, params = {}, id, sessionId, result, error }) {
       if (method === 'Target.detachedFromTarget') {
@@ -56,21 +87,17 @@ export function linkBindingRecorder() {
         return;
       }
       const { ctx, frame } = op;
-      if (
+      if (list(sessionId).get(ctx.id) !== ctx || frames.get(sessionId) !== frame) return;
+      if (error && result === undefined)
+        op.check.refusal = { code: error.code, message: error.message };
+      else if (
         !error &&
-        !result?.exceptionDetails &&
-        result?.result?.type === 'boolean' &&
-        result.result.value === true &&
-        list(sessionId).get(ctx.id) === ctx &&
-        frames.get(sessionId) === frame
+        result &&
+        typeof result === 'object' &&
+        !Array.isArray(result) &&
+        !Object.keys(result).length
       )
-        Object.assign(op.check, {
-          uniqueId: ctx.uniqueId,
-          executionContextId: ctx.id,
-          origin: ctx.origin,
-          frameId: frame.id,
-          loaderId: frame.loaderId,
-        });
+        op.check.ack = true;
     },
     calls,
   };

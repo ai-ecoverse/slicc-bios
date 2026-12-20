@@ -25,16 +25,15 @@ for (const route of ['devtools', 'extension', 'link'])
     assert.equal(b.forwarded(SCRIPT).length, 0);
     assert.ok(!evals.some(([, e]) => e === source));
     const registered = await mark(BIND, { name });
-    if (route === 'link') assert.equal(registered.error?.message, SCRIPTS);
-    else assert.deepEqual(registered.result, {});
+    assert.deepEqual(registered.result, {});
     assert.deepEqual(
       b.internal(BIND).map((c) => c.params),
-      route === 'link' ? [] : [{ name, executionContextId: 1 }]
+      [{ name, executionContextId: 1 }]
     );
     assert.equal(b.forwarded(BIND).length, 0);
     call(1);
     await flush();
-    assert.equal(b.events(CALL).length, route === 'link' ? 0 : 1);
+    assert.equal(b.events(CALL).length, 1);
     b.navigate('page', ORDINARY + '?next');
     doc(2);
     await eventually(() =>
@@ -49,9 +48,9 @@ for (const route of ['devtools', 'extension', 'link'])
     await flush();
     assert.deepEqual(
       b.events(CALL).map((m) => m.params.payload),
-      route === 'link' ? [] : ['ordinary', 'new']
+      ['ordinary', 'new']
     );
-    if (route !== 'link') assert.deepEqual((await mark(UNBIND, { name })).result, {});
+    assert.deepEqual((await mark(UNBIND, { name })).result, {});
     assert.deepEqual((await mark(REMOVE, { identifier: id })).result, {});
     call(2, 'removed');
     const ticket = await mark(SCRIPT, { source: 'void 43' });
@@ -307,51 +306,52 @@ test('ordinary child placement must match the independent frame tree, including 
   );
 });
 
-test('on a site shared with the vault both the private cluster measurement and the final Document response for the loader must agree', async (t) => {
-  const { b, host, doc, session, mark, call, evals } = await rig(t, 'devtools');
-  const zone = 'https://echo.sliccy.ai';
-  let keyed = false;
-  const evaluate = b.replies.get('Runtime.evaluate');
-  b.replies.set('Runtime.evaluate', (params) =>
-    params.expression === 'window.originAgentCluster'
-      ? { result: { type: 'boolean', value: keyed } }
-      : evaluate(params)
-  );
-  let world = 20;
-  let observed = false;
-  b.replies.set('Page.createIsolatedWorld', ({ frameId, worldName }) => {
-    if (!observed) return { executionContextId: 9001 };
-    doc(++world, frameId, '', { name: worldName, isDefault: false });
-    return { executionContextId: world };
-  });
-  const response = (loader, url, headers) =>
-    b.emit({
-      method: 'Network.responseReceived',
-      sessionId: host,
-      params: { frameId: 'page', loaderId: loader, type: 'Document', response: { url, headers } },
+for (const route of ['devtools', 'link'])
+  test(`${route}: on a site shared with the vault both the private cluster measurement and the final Document response for the loader must agree`, async (t) => {
+    const { b, host, doc, session, mark, call, evals } = await rig(t, route);
+    const zone = 'https://echo.sliccy.ai';
+    let keyed = false;
+    const evaluate = b.replies.get('Runtime.evaluate');
+    b.replies.set('Runtime.evaluate', (params) =>
+      params.expression === 'window.originAgentCluster'
+        ? { result: { type: 'boolean', value: keyed } }
+        : evaluate(params)
+    );
+    let world = 20;
+    let observed = false;
+    b.replies.set('Page.createIsolatedWorld', ({ frameId, worldName }) => {
+      if (!observed) return { executionContextId: 9001 };
+      doc(++world, frameId, '', { name: worldName, isDefault: false });
+      return { executionContextId: world };
     });
-  await mark(SCRIPT, { source });
-  b.navigate('page', zone);
-  doc(2, 'page', zone);
-  await refused(b, BIND, { name }, session);
-  response('page/2', zone, {});
-  await refused(b, BIND, { name }, session);
-  observed = true;
-  await refused(b, BIND, { name }, session);
-  keyed = true;
-  response('page/2', zone, { 'Origin-Agent-Cluster': '?0' });
-  await refused(b, BIND, { name }, session);
-  response('page/2', zone, {});
-  assert.deepEqual((await mark(BIND, { name })).result, {});
-  call(2);
-  await flush();
-  assert.equal(b.events(CALL).length, 1);
-  response('page/2', zone, { 'Origin-Agent-Cluster': '?0' });
-  call(2, 'no longer proved');
-  await flush();
-  assert.equal(b.events(CALL).length, 1);
-  assert.ok(!evals.some(([, text]) => text === source));
-});
+    const response = (loader, url, headers) =>
+      b.emit({
+        method: 'Network.responseReceived',
+        sessionId: host,
+        params: { frameId: 'page', loaderId: loader, type: 'Document', response: { url, headers } },
+      });
+    await mark(SCRIPT, { source });
+    b.navigate('page', zone);
+    doc(2, 'page', zone);
+    await refused(b, BIND, { name }, session);
+    response('page/2', zone, {});
+    await refused(b, BIND, { name }, session);
+    observed = true;
+    await refused(b, BIND, { name }, session);
+    keyed = true;
+    response('page/2', zone, { 'Origin-Agent-Cluster': '?0' });
+    await refused(b, BIND, { name }, session);
+    response('page/2', zone, {});
+    assert.deepEqual((await mark(BIND, { name })).result, {});
+    call(2);
+    await flush();
+    assert.equal(b.events(CALL).length, 1);
+    response('page/2', zone, { 'Origin-Agent-Cluster': '?0' });
+    call(2, 'no longer proved');
+    await flush();
+    assert.equal(b.events(CALL).length, 1);
+    assert.ok(!evals.some(([, text]) => text === source));
+  });
 
 test('a scoped acknowledgement after the frame tree changed does not release a binding call', async (t) => {
   const { b, host, call, mark } = await rig(t, 'extension');
@@ -426,6 +426,8 @@ test('after a linked browser withholds a tab’s document tree, startup registra
       params: context(1, 'recover', site),
     });
   await refused(b, SCRIPT, { source }, sid, SCRIPTS);
+  await refused(b, BIND, { name }, sid, SCRIPTS);
+  assert.deepEqual(b.internal(BIND), []);
   assert.deepEqual(b.internal(SCRIPT), []);
   const gone = { method: 'Target.targetDestroyed', params: { targetId: 'recover' } };
   b.emit(gone);

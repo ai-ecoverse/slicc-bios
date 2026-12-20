@@ -110,8 +110,7 @@ for (const route of ['devtools', 'extension', 'link']) {
     await flush();
     const p = { name, executionContextId: 1 };
     const answer = await mark(bind, p);
-    if (route === 'link') assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-    else assert.deepEqual(answer.result, {});
+    assert.deepEqual(answer.result, {});
     await refused(b, bind, { name: 'foreign', executionContextId: 3 }, session);
     call(1, 'top', name);
     call(2, 'child', name);
@@ -125,37 +124,40 @@ for (const route of ['devtools', 'extension', 'link']) {
     await flush();
     assert.deepEqual(
       b.events(called).map((e) => e.params.payload),
-      route === 'link' ? [] : ['top']
+      ['top']
     );
     assert.deepEqual(
       b.internal(bind).map((m) => m.params),
-      route === 'link' ? [] : [p]
+      [p]
     );
     assert.deepEqual(b.forwarded(bind), []);
   });
 
   test(`${route}: an explicitly empty world name requests the same scoped installations as an omitted name`, async (t) => {
-    const { b, doc, mark, call } = await rig(t, route, frames());
+    const { b, doc, mark, call, host } = await rig(t, route, frames());
+    b.emit({
+      method: 'Page.frameNavigated',
+      sessionId: host,
+      params: { frame: frames()[1], type: 'Navigation' },
+    });
     doc(2, 'child');
     await flush();
     const [omitted, empty] = ['wide', 'empty'];
     for (const p of [{ name: omitted }, { name: empty, executionContextName: '' }]) {
       const answer = await mark(bind, p);
-      if (route === 'link') assert.match(answer.error?.message ?? '', /^slicc: refused:/);
-      else assert.deepEqual(answer.result, {});
+      assert.deepEqual(answer.result, {});
     }
     b.navigate('page', ORDINARY + '?new');
     doc(4);
-    if (route !== 'link')
-      await eventually(() =>
-        assert.deepEqual(
-          b
-            .internal(bind)
-            .filter((m) => m.params.executionContextId === 4)
-            .map((m) => m.params.name),
-          [omitted, empty]
-        )
-      );
+    await eventually(() =>
+      assert.deepEqual(
+        b
+          .internal(bind)
+          .filter((m) => m.params.executionContextId === 4)
+          .map((m) => m.params.name),
+        [omitted, empty]
+      )
+    );
     await flush();
     call(4, 'ok', empty);
     await flush();
@@ -169,10 +171,10 @@ for (const route of ['devtools', 'extension', 'link']) {
         .filter((m) => m.params.name === n)
         .map((m) => m.params.executionContextId);
     assert.deepEqual(copies(empty), copies(omitted));
-    assert.deepEqual(copies(empty), route === 'link' ? [] : [1, 2, 4]);
+    assert.deepEqual(copies(empty), [1, 2, 4]);
     assert.deepEqual(
       b.events(called).map((e) => e.params.payload),
-      route === 'link' ? [] : ['ok']
+      ['ok']
     );
     assert.deepEqual(b.forwarded(bind), []);
   });

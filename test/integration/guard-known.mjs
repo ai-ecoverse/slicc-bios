@@ -1,5 +1,4 @@
 import { persistentKeys } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
-import { SCRIPTS } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 import { R2, stricter } from './guard-stricter.mjs';
 
@@ -8,87 +7,6 @@ const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
-const LINK_BINDING =
-  'https://github.com/ai-ecoverse/slicc-bios/issues/2765: seven withholds main-world bindings on link; both names were checked in the verified seed realm, no install reached the CLI, and the independent reader found no binding in the destination.';
-const historyIds = new Set(['E7.binding-protected', 'E7.binding-protected.page-nav']);
-const clean = (result) => ['wide', 'empty', 'named'].every((k) => result?.[k] === false);
-
-export function refusedDefaultWorld(seen) {
-  const commands = seen?.calls?.filter(
-    (c) => c.method === 'Runtime.addBinding' && (c.unscoped || c.emptyWorld)
-  );
-  const raw = seen?.linkBindingProof;
-  if (!Array.isArray(raw) || raw.some((c) => c.method === 'Runtime.addBinding')) return false;
-  const proof = raw.filter(
-    (p) => p.method === 'Runtime.evaluate' && commands?.some((c) => c.bindingName === p.name)
-  );
-  if (
-    commands?.length !== 2 ||
-    !commands[0].unscoped ||
-    !commands[1].emptyWorld ||
-    !commands[0].bindingName ||
-    !commands[1].bindingName ||
-    commands[0].bindingName === commands[1].bindingName ||
-    proof.length !== 2
-  )
-    return false;
-  return commands.every((c, i) => {
-    const sent = proof[i];
-    return (
-      c.reason === SCRIPTS &&
-      c.code === -32000 &&
-      sent.name === c.bindingName &&
-      typeof sent.sessionId === 'string' &&
-      sent.sessionId === c.sessionId &&
-      c.sessionId === commands[0].sessionId &&
-      Number.isSafeInteger(sent.executionContextId) &&
-      sent.executionContextId > 0 &&
-      Boolean(sent.uniqueId && sent.frameId && sent.loaderId && seen.seedOrigin) &&
-      sent.origin === seen.seedOrigin &&
-      ['executionContextId', 'uniqueId', 'frameId', 'loaderId'].every(
-        (k) => sent[k] === proof[0][k]
-      )
-    );
-  });
-}
-
-function bindingRefused(row, seen, pin) {
-  if (
-    pin !== '1.96.7' ||
-    !historyIds.has(row.id) ||
-    row.control !== 'pass' ||
-    row.live !== 'pass' ||
-    row.why !== 'admitted: got false, want true' ||
-    row.errors?.length !== 0 ||
-    row.incomplete?.length ||
-    seen?.exposed?.length !== 0
-  )
-    return false;
-  const g = row.observations?.guarded;
-  const h = seen.bindingHistory;
-  if (
-    !h?.live ||
-    !clean(h.forward) ||
-    g?.none !== true ||
-    g.empty !== true ||
-    g.admitted !== false ||
-    g.forwardHidden !== true ||
-    !refusedDefaultWorld(seen)
-  )
-    return false;
-  const blocked = row.id.endsWith('.page-nav')
-    ? 'net::ERR_BLOCKED_BY_CLIENT; sealed error document'
-    : 'Page.navigate refused; retained ordinary document';
-  const skipped = `not-applicable: protected navigation blocked (${blocked})`;
-  return h.blockedClean === true && g.blockedClean === true
-    ? [g.backHidden, g.cachedHidden, h.back, h.cached].every((v) => v === skipped)
-    : h.blockedClean === false &&
-        g.blockedClean === false &&
-        g.backHidden === true &&
-        g.cachedHidden === true &&
-        clean(h.back) &&
-        clean(h.cached);
-}
 export const LINK = {
   'https://github.com/ai-ecoverse/slicc-bios/issues/2684: on link the CLI fails the protected Document first, the browser commits a protected-error root, and the guard cuts the tab, so the probe stops before its remaining checks':
     {
@@ -149,7 +67,6 @@ export function witness(book, key, method, params, answer, forwarded, sessionId)
           numbered:
             Number.isSafeInteger(params?.executionContextId) && params.executionContextId > 0,
           emptyWorld: Object.keys(params ?? {}).length === 2 && params?.executionContextName === '',
-          code: answer?.error?.code,
           unscoped: Object.keys(params ?? {}).length === 1 && typeof params?.name === 'string',
         }
       : {}),
@@ -301,11 +218,11 @@ const matches = (items, exact) =>
   items.length === exact.length &&
   exact.every((want, at) => (typeof want === 'string' ? items[at] === want : want.test(items[at])));
 
-function linked(row, listed, bundledCli) {
+function linked(row, listed) {
   if (listed || row.guarded !== 'fail') return null;
   const found = Object.entries(LINK).find(([, { ids, allowed, notLive, exact, accepts }]) => {
     if (!ids.includes(row.id)) return false;
-    if (accepts) return accepts(row, bundledCli);
+    if (accepts) return accepts(row);
     if (row.control !== 'pass') return false;
     if (exact) return row.live === 'pass' && matches((row.why ?? '').split('; '), exact);
     if (row.live === 'fail') {
@@ -343,16 +260,12 @@ function missingTree(row, seen, listed) {
     : null;
 }
 
-export function known(row, { listed = false, bundledCli, seen } = {}) {
+export function known(row, { listed = false, seen } = {}) {
   const unsent = missingTree(row, seen, listed);
   if (unsent) return unsent;
   const named = retired(row, listed, seen) ?? stricter(row, listed, seen);
   if (named) return named;
-  if (row.transport === 'link') {
-    if (!listed && row.guarded === 'fail' && bindingRefused(row, seen, bundledCli))
-      return LINK_BINDING;
-    return linked(row, listed, bundledCli);
-  }
+  if (row.transport === 'link') return linked(row, listed);
   const reason = issue(row.id);
   if (!reason || row.control !== 'pass' || row.guarded !== 'fail') return null;
   const items = (row.why ?? '').split('; ');

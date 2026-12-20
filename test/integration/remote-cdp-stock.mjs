@@ -655,14 +655,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       const targets = connected.targets().map((target) => target.url());
       assert.ok(!targets.some(protectedUrl), `no protected target: ${JSON.stringify(targets)}`);
       const late = await run('newPage for group 2', () => connected.newPage());
-      await stockStartup(
-        late,
-        run,
-        `${rig.ordinary}/page`,
-        rig.vault,
-        escaped(OUT_OF_REACH),
-        route
-      );
+      await stockStartup(late, run, `${rig.ordinary}/page`, rig.vault, escaped(OUT_OF_REACH));
       await assert.rejects(late.setRequestInterception(true), escaped(SETTINGS));
       const again = await run('newPage after group 2', () => connected.newPage());
       await run('goto after group 2', () => again.goto(`${rig.ordinary}/page`));

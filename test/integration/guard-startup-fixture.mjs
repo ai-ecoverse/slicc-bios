@@ -6,8 +6,8 @@ const CALL = 'Runtime.bindingCalled';
 const site = new URL(ORDINARY).origin;
 const name = 'stockBinding';
 
-export async function rig(t, route, frames) {
-  const b = fakeBrowser(t, { route: { kind: route } });
+export async function rig(t, route, frames, own) {
+  const b = fakeBrowser(t, { route: { kind: route }, own });
   b.page('page', ORDINARY, { frames });
   const session = await b.attach('page');
   const host = b.guardian('page');

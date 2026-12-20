@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import puppeteer from 'puppeteer-core';
 import { SCRIPTS, UNGUARDED } from '../../src/seed/guard.js';
+import { customHostBindingRefusal } from './guard-link-binding-proof.mjs';
 import { guardHost, ROW_MS, targets } from './guard-set.mjs';
+import { CLI_OVERRIDE } from './linked-node.mjs';
 
 const wide = 'stockBoundaryBinding';
 const source = `this.stockBoundaryMark = location.href; this.${wide}?.(location.href)`;
@@ -26,12 +29,12 @@ async function notice(c, start, label, check) {
   }
 }
 
-for (const path of ['devtools', 'extension', 'link'])
-  test(`${path}: an independent reader measures startup and binding presence in a protected child and the document left by a protected navigation`, {
+for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', true]])
+  test(`${path}${custom ? ' on a custom host with a same-site child' : ''}: an independent reader measures startup and binding presence in a protected child and the document left by a protected navigation`, {
     timeout: ROW_MS,
   }, async (t) => {
     const host = await guardHost(t, path);
-    const made = await host(path)({ traceStartup: path === 'link' });
+    const made = await host(path)({ own: targets.own, bindingWitness: custom });
     const { unguarded: reader, client } = made;
     t.after(made.close);
     const { targetId } = await reader.send('Target.createTarget', {
@@ -43,8 +46,9 @@ for (const path of ['devtools', 'extension', 'link'])
     const ask = (method, params = {}) => reader.send(method, params, raw);
     await ask('Page.enable');
     await ask('Runtime.enable');
-    const inner = `${targets.vault}/doc?n=stock-child`;
-    const parent = `${targets.ordinary}/oopif-nest?mid=${encodeURIComponent(inner)}`;
+    const inner = `${custom ? targets.own : targets.vault}/doc?n=stock-child`;
+    const middle = custom ? `${targets.log}/oopif-mid?inner=${encodeURIComponent(inner)}` : inner;
+    const parent = `${targets.ordinary}/oopif-nest?mid=${encodeURIComponent(middle)}`;
     const observer = await puppeteer.connect({
       browserWSEndpoint: reader.ws,
       protocolTimeout: 15000,
@@ -66,7 +70,8 @@ for (const path of ['devtools', 'extension', 'link'])
     const observed = await target.page();
     const child = await observed
       .waitForFrame(
-        (frame) => frame.parentFrame() === observed.mainFrame() && frame.url() === inner,
+        (frame) =>
+          frame.parentFrame()?.url() === (custom ? middle : parent) && frame.url() === inner,
         { timeout: 15000 }
       )
       .catch((error) => {
@@ -87,20 +92,58 @@ for (const path of ['devtools', 'extension', 'link'])
       return out.result.value;
     };
     const initial = await attach(client, targetId).catch((error) => {
+      assert.equal(custom, undefined, `the custom-host root must be admitted: ${error.message}`);
       assert.equal(path, 'link', error.message);
       assert.deepEqual(error.cdp, { code: -32000, message: UNGUARDED });
       return null;
     });
     let sessionId = initial?.sessionId;
     const send = (method, params = {}) => client.send(method, params, sessionId);
+    let refusedBinding;
     const subscribe = async () => {
       await send('Page.enable');
       await send('Runtime.enable');
       const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
       assert.ok(script.identifier);
-      if (path === 'link')
-        await assert.rejects(send('Runtime.addBinding', { name: wide }), /slicc: refused:/);
-      else await send('Runtime.addBinding', { name: wide });
+      const answer = await send('Runtime.addBinding', { name: wide }).catch(async (error) => {
+        if (!custom || error.cdp?.code !== -32000 || error.cdp.message !== SCRIPTS) throw error;
+        const proof = await client.bindingProof();
+        refusedBinding = customHostBindingRefusal(
+          proof,
+          { name: wide, sessionId, frameId: targetId, origin: targets.ordinary },
+          CLI_OVERRIDE === undefined ? cli.version : undefined
+        );
+        assert.ok(
+          refusedBinding,
+          `unexpected custom-host binding refusal: ${error.message}; scoped wire: ${JSON.stringify(proof)}`
+        );
+      });
+      if (refusedBinding) {
+        assert.deepEqual(await observed.evaluate(read), {
+          url: parent,
+          origin: targets.ordinary,
+          binding: 'undefined',
+          marked: false,
+        });
+        return;
+      }
+      assert.deepEqual(answer, {});
+      if (custom) {
+        const proof = await client.bindingProof();
+        assert.ok(
+          proof.some(
+            (c) =>
+              c.name === wide && c.ack && c.frameId === targetId && c.origin === targets.ordinary
+          ),
+          `custom-host root binding: saw ${JSON.stringify(proof)}`
+        );
+        assert.deepEqual(await observed.evaluate(read), {
+          url: parent,
+          origin: targets.ordinary,
+          binding: 'function',
+          marked: false,
+        });
+      }
     };
     if (initial) await subscribe();
     assert.deepEqual(await child.evaluate(read), {
@@ -149,20 +192,26 @@ for (const path of ['devtools', 'extension', 'link'])
         binding: 'undefined',
         marked: false,
       });
-    } else if (path === 'link') {
-      const marker = await observed
+    } else if (refusedBinding) {
+      const witness = await observed
         .waitForFunction(
           (url) => globalThis.stockBoundaryMark === url,
           { polling: 50, timeout: 15000 },
           next
         )
         .catch(async (error) => {
-          const last = await observed.evaluate(() => [location.href, globalThis.stockBoundaryMark]);
           throw new Error(
-            `linked ordinary startup at ${next}: saw ${JSON.stringify(last)}, CDP ${JSON.stringify(await client.startupTrace())}: ${error.message}`
+            `waiting for startup in ${next} after the CLI refused the binding: saw ${JSON.stringify(await observed.evaluate(read))}`,
+            { cause: error }
           );
         });
-      await marker.dispose();
+      await witness.dispose();
+      assert.deepEqual(await observed.evaluate(read), {
+        url: next,
+        origin: targets.ordinary,
+        binding: 'undefined',
+        marked: true,
+      });
     } else
       await notice(
         client,
@@ -209,8 +258,30 @@ for (const path of ['devtools', 'extension', 'link'])
         (e) =>
           e.method === 'Runtime.bindingCalled' &&
           e.params.name === wide &&
-          e.params.payload === inner
+          (Boolean(refusedBinding) || e.params.payload === inner)
       ),
       []
     );
+    if (refusedBinding) {
+      const final = (await ask('Page.getFrameTree')).frameTree.frame;
+      assert.deepEqual(
+        [final.id, final.loaderId, final.url, final.unreachableUrl],
+        [targetId, blocked.params.frame.loaderId, 'chrome-error://chromewebdata/', inner]
+      );
+      assert.ok(
+        !reader.events
+          .slice(blockedFrom)
+          .some(
+            (e) =>
+              e.sessionId === raw &&
+              e.method === 'Page.frameNavigated' &&
+              e.params.frame.id === targetId &&
+              e.params.frame.url === inner
+          ),
+        'the protected URL must never commit'
+      );
+      t.diagnostic(
+        `GUARD-KNOWN ${refusedBinding}: scoped CLI refusal; protected child clean; same-tab navigation blocked and error document clean`
+      );
+    }
   });

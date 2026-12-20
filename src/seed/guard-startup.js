@@ -94,7 +94,6 @@ export class Startup extends Documents {
       (d) => d.ctx.auxData.isDefault && host.frames.get(facts.addressed.frame.frameId) === d.frame
     );
     if (!root || !(await this.authorized(s, facts.addressed.sessionId, root))) return;
-    if (this.g.route === 'link' && s.published?.get(root.ctx.id) !== root.ctx.uniqueId) return;
     facts = this.facts(s, facts.addressed.sessionId, root);
     const answer = permit(
       this.g,
@@ -115,8 +114,7 @@ export class Startup extends Documents {
     }
   }
 
-  async registerBinding(s, sid, params, facts, state) {
-    const existing = state.bindings.get(params.name);
+  async bindingTargets(s, sid, params, facts) {
     const host = this.g.guardians.get(s.targetId);
     const selected = this.placed(s, params.executionContextId);
     const candidates = selected ? [selected] : [...(this.live.get(host)?.values() ?? [])];
@@ -139,11 +137,30 @@ export class Startup extends Documents {
       )
     )
       return;
+    const wide = params.executionContextId === undefined && !params.executionContextName;
+    const root = docs.find(
+      (d) => d.ctx.auxData.isDefault && d.frame.id === facts.addressed.frame.frameId
+    );
     const destinations = docs.filter((d) => scoped(params, d.ctx));
-    const first =
-      destinations[0] ??
-      docs.find((d) => d.ctx.auxData.isDefault && d.frame.id === facts.addressed.frame.frameId);
-    if (!first || (!existing && state.bindings.size >= LIMIT)) return;
+    const first = wide ? root : (destinations[0] ?? root);
+    if (!first) return;
+    if (!wide || this.g.route !== 'link') return { first, destinations };
+    const eligible = [first];
+    for (const child of destinations) {
+      if (child === first) continue;
+      const verified = await this.verify(s, sid, child);
+      if (!verified) return;
+      if (await this.authorized(s, sid, child, verified)) eligible.push(child);
+    }
+    return { first, destinations: eligible };
+  }
+
+  async registerBinding(s, sid, params, facts, state) {
+    const existing = state.bindings.get(params.name);
+    if (!existing && state.bindings.size >= LIMIT) return;
+    const targets = await this.bindingTargets(s, sid, params, facts);
+    if (!targets) return;
+    const { first, destinations } = targets;
     if (existing) {
       if (
         JSON.stringify(params) === JSON.stringify(existing.params) &&
@@ -152,6 +169,8 @@ export class Startup extends Documents {
         return {};
       return;
     }
+    if (this.g.unproved.has(s.targetId) && first.ctx.auxData.isDefault && scoped(params, first.ctx))
+      return;
     const record = {
       params,
       copies: new Map(),
@@ -160,8 +179,7 @@ export class Startup extends Documents {
     };
     const answer = await this.available(s, sid, first, params, true);
     if (!answer || typeof answer === 'string') return answer;
-    if (this.g.route === 'link' && first.ctx.auxData.isDefault && scoped(params, first.ctx)) return;
-    host.drove = true;
+    first.host.drove = true;
     state.bindings.set(params.name, record);
     for (const doc of destinations) {
       if (!(await this.install(s, sid, doc, record))) {
@@ -199,8 +217,8 @@ export class Startup extends Documents {
     );
   }
 
-  async authorized(s, sid, doc) {
-    let facts = await this.verify(s, sid, doc);
+  async authorized(s, sid, doc, verified) {
+    let facts = verified ?? (await this.verify(s, sid, doc));
     if (facts && !this.releaseAllowed(facts)) facts = await this.clustered(s, sid, doc);
     return facts && this.releaseAllowed(facts) && facts;
   }
@@ -269,7 +287,14 @@ export class Startup extends Documents {
         return false;
     }
     const result = await this.ask(BIND, params, sid);
-    if (!result || Object.keys(result).length || !current()) return false;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      Array.isArray(result) ||
+      Object.keys(result).length ||
+      !current()
+    )
+      return false;
     const key = JSON.stringify(name);
     if (!(await this.check(sid, doc, `typeof this[${key}] === 'function'`))) return false;
     const facts = await this.authorized(s, sid, doc);
@@ -424,7 +449,6 @@ export class Startup extends Documents {
 
   async scripts(s, sid, doc) {
     if (!doc.ctx.auxData.isDefault || !this.commits.has(doc.frame)) return;
-    if (this.g.route === 'link' && s.published?.get(doc.ctx.id) !== doc.ctx.uniqueId) return;
     for (const [id, script] of s.startup.scripts) {
       if (script.seen.has(doc.frame)) continue;
       const facts = await this.authorized(s, sid, doc);
