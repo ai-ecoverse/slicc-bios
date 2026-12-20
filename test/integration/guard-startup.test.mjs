@@ -408,6 +408,35 @@ test('a sign-in hold retires callback authority and withholds every registered s
   assert.deepEqual(b.internal('Runtime.evaluate', before), []);
 });
 
+test('after a linked browser withholds a tab’s document tree, startup registration on that tab refuses rather than promising a future realm it cannot see', async (t) => {
+  const b = fakeBrowser(t, { route: { kind: 'link' } });
+  b.page('recover', ORDINARY);
+  b.replies.set('Page.getFrameTree', () => ({
+    error: { code: -32000, message: "slicc: refused: target is on seven's origin" },
+  }));
+  assert.ok(
+    (await b.request('Target.attachToTarget', { targetId: 'recover', flatten: true })).error
+  );
+  b.replies.delete('Page.getFrameTree');
+  const sid = await b.attach('recover');
+  for (const sessionId of [b.guardian('recover'), sid])
+    b.emit({
+      method: 'Runtime.executionContextCreated',
+      sessionId,
+      params: context(1, 'recover', site),
+    });
+  await refused(b, SCRIPT, { source }, sid, SCRIPTS);
+  assert.deepEqual(b.internal(SCRIPT), []);
+  const gone = { method: 'Target.targetDestroyed', params: { targetId: 'recover' } };
+  b.emit(gone);
+  await eventually(() =>
+    assert.ok(
+      b.events(gone.method).some((e) => e.params.targetId === 'recover'),
+      'waiting for the recovered target to retire: ' + JSON.stringify(b.events(gone.method))
+    )
+  );
+});
+
 test('a binding or startup registration is not an alternative attachment to a non-page target', async (t) => {
   const b = fakeBrowser(t);
   b.page('app', ORDINARY, { type: 'background_page' });

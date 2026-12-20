@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import puppeteer from 'puppeteer-core';
-import { UNGUARDED } from '../../src/seed/guard.js';
+import { SCRIPTS, UNGUARDED } from '../../src/seed/guard.js';
 import { guardHost, ROW_MS, targets } from './guard-set.mjs';
 
 const wide = 'stockBoundaryBinding';
@@ -125,12 +125,31 @@ for (const path of ['devtools', 'extension', 'link'])
     );
     if (!initial) {
       ({ sessionId } = await attach(client, targetId));
-      await subscribe();
+      await send('Page.enable');
+      await send('Runtime.enable');
+      for (const [method, params] of [
+        ['Page.addScriptToEvaluateOnNewDocument', { source }],
+        ['Runtime.addBinding', { name: wide }],
+      ]) {
+        await assert.rejects(
+          send(method, params),
+          (error) => error.cdp?.code === -32000 && error.cdp.message === SCRIPTS
+        );
+      }
     }
     const calledFrom = client.events.length;
     const next = ordinary + '-witness';
     await ask('Page.navigate', { url: next });
-    if (path === 'link') {
+    if (!initial) {
+      const committed = await ask('Page.getFrameTree');
+      assert.equal(committed.frameTree.frame.url, next, JSON.stringify(committed.frameTree.frame));
+      assert.deepEqual(await observed.evaluate(read), {
+        url: next,
+        origin: targets.ordinary,
+        binding: 'undefined',
+        marked: false,
+      });
+    } else if (path === 'link') {
       const marker = await observed
         .waitForFunction(
           (url) => globalThis.stockBoundaryMark === url,

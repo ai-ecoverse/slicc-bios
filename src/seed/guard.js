@@ -297,7 +297,16 @@ class Guard {
     this.next = GUARD_IDS;
     const maps = 'internals calls targets sessions guardians privates attaching peeking lanes held';
     for (const name of maps.split(' ')) this[name] = new Map();
-    for (const name of ['shown', 'cut', 'contexts', 'moving', 'peeks', 'created', 'retired'])
+    for (const name of [
+      'shown',
+      'cut',
+      'contexts',
+      'moving',
+      'peeks',
+      'created',
+      'retired',
+      'unproved',
+    ])
       this[name] = new Set();
     this.mixed = new Mixed(this, PROTECTED);
     this.inside = new Inside(this);
@@ -640,6 +649,7 @@ class Guard {
       this.internal('Page.getFrameTree', {}, sessionId),
       this.internal('Runtime.enable', {}, sessionId),
     ]);
+    if (this.route === 'link' && steps[2].error) this.unproved.add(targetId);
     if (steps.some((step) => step.error) || this.guardians.get(targetId) !== guardian)
       return this.lose(targetId, false);
     void this.internal('Network.enable', {}, sessionId);
@@ -944,6 +954,7 @@ class Guard {
     if (method === 'Target.targetDestroyed') {
       this.targets.delete(targetId);
       this.guardians.delete(targetId);
+      this.unproved.delete(targetId);
       if (!this.shown.delete(targetId)) return;
     } else if (targetId !== undefined && !this.shown.has(targetId)) return;
     this.deliver(message);

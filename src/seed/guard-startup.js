@@ -71,6 +71,7 @@ export class Startup extends Documents {
 
   async registerScript(s, params, facts, state) {
     if (
+      this.g.unproved.has(s.targetId) ||
       params.worldName ||
       typeof params.source !== 'string' ||
       params.source.length > 8 * 1024 * 1024 ||
