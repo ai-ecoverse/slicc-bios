@@ -7,9 +7,8 @@ import { attach, cliEnv } from './cli.mjs';
 
 const signalPeers = new WeakMap();
 
-export const CLI_OVERRIDE = process.env.SLICC_CLI;
 export const CLI =
-  CLI_OVERRIDE ?? fileURLToPath(new URL('../../node_modules/.bin/slicc', import.meta.url));
+  process.env.SLICC_CLI ?? fileURLToPath(new URL('../../node_modules/.bin/slicc', import.meta.url));
 
 export async function linkNode(
   t,
