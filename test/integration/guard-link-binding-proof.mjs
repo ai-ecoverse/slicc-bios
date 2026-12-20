@@ -27,8 +27,15 @@ export function linkBindingRecorder() {
         ctx.auxData.frameId === frame.id &&
         ctx.origin === frame.securityOrigin &&
         ctx.uniqueId
-      )
+      ) {
+        Object.assign(check, {
+          uniqueId: ctx.uniqueId,
+          origin: ctx.origin,
+          frameId: frame.id,
+          loaderId: frame.loaderId,
+        });
         pending.set(key(sessionId, id), { method, check, ctx, frame });
+      }
     },
     received({ method, params = {}, id, sessionId, result, error }) {
       if (method === 'Target.detachedFromTarget') {
@@ -68,13 +75,7 @@ export function linkBindingRecorder() {
         list(sessionId).get(ctx.id) === ctx &&
         frames.get(sessionId) === frame
       )
-        Object.assign(op.check, {
-          ack: true,
-          uniqueId: ctx.uniqueId,
-          origin: ctx.origin,
-          frameId: frame.id,
-          loaderId: frame.loaderId,
-        });
+        op.check.ack = true;
     },
     calls,
   };

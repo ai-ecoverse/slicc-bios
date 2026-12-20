@@ -96,18 +96,43 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
     });
     let sessionId = initial?.sessionId;
     const send = (method, params = {}) => client.send(method, params, sessionId);
+    let refusedBinding;
     const subscribe = async () => {
       await send('Page.enable');
       await send('Runtime.enable');
       const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
       assert.ok(script.identifier);
       const answer = await send('Runtime.addBinding', { name: wide }).catch(async (error) => {
-        if (!custom) throw error;
-        throw new Error(
-          `custom-host binding: ${error.message}; scoped wire: ${JSON.stringify(await client.bindingProof())}`,
+        if (!custom || error.cdp?.code !== -32000 || error.cdp.message !== SCRIPTS) throw error;
+        const proof = await client.bindingProof();
+        assert.equal(proof.length, 1, JSON.stringify(proof));
+        const [attempt] = proof;
+        assert.ok(
+          attempt.name === wide &&
+            attempt.sessionId === sessionId &&
+            attempt.frameId === targetId &&
+            attempt.origin === targets.ordinary &&
+            attempt.uniqueId &&
+            attempt.loaderId &&
+            Number.isSafeInteger(attempt.executionContextId) &&
+            attempt.executionContextId > 0 &&
+            attempt.refusal?.code === -32000,
+          JSON.stringify(attempt)
+        );
+        refusedBinding = new Error(
+          `custom-host binding: ${error.message}; scoped wire: ${JSON.stringify(proof)}`,
           { cause: error }
         );
       });
+      if (refusedBinding) {
+        assert.deepEqual(await observed.evaluate(read), {
+          url: parent,
+          origin: targets.ordinary,
+          binding: 'undefined',
+          marked: false,
+        });
+        return;
+      }
       assert.deepEqual(answer, {});
       if (custom) {
         const proof = await client.bindingProof();
@@ -173,6 +198,26 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
         binding: 'undefined',
         marked: false,
       });
+    } else if (refusedBinding) {
+      const witness = await observed
+        .waitForFunction(
+          (url) => globalThis.stockBoundaryMark === url,
+          { polling: 50, timeout: 15000 },
+          next
+        )
+        .catch(async (error) => {
+          throw new Error(
+            `waiting for startup in ${next} after the CLI refused the binding: saw ${JSON.stringify(await observed.evaluate(read))}`,
+            { cause: error }
+          );
+        });
+      await witness.dispose();
+      assert.deepEqual(await observed.evaluate(read), {
+        url: next,
+        origin: targets.ordinary,
+        binding: 'undefined',
+        marked: true,
+      });
     } else
       await notice(
         client,
@@ -219,8 +264,9 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
         (e) =>
           e.method === 'Runtime.bindingCalled' &&
           e.params.name === wide &&
-          e.params.payload === inner
+          (Boolean(refusedBinding) || e.params.payload === inner)
       ),
       []
     );
+    if (refusedBinding) throw refusedBinding;
   });
