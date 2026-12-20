@@ -1,3 +1,27 @@
+export function customHostBindingRefusal(calls, { name, sessionId, frameId, origin }, version) {
+  if (version !== '1.96.8' || calls?.length !== 1) return null;
+  const [call] = calls;
+  if (
+    call.name !== name ||
+    !sessionId ||
+    call.sessionId !== sessionId ||
+    !frameId ||
+    call.frameId !== frameId ||
+    !origin ||
+    call.origin !== origin ||
+    !call.uniqueId ||
+    !call.loaderId ||
+    !Number.isSafeInteger(call.executionContextId) ||
+    call.executionContextId <= 0 ||
+    call.ack ||
+    call.refusal?.code !== -32000 ||
+    call.refusal.message !==
+      "slicc: refused: can't verify the binding in its ordinary isolated world"
+  )
+    return null;
+  return 'https://github.com/ai-ecoverse/slicc-cli/issues/1485';
+}
+
 export function linkBindingRecorder() {
   const frames = new Map();
   const realms = new Map();
@@ -64,7 +88,9 @@ export function linkBindingRecorder() {
       }
       const { ctx, frame } = op;
       if (list(sessionId).get(ctx.id) !== ctx || frames.get(sessionId) !== frame) return;
-      if (
+      if (error && result === undefined)
+        op.check.refusal = { code: error.code, message: error.message };
+      else if (
         !error &&
         result &&
         typeof result === 'object' &&
