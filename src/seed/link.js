@@ -18,6 +18,7 @@ export const CONNECT_MS = 30_000;
 export const CONTROL = 'slicc.link.v1';
 export const STREAM = 'slicc.link.v1.stream';
 export const SUBNET = '198.18.57';
+export const CALLER_GONE = 'ECONNRESET: the caller went away before the stream opened';
 export const FIRST = 11;
 
 const encoder = new TextEncoder();
@@ -437,13 +438,17 @@ export function createSession({
     peer: () => peer,
     closed: () => closed,
     caps: () => (Array.isArray(peer?.caps) ? peer.caps : []),
-    async open(meta, { shared = false } = {}) {
+    async open(meta, { shared = false, signal } = {}) {
       await ready;
       const id = next;
       next += 2;
       const channel = shared ? control : adopt(createChannel(STREAM));
       if (!shared) await gates.opened(channel);
       if (closed) throw failure(`ECONNRESET: ${closed}`);
+      if (signal?.aborted) {
+        if (!shared) channel.close();
+        throw failure(CALLER_GONE);
+      }
       const s = stream(streams, id, channel, !shared, post);
       streams.set(id, s);
       post(channel, frame(OPEN, id, JSON.stringify(meta)));

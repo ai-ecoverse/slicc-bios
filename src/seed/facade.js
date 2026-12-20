@@ -230,7 +230,7 @@ export function linkFacade({
     }
 
     async function reach(open, answer) {
-      const linked = await leaders.open(join, open);
+      const linked = await leaders.open(join, open, gone.signal);
       if (finished) {
         linked.stream.reset('ECONNRESET');
         linked.release();
@@ -276,6 +276,7 @@ export function linkFacade({
         return out(CONTROL, JSON.stringify({ opened: {} }));
       }
       if (open.text !== undefined) open.text = await scrub(open.text);
+      if (finished) return;
       await reach(open, true);
     }
 
@@ -296,6 +297,7 @@ export function linkFacade({
         return reset("EINVAL: the prompt isn't UTF-8");
       }
       const bytes = encoder.encode(await scrub(text));
+      if (finished) return;
       if (!(await reach({ ...open, length: bytes.length }, false))) return;
       await stream.write(bytes);
       stream.closeWrite();
