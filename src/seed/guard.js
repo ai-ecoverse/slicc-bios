@@ -1,10 +1,12 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
 import { badCookieURLs, cookieless, setsProtectedCookie, unsafeCookie } from './guard-cookies.js';
-import { guardOf, never, protectedDefault } from './guard-engine.js';
+import { guardOf, never } from './guard-engine.js';
 import { backgroundShot, planCommand, releaseFocus, wrongShot } from './guard-focus.js';
 import { Inside } from './guard-inside.js';
-import { GUARD_WORLD, Mixed } from './guard-mixed.js';
+import { Mixed } from './guard-mixed.js';
 import { decodeOnce, signsIn } from './guard-sign-in.js';
+import { isBindingEvent, publication, Startup } from './guard-startup.js';
+import { learn, objectContexts, remember, worlds } from './guard-worlds.js';
 import { hold, isHeld } from './held.js';
 
 export { signsIn };
@@ -96,7 +98,6 @@ const ORIGIN_KEYS = words(`
   url urls documentURL scopeURL scriptURL firstPartyUrl thirdPartyUrls`);
 const CONTEXT_KEYS = ['contextId', 'executionContextId'];
 const UNIQUE_KEYS = ['uniqueContextId', 'executionContextUniqueId'];
-const OBJECT_ID = /^-?\d+\.(\d+)\.\d+$/;
 const NO_CODE_LINE = /^[ \t]*(?:\/\/[^\r\u2028\u2029]*)?$/;
 const DEFAULT_FILTER = [{ type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {}];
 const URLS = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi;
@@ -131,10 +132,6 @@ function bounded(map, key, value, max = 256) {
   if (map.size >= max) map.delete(map.keys().next().value);
   map.set(key, value);
   return value;
-}
-
-function remember(set, value, max = 4096) {
-  if (value !== undefined && set.add(value).size > max) set.delete(set.values().next().value);
 }
 
 export function admits(filter, type) {
@@ -252,40 +249,6 @@ function mentions(value, is, depth = 0) {
   return found;
 }
 
-function objectContexts(value, found = []) {
-  if (!value || typeof value !== 'object') return found;
-  for (const [key, item] of Object.entries(value)) {
-    if ((key === 'objectId' || key.endsWith('ObjectId')) && typeof item === 'string')
-      found.push(Number(item.match(OBJECT_ID)?.[1] ?? Number.NaN));
-    else if (item && typeof item === 'object') objectContexts(item, found);
-  }
-  return found;
-}
-
-const worlds = () => ({
-  w: { contexts: new Set(), isolated: new Set(), foreign: new Set(), names: new Set() },
-});
-
-function learn({ w }, is, method, params, cut) {
-  if (method === 'Runtime.executionContextsCleared')
-    for (const set of Object.values(w)) set.clear();
-  if (method !== 'Runtime.executionContextCreated') {
-    const context = params.executionContextId ?? params.exceptionDetails?.executionContextId;
-    return w.foreign.has(context) || w.foreign.has(params.executionContextUniqueId);
-  }
-  const { id, uniqueId, origin, name, auxData } = params.context ?? {};
-  if (protectedDefault(is, auxData, origin)) {
-    for (const key of [id, uniqueId]) remember(w.foreign, key);
-    cut(auxData?.frameId);
-    return true;
-  }
-  const foreign = auxData?.type === 'isolated' && (is.foreignWorld(origin) || name === GUARD_WORLD);
-  for (const key of [id, uniqueId]) remember(foreign ? w.foreign : w.contexts, key);
-  if (foreign) remember(w.names, name);
-  else if (auxData?.isDefault === false) remember(w.isolated, id);
-  return foreign;
-}
-
 function domainRefusal(method, params, root) {
   if (never(method)) return PROTECTED;
   if (INTERCEPTS.has(method)) return INTERCEPTION;
@@ -294,10 +257,15 @@ function domainRefusal(method, params, root) {
   if (sticky(method)) return HEADERS;
   if (STREAMED.has(method)) return STREAMING;
   if (method.startsWith('Fetch.') && root) return FETCH;
-  if (method === 'Page.addScriptToEvaluateOnNewDocument')
-    return !root && noCode(params.source) ? null : SCRIPTS;
-  if (method === 'Runtime.addBinding')
-    return params.executionContextName || params.executionContextId !== undefined ? null : SCRIPTS;
+  if (
+    root &&
+    [
+      'Runtime.addBinding',
+      'Runtime.removeBinding',
+      'Page.addScriptToEvaluateOnNewDocument',
+    ].includes(method)
+  )
+    return SCRIPTS;
   if (LATER.has(method)) return SCRIPTS;
   const flat = method === 'Target.attachToTarget' || method === 'Target.setAutoAttach';
   if (flat && params.flatten !== true && params.autoAttach !== false) return UNFLAT;
@@ -333,6 +301,7 @@ class Guard {
       this[name] = new Set();
     this.mixed = new Mixed(this, PROTECTED);
     this.inside = new Inside(this);
+    this.startup = new Startup(this);
     this.creating = 0;
     this.events = Promise.resolve();
     this.closed = false;
@@ -423,6 +392,22 @@ class Guard {
     if (method === 'Page.createIsolatedWorld')
       for (const key of ['grantUniveralAccess', 'contentSecurityPolicy']) delete params[key];
     const session = this.sessions.get(message.sessionId);
+    if (
+      (method === 'Page.createIsolatedWorld' ||
+        method === 'Page.addScriptToEvaluateOnNewDocument') &&
+      this.startup.privateWorld(params.worldName)
+    ) {
+      this.calls.delete(requestKey(message));
+      return this.refuse(message, WORLD);
+    }
+    if (this.startup.handles(method, params, noCode)) {
+      const refusal = await this.check(message);
+      const result = !refusal && (await this.startup.command(message, session));
+      this.calls.delete(requestKey(message));
+      return result
+        ? this.deliver({ id: message.id, ...scoped(message.sessionId), result })
+        : this.refuse(message, refusal || SCRIPTS);
+    }
     const refusal = await planCommand(this, message, session);
     if (this.closed) return;
     if (!refusal) {
@@ -519,8 +504,7 @@ class Guard {
     if (guardian && ids.some((id) => !any('contexts', id))) return WORLD;
     const name = method === 'Page.createIsolatedWorld' ? params.worldName : undefined;
     if (any('names', name ?? params.executionContextName)) return WORLD;
-    const main = method === 'Runtime.addBinding' && params.executionContextId !== undefined;
-    return main && !any('isolated', params.executionContextId) ? SCRIPTS : null;
+    return null;
   }
 
   extensionFrame(frame) {
@@ -712,13 +696,18 @@ class Guard {
     if (message.id !== undefined) return this.serial(() => this.reply(message));
     if (this.peeks.has(message.sessionId)) return;
     if (this.privates.has(message.sessionId)) return this.guardianEvent(message);
-    this.serial(() => this.event(message));
+    const session = this.sessions.get(message.sessionId);
+    const binding =
+      isBindingEvent(message.method) && this.startup.observed(session, message.params);
+    this.startup.retired(session, message.method, message.params);
+    this.serial(() => this.event(message, binding));
   }
 
   guardianEvent({ method, params = {}, sessionId }) {
     const targetId = this.privates.get(sessionId);
     const guardian = this.guardians.get(targetId);
     if (!guardian) return;
+    this.startup.moved(guardian, method, params);
     if (method === 'Fetch.requestPaused') {
       const { requestId } = params;
       if (!this.is.url(params.request?.url) || this.mixed.admits(guardian, targetId, params))
@@ -749,6 +738,7 @@ class Guard {
 
   runtime(guardian, targetId, method, params) {
     this.mixed.evidence(guardian, method, params);
+    this.startup.runtime(guardian, targetId, method, params);
     const cut = (frameId) => this.mixed.rooted(targetId, frameId) && this.lose(targetId, true);
     return learn(guardian, this.is, method, params, cut);
   }
@@ -803,6 +793,7 @@ class Guard {
     if (method === 'Target.attachToTarget' && result.sessionId)
       this.adopt(result.sessionId, params.targetId);
     if (method === 'Target.createBrowserContext') remember(this.contexts, result.browserContextId);
+    this.startup.world(session, method, params, result);
     if (method === 'Page.createIsolatedWorld' && session)
       for (const set of ['contexts', 'isolated'])
         remember(session.w[set], result.executionContextId);
@@ -825,12 +816,14 @@ class Guard {
     this.sessions.set(sessionId, entry);
   }
 
-  async event(message) {
+  async event(message, binding) {
     const { method = '', params = {}, sessionId } = message;
     if (method.startsWith('Target.')) return this.targetEvent(message);
     if (STORAGE.test(method) && mentions(params, this.is).protected) return;
-    if (sessionId === undefined) return this.deliver(message);
+    if (sessionId === undefined) return isBindingEvent(method) ? undefined : this.deliver(message);
     const session = this.sessions.get(sessionId);
+    if (isBindingEvent(method))
+      return session && this.startup.event(session, message, binding) && this.deliver(message);
     if (!session || this.cut.has(session.targetId)) return;
     const seen = await this.mixed.event(message, session);
     if (seen) this.sessionEvent(session, seen);
@@ -845,6 +838,7 @@ class Guard {
     if (method === 'Page.frameNavigated' && this.protectedFrame(params.frame))
       return params.frame.id === session.targetId ? this.cutTarget(session.targetId) : undefined;
     if (method.startsWith('Page.') && this.is.url(params.url)) return;
+    publication(session, method, params);
     this.deliver(message);
   }
 

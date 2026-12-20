@@ -14,7 +14,7 @@ async function present(page, name) {
   }
 }
 
-export async function stockStartup(page, run, ordinary, protectedUrl, refusal) {
+export async function stockStartup(page, run, ordinary, protectedUrl, refusal, route) {
   await run('open the ordinary registration page', () => page.goto(ordinary));
   const called = [];
   const { identifier } = await run('register startup code', () =>
@@ -23,31 +23,41 @@ export async function stockStartup(page, run, ordinary, protectedUrl, refusal) {
     })
   );
   assert.equal(await page.evaluate(() => typeof globalThis.stockInit), 'undefined');
-  await run('expose the ordinary callback', () =>
-    page.exposeFunction('stockExposed', (value) => {
-      called.push(value);
-      return value + 1;
-    })
-  );
+  const expose = () =>
+    run('expose the ordinary callback', () =>
+      page.exposeFunction('stockExposed', (value) => {
+        called.push(value);
+        return value + 1;
+      })
+    );
   const invoke = (value) => page.evaluate((n) => globalThis.stockExposed(n), value);
-  assert.equal(await run('call the binding in the registration document', () => invoke(1)), 2);
+  if (route === 'link') await assert.rejects(expose(), /slicc: refused:/);
+  else {
+    await expose();
+    assert.equal(await run('call the binding in the registration document', () => invoke(1)), 2);
+  }
   await run('load a new ordinary document', () => page.reload());
   await run('wait for the startup mark', () => present(page, 'stockInit'));
   assert.equal(
     await run('read the startup mark', () => page.evaluate(() => globalThis.stockInit)),
     1
   );
-  await run('wait for the exposed function', () => present(page, 'stockExposed'));
-  assert.equal(await run('call the binding in the new document', () => invoke(2)), 3);
+  if (route === 'link')
+    assert.equal(await page.evaluate(() => typeof globalThis.puppeteer_stockExposed), 'undefined');
+  else {
+    await run('wait for the exposed function', () => present(page, 'stockExposed'));
+    assert.equal(await run('call the binding in the new document', () => invoke(2)), 3);
+  }
   await assert.rejects(
     run('navigate the registered page to the vault', () => page.goto(protectedUrl)),
     refusal
   );
-  assert.deepEqual(called, [1, 2]);
+  assert.deepEqual(called, route === 'link' ? [] : [1, 2]);
   await run('remove the startup registration', () =>
     page.removeScriptToEvaluateOnNewDocument(identifier)
   );
-  await run('remove the exposed function', () => page.removeExposedFunction('stockExposed'));
+  if (route !== 'link')
+    await run('remove the exposed function', () => page.removeExposedFunction('stockExposed'));
   await run('register the post-removal witness', () =>
     page.evaluateOnNewDocument(() => {
       globalThis.stockFence = true;
@@ -58,9 +68,9 @@ export async function stockStartup(page, run, ordinary, protectedUrl, refusal) {
   assert.deepEqual(
     await page.evaluate(() => [
       typeof globalThis.stockInit,
-      typeof globalThis.stockExposed,
+      ...(route === 'link' ? [] : [typeof globalThis.stockExposed]),
       typeof globalThis.puppeteer_stockExposed,
     ]),
-    ['undefined', 'undefined', 'undefined']
+    route === 'link' ? ['undefined', 'undefined'] : ['undefined', 'undefined', 'undefined']
   );
 }

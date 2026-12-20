@@ -624,7 +624,7 @@ export async function puppeteerFlow(route, endpoint) {
       );
     assert.ok(!protectedUrl(page.url()), `the page stays off the protected origins: ${page.url()}`);
     const late = await run('newPage for group 2', () => connected.newPage());
-    await stockStartup(late, run, `${ORDINARY}/page`, VAULT, OUT_OF_REACH);
+    await stockStartup(late, run, `${ORDINARY}/page`, VAULT, OUT_OF_REACH, route);
     await assert.rejects(late.setRequestInterception(true), SETTINGS);
     for (const open of [page, popup, late]) await run(`close ${open.url()}`, () => open.close());
   } finally {

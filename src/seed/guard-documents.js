@@ -1,0 +1,195 @@
+import { attempt, fact, flatten, GUARD_WORLD, keep } from './guard-scene.js';
+
+const sameFrame = (a, b) =>
+  a &&
+  b &&
+  ['id', 'loaderId', 'url', 'parentId', 'securityOrigin', 'unreachableUrl'].every(
+    (k) => fact(a)[k] === fact(b)[k]
+  );
+
+export class Documents {
+  constructor(g) {
+    this.g = g;
+    this.live = new WeakMap();
+    this.moving = new WeakSet();
+    this.commits = new WeakSet();
+    this.responses = new WeakMap();
+  }
+
+  privateWorld(name) {
+    return name === GUARD_WORLD;
+  }
+
+  world(s, method, p, result) {
+    if (!s || method !== 'Page.createIsolatedWorld' || !result.executionContextId || !p.worldName)
+      return;
+    const doc = this.live.get(this.g.guardians.get(s.targetId))?.get(result.executionContextId);
+    if (!doc || doc.ctx.name !== p.worldName || doc.frame.id !== p.frameId) return;
+    s.startupWorlds ??= new WeakSet();
+    s.startupWorlds.add(doc);
+  }
+
+  moved(host, method, p) {
+    const frame = host.frames.get(p.frameId ?? p.frame?.id);
+    if (
+      method === 'Page.frameNavigated' &&
+      p.frame?.loaderId &&
+      p.type !== 'BackForwardCacheRestore'
+    )
+      this.commits.add(p.frame);
+    if (
+      frame &&
+      [
+        'Fetch.requestPaused',
+        'Page.frameStartedNavigating',
+        'Page.frameDetached',
+        'Page.documentOpened',
+      ].includes(method)
+    )
+      this.moving.add(frame);
+    if (
+      method === 'Network.responseReceived' &&
+      p.type === 'Document' &&
+      p.frameId &&
+      p.loaderId &&
+      p.response?.headers
+    ) {
+      const responses = this.responses.get(host) ?? new Map();
+      keep(responses, p.frameId, {
+        loader: p.loaderId,
+        url: p.response.url,
+        headers: p.response.headers,
+      });
+      this.responses.set(host, responses);
+    }
+  }
+
+  context(host, method, p) {
+    if (method === 'Runtime.executionContextsCleared') return void this.live.delete(host);
+    const list = this.live.get(host) ?? new Map();
+    if (method === 'Runtime.executionContextDestroyed')
+      return void list.delete(p.executionContextId);
+    const ctx = p.context;
+    if (method !== 'Runtime.executionContextCreated' || !ctx?.uniqueId || !ctx.id) return;
+    list.delete(ctx.id);
+    const frame = host.frames.get(ctx.auxData?.frameId);
+    if (!frame?.loaderId || this.g.is.foreignWorld(ctx.origin)) return;
+    const doc = { ctx, frame, host };
+    keep(list, ctx.id, doc);
+    this.live.set(host, list);
+    return ctx.name === GUARD_WORLD ? undefined : doc;
+  }
+
+  facts(s, sid, doc) {
+    const g = this.g;
+    if (!s || g.closed || g.sessions.get(sid) !== s) return;
+    const host = g.guardians.get(s.targetId);
+    const info = g.targets.get(s.targetId);
+    if (
+      !host?.sessionId ||
+      !info ||
+      !['page', 'iframe'].includes(info.type) ||
+      g.hidden(info, g.sessions.get(s.parent)) ||
+      g.mixed.cut(host, s.targetId)
+    )
+      return;
+    const facts = g.mixed.facts(s, host, sid);
+    if (this.moving.has(host.frames.get(facts.addressed.frame?.frameId))) return;
+    if (!doc) return facts;
+    if (doc.ctx.name === GUARD_WORLD) return;
+    const { ctx, frame } = doc;
+    if (
+      host !== doc.host ||
+      this.live.get(host)?.get(ctx.id) !== doc ||
+      host.frames.get(frame.id) !== frame
+    )
+      return;
+    let at = frame;
+    const visited = new Set();
+    for (;;) {
+      if (visited.has(at)) return;
+      visited.add(at);
+      if (this.moving.has(at) || g.is.frame(at, true) || !facts.byId.has(at.id)) return;
+      if (at.id === facts.addressed.frame?.frameId) break;
+      at = host.frames.get(at.parentId);
+      if (!at) return;
+    }
+    const realm = {
+      ...facts.receipt(frame),
+      id: ctx.id,
+      uniqueId: ctx.uniqueId,
+      origin: ctx.origin,
+      isDefault: ctx.auxData.isDefault === true,
+    };
+    facts.addressed.realm = realm;
+    const confined =
+      !realm.isDefault && ctx.auxData.type === 'isolated' && s.startupWorlds?.has(doc);
+    if (confined) facts.addressed.confinedWorld = realm;
+    return facts;
+  }
+
+  async ask(method, params, sid) {
+    const answer = await this.g.internal(method, params, sid);
+    return !answer.error && answer.sessionId === sid ? answer.result : undefined;
+  }
+
+  async clustered(s, sid, doc) {
+    const { host, frame } = doc;
+    const response = this.responses.get(host)?.get(frame.id);
+    if (!response || response.loader !== frame.loaderId || response.url !== frame.url.split('#')[0])
+      return;
+    const result = await this.ask(
+      'Page.createIsolatedWorld',
+      { frameId: frame.id, worldName: GUARD_WORLD },
+      host.sessionId
+    );
+    const world = this.live.get(host)?.get(result?.executionContextId);
+    if (world?.ctx.name !== GUARD_WORLD || world.frame !== frame || !this.facts(s, sid, doc))
+      return;
+    const out = await this.ask(
+      'Runtime.evaluate',
+      {
+        uniqueContextId: world.ctx.uniqueId,
+        expression: 'window.originAgentCluster',
+        throwOnSideEffect: true,
+        returnByValue: true,
+        silent: true,
+      },
+      host.sessionId
+    );
+    const facts = await this.verify(s, sid, doc);
+    if (
+      !facts ||
+      out?.exceptionDetails ||
+      out?.result?.value !== true ||
+      this.responses.get(host)?.get(frame.id) !== response
+    )
+      return;
+    facts.addressed.realm.originAgentCluster = true;
+    facts.addressed.documentResponse = { ...facts.addressed.realm, headers: response.headers };
+    return facts;
+  }
+
+  async verify(s, sid, doc) {
+    if (!this.facts(s, sid, doc)) return;
+    const tree = await this.ask('Page.getFrameTree', {}, doc.host.sessionId);
+    const frames = flatten(tree?.frameTree);
+    const verdict = attempt(() => this.g.is.page({ frames: frames.map(fact) }));
+    const ids = new Map(frames.map((frame) => [frame.id, frame]));
+    let frame = ids.get(doc.frame.id);
+    const visited = new Set();
+    while (frame && !visited.has(frame)) {
+      visited.add(frame);
+      const owner = verdict?.frames[frame.id];
+      if (
+        !owner ||
+        owner.protected ||
+        owner.sealed ||
+        !sameFrame(frame, doc.host.frames.get(frame.id))
+      )
+        return;
+      if (frame === frames[0]) return this.facts(s, sid, doc);
+      frame = ids.get(frame.parentId);
+    }
+  }
+}
