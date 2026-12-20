@@ -1,5 +1,5 @@
 import catalog from '@ai-ecoverse/slicc-browsers/catalog.json' with { type: 'json' };
-import { cookieless, setsProtectedCookie, unsafeCookie } from './guard-cookies.js';
+import { badCookieURLs, cookieless, setsProtectedCookie, unsafeCookie } from './guard-cookies.js';
 import { guardOf, never, protectedDefault } from './guard-engine.js';
 import { backgroundShot, planCommand, releaseFocus, wrongShot } from './guard-focus.js';
 import { Inside } from './guard-inside.js';
@@ -189,6 +189,7 @@ export function protection(own, { cut = false } = {}) {
     site: (text, options) => url(text, options) || siteDomain(text),
     foreignWorld: safe(matcher.foreignWorld),
     unparseable: safe(matcher.unparseable),
+    zoneHost: safe(matcher.zoneHost),
     inheriting: safe(matcher.inheriting),
   };
 }
@@ -312,8 +313,7 @@ function paramRefusal(is, method, params) {
         ? INHERITED
         : null;
   if (URLED.has(method) && is.url(params.url)) return PROTECTED;
-  const invalid = (url) => !URL.parse(url)?.hostname || is.unparseable(url);
-  if (COOKIE_READS.has(method) && [params.urls ?? []].flat().some(invalid)) return PROTECTED;
+  if (COOKIE_READS.has(method) && badCookieURLs(is, params.urls)) return PROTECTED;
   if (!COOKIE_WRITES.has(method)) return null;
   const batch = method === 'Network.setCookies' || method === 'Storage.setCookies';
   const cookies = !batch ? [params] : Array.isArray(params.cookies) ? params.cookies : [null];

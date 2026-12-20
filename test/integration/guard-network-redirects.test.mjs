@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PROTECTED } from '../../src/seed/guard.js';
-import { fakeBrowser, flush, ORDINARY, OTHER, passed, refused, SEVEN } from './guard-fake.mjs';
+import {
+  fakeBrowser,
+  flush,
+  IDNA_ZONE,
+  ORDINARY,
+  OTHER,
+  passed,
+  refused,
+  SEVEN,
+} from './guard-fake.mjs';
 import { attached, cookie } from './guard-network-fixture.mjs';
 
 test('a redirect whose Location names seven is shown, its bodies and a replay of its URL are refused', async (t) => {
@@ -100,6 +109,48 @@ test('a cookie read naming an unparseable URL is refused; one naming seven is fi
   );
   await passed(browser, 'Network.getCookies', { urls: [ORDINARY, SEVEN] }, session);
 });
+
+for (const { host, origin } of IDNA_ZONE) {
+  test(`one-label zone hosts that fail IDNA: targets, navigation, cookies and storage at ${origin}`, async (t) => {
+    const { browser, session, target } = await attached(t);
+    const url = `${origin}/`;
+    browser.page('zone', url);
+    const listed = await passed(browser, 'Target.getTargets');
+    assert.deepEqual(
+      listed.result.targetInfos.map((info) => info.targetId),
+      ['ordinary']
+    );
+    await refused(browser, 'Page.navigate', { url }, session, PROTECTED);
+
+    const ordinary = cookie('ordinary', 'ordinary.example');
+    target.cookies = [
+      ordinary,
+      cookie('domain', host),
+      { ...ordinary, url },
+      { ...ordinary, partitionKey: { topLevelSite: origin } },
+    ];
+    await refused(browser, 'Network.getCookies', { urls: [ORDINARY, url] }, session, PROTECTED);
+    const jar = await passed(browser, 'Network.getAllCookies', {}, session);
+    assert.deepEqual(jar.result.cookies, [ordinary]);
+    for (const scope of [{ domain: host }, { url }])
+      await refused(
+        browser,
+        'Network.setCookie',
+        { name: 'x', value: 'y', ...scope },
+        session,
+        PROTECTED
+      );
+
+    await refused(browser, 'Storage.getUsageAndQuota', { origin }, session, PROTECTED);
+    await refused(
+      browser,
+      'IndexedDB.requestDatabaseNames',
+      { storageKey: url },
+      session,
+      PROTECTED
+    );
+  });
+}
 
 test('sign-in cookies on a host under a protected cookie domain pass; protected ones are cut out', async (t) => {
   const { browser, session } = await attached(t);

@@ -55,6 +55,14 @@ export function cookieless(params, is, safe) {
 const setsProtected = (is, line) =>
   [...line.matchAll(COOKIE_DOMAIN)].some(([, domain]) => is.cookieDomain(domain.trim()));
 
+export function badCookieURLs(is, urls) {
+  return [urls ?? []].flat().some((url) => {
+    const host = URL.parse(url)?.hostname;
+    if (!host || is.unparseable(url)) return true;
+    return is.zoneHost(host) && is.unparseable(`https://idna-check.${host}/`);
+  });
+}
+
 export function unsafeCookie(is, cookie) {
   if (!cookie || typeof cookie !== 'object') return true;
   if (cookie.url !== undefined && is.url(cookie.url)) return true;
