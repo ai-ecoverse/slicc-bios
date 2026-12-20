@@ -934,10 +934,7 @@ export async function guardHost(
     const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
     rows.set(row, { push, messages, transportEvents });
     let unguarded = sharedReader;
-    const popup =
-      path === 'devtools' && vector?.id === 'C3.popup-self-nav'
-        ? popupDocument(chrome.cdp, targets.ordinary)
-        : null;
+    let popup;
     const close = async () => {
       popup?.close();
       rows.delete(row);
@@ -1013,14 +1010,6 @@ export async function guardHost(
         };
       },
       send: async (method, params = {}, sessionId) => {
-        if (popup && method === 'Page.navigate' && sessionId) {
-          const child = events.findLast(
-            (e) => e.method === 'Target.attachedToTarget' && e.params.sessionId === sessionId
-          );
-          const committed = popup.beforeNavigate(params.url, child?.params.targetInfo.targetId);
-          t.after(() => committed);
-          await committed;
-        }
         const answer = await seven.evaluate(
           ([row, method, params, sessionId, wait]) =>
             window.guards.send(row, method, params, sessionId ?? undefined, wait),
@@ -1078,6 +1067,11 @@ export async function guardHost(
         return answer.result;
       },
     };
+    if (path === 'devtools' && vector?.id === 'C3.popup-self-nav') {
+      popup = popupDocument(chrome.cdp, targets.ordinary, client);
+      client.send = popup.send;
+      t.after(popup.verify);
+    }
     try {
       await ensure();
       unguarded = signInHoldObserver(link?.reader ?? sharedReader, vector?.id);
