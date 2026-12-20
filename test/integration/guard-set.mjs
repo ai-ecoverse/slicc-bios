@@ -16,6 +16,7 @@ import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
+import { errorPageTrace } from './guard-error-page-trace.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
@@ -30,6 +31,7 @@ import {
 } from './guard-known.mjs';
 import { openFixtureLink } from './guard-link-launch.mjs';
 import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
+import { popupDocument } from './guard-popup-document.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
 import {
@@ -932,7 +934,9 @@ export async function guardHost(
     const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
     rows.set(row, { push, messages, transportEvents });
     let unguarded = sharedReader;
+    let popup;
     const close = async () => {
+      popup?.close();
       rows.delete(row);
       await seven.evaluate((row) => window.guards.close(row), row).catch(() => false);
     };
@@ -1063,6 +1067,11 @@ export async function guardHost(
         return answer.result;
       },
     };
+    if (path === 'devtools' && vector?.id === 'C3.popup-self-nav') {
+      popup = popupDocument(chrome.cdp, targets.ordinary, client);
+      client.send = popup.send;
+      t.after(popup.verify);
+    }
     try {
       await ensure();
       unguarded = signInHoldObserver(link?.reader ?? sharedReader, vector?.id);
@@ -1265,6 +1274,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const bindingHistory = new Map();
         const workerHosts = new Map();
         const refusedSetups = new WeakSet();
+        let errorPage;
         const jarReads = [];
         const options = {
           ...(path === 'link' ? { jarReads } : {}),
@@ -1275,6 +1285,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
+            if (path === 'extension' && here.id === 'C8.protected-error-page.query') {
+              errorPage = errorPageTrace(made.client, made.unguarded);
+              made.unguarded = errorPage.observer;
+            }
             if (made.workerHost) workerHosts.set(here.id, made.workerHost);
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
@@ -1292,6 +1306,13 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             openCommandScopeReplay: scopeFixture(path),
           },
           log: (row) => {
+            if (row.id === 'C8.protected-error-page.query' && errorPage)
+              console.log(
+                'GUARD-ERROR-EVENTS',
+                leg(row),
+                row.observations?.guarded?.preEnabledEventsWithheld,
+                JSON.stringify(errorPage.report(row))
+              );
             const history = row.id === 'C8.history-lock.back' && row.evidence?.guarded?.history;
             if (history && row.guarded !== 'pass') {
               const { failures, locks } = history;
