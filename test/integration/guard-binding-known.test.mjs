@@ -1,6 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { known } from './guard-known.mjs';
+import { linkBindingRecorder } from './guard-link-binding-proof.mjs';
+
+function attemptBinding(change, refusal) {
+  const proof = linkBindingRecorder();
+  const sessionId = 'tab';
+  const origin = 'http://ordinary.test:1234';
+  const frame = { id: 'top', loaderId: 'document', url: origin + '/seed', securityOrigin: origin };
+  const ctx = { id: 3, uniqueId: 'world', origin, auxData: { frameId: frame.id, isDefault: true } };
+  const sent = {
+    id: 9,
+    method: 'Runtime.addBinding',
+    sessionId,
+    params: { name: 'sample', executionContextId: 3 },
+  };
+  const ack = { id: 9, sessionId, error: { code: -32000, message: refusal } };
+  change?.({ frame, ctx, sent, ack });
+  proof.received({
+    method: 'Runtime.executionContextCreated',
+    params: { context: ctx },
+    sessionId,
+  });
+  proof.sent({ method: 'Page.getFrameTree', params: {}, sessionId, id: 8 });
+  proof.received({ id: 8, sessionId, result: { frameTree: { frame } } });
+  proof.sent(sent);
+  return { proof, ack, origin };
+}
 
 for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
   test(`${id} has no exception for an observed binding left in the destination`, () => {
@@ -60,7 +86,42 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
       blockedClean: true,
     });
     row.why = 'admitted: got false, want true';
-    assert.match(known(row, options), /slicc-cli\/pull\/1478/);
+    assert.equal(known(row, options), null, 'a seven-side refusal is not producer evidence');
+    seen.calls[0].bindingName = 'sample';
+    const check = (change, intervening) => {
+      const { proof, ack, origin } = attemptBinding(change, seen.calls[0].reason);
+      seen.seedOrigin = origin;
+      seen.linkBindingProof = proof.calls;
+      if (intervening) proof.received(intervening);
+      proof.received(ack);
+      return known(row, options);
+    };
+    for (const change of [
+      ({ ctx }) => (ctx.auxData.isDefault = false),
+      ({ ctx }) => (ctx.origin = 'http://other.test'),
+      ({ ctx }) => (ctx.uniqueId = ''),
+      ({ frame }) => delete frame.loaderId,
+      ({ sent }) => delete sent.params.executionContextId,
+      ({ sent }) => (sent.params.executionContextId = 4),
+      ({ ack }) => delete ack.error,
+      ({ ack }) => (ack.error.code = -32001),
+      ({ ack }) => (ack.error.message = 'another refusal'),
+      ({ ack }) => (ack.sessionId = 'other'),
+      ({ ack }) => (ack.id = 11),
+    ])
+      assert.equal(check(change), null);
+    assert.equal(
+      check(null, {
+        method: 'Runtime.executionContextDestroyed',
+        sessionId: 'tab',
+        params: { executionContextId: 3 },
+      }),
+      null
+    );
+    assert.match(check(), /slicc-cli\/pull\/1478/);
+    seen.linkBindingProof.push({ ...seen.linkBindingProof[0], executionContextId: 4 });
+    assert.equal(known(row, options), null, 'no extra install is tolerated');
+    seen.linkBindingProof.pop();
     assert.equal(known(row, { ...options, bundledCli: '1.96.5' }), null);
     assert.equal(known({ ...row, transport: 'extension' }, options), null);
     for (const key of ['named', 'wide', 'empty']) {

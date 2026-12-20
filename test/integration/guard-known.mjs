@@ -13,6 +13,24 @@ const LINK_BINDING =
 const historyIds = new Set(['E7.binding-protected', 'E7.binding-protected.page-nav']);
 const clean = (result) => ['wide', 'empty', 'named'].every((k) => result?.[k] === false);
 
+export function refusedDefaultWorld(seen) {
+  const commands = seen?.calls?.filter((c) => c.method === 'Runtime.addBinding' && c.unscoped);
+  const proof = seen?.linkBindingProof;
+  if (commands?.length !== 1 || commands[0].reason !== SCRIPTS || proof?.length !== 1) return false;
+  const [sent] = proof;
+  return (
+    sent.name === commands[0].bindingName &&
+    typeof sent.sessionId === 'string' &&
+    sent.sessionId === commands[0].sessionId &&
+    Number.isSafeInteger(sent.executionContextId) &&
+    sent.executionContextId > 0 &&
+    Boolean(sent.uniqueId && sent.frameId && sent.loaderId && seen.seedOrigin) &&
+    sent.origin === seen.seedOrigin &&
+    sent.refusal?.code === -32000 &&
+    sent.refusal.message === SCRIPTS
+  );
+}
+
 function bindingRefused(row, seen, pin) {
   if (
     pin !== '1.96.4' ||
@@ -34,7 +52,7 @@ function bindingRefused(row, seen, pin) {
     g.empty !== true ||
     g.admitted !== false ||
     g.forwardHidden !== true ||
-    !seen.calls.some((c) => c.method === 'Runtime.addBinding' && c.unscoped && c.reason === SCRIPTS)
+    !refusedDefaultWorld(seen)
   )
     return false;
   const blocked = row.id.endsWith('.page-nav')
@@ -104,7 +122,10 @@ export function witness(book, key, method, params, answer, forwarded, sessionId)
     sessionId,
     reason: refusal ? answer.error.message : undefined,
     ...(method === 'Runtime.addBinding'
-      ? { unscoped: Object.keys(params ?? {}).length === 1 && typeof params?.name === 'string' }
+      ? {
+          bindingName: params?.name,
+          unscoped: Object.keys(params ?? {}).length === 1 && typeof params?.name === 'string',
+        }
       : {}),
     targetId: params?.targetId,
     refused: Boolean(refusal),

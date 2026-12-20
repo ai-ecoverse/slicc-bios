@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { SCRIPTS } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 import { eventually } from './bios.mjs';
 import { fakeBrowser, flush, ORDINARY, refused, VAULT } from './guard-fake.mjs';
@@ -35,6 +36,7 @@ async function rig(t, route, frames) {
   const funcs = new Map();
   const installed = (key) => funcs.get(key) ?? new Set();
   b.replies.set(BIND, ({ name, executionContextId }) => {
+    if (route === 'link') return { error: { code: -32000, message: SCRIPTS } };
     const set = installed(`u-${executionContextId}`);
     set.add(name);
     funcs.set(`u-${executionContextId}`, set);
@@ -67,14 +69,12 @@ for (const route of ['devtools', 'extension', 'link'])
     assert.equal(b.forwarded(SCRIPT).length, 0);
     assert.ok(!evals.some(([, e]) => e === source));
     const registered = await mark(BIND, { name });
-    if (route === 'link') assert.match(registered.error?.message, /slicc: refused:/);
-    else {
-      assert.deepEqual(registered.result, {});
-      assert.deepEqual(
-        b.internal(BIND).map((c) => c.params),
-        [{ name, executionContextId: 1 }]
-      );
-    }
+    if (route === 'link') assert.equal(registered.error?.message, SCRIPTS);
+    else assert.deepEqual(registered.result, {});
+    assert.deepEqual(
+      b.internal(BIND).map((c) => c.params),
+      [{ name, executionContextId: 1 }]
+    );
     assert.equal(b.forwarded(BIND).length, 0);
     call(1);
     await flush();

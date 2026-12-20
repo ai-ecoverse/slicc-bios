@@ -172,7 +172,7 @@ export class Documents {
 
   async verify(s, sid, doc) {
     if (!this.facts(s, sid, doc)) return;
-    const tree = await this.ask('Page.getFrameTree', {}, doc.host.sessionId);
+    const tree = await this.ask('Page.getFrameTree', {}, sid);
     const frames = flatten(tree?.frameTree);
     const verdict = attempt(() => this.g.is.page({ frames: frames.map(fact) }));
     const ids = new Map(frames.map((frame) => [frame.id, frame]));

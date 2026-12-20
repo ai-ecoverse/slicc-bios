@@ -98,12 +98,6 @@ export class Startup extends Documents {
   }
 
   async registerBinding(s, sid, params, facts, state) {
-    if (
-      this.g.route === 'link' &&
-      !params.executionContextName &&
-      params.executionContextId === undefined
-    )
-      return;
     const existing = state.bindings.get(params.name);
     const host = this.g.guardians.get(s.targetId);
     const docs = [...(this.live.get(host)?.values() ?? [])].filter((d) => this.facts(s, sid, d));

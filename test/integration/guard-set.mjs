@@ -21,7 +21,15 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import { known as knownRow, listedWrong, RETIRED, stale, witness } from './guard-known.mjs';
+import {
+  known as knownRow,
+  listedWrong,
+  RETIRED,
+  refusedDefaultWorld,
+  stale,
+  witness,
+} from './guard-known.mjs';
+import { linkBindingRecorder } from './guard-link-binding-proof.mjs';
 import { openFixtureLink } from './guard-link-launch.mjs';
 import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
 import { popupDocument } from './guard-popup-document.mjs';
@@ -466,6 +474,7 @@ export async function guardHost(
   const sharedLink = path === 'link' ? await linkFixture(t, seven) : null;
   const setup = async (sources) => {
     const auditForwards = new Function(`return (${sources.audit})`)();
+    const linkBindingRecorder = new Function(`return (${sources.bindingProof})`)();
     const attachRecorder = new Function(`return (${sources.attach})`)();
     const { guardProtected } = await import(new URL('guard.js', location.href).href);
     const { devtoolsConnection, extensionConnection } = await import(
@@ -636,7 +645,7 @@ export async function guardHost(
       if (!value || typeof value !== 'object') return;
       for (const item of Object.values(value)) remember(flags, item);
     };
-    const gateWrap = (raw, capture) => {
+    const gateWrap = (raw, capture, bindingProof) => {
       const evidence = capture ? attachRecorder() : null;
       const flags = { protectedObserved: false, ordinaryObserved: false };
       const forwards = [];
@@ -647,6 +656,7 @@ export async function guardHost(
         try {
           const message = JSON.parse(text);
           remember(flags, message);
+          bindingProof?.received(message);
           try {
             evidence?.record('in', message);
           } catch {}
@@ -677,6 +687,7 @@ export async function guardHost(
           try {
             const message = JSON.parse(text);
             if (message.method) {
+              bindingProof?.sent(message);
               forwards.push({
                 id: message.id,
                 sessionId: message.sessionId,
@@ -738,6 +749,7 @@ export async function guardHost(
         audit(probes, sessionId) {
           return auditForwards(forwards, commands, probes, sessionId);
         },
+        bindingProof: () => bindingProof?.calls,
         forwarded() {
           return forwards.map(({ sessionId, method, params }) => ({ sessionId, method, params }));
         },
@@ -751,12 +763,16 @@ export async function guardHost(
         prepared.set(row, opened);
         return { browser: opened.browser, receipt: opened.receipt };
       },
-      async open(row, own, path, lag, paintDelay, capture, workerHost) {
+      async open(row, own, path, lag, paintDelay, capture, workerHost, history) {
         const link = prepared.get(row);
         if (path === 'link' && (!link || link.ended))
           throw new Error('link fixture: prepared stream is no longer live');
         const raw = path === 'link' ? link.connection : await hosts[path]();
-        const gated = gateWrap(lagged(raw, lag, paintDelay, row, link, workerHost), capture);
+        const gated = gateWrap(
+          lagged(raw, lag, paintDelay, row, link, workerHost),
+          capture,
+          history && path === 'link' ? linkBindingRecorder() : undefined
+        );
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         void window.guardFrames(
           JSON.stringify([
@@ -806,6 +822,9 @@ export async function guardHost(
       },
       forwarded(row) {
         return guards.get(row)?.gated.forwarded() ?? [];
+      },
+      bindingProof(row) {
+        return guards.get(row)?.gated.bindingProof();
       },
       send(row, method, params, sessionId, wait) {
         const guard = guards.get(row);
@@ -885,6 +904,7 @@ export async function guardHost(
     await seven.evaluate(setup, {
       openLink: openFixtureLink.toString(),
       audit: auditForwards.toString(),
+      bindingProof: linkBindingRecorder.toString(),
       attach: attachRecorder.toString(),
       protectedFixtureHosts,
       ordinaryHost,
@@ -919,6 +939,7 @@ export async function guardHost(
     }
     const link = reserved ?? sharedLink;
     const capture = vector?.id === 'C8.newtab';
+    const history = path === 'link' && /^E7\.binding-protected(?:\.page-nav)?$/.test(vector?.id);
     count += 1;
     const row = count;
     const { events, push, waitEvent } = eventsOf();
@@ -1021,6 +1042,14 @@ export async function guardHost(
             ledger,
             sessionId
           );
+        if (history) {
+          const seen = witnessed[leg({ id: vector.id, target, variant })];
+          seen.linkBindingProof = await seven.evaluate(
+            (row) => window.guards.bindingProof(row),
+            row
+          );
+          seen.seedOrigin = targets.ordinary;
+        }
         if (answer.error) {
           if (capture && method === 'Target.attachToTarget') {
             let timer;
@@ -1080,9 +1109,18 @@ export async function guardHost(
           )),
         }));
       await seven.evaluate(
-        ([row, own, path, lag, paintDelay, capture, workerHost]) =>
-          window.guards.open(row, own, path, lag, paintDelay, capture, workerHost),
-        [row, own, path, detachDelay, paintDelay, capture, WORKER_HOST_ROWS.includes(vector?.id)]
+        ([row, own, path, lag, paintDelay, capture, workerHost, history]) =>
+          window.guards.open(row, own, path, lag, paintDelay, capture, workerHost, history),
+        [
+          row,
+          own,
+          path,
+          detachDelay,
+          paintDelay,
+          capture,
+          WORKER_HOST_ROWS.includes(vector?.id),
+          history,
+        ]
       );
     } catch (error) {
       await close();
@@ -1465,6 +1503,16 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         }
         for (const row of rows) {
           const seen = witnessed[leg(row)];
+          if (
+            path === 'link' &&
+            bundledCli === '1.96.4' &&
+            bindingHistory(row) &&
+            row.control === 'pass'
+          )
+            assert.ok(
+              refusedDefaultWorld(seen),
+              `${leg(row)} requires the CLI's scoped default-world refusal: ${JSON.stringify(seen?.linkBindingProof)}`
+            );
           if (seen && bindingObservations.has(row.id))
             seen.bindingHistory = bindingObservations.get(row.id);
           if (seen && workerHosts.has(row.id)) {
