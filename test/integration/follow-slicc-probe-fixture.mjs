@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { after } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import {
   actPackage,
@@ -20,7 +20,8 @@ import { PEER_TRACE, peerTrace } from './peer-trace.mjs';
 const KEY = 'dummy-bedrock-key-0000';
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
 const STEP = 3 * 60 * 1000;
-const ROUNDS = Number(process.env.PROBE_ROUNDS ?? 60);
+const ROUNDS = 150;
+const HANG = 20000;
 const answer = Buffer.concat([
   eventFrame('messageStart', { role: 'assistant' }),
   eventFrame('contentBlockDelta', { contentBlockIndex: 0, delta: { text: 'Hello from ' } }),
@@ -95,6 +96,7 @@ const PROBE = `() => {
   };
   const record = (data) => {
     if (!data || typeof data !== 'object') return null;
+    if (data.facadeOpen) return 'facade asked ' + (data.facadeOpen.name ?? '');
     if (data.open === true && Object.keys(data).length === 1) return 'facade open';
     if ('close' in data && Object.keys(data).length === 1) return 'facade close ' + data.close;
     if (data.op === 'redact' && Array.isArray(data.texts) && 'id' in data && !('hits' in data)) return 'redact asked ' + data.id;
@@ -135,21 +137,32 @@ const PROBE = `() => {
   MessagePort.prototype.removeEventListener = function (type, listener, options) {
     return remove.call(this, type, wrapped.get(listener) ?? listener, options);
   };
-  const handler = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
-  Object.defineProperty(MessagePort.prototype, 'onmessage', {
-    configurable: true,
-    enumerable: handler.enumerable,
-    get() {
-      return handler.get.call(this);
-    },
-    set(fn) {
-      handler.set.call(this, typeof fn === 'function' ? function (event) {
-        const seen = record(event.data);
-        if (seen) note('in ' + seen);
-        return fn.call(this, event);
-      } : fn);
-    },
-  });
+  for (const Type of [MessagePort, Worker]) {
+    const handler = Object.getOwnPropertyDescriptor(Type.prototype, 'onmessage');
+    Object.defineProperty(Type.prototype, 'onmessage', {
+      configurable: true,
+      enumerable: handler.enumerable,
+      get() {
+        return handler.get.call(this);
+      },
+      set(fn) {
+        handler.set.call(this, typeof fn === 'function' ? function (event) {
+          const seen = record(event.data);
+          if (seen) note('in ' + seen);
+          return fn.call(this, event);
+        } : fn);
+      },
+    });
+  }
+  const added = EventTarget.prototype.addEventListener;
+  Worker.prototype.addEventListener = function (type, listener, options) {
+    if (type !== 'message' || typeof listener !== 'function') return added.call(this, type, listener, options);
+    return added.call(this, type, function (event) {
+      const seen = record(event.data);
+      if (seen) note('in ' + seen);
+      return listener.call(this, event);
+    }, options);
+  };
 }`;
 
 const leaders = await launch({ intercept: [], agent: true, timeout: 60000 });
@@ -170,8 +183,7 @@ const llm = await fakeLlm(leaders.cdp, {
     }
     if (!request.url.startsWith(BEDROCK))
       return { status: 404, headers: [], body: Buffer.alloc(0) };
-    const text = body.toString();
-    const markers = [...text.matchAll(/marker-(\d+)/g)].map((found) => Number(found[1]));
+    const markers = [...body.toString().matchAll(/marker-(\d+)/g)].map((found) => Number(found[1]));
     asked.push({ at: Date.now(), marker: markers.length ? Math.max(...markers) : null });
     return {
       status: 200,
@@ -194,15 +206,6 @@ async function shell(page) {
   });
 }
 
-const sh = (page, command) =>
-  page.evaluate(
-    (command) =>
-      globalThis.followClient
-        .run(['bash', '-c', command], { cwd: '/' })
-        .then(({ status, stdout, stderr }) => ({ status, out: `${stdout ?? ''}${stderr ?? ''}` })),
-    command
-  );
-
 const begin = (page, command) =>
   page.evaluate((command) => {
     const runs = (globalThis.probeRuns ??= []);
@@ -220,14 +223,20 @@ const begin = (page, command) =>
     return at;
   }, command);
 
-const finished = (page, at) =>
-  page.within(STEP, (at) => (globalThis.probeRuns[at].ended ? globalThis.probeRuns[at] : null), at);
+async function kernelRun(page, command) {
+  const at = await begin(page, command);
+  return page.within(
+    STEP,
+    (at) => (globalThis.probeRuns[at].ended ? globalThis.probeRuns[at] : null),
+    at
+  );
+}
 
-async function typed(page, command, label, ms = STEP) {
+async function typed(page, command, label) {
+  const started = Date.now();
   await run(page, `clear; ${command}; echo "${label}-$((40 + 2)) $?"`);
-  const pattern = `${label}-42 (\\d+)`;
   const code = await page.within(
-    ms,
+    STEP,
     (pattern) => {
       const { dock } = document.querySelector('slicc-app');
       const id = dock.api.panels
@@ -235,9 +244,9 @@ async function typed(page, command, label, ms = STEP) {
         .findLast((id) => id.startsWith('terminal:'));
       return new RegExp(pattern).exec(dock.content(id).screen.textContent)?.[1];
     },
-    pattern
+    `${label}-42 (\\d+)`
   );
-  return { code: Number(code), text: await screen(page) };
+  return { started, ended: Date.now(), status: Number(code), out: await screen(page) };
 }
 
 const devices = (page) => model(page, (network) => network.status().links.devices);
@@ -267,21 +276,34 @@ const traced = (page, from, to) =>
     )
     .catch((error) => [`trace failed: ${error.message}`]);
 
-const scrubbed = async (page, version) => {
+const version = (page) =>
+  page.evaluate(
+    () => JSON.parse(localStorage.getItem('slicc-os.vault-scrub') ?? '{"version":-1}').version
+  );
+
+async function seal(page, name, secret, before) {
+  await page.evaluate(
+    ([name, secret]) => {
+      const was = globalThis.sliccValueEntry;
+      globalThis.sliccValueEntry = false;
+      const sealing = document.querySelector('slicc-app').model.vault.put(name, secret);
+      globalThis.sliccValueEntry = was;
+      return sealing;
+    },
+    [name, secret]
+  );
   await page.within(
     60000,
-    (version) => {
+    (before) => {
       const raw = localStorage.getItem('slicc-os.vault-scrub');
-      return raw && JSON.parse(raw).needed === true && JSON.parse(raw).version > version;
+      return raw && JSON.parse(raw).needed === true && JSON.parse(raw).version > before;
     },
-    version
+    before
   );
-  return page.evaluate(() => JSON.parse(localStorage.getItem('slicc-os.vault-scrub')).version);
-};
+  return version(page);
+}
 
-test('probe: a cone’s slicc prompt through the link facade answers within seconds, round after round, right after a vault put', {
-  timeout: 40 * 60 * 1000,
-}, async (t) => {
+async function setup(t) {
   const owner = await leaders.page(t);
   await owner.init(PEER_TRACE);
   await owner.init(PROBE);
@@ -318,7 +340,7 @@ test('probe: a cone’s slicc prompt through the link facade answers within seco
   await shell(page);
   const { joinUrl } = await model(owner, (network) => network.status().links);
   const first = await typed(page, `sudo -u cone slicc '${joinUrl}' prompt "Say hello"`, 'refused');
-  assert.equal(first.code, 3, first.text);
+  assert.equal(first.status, 3, first.out);
   const linked = await device(owner);
   await model(owner, (network, id) => network.setRemoteControl(id, true), linked.id);
   await run(
@@ -331,67 +353,48 @@ test('probe: a cone’s slicc prompt through the link facade answers within seco
       .model.network.status()
       .links.devices.some((item) => item.controlling === 'watch')
   );
-  const prompted = await typed(
-    page,
-    `sudo -u cone slicc '${joinUrl}' prompt "Say hello"`,
-    'prompted'
-  );
-  assert.equal(prompted.code, 0, prompted.text);
-  let version = await page.evaluate(
-    () => JSON.parse(localStorage.getItem('slicc-os.vault-scrub') ?? '{"version":-1}').version
-  );
+  return { owner, page, joinUrl };
+}
+
+async function report(t, { owner, page }, round, how, done) {
+  const window = [done.started - 3000, done.ended + 3000];
+  const own = asked.filter((item) => item.marker === round);
+  return [
+    `round ${round} (${how}) exited ${done.status} after ${done.ended - done.started} ms: ${done.out.trim().slice(-400)}`,
+    `started ${done.started} ended ${done.ended}`,
+    `leader model asked for this round at: ${JSON.stringify(own.map((item) => item.at - done.started))} ms after the start`,
+    `follower vault: ${JSON.stringify(vaulted.filter((item) => item.at >= window[0] && item.at <= window[1]))}`,
+    'follower trace:',
+    ...(await traced(page, ...window)),
+    'leader trace:',
+    ...(await traced(owner, ...window)),
+    await peerTrace({ leader: owner, follower: page }),
+    await agentState(owner),
+  ].join('\n');
+}
+
+export async function probeRounds(t) {
+  const seven = await setup(t);
+  const { page, joinUrl } = seven;
+  let at = await version(page);
   const rounds = [];
-  for (let round = 0; round < ROUNDS; round++) {
+  const hangs = [];
+  for (let round = 0; round < ROUNDS && hangs.length < 3; round++) {
+    const sealed = round % 3 === 0;
+    const terminal = round % 2 === 0;
     const secret = `probe-secret-${round}-${Math.random().toString(36).slice(2)}`;
-    const sealed = round % 2 === 0;
-    if (sealed) {
-      await page.evaluate(
-        ([name, secret]) => {
-          const was = globalThis.sliccValueEntry;
-          globalThis.sliccValueEntry = false;
-          const sealing = document.querySelector('slicc-app').model.vault.put(name, secret);
-          globalThis.sliccValueEntry = was;
-          return sealing;
-        },
-        [`PROBE_${round}`, secret]
-      );
-      version = await scrubbed(page, version);
-    }
-    const at = await begin(
-      page,
-      `sudo -u cone slicc '${joinUrl}' prompt "Keep ${sealed ? secret : 'plain'} marker-${round}"`
-    );
-    const done = await finished(page, at);
+    if (sealed) at = await seal(page, `PROBE_${round}`, secret, at);
+    const command = `sudo -u cone slicc '${joinUrl}' prompt "Keep ${sealed ? secret : 'plain'} marker-${round}"`;
+    const done = terminal
+      ? await typed(page, command, `round${round}`)
+      : await kernelRun(page, command);
     const ms = done.ended - done.started;
-    rounds.push({ round, sealed, ms, status: done.status });
-    const window = [done.started - 3000, done.ended + 3000];
-    if (ms > 5000 && done.status === 0)
-      t.diagnostic(
-        [
-          `slow round ${round} ${sealed ? 'after a vault put' : 'plain'} took ${ms} ms, started ${done.started}`,
-          `leader model asked: ${JSON.stringify(asked.filter((item) => item.at >= window[0] && item.at <= window[1]))}`,
-          'follower trace:',
-          ...(await traced(page, ...window)),
-          'leader trace:',
-          ...(await traced(owner, ...window)),
-        ].join('\n')
-      );
-    if (done.status !== 0 || ms > 20000) {
-      const report = [
-        `round ${round} ${sealed ? 'after a vault put' : 'plain'} exited ${done.status} after ${ms} ms: ${done.out}`,
-        `started ${done.started} ended ${done.ended}`,
-        `leader model asked: ${JSON.stringify(asked.filter((item) => item.at >= window[0] && item.at <= window[1]))}`,
-        `follower vault: ${JSON.stringify(vaulted.filter((item) => item.at >= window[0] && item.at <= window[1]))}`,
-        'follower trace:',
-        ...(await traced(page, ...window)),
-        'leader trace:',
-        ...(await traced(owner, ...window)),
-        await peerTrace({ leader: owner, follower: page }),
-        await agentState(owner),
-        `rounds so far: ${JSON.stringify(rounds)}`,
-      ].join('\n');
-      t.diagnostic(report);
-      assert.fail(report);
+    const how = `${sealed ? 'after a vault put' : 'plain'}, ${terminal ? 'terminal' : 'kernel client'}`;
+    rounds.push({ round, how, ms, status: done.status });
+    if (done.status !== 0 || ms > HANG) {
+      const text = await report(t, seven, round, how, done);
+      t.diagnostic(text);
+      hangs.push(text);
     }
   }
   const times = rounds.map((item) => item.ms).sort((a, b) => a - b);
@@ -399,5 +402,5 @@ test('probe: a cone’s slicc prompt through the link facade answers within seco
     `probe rounds ${times.length}: min ${times[0]} median ${times[Math.floor(times.length / 2)]} p90 ${times[Math.floor(times.length * 0.9)]} max ${times.at(-1)}`
   );
   t.diagnostic(`probe rounds: ${JSON.stringify(rounds)}`);
-  assert.equal((await sh(page, 'true')).status, 0);
-});
+  if (hangs.length) assert.fail(hangs.join('\n\n'));
+}
