@@ -47,4 +47,27 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
       })),
     };
     assert.equal(known(row, { seen }), null);
+    row.transport = 'link';
+    const options = { seen, bundledCli: '1.96.4' };
+    assert.equal(known(row, options), null);
+    seen.calls[0].unscoped = true;
+    const h = seen.bindingHistory;
+    h.forward.named = false;
+    h.blockedClean = true;
+    Object.assign(row.observations.guarded, {
+      admitted: false,
+      forwardHidden: true,
+      blockedClean: true,
+    });
+    row.why = 'admitted: got false, want true';
+    assert.match(known(row, options), /slicc-cli\/pull\/1478/);
+    assert.equal(known(row, { ...options, bundledCli: '1.96.5' }), null);
+    assert.equal(known({ ...row, transport: 'extension' }, options), null);
+    for (const key of ['named', 'wide', 'empty']) {
+      h.forward[key] = true;
+      assert.equal(known(row, options), null);
+      h.forward[key] = false;
+    }
+    seen.calls[0].unscoped = false;
+    assert.equal(known(row, options), null);
   });

@@ -66,11 +66,14 @@ export async function stockStartup(page, run, ordinary, protectedUrl, refusal, r
   await run('load an ordinary document after removal', () => page.goto(ordinary));
   await run('wait for the post-removal witness', () => present(page, 'stockFence'));
   assert.deepEqual(
-    await page.evaluate(() => [
-      typeof globalThis.stockInit,
-      ...(route === 'link' ? [] : [typeof globalThis.stockExposed]),
-      typeof globalThis.puppeteer_stockExposed,
-    ]),
+    await page.evaluate(
+      (linked) => [
+        typeof globalThis.stockInit,
+        ...(linked ? [] : [typeof globalThis.stockExposed]),
+        typeof globalThis.puppeteer_stockExposed,
+      ],
+      route === 'link'
+    ),
     route === 'link' ? ['undefined', 'undefined'] : ['undefined', 'undefined', 'undefined']
   );
 }

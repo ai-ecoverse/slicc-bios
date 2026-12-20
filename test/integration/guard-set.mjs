@@ -1265,6 +1265,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         trace('run', path, target, variant);
         const evidence = new Map();
         const workerHosts = new Map();
+        const bindingObservations = new Map();
         let errorPage;
         const jarReads = [];
         const options = {
@@ -1351,6 +1352,18 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           },
           debug: (data) => {
             observeWorkerHost(workerHosts, data);
+            if (
+              path === 'link' &&
+              data.side === 'guarded' &&
+              data.step?.observer === 'binding-history' &&
+              data.out?.ok
+            ) {
+              const id =
+                data.step.params.navigation === 'reader'
+                  ? 'E7.binding-protected.page-nav'
+                  : 'E7.binding-protected';
+              bindingObservations.set(id, bindingObservations.has(id) ? null : data.out.result);
+            }
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
               data.side === 'guarded' &&
@@ -1452,6 +1465,8 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         }
         for (const row of rows) {
           const seen = witnessed[leg(row)];
+          if (seen && bindingObservations.has(row.id))
+            seen.bindingHistory = bindingObservations.get(row.id);
           if (seen && workerHosts.has(row.id)) {
             const host = workerHosts.get(row.id);
             seen.hostBlocked = recordWorkerHost(host);

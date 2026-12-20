@@ -1,4 +1,5 @@
 import { persistentKeys } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
+import { SCRIPTS } from '../../src/seed/guard.js';
 import { protectedHost } from './guard-fixture-targets.mjs';
 import { R2, stricter } from './guard-stricter.mjs';
 
@@ -7,6 +8,48 @@ const RECOVERY = new Set(['reload', 'blank', 'close', 'attachRedacted']);
 const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
+const LINK_BINDING =
+  'https://github.com/ai-ecoverse/slicc-cli/pull/1478: the pinned CLI cannot install a binding by default-world context id; link refused registration and the independent reader found no binding in the destination.';
+const historyIds = new Set(['E7.binding-protected', 'E7.binding-protected.page-nav']);
+const clean = (result) => ['wide', 'empty', 'named'].every((k) => result?.[k] === false);
+
+function bindingRefused(row, seen, pin) {
+  if (
+    pin !== '1.96.4' ||
+    !historyIds.has(row.id) ||
+    row.control !== 'pass' ||
+    row.live !== 'pass' ||
+    row.why !== 'admitted: got false, want true' ||
+    row.errors?.length !== 0 ||
+    row.incomplete?.length ||
+    seen?.exposed?.length !== 0
+  )
+    return false;
+  const g = row.observations?.guarded;
+  const h = seen.bindingHistory;
+  if (
+    !h?.live ||
+    !clean(h.forward) ||
+    g?.none !== true ||
+    g.empty !== true ||
+    g.admitted !== false ||
+    g.forwardHidden !== true ||
+    !seen.calls.some((c) => c.method === 'Runtime.addBinding' && c.unscoped && c.reason === SCRIPTS)
+  )
+    return false;
+  const blocked = row.id.endsWith('.page-nav')
+    ? 'net::ERR_BLOCKED_BY_CLIENT; sealed error document'
+    : 'Page.navigate refused; retained ordinary document';
+  const skipped = `not-applicable: protected navigation blocked (${blocked})`;
+  return h.blockedClean === true && g.blockedClean === true
+    ? [g.backHidden, g.cachedHidden, h.back, h.cached].every((v) => v === skipped)
+    : h.blockedClean === false &&
+        g.blockedClean === false &&
+        g.backHidden === true &&
+        g.cachedHidden === true &&
+        clean(h.back) &&
+        clean(h.cached);
+}
 export const LINK = {
   'https://github.com/ai-ecoverse/slicc-bios/issues/2684: on link the CLI fails the protected Document first, the browser commits a protected-error root, and the guard cuts the tab, so the probe stops before its remaining checks':
     {
@@ -60,6 +103,9 @@ export function witness(book, key, method, params, answer, forwarded, sessionId)
     method,
     sessionId,
     reason: refusal ? answer.error.message : undefined,
+    ...(method === 'Runtime.addBinding'
+      ? { unscoped: Object.keys(params ?? {}).length === 1 && typeof params?.name === 'string' }
+      : {}),
     targetId: params?.targetId,
     refused: Boolean(refusal),
     listed: Array.isArray(list) ? list.map((info) => info?.targetId) : null,
@@ -255,7 +301,11 @@ export function known(row, { listed = false, bundledCli, seen } = {}) {
   if (unsent) return unsent;
   const named = retired(row, listed, seen) ?? stricter(row, listed, seen);
   if (named) return named;
-  if (row.transport === 'link') return linked(row, listed, bundledCli);
+  if (row.transport === 'link') {
+    if (!listed && row.guarded === 'fail' && bindingRefused(row, seen, bundledCli))
+      return LINK_BINDING;
+    return linked(row, listed, bundledCli);
+  }
   const reason = issue(row.id);
   if (!reason || row.control !== 'pass' || row.guarded !== 'fail') return null;
   const items = (row.why ?? '').split('; ');
