@@ -29,6 +29,7 @@ import {
   within,
 } from './remote-cdp.mjs';
 import { bounded, clientPages, linkedTarget, socketOpen } from './remote-cdp-waits.mjs';
+import { stockStartup } from './stock-startup-fixture.mjs';
 
 export const OUT_OF_REACH =
   'slicc: refused: this page or frame is protected and cannot be read or controlled.';
@@ -654,11 +655,7 @@ export function stockChain(route, { chain = 'tray' } = {}) {
       const targets = connected.targets().map((target) => target.url());
       assert.ok(!targets.some(protectedUrl), `no protected target: ${JSON.stringify(targets)}`);
       const late = await run('newPage for group 2', () => connected.newPage());
-      await assert.rejects(late.evaluateOnNewDocument('window.stockInit = 1'), escaped(SCRIPTS));
-      await assert.rejects(
-        late.exposeFunction('stockExposed', () => 1),
-        escaped(SCRIPTS)
-      );
+      await stockStartup(late, run, `${rig.ordinary}/page`, rig.vault, escaped(OUT_OF_REACH));
       await assert.rejects(late.setRequestInterception(true), escaped(SETTINGS));
       const again = await run('newPage after group 2', () => connected.newPage());
       await run('goto after group 2', () => again.goto(`${rig.ordinary}/page`));

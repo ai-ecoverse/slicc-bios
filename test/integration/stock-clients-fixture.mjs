@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { boot } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { linkNode } from './linked-node.mjs';
+import { stockStartup } from './stock-startup-fixture.mjs';
 
 const SCRIPTS = /slicc: refused: scripts and bindings for later documents/;
 
@@ -623,11 +624,7 @@ export async function puppeteerFlow(route, endpoint) {
       );
     assert.ok(!protectedUrl(page.url()), `the page stays off the protected origins: ${page.url()}`);
     const late = await run('newPage for group 2', () => connected.newPage());
-    await assert.rejects(late.evaluateOnNewDocument('window.stockInit = 1'), SCRIPTS);
-    await assert.rejects(
-      late.exposeFunction('stockExposed', () => 1),
-      SCRIPTS
-    );
+    await stockStartup(late, run, `${ORDINARY}/page`, VAULT, OUT_OF_REACH);
     await assert.rejects(late.setRequestInterception(true), SETTINGS);
     for (const open of [page, popup, late]) await run(`close ${open.url()}`, () => open.close());
   } finally {

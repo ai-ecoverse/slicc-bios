@@ -80,6 +80,7 @@
         "guard-set-link-vault-x",
         "guard-set-link-vault-x-lagging-1",
         "guard-set-link-vault-x-lagging-2",
+        "guard-stock-boundary",
         "inventory",
         "inventory-tray",
         "link",

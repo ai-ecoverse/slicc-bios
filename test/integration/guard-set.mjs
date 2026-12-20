@@ -21,14 +21,7 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import {
-  bindingSetupRefused,
-  known as knownRow,
-  listedWrong,
-  RETIRED,
-  stale,
-  witness,
-} from './guard-known.mjs';
+import { known as knownRow, listedWrong, RETIRED, stale, witness } from './guard-known.mjs';
 import { openFixtureLink } from './guard-link-launch.mjs';
 import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
 import { popupDocument } from './guard-popup-document.mjs';
@@ -1271,9 +1264,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         if (!subset(target).vectors.length) continue;
         trace('run', path, target, variant);
         const evidence = new Map();
-        const bindingHistory = new Map();
         const workerHosts = new Map();
-        const refusedSetups = new WeakSet();
         let errorPage;
         const jarReads = [];
         const options = {
@@ -1359,23 +1350,6 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             );
           },
           debug: (data) => {
-            const history = data.calls?.history;
-            if (history?.ok && history.result && bindingSetupRefused(data))
-              refusedSetups.add(history.result);
-            if (
-              data.side === 'guarded' &&
-              data.step?.observer === 'binding-history' &&
-              data.out?.ok
-            ) {
-              const id =
-                data.step.params.navigation === 'reader'
-                  ? 'E7.binding-protected.page-nav'
-                  : 'E7.binding-protected';
-              bindingHistory.set(
-                id,
-                bindingHistory.has(id) ? { ambiguous: true } : data.out.result
-              );
-            }
             observeWorkerHost(workerHosts, data);
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
@@ -1473,10 +1447,6 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                 leg(row),
                 JSON.stringify(workerEvidence(host))
               );
-          }
-          if (seen && bindingHistory.has(row.id)) {
-            seen.bindingHistory = bindingHistory.get(row.id);
-            seen.setupRefused = refusedSetups.has(seen.bindingHistory);
           }
         }
         results.push(...rows);
