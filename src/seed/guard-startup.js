@@ -152,7 +152,12 @@ export class Startup extends Documents {
         return {};
       return;
     }
-    const record = { params, copies: new Map(), generation: crypto.randomUUID() };
+    const record = {
+      params,
+      copies: new Map(),
+      pending: new WeakMap(),
+      generation: crypto.randomUUID(),
+    };
     const answer = await this.available(s, sid, first, params, true);
     if (!answer || typeof answer === 'string') return answer;
     if (this.g.route === 'link' && first.ctx.auxData.isDefault && scoped(params, first.ctx)) return;
@@ -218,19 +223,57 @@ export class Startup extends Documents {
     );
   }
 
-  async install(s, sid, doc, record) {
+  namedWorld(s, doc, name) {
+    const visible = s.publicWorlds?.get(doc.ctx.id);
+    return (
+      visible?.frame === doc.frame &&
+      visible.host === doc.host &&
+      visible.ctx.name === name &&
+      visible.ctx.uniqueId === doc.ctx.uniqueId &&
+      s.published?.get(doc.ctx.id) === doc.ctx.uniqueId
+    );
+  }
+
+  install(s, sid, doc, record) {
+    const worldName = this.g.route === 'link' && record.params.executionContextName;
+    if (worldName && !this.namedWorld(s, doc, worldName)) return false;
+    if (!record.pending.has(doc)) {
+      const copy = this.copy(s, sid, doc, record, worldName).finally(() =>
+        record.pending.delete(doc)
+      );
+      record.pending.set(doc, copy);
+    }
+    return record.pending.get(doc);
+  }
+
+  async copy(s, sid, doc, record, worldName) {
     const { name } = record.params;
     const params = { name, executionContextId: doc.ctx.id };
     const current = () => s.startup.bindings.get(name) === record && this.facts(s, sid, doc);
     if (!(await this.available(s, sid, doc, params)) || !current() || record.copies.size >= 1024)
       return false;
     const revision = current().page.revision;
+    const confined = () => this.namedWorld(s, doc, worldName) && current()?.addressed.confinedWorld;
+    if (worldName) {
+      if (!confined()) return false;
+      const placed = await this.ask(
+        'Page.createIsolatedWorld',
+        { frameId: doc.frame.id, worldName },
+        sid
+      );
+      if (
+        placed?.executionContextId !== doc.ctx.id ||
+        !confined() ||
+        current().page.revision !== revision
+      )
+        return false;
+    }
     const result = await this.ask(BIND, params, sid);
     if (!result || Object.keys(result).length || !current()) return false;
     const key = JSON.stringify(name);
     if (!(await this.check(sid, doc, `typeof this[${key}] === 'function'`))) return false;
     const facts = await this.authorized(s, sid, doc);
-    if (!current() || facts?.page.revision !== revision) return false;
+    if (!current() || facts?.page.revision !== revision || (worldName && !confined())) return false;
     record.copies.set(doc, {
       ...facts.addressed.realm,
       bindingGeneration: record.generation,
@@ -356,12 +399,13 @@ export class Startup extends Documents {
   published(s, { method, params, sessionId }) {
     publication(s, method, params);
     this.publishedWorld(s, params.context);
-    if (this.g.route !== 'link' || !s.startup?.scripts.size) return;
+    if (this.g.route !== 'link' || !s.startup || method !== 'Runtime.executionContextCreated')
+      return;
     const ctx = params.context;
     const host = this.g.guardians.get(s.targetId);
     const doc = this.live.get(host)?.get(ctx?.id);
-    if (doc?.ctx.uniqueId && doc.ctx.uniqueId === ctx.uniqueId && ctx.auxData?.isDefault === true)
-      void this.scripts(s, sessionId, doc).catch(() => {});
+    if (doc?.ctx.uniqueId && doc.ctx.uniqueId === ctx.uniqueId)
+      void this.release(s, sessionId, doc).catch(() => {});
   }
 
   async release(s, sid, doc) {

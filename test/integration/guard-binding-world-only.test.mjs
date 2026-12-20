@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { eventually } from './bios.mjs';
 import { flush, ORDINARY, refused, VAULT } from './guard-fake.mjs';
+import { context } from './guard-mixed-fixture.mjs';
 import { rig } from './guard-startup-fixture.mjs';
 
 const bind = 'Runtime.addBinding';
@@ -40,6 +41,66 @@ test('link only sends a numbered binding for an isolated world the requesting se
   );
   assert.deepEqual(b.forwarded(bind), []);
 });
+
+for (const mode of ['private first', 'public first', 'wrong id', 'replaced', 'revoked'])
+  test(`link places the registered named world on its owning session before binding: ${mode}`, async (t) => {
+    const { b, host, session, mark, call, funcs } = await rig(t, 'link');
+    const worldName = 'registered-world';
+    const create = 'Page.createIsolatedWorld';
+    const script = 'Page.addScriptToEvaluateOnNewDocument';
+    const identifier = 'inert-world';
+    b.replies.set(script, () => ({ identifier }));
+    assert.deepEqual((await mark(script, { worldName, source: '' })).result, { identifier });
+    assert.deepEqual((await mark(bind, { name, executionContextName: worldName })).result, {});
+    b.navigate('page', ORDINARY + '?next');
+    const id = 4;
+    const announce = (sessionId) =>
+      b.emit({
+        method: 'Runtime.executionContextCreated',
+        sessionId,
+        params: context(id, 'page', '', { name: worldName, isDefault: false }),
+      });
+    const [first, last] = mode === 'public first' ? [session, host] : [host, session];
+    b.replies.set(create, 'hold');
+    announce(first);
+    await flush();
+    assert.deepEqual(b.internal(create), []);
+    announce(last);
+    await eventually(() =>
+      assert.equal(b.internal(create).length, 1, JSON.stringify(b.internal(create)))
+    );
+    const placed = b.internal(create)[0];
+    assert.equal(placed.sessionId, session);
+    assert.deepEqual(placed.params, { worldName, frameId: 'page' });
+    announce(session);
+    call(id, 'pending', name);
+    await flush();
+    assert.deepEqual(b.events(called), []);
+    assert.deepEqual(b.internal(bind), []);
+    if (mode === 'replaced') b.navigate('page', ORDINARY + '?replaced');
+    if (mode === 'revoked') await mark('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    b.emit({
+      id: placed.id,
+      sessionId: session,
+      result: { executionContextId: mode === 'wrong id' ? id + 1 : id },
+    });
+    await flush();
+    const installed = mode.endsWith('first');
+    assert.equal(funcs.get(`u-${id}`)?.has(name) ?? false, installed);
+    call(id, 'named', name);
+    call(1, 'main', name);
+    await flush();
+    assert.deepEqual(
+      b.events(called).map((e) => e.params.payload),
+      installed ? ['named'] : []
+    );
+    assert.deepEqual(
+      b.internal(bind).map((m) => [m.sessionId, m.params]),
+      installed ? [[session, { name, executionContextId: id }]] : []
+    );
+    assert.equal(b.internal(create).length, 1);
+    assert.deepEqual(b.forwarded(bind), []);
+  });
 
 for (const route of ['devtools', 'extension', 'link']) {
   test(`${route}: a numbered default-world binding never lands or reports outside that document and realm`, async (t) => {
