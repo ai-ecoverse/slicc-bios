@@ -30,6 +30,7 @@ import {
 } from './guard-known.mjs';
 import { openFixtureLink } from './guard-link-launch.mjs';
 import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
+import { popupDocument } from './guard-popup-document.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
 import {
@@ -932,7 +933,12 @@ export async function guardHost(
     const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
     rows.set(row, { push, messages, transportEvents });
     let unguarded = sharedReader;
+    const popup =
+      path === 'devtools' && vector?.id === 'C3.popup-self-nav'
+        ? popupDocument(chrome.cdp, targets.ordinary)
+        : null;
     const close = async () => {
+      popup?.close();
       rows.delete(row);
       await seven.evaluate((row) => window.guards.close(row), row).catch(() => false);
     };
@@ -1006,6 +1012,14 @@ export async function guardHost(
         };
       },
       send: async (method, params = {}, sessionId) => {
+        if (popup && method === 'Page.navigate' && sessionId) {
+          const child = events.findLast(
+            (e) => e.method === 'Target.attachedToTarget' && e.params.sessionId === sessionId
+          );
+          const committed = popup.beforeNavigate(params.url, child?.params.targetInfo.targetId);
+          t.after(() => committed);
+          await committed;
+        }
         const answer = await seven.evaluate(
           ([row, method, params, sessionId, wait]) =>
             window.guards.send(row, method, params, sessionId ?? undefined, wait),
