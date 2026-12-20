@@ -8,11 +8,12 @@ const UNBIND = 'Runtime.removeBinding';
 const CALLED = 'Runtime.bindingCalled';
 const PREFIX = 'slicc-document-';
 const LIMIT = 128;
-const permit = (g, method, params, facts, extra, filter) => {
+const permit = (g, method, params, facts, extra, filter, explain = false) => {
   if (!facts) return;
   const { page, addressed } = facts;
   const question = { method, params, page, addressed: { ...addressed, ...extra } };
   const decision = attempt(() => g.is.command(question));
+  if (decision?.action === 'refuse' && explain) return g.mixed.refusal(decision.reason);
   if (decision?.action !== 'allow' || decision.replyFilter !== filter) return;
   return attempt(() =>
     g.is.reply({
@@ -123,8 +124,8 @@ export class Startup extends Documents {
       return;
     }
     const record = { params, copies: new Map(), generation: crypto.randomUUID() };
-    const answer = await this.available(s, sid, first, params);
-    if (!answer) return;
+    const answer = await this.available(s, sid, first, params, true);
+    if (!answer || typeof answer === 'string') return answer;
     host.drove = true;
     state.bindings.set(params.name, record);
     for (const doc of destinations) {
@@ -169,7 +170,7 @@ export class Startup extends Documents {
     return facts && this.releaseAllowed(facts) && facts;
   }
 
-  async available(s, sid, doc, params) {
+  async available(s, sid, doc, params, explain = false) {
     const facts = await this.authorized(s, sid, doc);
     if (!facts || typeof params.name !== 'string') return;
     if (!(await this.check(sid, doc, `!(${JSON.stringify(params.name)} in this)`))) return;
@@ -182,7 +183,8 @@ export class Startup extends Documents {
       params,
       now,
       { bindingScoped: true, bindingNameCheck },
-      params.executionContextId === undefined ? 'emulateBinding' : 'ack'
+      params.executionContextId === undefined ? 'emulateBinding' : 'ack',
+      explain
     );
   }
 

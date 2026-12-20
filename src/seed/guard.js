@@ -404,6 +404,7 @@ class Guard {
       const refusal = await this.check(message);
       const result = !refusal && (await this.startup.command(message, session));
       this.calls.delete(requestKey(message));
+      if (typeof result === 'string') return this.refuse(message, result);
       return result
         ? this.deliver({ id: message.id, ...scoped(message.sessionId), result })
         : this.refuse(message, refusal || SCRIPTS);

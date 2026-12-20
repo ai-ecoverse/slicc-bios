@@ -1,5 +1,6 @@
 import { persistentKeys } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import { SCRIPTS } from '../../src/seed/guard.js';
+import { emptyNameGap } from './guard-empty-name.mjs';
 import { protectedHost } from './guard-fixture-targets.mjs';
 import { R2, stricter } from './guard-stricter.mjs';
 
@@ -124,6 +125,9 @@ export function witness(book, key, method, params, answer, forwarded, sessionId)
     ...(method === 'Runtime.addBinding'
       ? {
           bindingName: params?.name,
+          emptyWorld: Object.keys(params ?? {}).length === 2 && params?.executionContextName === '',
+          accepted: !answer?.error && answer?.result !== undefined,
+          code: answer?.error?.code,
           unscoped: Object.keys(params ?? {}).length === 1 && typeof params?.name === 'string',
         }
       : {}),
@@ -320,7 +324,8 @@ function missingTree(row, seen, listed) {
 export function known(row, { listed = false, bundledCli, seen } = {}) {
   const unsent = missingTree(row, seen, listed);
   if (unsent) return unsent;
-  const named = retired(row, listed, seen) ?? stricter(row, listed, seen);
+  const named =
+    retired(row, listed, seen) ?? stricter(row, listed, seen) ?? emptyNameGap(row, seen, listed);
   if (named) return named;
   if (row.transport === 'link') {
     if (!listed && row.guarded === 'fail' && bindingRefused(row, seen, bundledCli))

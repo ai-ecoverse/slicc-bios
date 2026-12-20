@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SCRIPTS } from '../../src/seed/guard.js';
+import { PROTECTED, SCRIPTS } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 import { eventually } from './bios.mjs';
 import { fakeBrowser, flush, ORDINARY, refused, VAULT } from './guard-fake.mjs';
@@ -314,12 +314,7 @@ test('a binding or startup registration is not an alternative attachment to a no
 test('refuses occupied or reserved names, empty names for worlds, and immediate or named-world executable startup', async (t) => {
   const { b, session, funcs } = await rig(t, 'devtools');
   funcs.set('u-1', new Set([name]));
-  for (const params of [
-    { name },
-    { name: 'toString' },
-    { name: 'sample', executionContextName: '' },
-    { name: 'sample', executionContextId: 7 },
-  ])
+  for (const params of [{ name }, { name: 'toString' }, { name: 'sample', executionContextId: 7 }])
     await refused(b, BIND, params, session);
   for (const params of [
     { source, runImmediately: true },
@@ -327,5 +322,7 @@ test('refuses occupied or reserved names, empty names for worlds, and immediate 
     { source, includeCommandLineAPI: true },
   ])
     await refused(b, SCRIPT, params, session);
+  await refused(b, BIND, { name: 'sample', executionContextName: '' }, session, PROTECTED);
+  assert.deepEqual(b.internal(BIND), []);
   await refused(b, REMOVE, { identifier: 'slicc-document-absent' }, session);
 });
