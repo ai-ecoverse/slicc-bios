@@ -16,6 +16,7 @@ import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
+import { errorPageTrace } from './guard-error-page-trace.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
@@ -1279,6 +1280,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const bindingHistory = new Map();
         const workerHosts = new Map();
         const refusedSetups = new WeakSet();
+        let errorPage;
         const jarReads = [];
         const options = {
           ...(path === 'link' ? { jarReads } : {}),
@@ -1289,6 +1291,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
+            if (path === 'extension' && here.id === 'C8.protected-error-page.query') {
+              errorPage = errorPageTrace(made.client, made.unguarded);
+              made.unguarded = errorPage.observer;
+            }
             if (made.workerHost) workerHosts.set(here.id, made.workerHost);
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
               made.unguarded = traceJarReads(made.unguarded, jarReads);
@@ -1306,6 +1312,16 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             openCommandScopeReplay: scopeFixture(path),
           },
           log: (row) => {
+            if (row.id === 'C8.protected-error-page.query' && errorPage) {
+              const result = row.calls?.guarded?.errorPage?.result;
+              if (result)
+                console.log(
+                  'GUARD-ERROR-EVENTS',
+                  leg(row),
+                  result.preEnabledEventsWithheld,
+                  JSON.stringify(errorPage.report(result))
+                );
+            }
             const history = row.id === 'C8.history-lock.back' && row.evidence?.guarded?.history;
             if (history && row.guarded !== 'pass') {
               const { failures, locks } = history;
