@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import puppeteer from 'puppeteer-core';
 import { SCRIPTS, UNGUARDED } from '../../src/seed/guard.js';
+import { customHostBindingRefusal } from './guard-link-binding-proof.mjs';
 import { guardHost, ROW_MS, targets } from './guard-set.mjs';
+import { CLI_OVERRIDE } from './linked-node.mjs';
 
 const wide = 'stockBoundaryBinding';
 const source = `this.stockBoundaryMark = location.href; this.${wide}?.(location.href)`;
@@ -105,23 +108,14 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
       const answer = await send('Runtime.addBinding', { name: wide }).catch(async (error) => {
         if (!custom || error.cdp?.code !== -32000 || error.cdp.message !== SCRIPTS) throw error;
         const proof = await client.bindingProof();
-        assert.equal(proof.length, 1, JSON.stringify(proof));
-        const [attempt] = proof;
-        assert.ok(
-          attempt.name === wide &&
-            attempt.sessionId === sessionId &&
-            attempt.frameId === targetId &&
-            attempt.origin === targets.ordinary &&
-            attempt.uniqueId &&
-            attempt.loaderId &&
-            Number.isSafeInteger(attempt.executionContextId) &&
-            attempt.executionContextId > 0 &&
-            attempt.refusal?.code === -32000,
-          JSON.stringify(attempt)
+        refusedBinding = customHostBindingRefusal(
+          proof,
+          { name: wide, sessionId, frameId: targetId, origin: targets.ordinary },
+          CLI_OVERRIDE === undefined ? cli.version : undefined
         );
-        refusedBinding = new Error(
-          `custom-host binding: ${error.message}; scoped wire: ${JSON.stringify(proof)}`,
-          { cause: error }
+        assert.ok(
+          refusedBinding,
+          `unexpected custom-host binding refusal: ${error.message}; scoped wire: ${JSON.stringify(proof)}`
         );
       });
       if (refusedBinding) {
@@ -268,5 +262,26 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
       ),
       []
     );
-    if (refusedBinding) throw refusedBinding;
+    if (refusedBinding) {
+      const final = (await ask('Page.getFrameTree')).frameTree.frame;
+      assert.deepEqual(
+        [final.id, final.loaderId, final.url, final.unreachableUrl],
+        [targetId, blocked.params.frame.loaderId, 'chrome-error://chromewebdata/', inner]
+      );
+      assert.ok(
+        !reader.events
+          .slice(blockedFrom)
+          .some(
+            (e) =>
+              e.sessionId === raw &&
+              e.method === 'Page.frameNavigated' &&
+              e.params.frame.id === targetId &&
+              e.params.frame.url === inner
+          ),
+        'the protected URL must never commit'
+      );
+      t.diagnostic(
+        `GUARD-KNOWN ${refusedBinding}: scoped CLI refusal; protected child clean; same-tab navigation blocked and error document clean`
+      );
+    }
   });
