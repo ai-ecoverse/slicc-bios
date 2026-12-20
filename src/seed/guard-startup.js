@@ -83,6 +83,7 @@ export class Startup extends Documents {
       (d) => d.ctx.auxData.isDefault && host.frames.get(facts.addressed.frame.frameId) === d.frame
     );
     if (!root || !(await this.authorized(s, facts.addressed.sessionId, root))) return;
+    if (this.g.route === 'link' && s.published?.get(root.ctx.id) !== root.ctx.uniqueId) return;
     facts = this.facts(s, facts.addressed.sessionId, root);
     const answer = permit(
       this.g,
@@ -340,6 +341,17 @@ export class Startup extends Documents {
     }
   }
 
+  published(s, { method, params, sessionId }) {
+    publication(s, method, params);
+    this.publishedWorld(s, params.context);
+    if (this.g.route !== 'link' || !s.startup?.scripts.size) return;
+    const ctx = params.context;
+    const host = this.g.guardians.get(s.targetId);
+    const doc = this.live.get(host)?.get(ctx?.id);
+    if (doc?.ctx.uniqueId && doc.ctx.uniqueId === ctx.uniqueId && ctx.auxData?.isDefault === true)
+      void this.scripts(s, sessionId, doc).catch(() => {});
+  }
+
   async release(s, sid, doc) {
     if (!this.facts(s, sid, doc)) return;
     for (const record of s.startup.bindings.values()) {
@@ -351,11 +363,17 @@ export class Startup extends Documents {
         continue;
       if (!(await this.install(s, sid, doc, record))) return;
     }
+    return this.scripts(s, sid, doc);
+  }
+
+  async scripts(s, sid, doc) {
     if (!doc.ctx.auxData.isDefault || !this.commits.has(doc.frame)) return;
+    if (this.g.route === 'link' && s.published?.get(doc.ctx.id) !== doc.ctx.uniqueId) return;
     for (const [id, script] of s.startup.scripts) {
       if (script.seen.has(doc.frame)) continue;
       const facts = await this.authorized(s, sid, doc);
       if (!facts || s.startup.scripts.get(id) !== script) return;
+      if (script.seen.has(doc.frame)) continue;
       script.seen.add(doc.frame);
       await this.ask(
         'Runtime.evaluate',
@@ -366,7 +384,7 @@ export class Startup extends Documents {
   }
 }
 
-export function publication(s, method, p) {
+function publication(s, method, p) {
   if (method === 'Runtime.executionContextsCleared') s.published?.clear();
   if (method === 'Runtime.executionContextDestroyed') s.published?.delete(p.executionContextId);
   if (method === 'Runtime.executionContextCreated' && p.context?.uniqueId) {

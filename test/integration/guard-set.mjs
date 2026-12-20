@@ -36,6 +36,7 @@ import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
 import { popupDocument } from './guard-popup-document.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
+import { startupTrace } from './guard-startup-trace.mjs';
 import {
   observeReader,
   observeWorkerHost,
@@ -646,7 +647,7 @@ export async function guardHost(
       if (!value || typeof value !== 'object') return;
       for (const item of Object.values(value)) remember(flags, item);
     };
-    const gateWrap = (raw, capture, bindingProof) => {
+    const gateWrap = (raw, capture, bindingProof, startup) => {
       const evidence = capture ? attachRecorder() : null;
       const flags = { protectedObserved: false, ordinaryObserved: false };
       const forwards = [];
@@ -657,6 +658,7 @@ export async function guardHost(
         try {
           const message = JSON.parse(text);
           remember(flags, message);
+          startup?.note('in', message);
           bindingProof?.received(message);
           try {
             evidence?.record('in', message);
@@ -688,6 +690,7 @@ export async function guardHost(
           try {
             const message = JSON.parse(text);
             if (message.method) {
+              startup?.note('out', message);
               bindingProof?.sent(message);
               forwards.push({
                 id: message.id,
@@ -750,6 +753,7 @@ export async function guardHost(
         audit(probes, sessionId) {
           return auditForwards(forwards, commands, probes, sessionId);
         },
+        startupTrace: () => startup?.read(),
         bindingProof: () => bindingProof?.calls,
         forwarded() {
           return forwards.map(({ sessionId, method, params }) => ({ sessionId, method, params }));
@@ -764,7 +768,7 @@ export async function guardHost(
         prepared.set(row, opened);
         return { browser: opened.browser, receipt: opened.receipt };
       },
-      async open(row, own, path, lag, paintDelay, capture, workerHost, history) {
+      async open(row, own, path, lag, paintDelay, capture, workerHost, history, traceStartup) {
         const link = prepared.get(row);
         if (path === 'link' && (!link || link.ended))
           throw new Error('link fixture: prepared stream is no longer live');
@@ -772,7 +776,8 @@ export async function guardHost(
         const gated = gateWrap(
           lagged(raw, lag, paintDelay, row, link, workerHost),
           capture,
-          history && path === 'link' ? linkBindingRecorder() : undefined
+          history && path === 'link' ? linkBindingRecorder() : undefined,
+          traceStartup ? new Function(`return (${sources.startupTrace})`)()() : undefined
         );
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         void window.guardFrames(
@@ -803,6 +808,9 @@ export async function guardHost(
         };
         guards.set(row, { connection, pending, gated, link, next: () => ++next });
         prepared.delete(row);
+      },
+      startupTrace(row) {
+        return guards.get(row)?.gated.startupTrace();
       },
       connected(row) {
         return guards.get(row)?.link?.ended === false;
@@ -906,6 +914,7 @@ export async function guardHost(
       openLink: openFixtureLink.toString(),
       audit: auditForwards.toString(),
       bindingProof: linkBindingRecorder.toString(),
+      startupTrace: startupTrace.toString(),
       attach: attachRecorder.toString(),
       protectedFixtureHosts,
       ordinaryHost,
@@ -962,6 +971,7 @@ export async function guardHost(
       },
       close,
       transport: path,
+      startupTrace: () => seven.evaluate((row) => window.guards.startupTrace(row), row),
       transportEvents,
       signInHold: {
         ask: ({ marker }) => seven.evaluate((marker) => window.guards.ask(marker), marker),
@@ -1114,8 +1124,7 @@ export async function guardHost(
           )),
         }));
       await seven.evaluate(
-        ([row, own, path, lag, paintDelay, capture, workerHost, history]) =>
-          window.guards.open(row, own, path, lag, paintDelay, capture, workerHost, history),
+        (args) => window.guards.open(...args),
         [
           row,
           own,
@@ -1125,6 +1134,7 @@ export async function guardHost(
           capture,
           WORKER_HOST_ROWS.includes(vector?.id),
           history,
+          configuration.traceStartup === true,
         ]
       );
     } catch (error) {

@@ -108,6 +108,45 @@ for (const route of ['devtools', 'extension', 'link'])
     assert.ok(!b.events(CALL).some((m) => ['removed', 'protected'].includes(m.params.payload)));
   });
 
+test('linked startup waits for publication of the verified unique realm on the installing session and never runs twice', async (t) => {
+  const { b, host, session, mark, evals } = await rig(t, 'link');
+  b.emit({ method: 'Runtime.executionContextsCleared', sessionId: session, params: {} });
+  await flush();
+  await refused(b, SCRIPT, { source }, session);
+  const publish = (sid, id) =>
+    b.emit({
+      method: 'Runtime.executionContextCreated',
+      sessionId: sid,
+      params: context(id, 'page', site),
+    });
+  publish(session, 1);
+  await flush();
+  assert.ok((await mark(SCRIPT, { source })).result?.identifier);
+  const navigate = (page) => b.navigate('page', ORDINARY + '?' + page);
+  const sent = () => evals.filter(([, text]) => text === source).map(([id]) => id);
+  navigate('private-first');
+  publish(host, 2);
+  await flush();
+  assert.deepEqual(sent(), []);
+  publish(session, 2);
+  await eventually(() => assert.deepEqual(sent(), ['u-2']));
+  publish(session, 2);
+  await flush();
+  navigate('public-first');
+  publish(session, 3);
+  await flush();
+  assert.deepEqual(sent(), ['u-2']);
+  publish(host, 3);
+  await eventually(() => assert.deepEqual(sent(), ['u-2', 'u-3']));
+  navigate('queued');
+  publish(host, 4);
+  publish(session, 4);
+  publish(session, 4);
+  await eventually(() => assert.deepEqual(sent(), ['u-2', 'u-3', 'u-4']));
+  await flush();
+  assert.deepEqual(sent(), ['u-2', 'u-3', 'u-4']);
+});
+
 test('registered executable startup fails a protected redirect as a blocked Document, not a successful 204', async (t) => {
   const { b, host, mark } = await rig(t, 'devtools');
   const sendRedirect = (id) =>

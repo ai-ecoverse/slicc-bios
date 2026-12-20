@@ -5,7 +5,7 @@ import { backgroundShot, planCommand, releaseFocus, wrongShot } from './guard-fo
 import { Inside } from './guard-inside.js';
 import { Mixed } from './guard-mixed.js';
 import { decodeOnce, signsIn } from './guard-sign-in.js';
-import { isBindingEvent, publication, Startup } from './guard-startup.js';
+import { isBindingEvent, Startup } from './guard-startup.js';
 import { learn, objectContexts, remember, worlds } from './guard-worlds.js';
 import { hold, isHeld } from './held.js';
 
@@ -845,8 +845,7 @@ class Guard {
     if (method === 'Page.frameNavigated' && this.protectedFrame(params.frame))
       return params.frame.id === session.targetId ? this.cutTarget(session.targetId) : undefined;
     if (method.startsWith('Page.') && this.is.url(params.url)) return;
-    publication(session, method, params);
-    this.startup.publishedWorld(session, params.context);
+    this.startup.published(session, message);
     this.deliver(message);
   }
 

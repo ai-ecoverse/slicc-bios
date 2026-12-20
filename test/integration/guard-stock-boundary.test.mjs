@@ -31,7 +31,7 @@ for (const path of ['devtools', 'extension', 'link'])
     timeout: ROW_MS,
   }, async (t) => {
     const host = await guardHost(t, path);
-    const made = await host(path)({});
+    const made = await host(path)({ traceStartup: path === 'link' });
     const { unguarded: reader, client } = made;
     t.after(made.close);
     const { targetId } = await reader.send('Target.createTarget', {
@@ -140,7 +140,7 @@ for (const path of ['devtools', 'extension', 'link'])
         .catch(async (error) => {
           const last = await observed.evaluate(() => [location.href, globalThis.stockBoundaryMark]);
           throw new Error(
-            `linked ordinary startup at ${next}: saw ${JSON.stringify(last)}: ${error.message}`
+            `linked ordinary startup at ${next}: saw ${JSON.stringify(last)}, CDP ${JSON.stringify(await client.startupTrace())}: ${error.message}`
           );
         });
       await marker.dispose();
