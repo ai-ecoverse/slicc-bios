@@ -1,4 +1,3 @@
-import { SCRIPTS } from '../../src/seed/guard.js';
 import { fakeBrowser, flush, ORDINARY } from './guard-fake.mjs';
 import { context } from './guard-mixed-fixture.mjs';
 
@@ -28,7 +27,6 @@ export async function rig(t, route, frames) {
   const funcs = new Map();
   const installed = (key) => funcs.get(key) ?? new Set();
   b.replies.set(BIND, ({ name, executionContextId }) => {
-    if (route === 'link') return { error: { code: -32000, message: SCRIPTS } };
     const set = installed(`u-${executionContextId}`);
     set.add(name);
     funcs.set(`u-${executionContextId}`, set);

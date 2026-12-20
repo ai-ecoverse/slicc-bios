@@ -13,6 +13,34 @@ const frames = () => [
   { id: 'child', parentId: 'page', loaderId: 'l2', url: ORDINARY, securityOrigin: site },
 ];
 
+test('link only sends a numbered binding for an isolated world the requesting session created', async (t) => {
+  const { b, doc, call, mark, session } = await rig(t, 'link');
+  const worldName = 'client-world';
+  doc(3, 'page', '', { isDefault: false, name: worldName });
+  await flush();
+  const p = { name, executionContextId: 3 };
+  await refused(b, bind, p, session);
+  b.replies.set('Page.createIsolatedWorld', () => ({ executionContextId: 3 }));
+  assert.equal(
+    (await mark('Page.createIsolatedWorld', { frameId: 'page', worldName })).result
+      .executionContextId,
+    3
+  );
+  assert.deepEqual((await mark(bind, p)).result, {});
+  call(1, 'default', name);
+  call(3, 'owned', name);
+  await flush();
+  assert.deepEqual(
+    b.events(called).map((e) => e.params.payload),
+    ['owned']
+  );
+  assert.deepEqual(
+    b.internal(bind).map((m) => m.params),
+    [p]
+  );
+  assert.deepEqual(b.forwarded(bind), []);
+});
+
 for (const route of ['devtools', 'extension', 'link']) {
   test(`${route}: a numbered default-world binding never lands or reports outside that document and realm`, async (t) => {
     const { b, doc, call, mark, session } = await rig(t, route, frames());
@@ -40,7 +68,7 @@ for (const route of ['devtools', 'extension', 'link']) {
     );
     assert.deepEqual(
       b.internal(bind).map((m) => m.params),
-      [p]
+      route === 'link' ? [] : [p]
     );
     assert.deepEqual(b.forwarded(bind), []);
   });
@@ -80,7 +108,7 @@ for (const route of ['devtools', 'extension', 'link']) {
         .filter((m) => m.params.name === n)
         .map((m) => m.params.executionContextId);
     assert.deepEqual(copies(empty), copies(omitted));
-    assert.deepEqual(copies(empty), route === 'link' ? [1] : [1, 2, 4]);
+    assert.deepEqual(copies(empty), route === 'link' ? [] : [1, 2, 4]);
     assert.deepEqual(
       b.events(called).map((e) => e.params.payload),
       route === 'link' ? [] : ['ok']

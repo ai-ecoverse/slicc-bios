@@ -155,6 +155,7 @@ export class Startup extends Documents {
     const record = { params, copies: new Map(), generation: crypto.randomUUID() };
     const answer = await this.available(s, sid, first, params, true);
     if (!answer || typeof answer === 'string') return answer;
+    if (this.g.route === 'link' && first.ctx.auxData.isDefault && scoped(params, first.ctx)) return;
     host.drove = true;
     state.bindings.set(params.name, record);
     for (const doc of destinations) {

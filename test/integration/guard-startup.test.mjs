@@ -29,7 +29,7 @@ for (const route of ['devtools', 'extension', 'link'])
     else assert.deepEqual(registered.result, {});
     assert.deepEqual(
       b.internal(BIND).map((c) => c.params),
-      [{ name, executionContextId: 1 }]
+      route === 'link' ? [] : [{ name, executionContextId: 1 }]
     );
     assert.equal(b.forwarded(BIND).length, 0);
     call(1);

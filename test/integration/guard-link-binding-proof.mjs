@@ -8,24 +8,18 @@ export function linkBindingRecorder() {
     if (!realms.has(sid)) realms.set(sid, new Map());
     return realms.get(sid);
   };
-  const drop = (sid) => {
-    frames.delete(sid);
-    realms.delete(sid);
-  };
   return {
     sent({ method, params = {}, sessionId, id }) {
-      if (method === 'Page.getFrameTree') pending.set(key(sessionId, id), { method, sessionId });
-      if (method !== 'Runtime.addBinding') return;
-      const ctx = list(sessionId).get(params.executionContextId);
+      if (method === 'Runtime.addBinding') calls.push({ method, name: params.name });
+      if (method === 'Page.getFrameTree') pending.set(key(sessionId, id), { method });
+      if (method !== 'Runtime.evaluate' || !params.throwOnSideEffect) return;
+      const name = /^!\("([\w-]+)" in this\)$/.exec(params.expression)?.[1];
+      if (!name) return;
       const frame = frames.get(sessionId);
-      const call = {
-        name: params.name,
-        sessionId,
-        id,
-        executionContextId: params.executionContextId,
-      };
+      const ctx = [...list(sessionId).values()].find((c) => c.uniqueId === params.uniqueContextId);
+      const check = { method, name, sessionId };
+      calls.push(check);
       if (
-        Object.keys(params).length === 2 &&
         frame?.loaderId &&
         !frame.unreachableUrl &&
         !frame.parentId &&
@@ -34,17 +28,13 @@ export function linkBindingRecorder() {
         ctx.origin === frame.securityOrigin &&
         ctx.uniqueId
       )
-        Object.assign(call, {
-          uniqueId: ctx.uniqueId,
-          frameId: frame.id,
-          loaderId: frame.loaderId,
-          origin: ctx.origin,
-        });
-      calls.push(call);
-      pending.set(key(sessionId, id), { method, call, ctx, frame, sessionId });
+        pending.set(key(sessionId, id), { method, check, ctx, frame });
     },
-    received({ method, params = {}, id, sessionId, error, result }) {
-      if (method === 'Target.detachedFromTarget') drop(params.sessionId);
+    received({ method, params = {}, id, sessionId, result, error }) {
+      if (method === 'Target.detachedFromTarget') {
+        frames.delete(params.sessionId);
+        realms.delete(params.sessionId);
+      }
       if (method === 'Runtime.executionContextsCleared') realms.delete(sessionId);
       if (method === 'Runtime.executionContextDestroyed')
         list(sessionId).delete(params.executionContextId);
@@ -65,13 +55,22 @@ export function linkBindingRecorder() {
         else frames.delete(sessionId);
         return;
       }
+      const { ctx, frame } = op;
       if (
-        !op.call.uniqueId ||
-        list(sessionId).get(op.call.executionContextId) !== op.ctx ||
-        frames.get(sessionId) !== op.frame
+        !error &&
+        !result?.exceptionDetails &&
+        result?.result?.type === 'boolean' &&
+        result.result.value === true &&
+        list(sessionId).get(ctx.id) === ctx &&
+        frames.get(sessionId) === frame
       )
-        return;
-      if (!result && error) op.call.refusal = { code: error.code, message: error.message };
+        Object.assign(op.check, {
+          uniqueId: ctx.uniqueId,
+          executionContextId: ctx.id,
+          origin: ctx.origin,
+          frameId: frame.id,
+          loaderId: frame.loaderId,
+        });
     },
     calls,
   };

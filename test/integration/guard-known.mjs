@@ -9,7 +9,7 @@ const unmet = (items) =>
   items.every((item) => /^[A-Za-z]+: got (?:false|undefined), want true$/.test(item));
 const ABSENT = new Set(['listRedacted', 'infoRedacted']);
 const LINK_BINDING =
-  'https://github.com/ai-ecoverse/slicc-cli/pull/1478: the pinned CLI cannot install a binding by default-world context id; link refused registration and the independent reader found no binding in the destination.';
+  'https://github.com/ai-ecoverse/slicc-bios/issues/2765: seven withholds main-world bindings on link; both names were checked in the verified seed realm, no install reached the CLI, and the independent reader found no binding in the destination.';
 const historyIds = new Set(['E7.binding-protected', 'E7.binding-protected.page-nav']);
 const clean = (result) => ['wide', 'empty', 'named'].every((k) => result?.[k] === false);
 
@@ -17,7 +17,11 @@ export function refusedDefaultWorld(seen) {
   const commands = seen?.calls?.filter(
     (c) => c.method === 'Runtime.addBinding' && (c.unscoped || c.emptyWorld)
   );
-  const proof = seen?.linkBindingProof;
+  const raw = seen?.linkBindingProof;
+  if (!Array.isArray(raw) || raw.some((c) => c.method === 'Runtime.addBinding')) return false;
+  const proof = raw.filter(
+    (p) => p.method === 'Runtime.evaluate' && commands?.some((c) => c.bindingName === p.name)
+  );
   if (
     commands?.length !== 2 ||
     !commands[0].unscoped ||
@@ -25,7 +29,7 @@ export function refusedDefaultWorld(seen) {
     !commands[0].bindingName ||
     !commands[1].bindingName ||
     commands[0].bindingName === commands[1].bindingName ||
-    proof?.length !== 2
+    proof.length !== 2
   )
     return false;
   return commands.every((c, i) => {
@@ -43,16 +47,14 @@ export function refusedDefaultWorld(seen) {
       sent.origin === seen.seedOrigin &&
       ['executionContextId', 'uniqueId', 'frameId', 'loaderId'].every(
         (k) => sent[k] === proof[0][k]
-      ) &&
-      sent.refusal?.code === -32000 &&
-      sent.refusal.message === SCRIPTS
+      )
     );
   });
 }
 
 function bindingRefused(row, seen, pin) {
   if (
-    pin !== '1.96.6' ||
+    pin !== '1.96.7' ||
     !historyIds.has(row.id) ||
     row.control !== 'pass' ||
     row.live !== 'pass' ||

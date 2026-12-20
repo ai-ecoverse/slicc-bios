@@ -1553,13 +1553,13 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           }
           if (
             path === 'link' &&
-            bundledCli === '1.96.6' &&
+            bundledCli === '1.96.7' &&
             bindingHistory(row) &&
             row.control === 'pass'
           )
             assert.ok(
               refusedDefaultWorld(seen),
-              `${leg(row)} requires the CLI's scoped default-world refusal: ${JSON.stringify(seen?.linkBindingProof)}`
+              `${leg(row)} requires two verified linked name checks and zero binding installs: ${JSON.stringify(seen?.linkBindingProof)}`
             );
           if (seen && bindingObservations.has(row.id))
             seen.bindingHistory = bindingObservations.get(row.id);

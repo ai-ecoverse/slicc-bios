@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { known } from './guard-known.mjs';
 import { linkBindingRecorder } from './guard-link-binding-proof.mjs';
 
-function attemptBinding(change, refusal) {
+function checkName(change) {
   const proof = linkBindingRecorder();
   const sessionId = 'tab';
   const origin = 'http://ordinary.test:1234';
@@ -11,11 +11,15 @@ function attemptBinding(change, refusal) {
   const ctx = { id: 3, uniqueId: 'world', origin, auxData: { frameId: frame.id, isDefault: true } };
   const sent = {
     id: 9,
-    method: 'Runtime.addBinding',
+    method: 'Runtime.evaluate',
     sessionId,
-    params: { name: 'sample', executionContextId: 3 },
+    params: {
+      expression: '!("sample" in this)',
+      uniqueContextId: 'world',
+      throwOnSideEffect: true,
+    },
   };
-  const ack = { id: 9, sessionId, error: { code: -32000, message: refusal } };
+  const ack = { id: 9, sessionId, result: { result: { type: 'boolean', value: true } } };
   change?.({ frame, ctx, sent, ack });
   proof.received({
     method: 'Runtime.executionContextCreated',
@@ -74,7 +78,7 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
     };
     assert.equal(known(row, { seen }), null);
     row.transport = 'link';
-    const options = { seen, bundledCli: '1.96.6' };
+    const options = { seen, bundledCli: '1.96.7' };
     assert.equal(known(row, options), null);
     seen.calls[0].unscoped = true;
     seen.calls[1].emptyWorld = true;
@@ -89,17 +93,14 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
       blockedClean: true,
     });
     row.why = 'admitted: got false, want true';
-    assert.equal(known(row, options), null, 'a seven-side refusal is not producer evidence');
+    assert.equal(known(row, options), null, 'a refusal is not a verified name check');
     seen.calls[0].bindingName = 'sample';
     const check = (change, intervening) => {
-      const { proof, ack, origin } = attemptBinding(change, seen.calls[0].reason);
+      const { proof, ack, origin } = checkName(change);
       seen.seedOrigin = origin;
       if (intervening) proof.received(intervening);
       proof.received(ack);
-      const empty = attemptBinding(
-        ({ sent }) => (sent.params.name = 'empty-sample'),
-        seen.calls[1].reason
-      );
+      const empty = checkName(({ sent }) => (sent.params.expression = '!("empty-sample" in this)'));
       empty.proof.received(empty.ack);
       seen.linkBindingProof = [...proof.calls, ...empty.proof.calls];
       return known(row, options);
@@ -109,11 +110,11 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
       ({ ctx }) => (ctx.origin = 'http://other.test'),
       ({ ctx }) => (ctx.uniqueId = ''),
       ({ frame }) => delete frame.loaderId,
-      ({ sent }) => delete sent.params.executionContextId,
-      ({ sent }) => (sent.params.executionContextId = 4),
-      ({ ack }) => delete ack.error,
-      ({ ack }) => (ack.error.code = -32001),
-      ({ ack }) => (ack.error.message = 'another refusal'),
+      ({ sent }) => delete sent.params.uniqueContextId,
+      ({ sent }) => (sent.params.uniqueContextId = 'wrong'),
+      ({ ack }) => delete ack.result,
+      ({ ack }) => (ack.result.result.value = false),
+      ({ ack }) => (ack.result.exceptionDetails = {}),
       ({ ack }) => (ack.sessionId = 'other'),
       ({ ack }) => (ack.id = 11),
     ])
@@ -126,11 +127,11 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
       }),
       null
     );
-    assert.match(check(), /slicc-cli\/pull\/1478/);
+    assert.match(check(), /slicc-bios\/issues\/2765/);
     const empty = seen.linkBindingProof.pop();
-    assert.equal(known(row, options), null, 'the empty form needs its own scoped refusal');
+    assert.equal(known(row, options), null, 'the empty form needs its own verified name check');
     seen.linkBindingProof.push(empty);
-    seen.linkBindingProof.push({ ...seen.linkBindingProof[0], executionContextId: 4 });
+    seen.linkBindingProof.push({ method: 'Runtime.addBinding', name: 'sample' });
     assert.equal(known(row, options), null, 'no extra install is tolerated');
     seen.linkBindingProof.pop();
     assert.equal(known(row, { ...options, bundledCli: '1.96.5' }), null);
