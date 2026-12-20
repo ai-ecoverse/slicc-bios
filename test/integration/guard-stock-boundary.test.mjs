@@ -31,7 +31,7 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
     timeout: ROW_MS,
   }, async (t) => {
     const host = await guardHost(t, path);
-    const made = await host(path)({ own: targets.own });
+    const made = await host(path)({ own: targets.own, bindingWitness: custom });
     const { unguarded: reader, client } = made;
     t.after(made.close);
     const { targetId } = await reader.send('Target.createTarget', {
@@ -89,6 +89,7 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
       return out.result.value;
     };
     const initial = await attach(client, targetId).catch((error) => {
+      assert.equal(custom, undefined, `the custom-host root must be admitted: ${error.message}`);
       assert.equal(path, 'link', error.message);
       assert.deepEqual(error.cdp, { code: -32000, message: UNGUARDED });
       return null;
@@ -100,7 +101,30 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
       await send('Runtime.enable');
       const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
       assert.ok(script.identifier);
-      assert.deepEqual(await send('Runtime.addBinding', { name: wide }), {});
+      const answer = await send('Runtime.addBinding', { name: wide }).catch(async (error) => {
+        if (!custom) throw error;
+        throw new Error(
+          `custom-host binding: ${error.message}; scoped wire: ${JSON.stringify(await client.bindingProof())}`,
+          { cause: error }
+        );
+      });
+      assert.deepEqual(answer, {});
+      if (custom) {
+        const proof = await client.bindingProof();
+        assert.ok(
+          proof.some(
+            (c) =>
+              c.name === wide && c.ack && c.frameId === targetId && c.origin === targets.ordinary
+          ),
+          `custom-host root binding: saw ${JSON.stringify(proof)}`
+        );
+        assert.deepEqual(await observed.evaluate(read), {
+          url: parent,
+          origin: targets.ordinary,
+          binding: 'function',
+          marked: false,
+        });
+      }
     };
     if (initial) await subscribe();
     assert.deepEqual(await child.evaluate(read), {

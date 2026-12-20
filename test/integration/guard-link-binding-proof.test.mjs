@@ -47,6 +47,8 @@ test('the link wire witness needs a numbered install, a plain acknowledgement an
       origin,
     },
   ]);
+  const error = { code: -32000, message: 'producer refused the scoped install' };
+  assert.deepEqual(proof({ reply: { error } })[0].refusal, error);
   for (const bad of [
     { params: { executionContextId: undefined } },
     { params: { executionContextName: '' } },

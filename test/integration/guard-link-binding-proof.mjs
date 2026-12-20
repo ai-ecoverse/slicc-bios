@@ -56,8 +56,11 @@ export function linkBindingRecorder() {
         return;
       }
       const { ctx, frame } = op;
+      if (error) {
+        op.check.refusal = { code: error.code, message: error.message };
+        return;
+      }
       if (
-        !error &&
         result &&
         typeof result === 'object' &&
         !Array.isArray(result) &&

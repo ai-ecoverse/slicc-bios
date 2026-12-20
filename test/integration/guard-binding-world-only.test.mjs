@@ -134,7 +134,12 @@ for (const route of ['devtools', 'extension', 'link']) {
   });
 
   test(`${route}: an explicitly empty world name requests the same scoped installations as an omitted name`, async (t) => {
-    const { b, doc, mark, call } = await rig(t, route, frames());
+    const { b, doc, mark, call, host } = await rig(t, route, frames());
+    b.emit({
+      method: 'Page.frameNavigated',
+      sessionId: host,
+      params: { frame: frames()[1], type: 'Navigation' },
+    });
     doc(2, 'child');
     await flush();
     const [omitted, empty] = ['wide', 'empty'];

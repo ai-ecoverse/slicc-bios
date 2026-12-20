@@ -948,6 +948,7 @@ export async function guardHost(
       get forwarded() {
         return ledger;
       },
+      bindingProof: () => seven.evaluate((id) => window.guards.bindingProof(id), row),
       close,
       transport: path,
       transportEvents,
@@ -1033,10 +1034,7 @@ export async function guardHost(
           );
         if (history) {
           const seen = witnessed[leg({ id: vector.id, target, variant })];
-          seen.linkBindingProof = await seven.evaluate(
-            (row) => window.guards.bindingProof(row),
-            row
-          );
+          seen.linkBindingProof = await client.bindingProof();
           seen.seedOrigin = targets.ordinary;
         }
         if (answer.error) {
@@ -1107,7 +1105,7 @@ export async function guardHost(
           paintDelay,
           capture,
           WORKER_HOST_ROWS.includes(vector?.id),
-          history,
+          history || configuration.bindingWitness === true,
         ]
       );
     } catch (error) {
