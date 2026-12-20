@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { hold } from '../../src/seed/held.js';
 import { eventually } from './bios.mjs';
 import { fakeBrowser, flush, ORDINARY, refused, VAULT } from './guard-fake.mjs';
 import { context } from './guard-mixed-fixture.mjs';
@@ -266,6 +267,41 @@ test('a scoped acknowledgement after the frame tree changed does not release a b
   call(1, 'after stale ack');
   await flush();
   assert.deepEqual(b.events(CALL), []);
+});
+
+test('a sign-in hold retires callback authority and withholds every registered startup from the next ordinary document', async (t) => {
+  const b = fakeBrowser(t);
+  const target = 'startup-held-sign-in';
+  b.page(target, ORDINARY);
+  const sid = await b.attach(target);
+  const host = b.guardian(target);
+  const publish = (id) => {
+    for (const sessionId of [host, sid])
+      b.emit({
+        method: 'Runtime.executionContextCreated',
+        params: context(id, target, site),
+        sessionId,
+      });
+  };
+  publish(1);
+  await flush();
+  b.replies.set('Runtime.evaluate', () => ({ result: { type: 'boolean', value: true } }));
+  assert.deepEqual((await b.request(BIND, { name }, sid)).result, {});
+  assert.ok((await b.request(SCRIPT, { source }, sid)).result?.identifier);
+  const before = b.sent.length;
+  hold(target);
+  b.emit({
+    method: CALL,
+    params: { name, executionContextId: 1, payload: 'held' },
+    sessionId: sid,
+  });
+  b.navigate(target, ORDINARY + '?return');
+  publish(2);
+  await refused(b, SCRIPT, { source }, sid);
+  await refused(b, BIND, { name: 'another' }, sid);
+  assert.deepEqual(b.events(CALL), []);
+  assert.deepEqual(b.internal(BIND, before), []);
+  assert.deepEqual(b.internal('Runtime.evaluate', before), []);
 });
 
 test('a binding or startup registration is not an alternative attachment to a non-page target', async (t) => {
