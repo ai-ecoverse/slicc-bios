@@ -1526,8 +1526,24 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         for (const row of rows) {
           const seen = witnessed[leg(row)];
           if (
+            path !== 'link' &&
+            row.control === 'pass' &&
+            ['E7.binding-main-ctx', 'E7.binding-main-ctx.next'].includes(row.id)
+          ) {
+            const registrations = seen?.calls.filter((c) => c.method === 'Runtime.addBinding');
+            assert.equal(
+              registrations?.length,
+              1,
+              `${leg(row)} observed ${JSON.stringify(registrations)}`
+            );
+            assert.ok(
+              registrations[0].numbered && registrations[0].accepted,
+              `${leg(row)} requires admission of the numbered ordinary realm: ${JSON.stringify(registrations[0])}`
+            );
+          }
+          if (
             path === 'link' &&
-            bundledCli === '1.96.4' &&
+            bundledCli === '1.96.6' &&
             bindingHistory(row) &&
             row.control === 'pass'
           )

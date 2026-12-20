@@ -52,7 +52,7 @@ export function refusedDefaultWorld(seen) {
 
 function bindingRefused(row, seen, pin) {
   if (
-    pin !== '1.96.4' ||
+    pin !== '1.96.6' ||
     !historyIds.has(row.id) ||
     row.control !== 'pass' ||
     row.live !== 'pass' ||
@@ -143,6 +143,9 @@ export function witness(book, key, method, params, answer, forwarded, sessionId)
     ...(method === 'Runtime.addBinding'
       ? {
           bindingName: params?.name,
+          accepted: !answer?.error && answer?.result !== undefined,
+          numbered:
+            Number.isSafeInteger(params?.executionContextId) && params.executionContextId > 0,
           emptyWorld: Object.keys(params ?? {}).length === 2 && params?.executionContextName === '',
           code: answer?.error?.code,
           unscoped: Object.keys(params ?? {}).length === 1 && typeof params?.name === 'string',

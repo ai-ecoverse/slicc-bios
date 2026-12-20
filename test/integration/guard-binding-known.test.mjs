@@ -74,7 +74,7 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
     };
     assert.equal(known(row, { seen }), null);
     row.transport = 'link';
-    const options = { seen, bundledCli: '1.96.4' };
+    const options = { seen, bundledCli: '1.96.6' };
     assert.equal(known(row, options), null);
     seen.calls[0].unscoped = true;
     seen.calls[1].emptyWorld = true;
