@@ -57,7 +57,7 @@ test('a screenshot of a page that embeds seven keeps seven’s pixels, and a pla
   assert.deepEqual(fills, []);
 });
 
-for (const { origin, seven } of IDNA_ZONE) {
+for (const { origin, frameOrigin, seven } of IDNA_ZONE) {
   test(`one-label zone hosts that fail IDNA: a mixed page with a frame at ${origin}`, async (t) => {
     canvas(t);
     const url = `${origin}/document`;
@@ -71,7 +71,7 @@ for (const { origin, seven } of IDNA_ZONE) {
     const browser = mixedBrowser(t, { child: null, frames: [child] });
     const session = await browser.attach('top');
     const tree = await passed(browser, 'Page.getFrameTree', {}, session);
-    assert.equal(tree.result.frameTree.childFrames[0].frame.url, origin);
+    assert.equal(tree.result.frameTree.childFrames[0].frame.url, frameOrigin);
     await refused(browser, 'Page.createIsolatedWorld', { frameId: 'child' }, session, REFUSED);
     await refused(browser, 'Page.getResourceContent', { frameId: 'child', url }, session, REFUSED);
     const shot = await passed(browser, 'Page.captureScreenshot', {}, session);
