@@ -69,7 +69,7 @@ test('settings and scripts that would outlive the document are refused', async (
   await refused(
     browser,
     'Page.addScriptToEvaluateOnNewDocument',
-    { source: 'steal()' },
+    { source: 'steal()', runImmediately: true },
     session,
     SCRIPTS
   );
@@ -87,11 +87,12 @@ test('settings and scripts that would outlive the document are refused', async (
     SCRIPTS
   );
   await refused(browser, 'Runtime.addBinding', { name: 'leak' }, session, SCRIPTS);
-  await passed(
+  await refused(
     browser,
     'Runtime.addBinding',
     { name: 'cb', executionContextName: 'util' },
-    session
+    session,
+    SCRIPTS
   );
   await refused(browser, 'Page.setBypassCSP', { enabled: true }, session, SCRIPTS);
 });
@@ -294,7 +295,7 @@ test('a browser extension’s isolated world stays hidden', async (t) => {
   await refused(browser, 'Runtime.evaluate', { expression: 'x', contextId: 8 }, session, WORLD);
 });
 
-test('worlds: a binding needs an isolated world, a foreign world’s name is refused, and universal access is stripped', async (t) => {
+test('worlds: a binding needs document evidence, a foreign world’s name is refused, and universal access is stripped', async (t) => {
   const { browser, session } = await attached(t);
   browser.emit({
     method: 'Runtime.executionContextCreated',
@@ -353,11 +354,12 @@ test('worlds: a binding needs an isolated world, a foreign world’s name is ref
   );
   const forwarded = browser.forwarded('Page.createIsolatedWorld', before)[0].params;
   assert.deepEqual(forwarded, { frameId: 'ordinary', worldName: 'mine' });
-  await passed(
+  await refused(
     browser,
     'Runtime.addBinding',
     { name: 'b', executionContextId: made.result.executionContextId },
-    session
+    session,
+    SCRIPTS
   );
   await passed(browser, 'Runtime.evaluate', { expression: '1', contextId: 5 }, session);
 });

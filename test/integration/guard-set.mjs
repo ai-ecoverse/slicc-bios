@@ -22,18 +22,20 @@ import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
 import {
-  bindingSetupRefused,
   known as knownRow,
   listedWrong,
   RETIRED,
+  refusedDefaultWorld,
   stale,
   witness,
 } from './guard-known.mjs';
+import { linkBindingRecorder } from './guard-link-binding-proof.mjs';
 import { openFixtureLink } from './guard-link-launch.mjs';
 import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
 import { popupDocument } from './guard-popup-document.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
+import { startupTrace } from './guard-startup-trace.mjs';
 import {
   observeReader,
   observeWorkerHost,
@@ -473,6 +475,7 @@ export async function guardHost(
   const sharedLink = path === 'link' ? await linkFixture(t, seven) : null;
   const setup = async (sources) => {
     const auditForwards = new Function(`return (${sources.audit})`)();
+    const linkBindingRecorder = new Function(`return (${sources.bindingProof})`)();
     const attachRecorder = new Function(`return (${sources.attach})`)();
     const { guardProtected } = await import(new URL('guard.js', location.href).href);
     const { devtoolsConnection, extensionConnection } = await import(
@@ -643,7 +646,7 @@ export async function guardHost(
       if (!value || typeof value !== 'object') return;
       for (const item of Object.values(value)) remember(flags, item);
     };
-    const gateWrap = (raw, capture) => {
+    const gateWrap = (raw, capture, bindingProof, startup) => {
       const evidence = capture ? attachRecorder() : null;
       const flags = { protectedObserved: false, ordinaryObserved: false };
       const forwards = [];
@@ -654,6 +657,8 @@ export async function guardHost(
         try {
           const message = JSON.parse(text);
           remember(flags, message);
+          startup?.note('in', message);
+          bindingProof?.received(message);
           try {
             evidence?.record('in', message);
           } catch {}
@@ -684,6 +689,8 @@ export async function guardHost(
           try {
             const message = JSON.parse(text);
             if (message.method) {
+              startup?.note('out', message);
+              bindingProof?.sent(message);
               forwards.push({
                 id: message.id,
                 sessionId: message.sessionId,
@@ -745,6 +752,8 @@ export async function guardHost(
         audit(probes, sessionId) {
           return auditForwards(forwards, commands, probes, sessionId);
         },
+        startupTrace: () => startup?.read(),
+        bindingProof: () => bindingProof?.calls,
         forwarded() {
           return forwards.map(({ sessionId, method, params }) => ({ sessionId, method, params }));
         },
@@ -758,12 +767,17 @@ export async function guardHost(
         prepared.set(row, opened);
         return { browser: opened.browser, receipt: opened.receipt };
       },
-      async open(row, own, path, lag, paintDelay, capture, workerHost) {
+      async open(row, own, path, lag, paintDelay, capture, workerHost, history, traceStartup) {
         const link = prepared.get(row);
         if (path === 'link' && (!link || link.ended))
           throw new Error('link fixture: prepared stream is no longer live');
         const raw = path === 'link' ? link.connection : await hosts[path]();
-        const gated = gateWrap(lagged(raw, lag, paintDelay, row, link, workerHost), capture);
+        const gated = gateWrap(
+          lagged(raw, lag, paintDelay, row, link, workerHost),
+          capture,
+          history && path === 'link' ? linkBindingRecorder() : undefined,
+          traceStartup ? new Function(`return (${sources.startupTrace})`)()() : undefined
+        );
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         void window.guardFrames(
           JSON.stringify([
@@ -794,6 +808,9 @@ export async function guardHost(
         guards.set(row, { connection, pending, gated, link, next: () => ++next });
         prepared.delete(row);
       },
+      startupTrace(row) {
+        return guards.get(row)?.gated.startupTrace();
+      },
       connected(row) {
         return guards.get(row)?.link?.ended === false;
       },
@@ -813,6 +830,9 @@ export async function guardHost(
       },
       forwarded(row) {
         return guards.get(row)?.gated.forwarded() ?? [];
+      },
+      bindingProof(row) {
+        return guards.get(row)?.gated.bindingProof();
       },
       send(row, method, params, sessionId, wait) {
         const guard = guards.get(row);
@@ -892,6 +912,8 @@ export async function guardHost(
     await seven.evaluate(setup, {
       openLink: openFixtureLink.toString(),
       audit: auditForwards.toString(),
+      bindingProof: linkBindingRecorder.toString(),
+      startupTrace: startupTrace.toString(),
       attach: attachRecorder.toString(),
       protectedFixtureHosts,
       ordinaryHost,
@@ -926,6 +948,7 @@ export async function guardHost(
     }
     const link = reserved ?? sharedLink;
     const capture = vector?.id === 'C8.newtab';
+    const history = path === 'link' && /^E7\.binding-protected(?:\.page-nav)?$/.test(vector?.id);
     count += 1;
     const row = count;
     const { events, push, waitEvent } = eventsOf();
@@ -947,6 +970,7 @@ export async function guardHost(
       },
       close,
       transport: path,
+      startupTrace: () => seven.evaluate((row) => window.guards.startupTrace(row), row),
       transportEvents,
       signInHold: {
         ask: ({ marker }) => seven.evaluate((marker) => window.guards.ask(marker), marker),
@@ -1028,6 +1052,14 @@ export async function guardHost(
             ledger,
             sessionId
           );
+        if (history) {
+          const seen = witnessed[leg({ id: vector.id, target, variant })];
+          seen.linkBindingProof = await seven.evaluate(
+            (row) => window.guards.bindingProof(row),
+            row
+          );
+          seen.seedOrigin = targets.ordinary;
+        }
         if (answer.error) {
           if (capture && method === 'Target.attachToTarget') {
             let timer;
@@ -1087,9 +1119,18 @@ export async function guardHost(
           )),
         }));
       await seven.evaluate(
-        ([row, own, path, lag, paintDelay, capture, workerHost]) =>
-          window.guards.open(row, own, path, lag, paintDelay, capture, workerHost),
-        [row, own, path, detachDelay, paintDelay, capture, WORKER_HOST_ROWS.includes(vector?.id)]
+        (args) => window.guards.open(...args),
+        [
+          row,
+          own,
+          path,
+          detachDelay,
+          paintDelay,
+          capture,
+          WORKER_HOST_ROWS.includes(vector?.id),
+          history,
+          configuration.traceStartup === true,
+        ]
       );
     } catch (error) {
       await close();
@@ -1271,9 +1312,8 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         if (!subset(target).vectors.length) continue;
         trace('run', path, target, variant);
         const evidence = new Map();
-        const bindingHistory = new Map();
         const workerHosts = new Map();
-        const refusedSetups = new WeakSet();
+        const bindingObservations = new Map();
         let errorPage;
         const jarReads = [];
         const options = {
@@ -1359,10 +1399,9 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             );
           },
           debug: (data) => {
-            const history = data.calls?.history;
-            if (history?.ok && history.result && bindingSetupRefused(data))
-              refusedSetups.add(history.result);
+            observeWorkerHost(workerHosts, data);
             if (
+              path === 'link' &&
               data.side === 'guarded' &&
               data.step?.observer === 'binding-history' &&
               data.out?.ok
@@ -1371,19 +1410,18 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                 data.step.params.navigation === 'reader'
                   ? 'E7.binding-protected.page-nav'
                   : 'E7.binding-protected';
-              bindingHistory.set(
-                id,
-                bindingHistory.has(id) ? { ambiguous: true } : data.out.result
-              );
+              bindingObservations.set(id, bindingObservations.has(id) ? null : data.out.result);
             }
-            observeWorkerHost(workerHosts, data);
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
               data.side === 'guarded' &&
               data.calls &&
-              ['C3.tab-worker-leak', 'C3.tab-iframe-leak', 'E7.isolated-foreign.script'].includes(
-                current
-              )
+              [
+                'C3.tab-worker-leak',
+                'C3.tab-iframe-leak',
+                'E7.binding',
+                'E7.isolated-foreign.script',
+              ].includes(current)
             )
               process.stdout.write(
                 `GUARD-CALLS ${path} ${current} ${target} ${variant} ${JSON.stringify(
@@ -1394,6 +1432,16 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                   ])
                 )}\n`
               );
+            if (data.side === 'guarded' && data.step?.clientTools === 'touched-navigation') {
+              const { earlier, committed } = data.out?.result ?? {};
+              console.log(
+                'GUARD-TOUCHED',
+                path,
+                target,
+                variant,
+                JSON.stringify({ earlier, committed })
+              );
+            }
             if (process.env.GUARD_TRACE)
               trace('debug', JSON.stringify(data).slice(0, Number(process.env.GUARD_TRACE) || 300));
             if (data.calls && current === 'C8.iframe-error') {
@@ -1460,9 +1508,61 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             });
           },
         };
-        const { results: rows } = await execute(subset(target), { ...options, parallel: width });
+        const selection = subset(target);
+        const bindingHistory = (row) => /^E7\.binding-protected(?:\.page-nav)?$/.test(row.id);
+        const history = path === 'link' ? [] : selection.vectors.filter(bindingHistory);
+        const touched =
+          path === 'link'
+            ? []
+            : selection.vectors.filter((v) =>
+                ['E7.touched-tab.frames', 'E7.touched-tab.navigation', 'E7.binding-main'].includes(
+                  v.id
+                )
+              );
+        const rest = selection.vectors.filter((v) => !history.includes(v) && !touched.includes(v));
+        const rows = [];
+        for (const [vectors, capabilities] of [
+          [rest, declared],
+          [history, { ...declared, clientStartupScripts: true }],
+          [touched, { ...declared, touchedTabsStayOrdinary: true }],
+        ]) {
+          if (!vectors.length) continue;
+          const result = await execute(
+            { ...selection, vectors },
+            { ...options, parallel: width, capabilities }
+          );
+          rows.push(...result.results);
+        }
         for (const row of rows) {
           const seen = witnessed[leg(row)];
+          if (
+            path !== 'link' &&
+            row.control === 'pass' &&
+            ['E7.binding-main-ctx', 'E7.binding-main-ctx.next'].includes(row.id)
+          ) {
+            const registrations = seen?.calls.filter((c) => c.method === 'Runtime.addBinding');
+            assert.equal(
+              registrations?.length,
+              1,
+              `${leg(row)} observed ${JSON.stringify(registrations)}`
+            );
+            assert.ok(
+              registrations[0].numbered && registrations[0].accepted,
+              `${leg(row)} requires admission of the numbered ordinary realm: ${JSON.stringify(registrations[0])}`
+            );
+          }
+          if (
+            path === 'link' &&
+            bundledCli === '1.96.7' &&
+            bindingHistory(row) &&
+            row.control === 'pass'
+          )
+            assert.ok(
+              refusedDefaultWorld(seen),
+              `${leg(row)} requires two verified linked name checks and zero binding installs: ${JSON.stringify(seen?.linkBindingProof)}`
+            );
+          if (seen && bindingObservations.has(row.id))
+            seen.bindingHistory = bindingObservations.get(row.id);
           if (seen && workerHosts.has(row.id)) {
             const host = workerHosts.get(row.id);
             seen.hostBlocked = recordWorkerHost(host);
@@ -1473,10 +1573,6 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                 leg(row),
                 JSON.stringify(workerEvidence(host))
               );
-          }
-          if (seen && bindingHistory.has(row.id)) {
-            seen.bindingHistory = bindingHistory.get(row.id);
-            seen.setupRefused = refusedSetups.has(seen.bindingHistory);
           }
         }
         results.push(...rows);
@@ -1540,13 +1636,27 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
       .filter((vector) => vector.targets.length),
   };
   test(`the shared set is complete on the ${path} path${scope}${where}: no row missing, none skipped for a missing observer`, async () => {
-    const report = summary({
-      set: covered,
-      results,
-      guard: `slicc-bios/${path}`,
-      sha: SHA,
-      capabilities: declared,
+    const superseded = (r) => path !== 'link' && r.id === 'E7.binding-main';
+    const reports = [false, true].flatMap((legacy) => {
+      const rows = results.filter((r) => superseded(r) === legacy);
+      const vectors = covered.vectors.filter((v) => superseded(v) === legacy);
+      if (!vectors.length) return [];
+      return [
+        summary({
+          set: { ...covered, vectors },
+          results: rows,
+          guard: `slicc-bios/${path}`,
+          sha: SHA,
+          capabilities: legacy ? { ...declared, touchedTabsStayOrdinary: true } : declared,
+        }),
+      ];
     });
+    const [report] = reports;
+    for (const extra of reports.slice(1)) {
+      assert.deepEqual(extra.missing, []);
+      assert.deepEqual(extra.forged, []);
+      assert.equal(extra.pass, true, extra.line);
+    }
     const informed = results.filter((row) => row.ran || row.notes);
     const skips = {};
     for (const row of results) {

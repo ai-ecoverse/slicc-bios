@@ -80,6 +80,7 @@
         "guard-set-link-vault-x",
         "guard-set-link-vault-x-lagging-1",
         "guard-set-link-vault-x-lagging-2",
+        "guard-stock-boundary",
         "inventory",
         "inventory-tray",
         "link",
@@ -171,6 +172,7 @@
     },
     "puppeteer-core": {
       "tests": [
+        "guard-stock-boundary",
         "remote-cdp-stock-devtools",
         "remote-cdp-stock-extension",
         "remote-cdp-stock-link",

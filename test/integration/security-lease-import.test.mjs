@@ -22,7 +22,11 @@ const adjacency = {
   tray: 'bridge-cdp lease-peer link ntfy',
   link: 'exits link-placement link-udp link-ws redirects',
   exits: 'link-udp placeholders redirects',
-  guard: 'C guard-cookies guard-engine guard-focus guard-inside guard-mixed guard-sign-in held',
+  guard:
+    'C guard-cookies guard-engine guard-focus guard-inside guard-mixed guard-sign-in guard-startup guard-worlds held',
+  'guard-documents': 'guard-scene',
+  'guard-startup': 'guard-documents guard-scene',
+  'guard-worlds': 'guard-engine guard-scene',
   'guard-engine': 'C P',
   'guard-focus': 'limits',
   'guard-inside': 'guard-scene guard-sign-in held',

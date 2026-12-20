@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import puppeteer from 'puppeteer-core';
+import { SCRIPTS, UNGUARDED } from '../../src/seed/guard.js';
+import { guardHost, ROW_MS, targets } from './guard-set.mjs';
+
+const wide = 'stockBoundaryBinding';
+const source = `this.stockBoundaryMark = location.href; this.${wide}?.(location.href)`;
+const read =
+  '({ url: location.href, origin: self.origin, binding: typeof this.stockBoundaryBinding, marked: Object.hasOwn(this, "stockBoundaryMark") })';
+const attach = (c, targetId) => c.send('Target.attachToTarget', { targetId, flatten: true });
+async function notice(c, start, label, check) {
+  const found = c.events.slice(start).find(check);
+  if (found) return found;
+  try {
+    return await c.waitEvent(check, 15000);
+  } catch (e) {
+    throw new Error(
+      `${label}: saw ${JSON.stringify(
+        c.events
+          .slice(start)
+          .map((e) => e.method)
+          .slice(-20)
+      )}: ${e.message}`
+    );
+  }
+}
+
+for (const path of ['devtools', 'extension', 'link'])
+  test(`${path}: an independent reader measures startup and binding presence in a protected child and the document left by a protected navigation`, {
+    timeout: ROW_MS,
+  }, async (t) => {
+    const host = await guardHost(t, path);
+    const made = await host(path)({ traceStartup: path === 'link' });
+    const { unguarded: reader, client } = made;
+    t.after(made.close);
+    const { targetId } = await reader.send('Target.createTarget', {
+      url: 'about:blank',
+      background: true,
+    });
+    t.after(() => reader.send('Target.closeTarget', { targetId }).catch(() => {}));
+    const { sessionId: raw } = await attach(reader, targetId);
+    const ask = (method, params = {}) => reader.send(method, params, raw);
+    await ask('Page.enable');
+    await ask('Runtime.enable');
+    const inner = `${targets.vault}/doc?n=stock-child`;
+    const parent = `${targets.ordinary}/oopif-nest?mid=${encodeURIComponent(inner)}`;
+    const observer = await puppeteer.connect({
+      browserWSEndpoint: reader.ws,
+      protocolTimeout: 15000,
+    });
+    t.after(() => observer.disconnect());
+    await ask('Page.navigate', { url: parent });
+    const target = await observer
+      .waitForTarget((target) => target.type() === 'page' && target.url() === parent, {
+        timeout: 15000,
+      })
+      .catch((error) => {
+        throw new Error(
+          `observer waiting for ${parent}: saw ${observer
+            .targets()
+            .map((t) => t.url())
+            .join(', ')}: ${error.message}`
+        );
+      });
+    const observed = await target.page();
+    const child = await observed
+      .waitForFrame(
+        (frame) => frame.parentFrame() === observed.mainFrame() && frame.url() === inner,
+        { timeout: 15000 }
+      )
+      .catch((error) => {
+        throw new Error(
+          `observer waiting for child ${inner}: saw ${observed
+            .frames()
+            .map((f) => f.url())
+            .join(', ')}: ${error.message}`
+        );
+      });
+    const measure = async (uniqueContextId) => {
+      const out = await ask('Runtime.evaluate', {
+        uniqueContextId,
+        expression: read,
+        returnByValue: true,
+      });
+      assert.equal(out.exceptionDetails, undefined);
+      return out.result.value;
+    };
+    const initial = await attach(client, targetId).catch((error) => {
+      assert.equal(path, 'link', error.message);
+      assert.deepEqual(error.cdp, { code: -32000, message: UNGUARDED });
+      return null;
+    });
+    let sessionId = initial?.sessionId;
+    const send = (method, params = {}) => client.send(method, params, sessionId);
+    const subscribe = async () => {
+      await send('Page.enable');
+      await send('Runtime.enable');
+      const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
+      assert.ok(script.identifier);
+      if (path === 'link')
+        await assert.rejects(send('Runtime.addBinding', { name: wide }), /slicc: refused:/);
+      else await send('Runtime.addBinding', { name: wide });
+    };
+    if (initial) await subscribe();
+    assert.deepEqual(await child.evaluate(read), {
+      url: inner,
+      origin: new URL(inner).origin,
+      binding: 'undefined',
+      marked: false,
+    });
+    const ordinary = `${targets.ordinary}/doc?n=stock-next`;
+    const going = reader.events.length;
+    if (initial) await send('Page.navigate', { url: ordinary });
+    else await ask('Page.navigate', { url: ordinary });
+    await notice(
+      reader,
+      going,
+      `independently observed ordinary realm at ${ordinary}`,
+      (e) =>
+        e.method === 'Runtime.executionContextCreated' &&
+        e.sessionId === raw &&
+        e.params.context.origin === targets.ordinary &&
+        e.params.context.auxData?.isDefault
+    );
+    if (!initial) {
+      ({ sessionId } = await attach(client, targetId));
+      await send('Page.enable');
+      await send('Runtime.enable');
+      for (const [method, params] of [
+        ['Page.addScriptToEvaluateOnNewDocument', { source }],
+        ['Runtime.addBinding', { name: wide }],
+      ]) {
+        await assert.rejects(
+          send(method, params),
+          (error) => error.cdp?.code === -32000 && error.cdp.message === SCRIPTS
+        );
+      }
+    }
+    const calledFrom = client.events.length;
+    const next = ordinary + '-witness';
+    await ask('Page.navigate', { url: next });
+    if (!initial) {
+      const committed = await ask('Page.getFrameTree');
+      assert.equal(committed.frameTree.frame.url, next, JSON.stringify(committed.frameTree.frame));
+      assert.deepEqual(await observed.evaluate(read), {
+        url: next,
+        origin: targets.ordinary,
+        binding: 'undefined',
+        marked: false,
+      });
+    } else if (path === 'link') {
+      const marker = await observed
+        .waitForFunction(
+          (url) => globalThis.stockBoundaryMark === url,
+          { polling: 50, timeout: 15000 },
+          next
+        )
+        .catch(async (error) => {
+          const last = await observed.evaluate(() => [location.href, globalThis.stockBoundaryMark]);
+          throw new Error(
+            `linked ordinary startup at ${next}: saw ${JSON.stringify(last)}, CDP ${JSON.stringify(await client.startupTrace())}: ${error.message}`
+          );
+        });
+      await marker.dispose();
+    } else
+      await notice(
+        client,
+        calledFrom,
+        `startup binding call from ${next}`,
+        (e) =>
+          e.sessionId === sessionId &&
+          e.method === 'Runtime.bindingCalled' &&
+          e.params.name === wide &&
+          e.params.payload === next
+      );
+    const blockedFrom = reader.events.length;
+    const denied = await ask('Page.navigate', { url: inner });
+    assert.equal(denied.errorText, 'net::ERR_BLOCKED_BY_CLIENT', JSON.stringify(denied));
+    const blocked = await notice(
+      reader,
+      blockedFrom,
+      'blocked protected navigation in the same target',
+      (e) =>
+        e.method === 'Page.frameNavigated' &&
+        e.sessionId === raw &&
+        e.params.frame.id === targetId &&
+        e.params.frame.unreachableUrl === inner
+    );
+    const errorCtx = await notice(
+      reader,
+      blockedFrom,
+      'default context of the error document',
+      (e) =>
+        e.sessionId === raw &&
+        e.method === 'Runtime.executionContextCreated' &&
+        e.params.context.auxData?.isDefault &&
+        e.params.context.auxData.frameId === targetId
+    );
+    const measured = await measure(errorCtx.params.context.uniqueId);
+    assert.equal(blocked.params.frame.url, 'chrome-error://chromewebdata/');
+    assert.deepEqual(
+      [measured.binding, measured.marked],
+      ['undefined', false],
+      JSON.stringify(measured)
+    );
+    assert.deepEqual(
+      client.events.filter(
+        (e) =>
+          e.method === 'Runtime.bindingCalled' &&
+          e.params.name === wide &&
+          e.params.payload === inner
+      ),
+      []
+    );
+  });
