@@ -147,6 +147,8 @@ test('a numbered binding needs the exact public world, and losing the context or
     session
   );
   await refused(b, UNBIND, { name: 'missing' }, session);
+  await refused(b, BIND, { name, executionContextId: 1 }, session, SCRIPTS);
+  assert.deepEqual(b.internal(BIND), [], 'a public default-world ID never gets a private install');
   assert.deepEqual(
     (await mark(BIND, { name: 'future', executionContextName: 'future' })).result,
     {}
@@ -200,7 +202,15 @@ test('ordinary child placement must match the independent frame tree, including 
     [1, 7]
   );
   b.targets.get('page').frames[1] = { ...frames[1], loaderId: 'replaced' };
-  await refused(b, BIND, { name: 'new', executionContextId: 7 }, session);
+  await refused(b, BIND, { name: 'new' }, session);
+  assert.deepEqual(
+    b
+      .internal(BIND)
+      .filter((m) => m.params.name === 'new')
+      .map((m) => m.params.executionContextId),
+    [1],
+    'the stale child is not installed and the root registration is rolled back'
+  );
 });
 
 test('on a site shared with the vault both the private cluster measurement and the final Document response for the loader must agree', async (t) => {
