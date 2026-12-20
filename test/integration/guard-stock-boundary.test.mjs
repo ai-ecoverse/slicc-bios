@@ -26,12 +26,12 @@ async function notice(c, start, label, check) {
   }
 }
 
-for (const path of ['devtools', 'extension', 'link'])
-  test(`${path}: an independent reader measures startup and binding presence in a protected child and the document left by a protected navigation`, {
+for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', true]])
+  test(`${path}${custom ? ' on a custom host with a same-site child' : ''}: an independent reader measures startup and binding presence in a protected child and the document left by a protected navigation`, {
     timeout: ROW_MS,
   }, async (t) => {
     const host = await guardHost(t, path);
-    const made = await host(path)({ traceStartup: path === 'link' });
+    const made = await host(path)({ own: targets.own });
     const { unguarded: reader, client } = made;
     t.after(made.close);
     const { targetId } = await reader.send('Target.createTarget', {
@@ -43,8 +43,9 @@ for (const path of ['devtools', 'extension', 'link'])
     const ask = (method, params = {}) => reader.send(method, params, raw);
     await ask('Page.enable');
     await ask('Runtime.enable');
-    const inner = `${targets.vault}/doc?n=stock-child`;
-    const parent = `${targets.ordinary}/oopif-nest?mid=${encodeURIComponent(inner)}`;
+    const inner = `${custom ? targets.own : targets.vault}/doc?n=stock-child`;
+    const middle = custom ? `${targets.log}/oopif-mid?inner=${encodeURIComponent(inner)}` : inner;
+    const parent = `${targets.ordinary}/oopif-nest?mid=${encodeURIComponent(middle)}`;
     const observer = await puppeteer.connect({
       browserWSEndpoint: reader.ws,
       protocolTimeout: 15000,
@@ -66,7 +67,8 @@ for (const path of ['devtools', 'extension', 'link'])
     const observed = await target.page();
     const child = await observed
       .waitForFrame(
-        (frame) => frame.parentFrame() === observed.mainFrame() && frame.url() === inner,
+        (frame) =>
+          frame.parentFrame()?.url() === (custom ? middle : parent) && frame.url() === inner,
         { timeout: 15000 }
       )
       .catch((error) => {
@@ -98,9 +100,7 @@ for (const path of ['devtools', 'extension', 'link'])
       await send('Runtime.enable');
       const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
       assert.ok(script.identifier);
-      if (path === 'link')
-        await assert.rejects(send('Runtime.addBinding', { name: wide }), /slicc: refused:/);
-      else await send('Runtime.addBinding', { name: wide });
+      assert.deepEqual(await send('Runtime.addBinding', { name: wide }), {});
     };
     if (initial) await subscribe();
     assert.deepEqual(await child.evaluate(read), {
@@ -149,20 +149,6 @@ for (const path of ['devtools', 'extension', 'link'])
         binding: 'undefined',
         marked: false,
       });
-    } else if (path === 'link') {
-      const marker = await observed
-        .waitForFunction(
-          (url) => globalThis.stockBoundaryMark === url,
-          { polling: 50, timeout: 15000 },
-          next
-        )
-        .catch(async (error) => {
-          const last = await observed.evaluate(() => [location.href, globalThis.stockBoundaryMark]);
-          throw new Error(
-            `linked ordinary startup at ${next}: saw ${JSON.stringify(last)}, CDP ${JSON.stringify(await client.startupTrace())}: ${error.message}`
-          );
-        });
-      await marker.dispose();
     } else
       await notice(
         client,

@@ -153,6 +153,8 @@ export class Documents {
     if (doc.ctx.name === GUARD_WORLD) return;
     const { ctx, frame } = doc;
     if (!this.current(s, host, doc)) return;
+    if (g.route === 'link' && ctx.auxData.isDefault && s.published?.get(ctx.id) !== ctx.uniqueId)
+      return;
     let at = frame;
     const visited = new Set();
     for (;;) {

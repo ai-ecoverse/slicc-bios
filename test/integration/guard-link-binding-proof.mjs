@@ -10,16 +10,16 @@ export function linkBindingRecorder() {
   };
   return {
     sent({ method, params = {}, sessionId, id }) {
-      if (method === 'Runtime.addBinding') calls.push({ method, name: params.name });
       if (method === 'Page.getFrameTree') pending.set(key(sessionId, id), { method });
-      if (method !== 'Runtime.evaluate' || !params.throwOnSideEffect) return;
-      const name = /^!\("([\w-]+)" in this\)$/.exec(params.expression)?.[1];
-      if (!name) return;
+      if (method !== 'Runtime.addBinding') return;
       const frame = frames.get(sessionId);
-      const ctx = [...list(sessionId).values()].find((c) => c.uniqueId === params.uniqueContextId);
-      const check = { method, name, sessionId };
+      const ctx = list(sessionId).get(params.executionContextId);
+      const check = { name: params.name, sessionId, executionContextId: params.executionContextId };
       calls.push(check);
       if (
+        Object.keys(params).length === 2 &&
+        Number.isSafeInteger(params.executionContextId) &&
+        params.executionContextId > 0 &&
         frame?.loaderId &&
         !frame.unreachableUrl &&
         !frame.parentId &&
@@ -58,15 +58,16 @@ export function linkBindingRecorder() {
       const { ctx, frame } = op;
       if (
         !error &&
-        !result?.exceptionDetails &&
-        result?.result?.type === 'boolean' &&
-        result.result.value === true &&
+        result &&
+        typeof result === 'object' &&
+        !Array.isArray(result) &&
+        !Object.keys(result).length &&
         list(sessionId).get(ctx.id) === ctx &&
         frames.get(sessionId) === frame
       )
         Object.assign(op.check, {
+          ack: true,
           uniqueId: ctx.uniqueId,
-          executionContextId: ctx.id,
           origin: ctx.origin,
           frameId: frame.id,
           loaderId: frame.loaderId,

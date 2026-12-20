@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import { fixtureServer } from '@ai-ecoverse/slicc-browsers/fixture';
 import { run, summary } from '@ai-ecoverse/slicc-browsers/guard-runner';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
@@ -21,21 +20,13 @@ import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.m
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
 import { incompleteJarReads, traceJarReads } from './guard-jar-reads.mjs';
-import {
-  known as knownRow,
-  listedWrong,
-  RETIRED,
-  refusedDefaultWorld,
-  stale,
-  witness,
-} from './guard-known.mjs';
+import { known as knownRow, listedWrong, RETIRED, stale, witness } from './guard-known.mjs';
 import { linkBindingRecorder } from './guard-link-binding-proof.mjs';
 import { openFixtureLink } from './guard-link-launch.mjs';
 import { exclusiveHost, linkedSubject } from './guard-owned-fixture.mjs';
 import { popupDocument } from './guard-popup-document.mjs';
 import { scopeFixture } from './guard-scope-fixture.mjs';
 import { signInHoldObserver } from './guard-sign-in-hold-observer.mjs';
-import { startupTrace } from './guard-startup-trace.mjs';
 import {
   observeReader,
   observeWorkerHost,
@@ -44,7 +35,6 @@ import {
   WORKER_HOST_ROWS,
   workerEvidence,
 } from './guard-worker-block.mjs';
-import { CLI_OVERRIDE } from './linked-node.mjs';
 import { parseFailures } from './parse-failures.mjs';
 import { CURRENT_EXTENSION } from './real-extension.mjs';
 import { seedRepairNotes } from './seed-repair-notes.mjs';
@@ -52,11 +42,9 @@ import { seedRepairNotes } from './seed-repair-notes.mjs';
 const exposure = { listed: false, sample: null };
 const witnessed = {};
 const leg = (row) => `${row.id}@${row.target}/${row.variant}`;
-const bundledCli = CLI_OVERRIDE === undefined ? cli.version : undefined;
 const known = (row) =>
   knownRow(row, {
     listed: exposure.listed,
-    bundledCli,
     seen: witnessed[leg(row)],
   });
 
@@ -646,7 +634,7 @@ export async function guardHost(
       if (!value || typeof value !== 'object') return;
       for (const item of Object.values(value)) remember(flags, item);
     };
-    const gateWrap = (raw, capture, bindingProof, startup) => {
+    const gateWrap = (raw, capture, bindingProof) => {
       const evidence = capture ? attachRecorder() : null;
       const flags = { protectedObserved: false, ordinaryObserved: false };
       const forwards = [];
@@ -657,7 +645,6 @@ export async function guardHost(
         try {
           const message = JSON.parse(text);
           remember(flags, message);
-          startup?.note('in', message);
           bindingProof?.received(message);
           try {
             evidence?.record('in', message);
@@ -689,7 +676,6 @@ export async function guardHost(
           try {
             const message = JSON.parse(text);
             if (message.method) {
-              startup?.note('out', message);
               bindingProof?.sent(message);
               forwards.push({
                 id: message.id,
@@ -752,7 +738,6 @@ export async function guardHost(
         audit(probes, sessionId) {
           return auditForwards(forwards, commands, probes, sessionId);
         },
-        startupTrace: () => startup?.read(),
         bindingProof: () => bindingProof?.calls,
         forwarded() {
           return forwards.map(({ sessionId, method, params }) => ({ sessionId, method, params }));
@@ -767,7 +752,7 @@ export async function guardHost(
         prepared.set(row, opened);
         return { browser: opened.browser, receipt: opened.receipt };
       },
-      async open(row, own, path, lag, paintDelay, capture, workerHost, history, traceStartup) {
+      async open(row, own, path, lag, paintDelay, capture, workerHost, history) {
         const link = prepared.get(row);
         if (path === 'link' && (!link || link.ended))
           throw new Error('link fixture: prepared stream is no longer live');
@@ -775,8 +760,7 @@ export async function guardHost(
         const gated = gateWrap(
           lagged(raw, lag, paintDelay, row, link, workerHost),
           capture,
-          history && path === 'link' ? linkBindingRecorder() : undefined,
-          traceStartup ? new Function(`return (${sources.startupTrace})`)()() : undefined
+          history && path === 'link' ? linkBindingRecorder() : undefined
         );
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         void window.guardFrames(
@@ -807,9 +791,6 @@ export async function guardHost(
         };
         guards.set(row, { connection, pending, gated, link, next: () => ++next });
         prepared.delete(row);
-      },
-      startupTrace(row) {
-        return guards.get(row)?.gated.startupTrace();
       },
       connected(row) {
         return guards.get(row)?.link?.ended === false;
@@ -913,7 +894,6 @@ export async function guardHost(
       openLink: openFixtureLink.toString(),
       audit: auditForwards.toString(),
       bindingProof: linkBindingRecorder.toString(),
-      startupTrace: startupTrace.toString(),
       attach: attachRecorder.toString(),
       protectedFixtureHosts,
       ordinaryHost,
@@ -970,7 +950,6 @@ export async function guardHost(
       },
       close,
       transport: path,
-      startupTrace: () => seven.evaluate((row) => window.guards.startupTrace(row), row),
       transportEvents,
       signInHold: {
         ask: ({ marker }) => seven.evaluate((marker) => window.guards.ask(marker), marker),
@@ -1129,7 +1108,6 @@ export async function guardHost(
           capture,
           WORKER_HOST_ROWS.includes(vector?.id),
           history,
-          configuration.traceStartup === true,
         ]
       );
     } catch (error) {
@@ -1313,7 +1291,6 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         trace('run', path, target, variant);
         const evidence = new Map();
         const workerHosts = new Map();
-        const bindingObservations = new Map();
         let errorPage;
         const jarReads = [];
         const options = {
@@ -1400,18 +1377,6 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           },
           debug: (data) => {
             observeWorkerHost(workerHosts, data);
-            if (
-              path === 'link' &&
-              data.side === 'guarded' &&
-              data.step?.observer === 'binding-history' &&
-              data.out?.ok
-            ) {
-              const id =
-                data.step.params.navigation === 'reader'
-                  ? 'E7.binding-protected.page-nav'
-                  : 'E7.binding-protected';
-              bindingObservations.set(id, bindingObservations.has(id) ? null : data.out.result);
-            }
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
               data.side === 'guarded' &&
@@ -1510,15 +1475,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         };
         const selection = subset(target);
         const bindingHistory = (row) => /^E7\.binding-protected(?:\.page-nav)?$/.test(row.id);
-        const history = path === 'link' ? [] : selection.vectors.filter(bindingHistory);
-        const touched =
-          path === 'link'
-            ? []
-            : selection.vectors.filter((v) =>
-                ['E7.touched-tab.frames', 'E7.touched-tab.navigation', 'E7.binding-main'].includes(
-                  v.id
-                )
-              );
+        const history = selection.vectors.filter(bindingHistory);
+        const touched = selection.vectors.filter((v) =>
+          ['E7.touched-tab.frames', 'E7.touched-tab.navigation', 'E7.binding-main'].includes(v.id)
+        );
         const rest = selection.vectors.filter((v) => !history.includes(v) && !touched.includes(v));
         const rows = [];
         for (const [vectors, capabilities] of [
@@ -1536,7 +1496,6 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         for (const row of rows) {
           const seen = witnessed[leg(row)];
           if (
-            path !== 'link' &&
             row.control === 'pass' &&
             ['E7.binding-main-ctx', 'E7.binding-main-ctx.next'].includes(row.id)
           ) {
@@ -1551,18 +1510,39 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
               `${leg(row)} requires admission of the numbered ordinary realm: ${JSON.stringify(registrations[0])}`
             );
           }
-          if (
-            path === 'link' &&
-            bundledCli === '1.96.7' &&
-            bindingHistory(row) &&
-            row.control === 'pass'
-          )
-            assert.ok(
-              refusedDefaultWorld(seen),
-              `${leg(row)} requires two verified linked name checks and zero binding installs: ${JSON.stringify(seen?.linkBindingProof)}`
+          if (path === 'link' && bindingHistory(row) && row.control === 'pass') {
+            const forms = seen?.calls.filter(
+              (c) => c.method === 'Runtime.addBinding' && (c.unscoped || c.emptyWorld)
             );
-          if (seen && bindingObservations.has(row.id))
-            seen.bindingHistory = bindingObservations.get(row.id);
+            assert.deepEqual(
+              forms?.map((c) => [c.unscoped, c.emptyWorld, c.accepted]),
+              [
+                [true, false, true],
+                [false, true, true],
+              ],
+              JSON.stringify(forms)
+            );
+            const proof = seen.linkBindingProof;
+            const main = proof.filter((c) => forms.some((f) => f.bindingName === c.name));
+            assert.deepEqual(
+              main.map((c) => c.name),
+              forms.map((f) => f.bindingName),
+              JSON.stringify(proof)
+            );
+            assert.ok(
+              main.every(
+                (c, i) =>
+                  c.ack &&
+                  c.origin === seen.seedOrigin &&
+                  c.sessionId === forms[i].sessionId &&
+                  c.uniqueId === main[0].uniqueId &&
+                  c.frameId === main[0].frameId &&
+                  c.loaderId === main[0].loaderId &&
+                  c.executionContextId === main[0].executionContextId
+              ),
+              JSON.stringify(main)
+            );
+          }
           if (seen && workerHosts.has(row.id)) {
             const host = workerHosts.get(row.id);
             seen.hostBlocked = recordWorkerHost(host);
@@ -1636,7 +1616,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
       .filter((vector) => vector.targets.length),
   };
   test(`the shared set is complete on the ${path} path${scope}${where}: no row missing, none skipped for a missing observer`, async () => {
-    const superseded = (r) => path !== 'link' && r.id === 'E7.binding-main';
+    const superseded = (r) => r.id === 'E7.binding-main';
     const reports = [false, true].flatMap((legacy) => {
       const rows = results.filter((r) => superseded(r) === legacy);
       const vectors = covered.vectors.filter((v) => superseded(v) === legacy);

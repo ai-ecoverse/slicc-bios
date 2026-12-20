@@ -94,7 +94,6 @@ export class Startup extends Documents {
       (d) => d.ctx.auxData.isDefault && host.frames.get(facts.addressed.frame.frameId) === d.frame
     );
     if (!root || !(await this.authorized(s, facts.addressed.sessionId, root))) return;
-    if (this.g.route === 'link' && s.published?.get(root.ctx.id) !== root.ctx.uniqueId) return;
     facts = this.facts(s, facts.addressed.sessionId, root);
     const answer = permit(
       this.g,
@@ -152,6 +151,8 @@ export class Startup extends Documents {
         return {};
       return;
     }
+    if (this.g.unproved.has(s.targetId) && first.ctx.auxData.isDefault && scoped(params, first.ctx))
+      return;
     const record = {
       params,
       copies: new Map(),
@@ -160,7 +161,6 @@ export class Startup extends Documents {
     };
     const answer = await this.available(s, sid, first, params, true);
     if (!answer || typeof answer === 'string') return answer;
-    if (this.g.route === 'link' && first.ctx.auxData.isDefault && scoped(params, first.ctx)) return;
     host.drove = true;
     state.bindings.set(params.name, record);
     for (const doc of destinations) {
@@ -269,7 +269,14 @@ export class Startup extends Documents {
         return false;
     }
     const result = await this.ask(BIND, params, sid);
-    if (!result || Object.keys(result).length || !current()) return false;
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      Array.isArray(result) ||
+      Object.keys(result).length ||
+      !current()
+    )
+      return false;
     const key = JSON.stringify(name);
     if (!(await this.check(sid, doc, `typeof this[${key}] === 'function'`))) return false;
     const facts = await this.authorized(s, sid, doc);
@@ -424,7 +431,6 @@ export class Startup extends Documents {
 
   async scripts(s, sid, doc) {
     if (!doc.ctx.auxData.isDefault || !this.commits.has(doc.frame)) return;
-    if (this.g.route === 'link' && s.published?.get(doc.ctx.id) !== doc.ctx.uniqueId) return;
     for (const [id, script] of s.startup.scripts) {
       if (script.seen.has(doc.frame)) continue;
       const facts = await this.authorized(s, sid, doc);
