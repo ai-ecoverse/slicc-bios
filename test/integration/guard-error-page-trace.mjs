@@ -20,8 +20,8 @@ export function errorPageTrace(client, reader) {
   };
   return {
     observer,
-    report(result) {
-      const frame = result.diagnostics?.errorCommit?.frame;
+    report(row) {
+      const frame = row.evidence?.guarded?.errorPage?.errorCommit?.frame;
       const sample = samples.get(frame?.loaderId);
       if (!frame || sample === undefined) return { sampled: false };
       const session = client.events.find(

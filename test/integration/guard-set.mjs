@@ -1312,16 +1312,13 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             openCommandScopeReplay: scopeFixture(path),
           },
           log: (row) => {
-            if (row.id === 'C8.protected-error-page.query' && errorPage) {
-              const result = row.calls?.guarded?.errorPage?.result;
-              if (result)
-                console.log(
-                  'GUARD-ERROR-EVENTS',
-                  leg(row),
-                  result.preEnabledEventsWithheld,
-                  JSON.stringify(errorPage.report(result))
-                );
-            }
+            if (row.id === 'C8.protected-error-page.query' && errorPage)
+              console.log(
+                'GUARD-ERROR-EVENTS',
+                leg(row),
+                row.observations?.guarded?.preEnabledEventsWithheld,
+                JSON.stringify(errorPage.report(row))
+              );
             const history = row.id === 'C8.history-lock.back' && row.evidence?.guarded?.history;
             if (history && row.guarded !== 'pass') {
               const { failures, locks } = history;
