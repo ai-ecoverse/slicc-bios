@@ -16,7 +16,6 @@ import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
-import { touchedBinding } from './guard-empty-name.mjs';
 import { errorPageTrace } from './guard-error-page-trace.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
@@ -1053,10 +1052,6 @@ export async function guardHost(
             ledger,
             sessionId
           );
-        if (vector && touchedBinding(vector))
-          witnessed[leg({ id: vector.id, target, variant })].bindingForwards = ledger.filter(
-            (c) => c.method === 'Runtime.addBinding'
-          );
         if (history) {
           const seen = witnessed[leg({ id: vector.id, target, variant })];
           seen.linkBindingProof = await seven.evaluate(
@@ -1509,7 +1504,11 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const touched =
           path === 'link'
             ? []
-            : selection.vectors.filter((v) => touchedBinding(v) || v.id === 'E7.binding-main');
+            : selection.vectors.filter((v) =>
+                ['E7.touched-tab.frames', 'E7.touched-tab.navigation', 'E7.binding-main'].includes(
+                  v.id
+                )
+              );
         const rest = selection.vectors.filter((v) => !history.includes(v) && !touched.includes(v));
         const rows = [];
         for (const [vectors, capabilities] of [

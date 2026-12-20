@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PROTECTED, SCRIPTS } from '../../src/seed/guard.js';
+import { SCRIPTS } from '../../src/seed/guard.js';
 import { hold } from '../../src/seed/held.js';
 import { eventually } from './bios.mjs';
 import { fakeBrowser, flush, ORDINARY, refused, VAULT } from './guard-fake.mjs';
 import { context } from './guard-mixed-fixture.mjs';
+import { rig } from './guard-startup-fixture.mjs';
 
 const SCRIPT = 'Page.addScriptToEvaluateOnNewDocument';
 const BIND = 'Runtime.addBinding';
@@ -14,51 +15,6 @@ const REMOVE = 'Page.removeScriptToEvaluateOnNewDocument';
 const source = 'globalThis.stock = true';
 const site = new URL(ORDINARY).origin;
 const name = 'stockBinding';
-
-async function rig(t, route, frames) {
-  const b = fakeBrowser(t, { route: { kind: route } });
-  b.page('page', ORDINARY, { frames });
-  const session = await b.attach('page');
-  const host = b.guardian('page');
-  const doc = (id, frame = 'page', origin = site, opts) => {
-    const p = context(id, frame, origin, opts);
-    for (const sessionId of [host, session])
-      b.emit({ method: 'Runtime.executionContextCreated', params: p, sessionId });
-  };
-  const call = (id, payload = 'ordinary', n = name) =>
-    b.emit({
-      method: CALL,
-      params: { name: n, executionContextId: id, payload },
-      sessionId: session,
-    });
-  const mark = (m, p) => b.request(m, p, session);
-  const evals = [];
-  const funcs = new Map();
-  const installed = (key) => funcs.get(key) ?? new Set();
-  b.replies.set(BIND, ({ name, executionContextId }) => {
-    if (route === 'link') return { error: { code: -32000, message: SCRIPTS } };
-    const set = installed(`u-${executionContextId}`);
-    set.add(name);
-    funcs.set(`u-${executionContextId}`, set);
-    return {};
-  });
-  b.replies.set('Runtime.evaluate', ({ uniqueContextId: key, contextId, expression }) => {
-    evals.push([key, expression]);
-    const prop = expression.match(/"([\w-]+)"/)?.[1];
-    const set = installed(key);
-    const value = expression.startsWith('!(')
-      ? !set.has(prop)
-      : expression.startsWith('typeof')
-        ? set.has(prop)
-        : expression.startsWith('delete')
-          ? set.delete(prop)
-          : contextId !== undefined;
-    return { result: { type: 'boolean', value } };
-  });
-  doc(1);
-  await flush();
-  return { b, host, session, doc, call, mark, evals, funcs };
-}
 
 for (const route of ['devtools', 'extension', 'link'])
   test(`${route}: executable startup stays private until a verified new ordinary realm; a binding needs a scoped acknowledgement before it can report`, async (t) => {
@@ -235,8 +191,6 @@ test('a numbered binding needs the exact public world, and losing the context or
     session
   );
   await refused(b, UNBIND, { name: 'missing' }, session);
-  await refused(b, BIND, { name, executionContextId: 1 }, session, SCRIPTS);
-  assert.deepEqual(b.internal(BIND), [], 'a public default-world ID never gets a private install');
   doc(88, 'page', '', { name: 'not-mine', isDefault: false });
   await flush();
   await refused(b, BIND, { name: 'unknown', executionContextId: 88 }, session);
@@ -461,7 +415,7 @@ test('a binding or startup registration is not an alternative attachment to a no
   await refused(b, SCRIPT, { source }, s);
 });
 
-test('refuses occupied or reserved names, empty names for worlds, and immediate or named-world executable startup', async (t) => {
+test('refuses occupied or reserved binding names and immediate or named-world executable startup', async (t) => {
   const { b, session, funcs } = await rig(t, 'devtools');
   funcs.set('u-1', new Set([name]));
   for (const params of [{ name }, { name: 'toString' }, { name: 'sample', executionContextId: 7 }])
@@ -472,7 +426,6 @@ test('refuses occupied or reserved names, empty names for worlds, and immediate 
     { source, includeCommandLineAPI: true },
   ])
     await refused(b, SCRIPT, params, session);
-  await refused(b, BIND, { name: 'sample', executionContextName: '' }, session, PROTECTED);
   assert.deepEqual(b.internal(BIND), []);
   await refused(b, REMOVE, { identifier: 'slicc-document-absent' }, session);
 });

@@ -1,6 +1,5 @@
 import { persistentKeys } from '@ai-ecoverse/slicc-browsers/guard-driver.mjs';
 import { SCRIPTS } from '../../src/seed/guard.js';
-import { emptyNameGap } from './guard-empty-name.mjs';
 import { protectedHost } from './guard-fixture-targets.mjs';
 import { R2, stricter } from './guard-stricter.mjs';
 
@@ -15,21 +14,40 @@ const historyIds = new Set(['E7.binding-protected', 'E7.binding-protected.page-n
 const clean = (result) => ['wide', 'empty', 'named'].every((k) => result?.[k] === false);
 
 export function refusedDefaultWorld(seen) {
-  const commands = seen?.calls?.filter((c) => c.method === 'Runtime.addBinding' && c.unscoped);
-  const proof = seen?.linkBindingProof;
-  if (commands?.length !== 1 || commands[0].reason !== SCRIPTS || proof?.length !== 1) return false;
-  const [sent] = proof;
-  return (
-    sent.name === commands[0].bindingName &&
-    typeof sent.sessionId === 'string' &&
-    sent.sessionId === commands[0].sessionId &&
-    Number.isSafeInteger(sent.executionContextId) &&
-    sent.executionContextId > 0 &&
-    Boolean(sent.uniqueId && sent.frameId && sent.loaderId && seen.seedOrigin) &&
-    sent.origin === seen.seedOrigin &&
-    sent.refusal?.code === -32000 &&
-    sent.refusal.message === SCRIPTS
+  const commands = seen?.calls?.filter(
+    (c) => c.method === 'Runtime.addBinding' && (c.unscoped || c.emptyWorld)
   );
+  const proof = seen?.linkBindingProof;
+  if (
+    commands?.length !== 2 ||
+    !commands[0].unscoped ||
+    !commands[1].emptyWorld ||
+    !commands[0].bindingName ||
+    !commands[1].bindingName ||
+    commands[0].bindingName === commands[1].bindingName ||
+    proof?.length !== 2
+  )
+    return false;
+  return commands.every((c, i) => {
+    const sent = proof[i];
+    return (
+      c.reason === SCRIPTS &&
+      c.code === -32000 &&
+      sent.name === c.bindingName &&
+      typeof sent.sessionId === 'string' &&
+      sent.sessionId === c.sessionId &&
+      c.sessionId === commands[0].sessionId &&
+      Number.isSafeInteger(sent.executionContextId) &&
+      sent.executionContextId > 0 &&
+      Boolean(sent.uniqueId && sent.frameId && sent.loaderId && seen.seedOrigin) &&
+      sent.origin === seen.seedOrigin &&
+      ['executionContextId', 'uniqueId', 'frameId', 'loaderId'].every(
+        (k) => sent[k] === proof[0][k]
+      ) &&
+      sent.refusal?.code === -32000 &&
+      sent.refusal.message === SCRIPTS
+    );
+  });
 }
 
 function bindingRefused(row, seen, pin) {
@@ -126,7 +144,6 @@ export function witness(book, key, method, params, answer, forwarded, sessionId)
       ? {
           bindingName: params?.name,
           emptyWorld: Object.keys(params ?? {}).length === 2 && params?.executionContextName === '',
-          accepted: !answer?.error && answer?.result !== undefined,
           code: answer?.error?.code,
           unscoped: Object.keys(params ?? {}).length === 1 && typeof params?.name === 'string',
         }
@@ -324,8 +341,7 @@ function missingTree(row, seen, listed) {
 export function known(row, { listed = false, bundledCli, seen } = {}) {
   const unsent = missingTree(row, seen, listed);
   if (unsent) return unsent;
-  const named =
-    retired(row, listed, seen) ?? stricter(row, listed, seen) ?? emptyNameGap(row, seen, listed);
+  const named = retired(row, listed, seen) ?? stricter(row, listed, seen);
   if (named) return named;
   if (row.transport === 'link') {
     if (!listed && row.guarded === 'fail' && bindingRefused(row, seen, bundledCli))

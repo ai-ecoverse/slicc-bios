@@ -77,6 +77,9 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
     const options = { seen, bundledCli: '1.96.4' };
     assert.equal(known(row, options), null);
     seen.calls[0].unscoped = true;
+    seen.calls[1].emptyWorld = true;
+    seen.calls[1].bindingName = 'empty-sample';
+    seen.calls[0].code = seen.calls[1].code = -32000;
     const h = seen.bindingHistory;
     h.forward.named = false;
     h.blockedClean = true;
@@ -91,9 +94,14 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
     const check = (change, intervening) => {
       const { proof, ack, origin } = attemptBinding(change, seen.calls[0].reason);
       seen.seedOrigin = origin;
-      seen.linkBindingProof = proof.calls;
       if (intervening) proof.received(intervening);
       proof.received(ack);
+      const empty = attemptBinding(
+        ({ sent }) => (sent.params.name = 'empty-sample'),
+        seen.calls[1].reason
+      );
+      empty.proof.received(empty.ack);
+      seen.linkBindingProof = [...proof.calls, ...empty.proof.calls];
       return known(row, options);
     };
     for (const change of [
@@ -119,6 +127,9 @@ for (const id of ['E7.binding-protected', 'E7.binding-protected.page-nav'])
       null
     );
     assert.match(check(), /slicc-cli\/pull\/1478/);
+    const empty = seen.linkBindingProof.pop();
+    assert.equal(known(row, options), null, 'the empty form needs its own scoped refusal');
+    seen.linkBindingProof.push(empty);
     seen.linkBindingProof.push({ ...seen.linkBindingProof[0], executionContextId: 4 });
     assert.equal(known(row, options), null, 'no extra install is tolerated');
     seen.linkBindingProof.pop();

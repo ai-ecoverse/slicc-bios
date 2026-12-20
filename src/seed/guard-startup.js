@@ -115,7 +115,7 @@ export class Startup extends Documents {
       !docs.some(
         (d) =>
           d.ctx.id === params.executionContextId &&
-          d.ctx.auxData.isDefault === false &&
+          (d.ctx.auxData.isDefault === true || selected === d) &&
           s.published?.get(d.ctx.id) === d.ctx.uniqueId
       )
     )
