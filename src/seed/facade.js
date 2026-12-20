@@ -12,6 +12,14 @@ export const NOT_ENFORCED =
 export const NOT_SUDO = 'EACCES: only root and members of sudo may reach another SLICC';
 const NOT_AGENT =
   'EOPNOTSUPP: the link facade opens only agent prompt, watch, abort and approvals streams and tray requests';
+export const FACADE_WAIT_MS = 50_000;
+export const STAGES = {
+  scrub: 'the vault to scrub the prompt',
+  open: 'a stream to the other SLICC',
+  answer: "the other SLICC's answer",
+};
+export const waitedFor = (stage, ms) =>
+  `ETIMEDOUT: SLICC's link facade waited ${Math.round(ms / 1000)} s for ${STAGES[stage]}`;
 export const NO_DECIDE = "EACCES: a program in SLICC's kernel can't decide approvals";
 export const NO_TRAY = 'EOPNOTSUPP: this SLICC has no tray';
 const TRAY_OPS = ['status', 'url', 'rotate', 'unlink', 'retry', ...NTFY_OPS];
@@ -180,6 +188,46 @@ function joined(chunks) {
   return out;
 }
 
+function dropped(linked) {
+  linked.stream.reset('ECONNRESET');
+  linked.release();
+  return false;
+}
+
+function answerBound({ timers, now, warn }, signal, expired) {
+  let stage = null;
+  let since = 0;
+  let bound = null;
+  const settle = () => {
+    if (bound !== null) timers.clearTimeout(bound);
+    bound = null;
+  };
+  const expire = () => {
+    bound = null;
+    const ms = now() - since;
+    warn(`link facade: gave up after ${ms} ms waiting for ${STAGES[stage]}`);
+    expired(waitedFor(stage, ms));
+  };
+  const step = (next) => {
+    stage = next;
+    if (bound !== null || signal.aborted) return;
+    since = now();
+    bound = timers.setTimeout(expire, FACADE_WAIT_MS);
+  };
+  signal.addEventListener('abort', settle, { once: true });
+  return {
+    settle,
+    reach() {
+      step('open');
+      return { signal, sent: () => step('answer') };
+    },
+    during(next, work) {
+      step(next);
+      return work();
+    },
+  };
+}
+
 export function linkFacade({
   check,
   leaders,
@@ -187,6 +235,7 @@ export function linkFacade({
   trays = null,
   leases = null,
   refused = () => {},
+  clock = { timers: globalThis, now: Date.now, warn: console.warn },
 }) {
   return (stamp) => {
     const conn = { onmessage: null, onclose: null };
@@ -202,6 +251,7 @@ export function linkFacade({
     let sentEnd = false;
     let broken = false;
     const gone = new AbortController();
+    const bound = answerBound(clock, gone.signal, (why) => reset(why));
 
     const out = (type, payload) => {
       if (!finished) conn.onmessage?.(record(type, payload));
@@ -209,6 +259,7 @@ export function linkFacade({
     const finish = (code = 'ECONNRESET') => {
       if (finished) return;
       finished = true;
+      if (join !== null) gone.abort('finished');
       stream?.reset(code);
       release();
       conn.onclose?.();
@@ -230,12 +281,9 @@ export function linkFacade({
     }
 
     async function reach(open, answer) {
-      const linked = await leaders.open(join, open);
-      if (finished) {
-        linked.stream.reset('ECONNRESET');
-        linked.release();
-        return false;
-      }
+      const linked = await leaders.open(join, open, bound.reach());
+      if (finished) return dropped(linked);
+      bound.settle();
       ({ stream, release } = linked);
       if (answer) out(CONTROL, JSON.stringify({ opened: stream.info ?? {} }));
       void relay();
@@ -275,7 +323,8 @@ export function linkFacade({
         long = { open, chunks: [], total: 0 };
         return out(CONTROL, JSON.stringify({ opened: {} }));
       }
-      if (open.text !== undefined) open.text = await scrub(open.text);
+      if (open.text !== undefined) open.text = await bound.during('scrub', () => scrub(open.text));
+      if (finished) return;
       await reach(open, true);
     }
 
@@ -295,7 +344,8 @@ export function linkFacade({
       } catch {
         return reset("EINVAL: the prompt isn't UTF-8");
       }
-      const bytes = encoder.encode(await scrub(text));
+      const bytes = encoder.encode(await bound.during('scrub', () => scrub(text)));
+      if (finished) return;
       if (!(await reach({ ...open, length: bytes.length }, false))) return;
       await stream.write(bytes);
       stream.closeWrite();

@@ -400,7 +400,7 @@ export function createLeaders({
     for (const entry of entries.values()) wake(entry);
   });
 
-  async function open(join, meta) {
+  async function open(join, meta, { signal, sent } = {}) {
     const allowed = hubs(storage);
     const url = joinUrl(join, allowed);
     if (!url || !allowed.includes(hubOrigin(url))) throw failure(ELSEWHERE);
@@ -416,7 +416,7 @@ export function createLeaders({
     }
     if (entry.off) throw failure(DISCONNECTED);
     const session = await reach(self, entry);
-    const stream = await session.open(meta).catch((error) => {
+    const stream = await session.open(meta, { signal, sent }).catch((error) => {
       throw refusedByLeader(error);
     });
     return { stream, release: () => undefined };

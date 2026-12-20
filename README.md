@@ -156,7 +156,7 @@ On `sliccy.ai`, SLICC also leads a **tray** on its tray hub. Linked devices show
 
 **Guests:** the Network panel's **Guests** invites a person to one live cone through a seat link. A guest sees that cone's chat and can propose messages, and nothing else: no terminal, files, settings, approvals or other cones. **Revoke** ends the seat at once.
 
-With the optional `slicc` package, a cone can prompt the agent on another SLICC instance (`slicc <join-url> prompt`) and manage the local tray (`slicc tray`) and its ntfy gateway (`slicc ntfy`), but never decide approvals.
+With the optional `slicc` package, a cone can prompt the agent on another SLICC instance (`slicc <join-url> prompt`) and manage the local tray (`slicc tray`) and its ntfy gateway (`slicc ntfy`), but never decide approvals. A prompt, watch or abort that isn't answered within 50 s fails with `ETIMEDOUT`, naming what it waited for: the vault's scrub, a stream to the other SLICC, or that SLICC's answer. If the command gives up before its prompt has gone out, the prompt is dropped, so a retry doesn't send it twice.
 
 ### Tailscale
 
