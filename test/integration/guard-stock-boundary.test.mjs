@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import puppeteer from 'puppeteer-core';
+import { UNGUARDED } from '../../src/seed/guard.js';
 import { guardHost, ROW_MS, targets } from './guard-set.mjs';
 
 const wide = 'stockBoundaryBinding';
@@ -85,20 +86,23 @@ for (const path of ['devtools', 'extension', 'link'])
       assert.equal(out.exceptionDetails, undefined);
       return out.result.value;
     };
-    const { sessionId } = await attach(client, targetId);
+    const initial = await attach(client, targetId).catch((error) => {
+      assert.equal(path, 'link', error.message);
+      assert.deepEqual(error.cdp, { code: -32000, message: UNGUARDED });
+      return null;
+    });
+    let sessionId = initial?.sessionId;
     const send = (method, params = {}) => client.send(method, params, sessionId);
-    await send('Page.enable');
-    await send('Runtime.enable');
-    const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
-    assert.ok(script.identifier);
-    const first = await send('Runtime.addBinding', { name: wide }).then(
-      () => true,
-      (e) => {
-        assert.match(e.message, /slicc: refused:/);
-        return false;
-      }
-    );
-    assert.equal(first, path !== 'link');
+    const subscribe = async () => {
+      await send('Page.enable');
+      await send('Runtime.enable');
+      const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
+      assert.ok(script.identifier);
+      if (path === 'link')
+        await assert.rejects(send('Runtime.addBinding', { name: wide }), /slicc: refused:/);
+      else await send('Runtime.addBinding', { name: wide });
+    };
+    if (initial) await subscribe();
     assert.deepEqual(await child.evaluate(read), {
       url: inner,
       origin: new URL(inner).origin,
@@ -107,7 +111,8 @@ for (const path of ['devtools', 'extension', 'link'])
     });
     const ordinary = `${targets.ordinary}/doc?n=stock-next`;
     const going = reader.events.length;
-    await send('Page.navigate', { url: ordinary });
+    if (initial) await send('Page.navigate', { url: ordinary });
+    else await ask('Page.navigate', { url: ordinary });
     await notice(
       reader,
       going,
@@ -118,14 +123,28 @@ for (const path of ['devtools', 'extension', 'link'])
         e.params.context.origin === targets.ordinary &&
         e.params.context.auxData?.isDefault
     );
-    if (first) await send('Runtime.removeBinding', { name: wide });
-    if (path === 'link')
-      await assert.rejects(send('Runtime.addBinding', { name: wide }), /slicc: refused:/);
-    else await send('Runtime.addBinding', { name: wide });
+    if (!initial) {
+      ({ sessionId } = await attach(client, targetId));
+      await subscribe();
+    }
     const calledFrom = client.events.length;
     const next = ordinary + '-witness';
     await ask('Page.navigate', { url: next });
-    if (path !== 'link')
+    if (path === 'link') {
+      const marker = await observed
+        .waitForFunction(
+          (url) => globalThis.stockBoundaryMark === url,
+          { polling: 50, timeout: 15000 },
+          next
+        )
+        .catch(async (error) => {
+          const last = await observed.evaluate(() => [location.href, globalThis.stockBoundaryMark]);
+          throw new Error(
+            `linked ordinary startup at ${next}: saw ${JSON.stringify(last)}: ${error.message}`
+          );
+        });
+      await marker.dispose();
+    } else
       await notice(
         client,
         calledFrom,

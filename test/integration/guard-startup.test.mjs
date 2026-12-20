@@ -254,6 +254,42 @@ test('a numbered binding needs the exact public world, and losing the context or
   await flush();
 });
 
+test('an isolated world created on the public session can report a binding without a private session context announcement', async (t) => {
+  const { b, session, mark, call } = await rig(t, 'extension');
+  b.replies.set('Page.createIsolatedWorld', () => ({ executionContextId: 25 }));
+  const made = await mark('Page.createIsolatedWorld', { frameId: 'page', worldName: 'placed' });
+  const id = made.result.executionContextId;
+  const announce = (uniqueId) => {
+    const p = context(id, 'page', '', { isDefault: false, name: 'placed' });
+    p.context.uniqueId = uniqueId;
+    b.emit({ method: 'Runtime.executionContextCreated', sessionId: session, params: p });
+  };
+  await refused(b, BIND, { name, executionContextId: id }, session);
+  announce(`u-${id}`);
+  await flush();
+  assert.deepEqual((await mark(BIND, { name, executionContextId: id })).result, {});
+  call(id, 'placed');
+  await flush();
+  assert.deepEqual(
+    b.events(CALL).map((m) => m.params.payload),
+    ['placed']
+  );
+  b.emit({
+    method: 'Runtime.executionContextDestroyed',
+    sessionId: session,
+    params: { executionContextId: id },
+  });
+  announce('reused-id');
+  await flush();
+  call(id, 'reused');
+  await flush();
+  await refused(b, BIND, { name: 'another', executionContextId: id }, session);
+  assert.deepEqual(
+    b.events(CALL).map((m) => m.params.payload),
+    ['placed']
+  );
+});
+
 test('ordinary child placement must match the independent frame tree, including its loader', async (t) => {
   const frames = [
     { id: 'page', securityOrigin: site, url: ORDINARY, loaderId: 'a' },

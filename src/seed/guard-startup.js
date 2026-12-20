@@ -106,7 +106,9 @@ export class Startup extends Documents {
   async registerBinding(s, sid, params, facts, state) {
     const existing = state.bindings.get(params.name);
     const host = this.g.guardians.get(s.targetId);
-    const docs = [...(this.live.get(host)?.values() ?? [])].filter((d) => this.facts(s, sid, d));
+    const selected = this.placed(s, params.executionContextId);
+    const candidates = selected ? [selected] : [...(this.live.get(host)?.values() ?? [])];
+    const docs = candidates.filter((d) => this.facts(s, sid, d));
     if (
       params.executionContextId !== undefined &&
       !docs.some(
@@ -120,7 +122,9 @@ export class Startup extends Documents {
     if (
       params.executionContextName &&
       ![...(s.worldScripts?.values() ?? [])].includes(params.executionContextName) &&
-      !docs.some((d) => d.ctx.name === params.executionContextName && s.startupWorlds?.has(d))
+      ![...(s.placed?.keys() ?? [])].some(
+        (id) => this.placed(s, id)?.ctx.name === params.executionContextName
+      )
     )
       return;
     const destinations = docs.filter((d) => scoped(params, d.ctx));
@@ -246,14 +250,26 @@ export class Startup extends Documents {
   }
 
   retired(s, method, p) {
-    if (method === 'Runtime.executionContextsCleared') s?.published?.clear();
-    if (method === 'Runtime.executionContextDestroyed') s?.published?.delete(p.executionContextId);
+    if (method === 'Runtime.executionContextsCleared') {
+      s?.published?.clear();
+      s?.placed?.clear();
+      s?.publicWorlds?.clear();
+    }
+    if (method === 'Runtime.executionContextDestroyed') {
+      s?.published?.delete(p.executionContextId);
+      s?.placed?.delete(p.executionContextId);
+      s?.publicWorlds?.delete(p.executionContextId);
+    }
     if (method === 'Runtime.executionContextCreated') s?.published?.delete(p.context?.id);
   }
 
   observed(s, p) {
     const host = s && this.g.guardians.get(s.targetId);
-    const doc = this.live.get(host)?.get(p.executionContextId);
+    const publicDoc = s && this.placed(s, p.executionContextId);
+    const doc =
+      publicDoc && binding(s, publicDoc, p.name)
+        ? publicDoc
+        : this.live.get(host)?.get(p.executionContextId);
     const receipt = s && binding(s, doc, p.name);
     return receipt && s.published?.get(doc.ctx.id) === doc.ctx.uniqueId && { receipt, doc };
   }
@@ -303,7 +319,10 @@ export class Startup extends Documents {
       method === 'Runtime.executionContextDestroyed'
     ) {
       for (const s of this.g.sessions.values()) {
-        if (s.targetId === target && s.startup) this.forget(s, method, p.executionContextId);
+        if (s.targetId === target) {
+          this.retired(s, method, p);
+          if (s.startup) this.forget(s, method, p.executionContextId);
+        }
       }
     }
     const doc = this.context(host, method, p);

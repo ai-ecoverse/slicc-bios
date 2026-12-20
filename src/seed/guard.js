@@ -413,6 +413,7 @@ class Guard {
     if (this.closed) return;
     if (!refusal) {
       this.mixed.drive(session, method);
+      this.startup.dispatch(session, message);
       message.stamp = this.guardians.get(session?.targetId)?.revision;
       if (method === 'Target.createTarget') this.creating += 1;
       const { id, sessionId } = message;
@@ -782,7 +783,8 @@ class Guard {
     setTimeout(release, SETUP_MS).unref?.();
   }
 
-  post({ method, params }, result, session) {
+  post(call, result, session) {
+    const { method, params } = call;
     if (method === 'Browser.getVersion') return { ...result, slicc: { route: this.route } };
     if (method === 'Target.setAutoAttach' && !session) this.autoAttach = params.autoAttach === true;
     if (method === 'Target.getTargets') {
@@ -798,7 +800,7 @@ class Guard {
     if (method === 'Target.attachToTarget' && result.sessionId)
       this.adopt(result.sessionId, params.targetId);
     if (method === 'Target.createBrowserContext') remember(this.contexts, result.browserContextId);
-    this.startup.world(session, method, params, result);
+    this.startup.world(session, call, result);
     if (method === 'Page.createIsolatedWorld' && session)
       for (const set of ['contexts', 'isolated'])
         remember(session.w[set], result.executionContextId);
@@ -844,6 +846,7 @@ class Guard {
       return params.frame.id === session.targetId ? this.cutTarget(session.targetId) : undefined;
     if (method.startsWith('Page.') && this.is.url(params.url)) return;
     publication(session, method, params);
+    this.startup.publishedWorld(session, params.context);
     this.deliver(message);
   }
 

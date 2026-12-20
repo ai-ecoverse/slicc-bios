@@ -14,14 +14,23 @@ export class Documents {
     this.moving = new WeakSet();
     this.commits = new WeakSet();
     this.responses = new WeakMap();
+    this.creating = new WeakMap();
   }
 
   privateWorld(name) {
     return name === GUARD_WORLD;
   }
 
-  world(s, method, p, result) {
+  dispatch(s, call) {
+    if (!s || call.method !== 'Page.createIsolatedWorld') return;
+    const host = this.g.guardians.get(s.targetId);
+    const frame = host?.frames.get(call.params.frameId);
+    if (frame?.loaderId) this.creating.set(call, { host, frame, name: call.params.worldName });
+  }
+
+  world(s, call, result) {
     if (!s) return;
+    const { method, params: p } = call;
     if (method === 'Page.removeScriptToEvaluateOnNewDocument') s.worldScripts?.delete(p.identifier);
     if (!p.worldName) return;
     if (
@@ -34,10 +43,36 @@ export class Documents {
       return;
     }
     if (method !== 'Page.createIsolatedWorld' || !result.executionContextId) return;
-    const doc = this.live.get(this.g.guardians.get(s.targetId))?.get(result.executionContextId);
-    if (!doc || doc.ctx.name !== p.worldName || doc.frame.id !== p.frameId) return;
-    s.startupWorlds ??= new WeakSet();
-    s.startupWorlds.add(doc);
+    const creation = this.creating.get(call);
+    if (!creation || creation.host.frames.get(p.frameId) !== creation.frame) return;
+    s.placed ??= new Map();
+    keep(s.placed, result.executionContextId, creation, 256);
+  }
+
+  placed(s, id) {
+    const doc = s.publicWorlds?.get(id);
+    const creation = s.placed?.get(id);
+    return creation &&
+      doc?.frame === creation.frame &&
+      doc.host === creation.host &&
+      doc.ctx.name === creation.name
+      ? doc
+      : undefined;
+  }
+
+  publishedWorld(s, ctx) {
+    if (
+      !ctx?.uniqueId ||
+      ctx.auxData?.isDefault !== false ||
+      this.g.is.foreignWorld(ctx.origin) ||
+      ctx.name === GUARD_WORLD
+    )
+      return;
+    const host = this.g.guardians.get(s.targetId);
+    const frame = host?.frames.get(ctx.auxData.frameId);
+    if (!frame?.loaderId) return;
+    s.publicWorlds ??= new Map();
+    keep(s.publicWorlds, ctx.id, { host, frame, ctx, session: s }, 256);
   }
 
   moved(host, method, p) {
@@ -91,6 +126,14 @@ export class Documents {
     return ctx.name === GUARD_WORLD ? undefined : doc;
   }
 
+  current(s, host, doc) {
+    if (host !== doc.host || host.frames.get(doc.frame.id) !== doc.frame) return false;
+    const { ctx } = doc;
+    return doc.session
+      ? this.placed(s, ctx.id) === doc && s.published?.get(ctx.id) === ctx.uniqueId
+      : this.live.get(host)?.get(ctx.id) === doc;
+  }
+
   facts(s, sid, doc) {
     const g = this.g;
     if (!s || g.closed || g.sessions.get(sid) !== s) return;
@@ -109,12 +152,7 @@ export class Documents {
     if (!doc) return facts;
     if (doc.ctx.name === GUARD_WORLD) return;
     const { ctx, frame } = doc;
-    if (
-      host !== doc.host ||
-      this.live.get(host)?.get(ctx.id) !== doc ||
-      host.frames.get(frame.id) !== frame
-    )
-      return;
+    if (!this.current(s, host, doc)) return;
     let at = frame;
     const visited = new Set();
     for (;;) {
@@ -136,7 +174,7 @@ export class Documents {
     const confined =
       !realm.isDefault &&
       ctx.auxData.type === 'isolated' &&
-      (s.startupWorlds?.has(doc) || [...(s.worldScripts?.values() ?? [])].includes(ctx.name));
+      (this.placed(s, ctx.id) === doc || [...(s.worldScripts?.values() ?? [])].includes(ctx.name));
     if (confined) facts.addressed.confinedWorld = realm;
     return facts;
   }
@@ -185,7 +223,7 @@ export class Documents {
 
   async verify(s, sid, doc) {
     if (!this.facts(s, sid, doc)) return;
-    const tree = await this.ask('Page.getFrameTree', {}, sid);
+    const tree = await this.ask('Page.getFrameTree', {}, doc.session ? doc.host.sessionId : sid);
     const frames = flatten(tree?.frameTree);
     const verdict = attempt(() => this.g.is.page({ frames: frames.map(fact) }));
     const ids = new Map(frames.map((frame) => [frame.id, frame]));
