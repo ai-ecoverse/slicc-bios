@@ -641,6 +641,7 @@ class Guard {
     ]);
     if (steps.some((step) => step.error) || this.guardians.get(targetId) !== guardian)
       return this.lose(targetId, false);
+    void this.internal('Network.enable', {}, sessionId);
     const nodes = [steps[2].result?.frameTree];
     while (nodes.length) {
       const node = nodes.pop();
@@ -713,7 +714,10 @@ class Guard {
       const { requestId } = params;
       if (!this.is.url(params.request?.url) || this.mixed.admits(guardian, targetId, params))
         return void this.internal('Fetch.continueRequest', { requestId }, sessionId);
-      const hop = !guardian.frames.get(params.frameId)?.parentId && params.redirectedRequestId;
+      const hop =
+        !guardian.startupRegistered &&
+        !guardian.frames.get(params.frameId)?.parentId &&
+        params.redirectedRequestId;
       const [answer, how] = hop
         ? ['Fetch.fulfillRequest', { responseCode: 204 }]
         : ['Fetch.failRequest', { errorReason: 'BlockedByClient' }];

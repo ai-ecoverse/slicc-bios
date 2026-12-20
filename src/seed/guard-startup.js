@@ -69,7 +69,7 @@ export class Startup extends Documents {
     return this.registerBinding(s, sid, params, facts, state);
   }
 
-  registerScript(s, params, facts, state) {
+  async registerScript(s, params, facts, state) {
     if (
       params.worldName ||
       typeof params.source !== 'string' ||
@@ -79,7 +79,11 @@ export class Startup extends Documents {
       return;
     const id = PREFIX + crypto.randomUUID();
     const host = this.g.guardians.get(s.targetId);
-    host.startupNetwork ??= this.ask('Network.enable', {}, host.sessionId);
+    const root = [...(this.live.get(host)?.values() ?? [])].find(
+      (d) => d.ctx.auxData.isDefault && host.frames.get(facts.addressed.frame.frameId) === d.frame
+    );
+    if (!root || !(await this.authorized(s, facts.addressed.sessionId, root))) return;
+    facts = this.facts(s, facts.addressed.sessionId, root);
     const answer = permit(
       this.g,
       SCRIPT,
@@ -89,6 +93,7 @@ export class Startup extends Documents {
       'clientScriptIdentifier'
     );
     if (answer?.identifier === id) {
+      host.startupRegistered = true;
       host.drove = true;
       state.scripts.set(id, {
         params,
@@ -110,6 +115,12 @@ export class Startup extends Documents {
           d.ctx.auxData.isDefault === false &&
           s.published?.get(d.ctx.id) === d.ctx.uniqueId
       )
+    )
+      return;
+    if (
+      params.executionContextName &&
+      ![...(s.worldScripts?.values() ?? [])].includes(params.executionContextName) &&
+      !docs.some((d) => d.ctx.name === params.executionContextName && s.startupWorlds?.has(d))
     )
       return;
     const destinations = docs.filter((d) => scoped(params, d.ctx));

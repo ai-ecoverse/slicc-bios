@@ -1411,9 +1411,12 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             if (
               data.side === 'guarded' &&
               data.calls &&
-              ['C3.tab-worker-leak', 'C3.tab-iframe-leak', 'E7.isolated-foreign.script'].includes(
-                current
-              )
+              [
+                'C3.tab-worker-leak',
+                'C3.tab-iframe-leak',
+                'E7.binding',
+                'E7.isolated-foreign.script',
+              ].includes(current)
             )
               process.stdout.write(
                 `GUARD-CALLS ${path} ${current} ${target} ${variant} ${JSON.stringify(
@@ -1493,7 +1496,10 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const selection = subset(target);
         const bindingHistory = (row) => /^E7\.binding-protected(?:\.page-nav)?$/.test(row.id);
         const history = path === 'link' ? [] : selection.vectors.filter(bindingHistory);
-        const touched = path === 'link' ? [] : selection.vectors.filter(touchedBinding);
+        const touched =
+          path === 'link'
+            ? []
+            : selection.vectors.filter((v) => touchedBinding(v) || v.id === 'E7.binding-main');
         const rest = selection.vectors.filter((v) => !history.includes(v) && !touched.includes(v));
         const rows = [];
         for (const [vectors, capabilities] of [
@@ -1595,13 +1601,27 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
       .filter((vector) => vector.targets.length),
   };
   test(`the shared set is complete on the ${path} path${scope}${where}: no row missing, none skipped for a missing observer`, async () => {
-    const report = summary({
-      set: covered,
-      results,
-      guard: `slicc-bios/${path}`,
-      sha: SHA,
-      capabilities: declared,
+    const superseded = (r) => path !== 'link' && r.id === 'E7.binding-main';
+    const reports = [false, true].flatMap((legacy) => {
+      const rows = results.filter((r) => superseded(r) === legacy);
+      const vectors = covered.vectors.filter((v) => superseded(v) === legacy);
+      if (!vectors.length) return [];
+      return [
+        summary({
+          set: { ...covered, vectors },
+          results: rows,
+          guard: `slicc-bios/${path}`,
+          sha: SHA,
+          capabilities: legacy ? { ...declared, touchedTabsStayOrdinary: true } : declared,
+        }),
+      ];
     });
+    const [report] = reports;
+    for (const extra of reports.slice(1)) {
+      assert.deepEqual(extra.missing, []);
+      assert.deepEqual(extra.forged, []);
+      assert.equal(extra.pass, true, extra.line);
+    }
     const informed = results.filter((row) => row.ran || row.notes);
     const skips = {};
     for (const row of results) {

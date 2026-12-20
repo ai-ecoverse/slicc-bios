@@ -172,6 +172,7 @@
     },
     "puppeteer-core": {
       "tests": [
+        "guard-stock-boundary",
         "remote-cdp-stock-devtools",
         "remote-cdp-stock-extension",
         "remote-cdp-stock-link",

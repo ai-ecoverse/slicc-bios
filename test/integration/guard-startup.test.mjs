@@ -108,6 +108,55 @@ for (const route of ['devtools', 'extension', 'link'])
     assert.ok(!b.events(CALL).some((m) => ['removed', 'protected'].includes(m.params.payload)));
   });
 
+test('registered executable startup fails a protected redirect as a blocked Document, not a successful 204', async (t) => {
+  const { b, host, mark } = await rig(t, 'devtools');
+  const sendRedirect = (id) =>
+    b.emit({
+      sessionId: host,
+      method: 'Fetch.requestPaused',
+      params: {
+        requestId: id,
+        resourceType: 'Document',
+        frameId: 'page',
+        redirectedRequestId: 'from',
+        request: { url: VAULT },
+      },
+    });
+  sendRedirect('before');
+  await flush();
+  assert.deepEqual(
+    b.internal('Fetch.fulfillRequest').map((m) => m.params.requestId),
+    ['before']
+  );
+  b.navigate('page', ORDINARY + '?fresh');
+  b.emit({
+    method: 'Runtime.executionContextCreated',
+    sessionId: host,
+    params: context(9, 'page', site),
+  });
+  assert.ok((await mark(SCRIPT, { source })).result?.identifier);
+  b.emit({
+    sessionId: host,
+    method: 'Fetch.requestPaused',
+    params: {
+      requestId: 'hop',
+      resourceType: 'Document',
+      frameId: 'page',
+      redirectedRequestId: 'from',
+      request: { url: VAULT },
+    },
+  });
+  await flush();
+  assert.deepEqual(
+    b.internal('Fetch.failRequest').map((m) => m.params),
+    [{ requestId: 'hop', errorReason: 'BlockedByClient' }]
+  );
+  assert.deepEqual(
+    b.internal('Fetch.fulfillRequest').map((m) => m.params.requestId),
+    ['before']
+  );
+});
+
 test('an ordinary root with a protected child receives a binding; neither that child nor its descendant receives startup code or reports calls', async (t) => {
   const vault = new URL(VAULT).origin;
   const frames = [
@@ -149,10 +198,26 @@ test('a numbered binding needs the exact public world, and losing the context or
   await refused(b, UNBIND, { name: 'missing' }, session);
   await refused(b, BIND, { name, executionContextId: 1 }, session, SCRIPTS);
   assert.deepEqual(b.internal(BIND), [], 'a public default-world ID never gets a private install');
+  doc(88, 'page', '', { name: 'not-mine', isDefault: false });
+  await flush();
+  await refused(b, BIND, { name: 'unknown', executionContextId: 88 }, session);
+  await refused(b, BIND, { name: 'future', executionContextName: 'future' }, session);
+  b.replies.set(SCRIPT, () => ({ identifier: 'inert-world' }));
+  await mark(SCRIPT, { source: '', worldName: 'future' });
   assert.deepEqual(
     (await mark(BIND, { name: 'future', executionContextName: 'future' })).result,
     {}
   );
+  doc(4, 'page', '', { name: 'future', isDefault: false });
+  await eventually(() =>
+    assert.ok(
+      b.internal(BIND).some((m) => m.params.name === 'future' && m.params.executionContextId === 4),
+      'waiting for the named context install; saw ' +
+        JSON.stringify(b.internal(BIND).map((m) => m.params))
+    )
+  );
+  await mark(REMOVE, { identifier: 'inert-world' });
+  await refused(b, BIND, { name: 'unknown-world', executionContextName: 'future' }, session);
   doc(5, 'page', '', { name: 'reader', isDefault: false });
   b.replies.set('Page.createIsolatedWorld', () => ({ executionContextId: 5 }));
   await mark('Page.createIsolatedWorld', { frameId: 'page', worldName: 'reader' });
@@ -183,7 +248,7 @@ test('a numbered binding needs the exact public world, and losing the context or
   await flush();
   assert.deepEqual(
     b.internal(BIND).map((m) => m.params.name),
-    [name, 'unanswered']
+    ['future', name, 'unanswered']
   );
   b.emit({ method: 'Runtime.executionContextsCleared', sessionId: host, params: {} });
   await flush();

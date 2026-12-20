@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import puppeteer from 'puppeteer-core';
 import { guardHost, ROW_MS, targets } from './guard-set.mjs';
 
 const wide = 'stockBoundaryBinding';
@@ -42,26 +43,39 @@ for (const path of ['devtools', 'extension', 'link'])
     await ask('Page.enable');
     await ask('Runtime.enable');
     const inner = `${targets.vault}/doc?n=stock-child`;
-    const parent = `${targets['ordinary-same-site']}/oopif-nest?mid=${encodeURIComponent(inner)}`;
-    const start = reader.events.length;
+    const parent = `${targets.ordinary}/oopif-nest?mid=${encodeURIComponent(inner)}`;
+    const observer = await puppeteer.connect({
+      browserWSEndpoint: reader.ws,
+      protocolTimeout: 15000,
+    });
+    t.after(() => observer.disconnect());
     await ask('Page.navigate', { url: parent });
-    const child = await notice(
-      reader,
-      start,
-      `child commit ${inner}`,
-      (e) =>
-        e.sessionId === raw && e.method === 'Page.frameNavigated' && e.params.frame.url === inner
-    );
-    const ctx = await notice(
-      reader,
-      start,
-      'protected child default realm',
-      (e) =>
-        e.sessionId === raw &&
-        e.method === 'Runtime.executionContextCreated' &&
-        e.params.context.auxData?.isDefault &&
-        e.params.context.auxData.frameId === child.params.frame.id
-    );
+    const target = await observer
+      .waitForTarget((target) => target.type() === 'page' && target.url() === parent, {
+        timeout: 15000,
+      })
+      .catch((error) => {
+        throw new Error(
+          `observer waiting for ${parent}: saw ${observer
+            .targets()
+            .map((t) => t.url())
+            .join(', ')}: ${error.message}`
+        );
+      });
+    const observed = await target.page();
+    const child = await observed
+      .waitForFrame(
+        (frame) => frame.parentFrame() === observed.mainFrame() && frame.url() === inner,
+        { timeout: 15000 }
+      )
+      .catch((error) => {
+        throw new Error(
+          `observer waiting for child ${inner}: saw ${observed
+            .frames()
+            .map((f) => f.url())
+            .join(', ')}: ${error.message}`
+        );
+      });
     const measure = async (uniqueContextId) => {
       const out = await ask('Runtime.evaluate', {
         uniqueContextId,
@@ -73,6 +87,7 @@ for (const path of ['devtools', 'extension', 'link'])
     };
     const { sessionId } = await attach(client, targetId);
     const send = (method, params = {}) => client.send(method, params, sessionId);
+    await send('Page.enable');
     await send('Runtime.enable');
     const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
     assert.ok(script.identifier);
@@ -83,22 +98,23 @@ for (const path of ['devtools', 'extension', 'link'])
         return false;
       }
     );
-    assert.deepEqual(await measure(ctx.params.context.uniqueId), {
+    assert.equal(first, path !== 'link');
+    assert.deepEqual(await child.evaluate(read), {
       url: inner,
       origin: new URL(inner).origin,
       binding: 'undefined',
       marked: false,
     });
     const ordinary = `${targets.ordinary}/doc?n=stock-next`;
-    const going = client.events.length;
-    await ask('Page.navigate', { url: ordinary });
+    const going = reader.events.length;
+    await send('Page.navigate', { url: ordinary });
     await notice(
-      client,
+      reader,
       going,
-      `published ordinary realm at ${ordinary}`,
+      `independently observed ordinary realm at ${ordinary}`,
       (e) =>
         e.method === 'Runtime.executionContextCreated' &&
-        e.sessionId === sessionId &&
+        e.sessionId === raw &&
         e.params.context.origin === targets.ordinary &&
         e.params.context.auxData?.isDefault
     );

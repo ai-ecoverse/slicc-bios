@@ -21,8 +21,19 @@ export class Documents {
   }
 
   world(s, method, p, result) {
-    if (!s || method !== 'Page.createIsolatedWorld' || !result.executionContextId || !p.worldName)
+    if (!s) return;
+    if (method === 'Page.removeScriptToEvaluateOnNewDocument') s.worldScripts?.delete(p.identifier);
+    if (!p.worldName) return;
+    if (
+      method === 'Page.addScriptToEvaluateOnNewDocument' &&
+      typeof result.identifier === 'string' &&
+      p.includeCommandLineAPI !== true
+    ) {
+      s.worldScripts ??= new Map();
+      keep(s.worldScripts, result.identifier, p.worldName, 128);
       return;
+    }
+    if (method !== 'Page.createIsolatedWorld' || !result.executionContextId) return;
     const doc = this.live.get(this.g.guardians.get(s.targetId))?.get(result.executionContextId);
     if (!doc || doc.ctx.name !== p.worldName || doc.frame.id !== p.frameId) return;
     s.startupWorlds ??= new WeakSet();
@@ -123,7 +134,9 @@ export class Documents {
     };
     facts.addressed.realm = realm;
     const confined =
-      !realm.isDefault && ctx.auxData.type === 'isolated' && s.startupWorlds?.has(doc);
+      !realm.isDefault &&
+      ctx.auxData.type === 'isolated' &&
+      (s.startupWorlds?.has(doc) || [...(s.worldScripts?.values() ?? [])].includes(ctx.name));
     if (confined) facts.addressed.confinedWorld = realm;
     return facts;
   }
