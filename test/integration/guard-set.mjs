@@ -1432,6 +1432,16 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                   ])
                 )}\n`
               );
+            if (data.side === 'guarded' && data.step?.clientTools === 'touched-navigation') {
+              const { earlier, committed } = data.out?.result ?? {};
+              console.log(
+                'GUARD-TOUCHED',
+                path,
+                target,
+                variant,
+                JSON.stringify({ earlier, committed })
+              );
+            }
             if (process.env.GUARD_TRACE)
               trace('debug', JSON.stringify(data).slice(0, Number(process.env.GUARD_TRACE) || 300));
             if (data.calls && current === 'C8.iframe-error') {

@@ -32,6 +32,16 @@ const scoped = (params, ctx) =>
 const binding = (s, doc, name) => s.startup?.bindings.get(name)?.copies.get(doc);
 
 export class Startup extends Documents {
+  interceptCut(method, p, sid) {
+    if (method !== 'Fetch.requestPaused') return;
+    const blocked = !p.request?.url || this.g.is.url(p.request.url);
+    const answer = blocked ? 'Fetch.failRequest' : 'Fetch.continueRequest';
+    const params = blocked
+      ? { requestId: p.requestId, errorReason: 'BlockedByClient' }
+      : { requestId: p.requestId };
+    void this.g.internal(answer, params, sid);
+  }
+
   handles(method, params, inert) {
     return (
       method === BIND ||

@@ -329,8 +329,8 @@ class Guard {
     guarded.close = () => {
       if (this.closed) return;
       const detach = (params) => ({ id: this.next++, method: 'Target.detachFromTarget', params });
-      for (const { sessionId } of this.guardians.values())
-        if (sessionId) connection.send(JSON.stringify(detach({ sessionId })));
+      for (const sessionId of this.privates.keys())
+        connection.send(JSON.stringify(detach({ sessionId })));
       this.finish();
       connection.close();
     };
@@ -672,7 +672,7 @@ class Guard {
   lose(targetId, protectedNow) {
     const guardian = this.guardians.get(targetId);
     this.guardians.delete(targetId);
-    if (guardian?.sessionId) {
+    if (guardian?.sessionId && !(protectedNow && guardian.startupRegistered)) {
       this.privates.delete(guardian.sessionId);
       void this.internal('Target.detachFromTarget', { sessionId: guardian.sessionId });
     }
@@ -719,7 +719,7 @@ class Guard {
   guardianEvent({ method, params = {}, sessionId }) {
     const targetId = this.privates.get(sessionId);
     const guardian = this.guardians.get(targetId);
-    if (!guardian) return;
+    if (!guardian) return this.startup.interceptCut(method, params, sessionId);
     this.startup.moved(guardian, method, params);
     if (method === 'Fetch.requestPaused') {
       const { requestId } = params;
@@ -932,6 +932,7 @@ class Guard {
       if (this.peeks.delete(params.sessionId)) return;
       const lost = this.privates.get(params.sessionId);
       if (lost) {
+        this.privates.delete(params.sessionId);
         void this.ended(lost);
         return this.lose(lost, false);
       }
@@ -952,12 +953,15 @@ class Guard {
     }
     const { targetId } = params;
     if (method === 'Target.targetDestroyed') {
-      this.targets.delete(targetId);
-      this.guardians.delete(targetId);
-      this.unproved.delete(targetId);
+      this.destroyed(targetId);
       if (!this.shown.delete(targetId)) return;
     } else if (targetId !== undefined && !this.shown.has(targetId)) return;
     this.deliver(message);
+  }
+
+  destroyed(id) {
+    for (const collection of [this.targets, this.guardians, this.unproved]) collection.delete(id);
+    for (const [sid, owner] of this.privates) if (owner === id) this.privates.delete(sid);
   }
 
   async attachedEvent(message) {
