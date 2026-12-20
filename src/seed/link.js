@@ -438,7 +438,7 @@ export function createSession({
     peer: () => peer,
     closed: () => closed,
     caps: () => (Array.isArray(peer?.caps) ? peer.caps : []),
-    async open(meta, { shared = false, signal } = {}) {
+    async open(meta, { shared = false, signal, sent } = {}) {
       await ready;
       const id = next;
       next += 2;
@@ -452,6 +452,7 @@ export function createSession({
       const s = stream(streams, id, channel, !shared, post);
       streams.set(id, s);
       post(channel, frame(OPEN, id, JSON.stringify(meta)));
+      sent?.();
       return s.answered;
     },
   };
