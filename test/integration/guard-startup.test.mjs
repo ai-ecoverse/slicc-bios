@@ -241,7 +241,31 @@ test('on a site shared with the vault both the private cluster measurement and t
   call(2);
   await flush();
   assert.equal(b.events(CALL).length, 1);
+  response('page/2', zone, { 'Origin-Agent-Cluster': '?0' });
+  call(2, 'no longer proved');
+  await flush();
+  assert.equal(b.events(CALL).length, 1);
   assert.ok(!evals.some(([, text]) => text === source));
+});
+
+test('a scoped acknowledgement after the frame tree changed does not release a binding call', async (t) => {
+  const { b, host, call, mark } = await rig(t, 'extension');
+  const original = b.replies.get(BIND);
+  b.replies.set(BIND, (params) => {
+    const result = original(params);
+    call(1, 'before ack');
+    b.emit({
+      method: 'Page.frameAttached',
+      sessionId: host,
+      params: { frameId: 'unplaced', parentFrameId: 'page' },
+    });
+    return result;
+  });
+  const reply = await mark(BIND, { name });
+  assert.match(reply.error?.message, /slicc: refused:/);
+  call(1, 'after stale ack');
+  await flush();
+  assert.deepEqual(b.events(CALL), []);
 });
 
 test('a binding or startup registration is not an alternative attachment to a non-page target', async (t) => {

@@ -88,6 +88,7 @@ export class Startup extends Documents {
       'clientScriptIdentifier'
     );
     if (answer?.identifier === id) {
+      host.drove = true;
       state.scripts.set(id, {
         params,
         seen: new WeakSet(this.g.guardians.get(s.targetId).frames.values()),
@@ -106,6 +107,14 @@ export class Startup extends Documents {
     const existing = state.bindings.get(params.name);
     const host = this.g.guardians.get(s.targetId);
     const docs = [...(this.live.get(host)?.values() ?? [])].filter((d) => this.facts(s, sid, d));
+    if (
+      params.executionContextId !== undefined &&
+      !docs.some(
+        (d) =>
+          d.ctx.id === params.executionContextId && s.published?.get(d.ctx.id) === d.ctx.uniqueId
+      )
+    )
+      return;
     const destinations = docs.filter((d) => scoped(params, d.ctx));
     const first =
       destinations[0] ??
@@ -122,6 +131,7 @@ export class Startup extends Documents {
     const record = { params, copies: new Map(), generation: crypto.randomUUID() };
     const answer = await this.available(s, sid, first, params);
     if (!answer) return;
+    host.drove = true;
     state.bindings.set(params.name, record);
     for (const doc of destinations) {
       if (!(await this.install(s, sid, doc, record))) {
@@ -188,12 +198,13 @@ export class Startup extends Documents {
     const current = () => s.startup.bindings.get(name) === record && this.facts(s, sid, doc);
     if (!(await this.available(s, sid, doc, params)) || !current() || record.copies.size >= 1024)
       return false;
+    const revision = current().page.revision;
     const result = await this.ask(BIND, params, sid);
     if (!result || Object.keys(result).length || !current()) return false;
     const key = JSON.stringify(name);
     if (!(await this.check(sid, doc, `typeof this[${key}] === 'function'`))) return false;
     const facts = await this.authorized(s, sid, doc);
-    if (!current() || !facts) return false;
+    if (!current() || facts?.page.revision !== revision) return false;
     record.copies.set(doc, {
       ...facts.addressed.realm,
       bindingGeneration: record.generation,
@@ -248,6 +259,11 @@ export class Startup extends Documents {
     const facts = this.facts(s, sessionId, at.doc);
     if (!facts) return false;
     if (at.receipt.documentResponse) {
+      if (
+        this.responses.get(at.doc.host)?.get(at.doc.frame.id)?.headers !==
+        at.receipt.documentResponse.headers
+      )
+        return false;
       facts.addressed.realm.originAgentCluster = true;
       facts.addressed.documentResponse = {
         ...at.receipt.documentResponse,

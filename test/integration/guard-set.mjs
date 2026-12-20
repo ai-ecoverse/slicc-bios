@@ -1434,7 +1434,22 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             });
           },
         };
-        const { results: rows } = await execute(subset(target), { ...options, parallel: width });
+        const selection = subset(target);
+        const bindingHistory = (row) => /^E7\.binding-protected(?:\.page-nav)?$/.test(row.id);
+        const history = path === 'link' ? [] : selection.vectors.filter(bindingHistory);
+        const rest = selection.vectors.filter((v) => !history.includes(v));
+        const rows = [];
+        for (const [vectors, capabilities] of [
+          [rest, declared],
+          [history, { ...declared, clientStartupScripts: true }],
+        ]) {
+          if (!vectors.length) continue;
+          const result = await execute(
+            { ...selection, vectors },
+            { ...options, parallel: width, capabilities }
+          );
+          rows.push(...result.results);
+        }
         for (const row of rows) {
           const seen = witnessed[leg(row)];
           if (seen && workerHosts.has(row.id)) {
