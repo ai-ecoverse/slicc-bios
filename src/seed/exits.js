@@ -123,7 +123,7 @@ function credentialedSelection(
   url,
   base,
   protectedUrl,
-  { httpCarrier, own, exits, onChange },
+  { httpCarrier, own, exits, onChange, credentialHost = () => false },
   why
 ) {
   const host = bareHost(new URL(url).hostname).replace(/\.$/, '');
@@ -136,7 +136,7 @@ function credentialedSelection(
     (literal && reserved(host) && !local) ||
     carrier?.ownHost?.(host) === true ||
     /^(?:\d+\.)?kernel\.localhost$/.test(host) ||
-    protectedUrl(url)
+    (protectedUrl(url) && credentialHost(url) !== true)
   ) {
     why('destination-protected');
     return null;
@@ -234,7 +234,10 @@ async function routedFetch(request, stamp, context) {
   return checkRedirect(request, response);
 }
 
-export function createExitRouter({ protectedUrl = () => false } = {}) {
+export function createExitRouter({
+  protectedUrl = () => false,
+  credentialHost = () => false,
+} = {}) {
   const exits = [];
   const listeners = new Set();
   const attaching = new Set();
@@ -295,7 +298,7 @@ export function createExitRouter({ protectedUrl = () => false } = {}) {
         url,
         base,
         protectedUrl,
-        { httpCarrier, own, exits, onChange: router.onChange },
+        { httpCarrier, own, exits, onChange: router.onChange, credentialHost },
         why
       );
     },

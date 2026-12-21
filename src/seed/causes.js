@@ -37,6 +37,10 @@ export const VAULT_CAUSES = {
     "this secret's rules in /etc/fnox/config.toml don't allow this method, path or header; widen the one rule that should",
   'rule-exit':
     "/etc/slicc/secrets-policy.toml doesn't allow this secret on this route; add the route to the secret's exits",
+  'rule-scheme':
+    "this secret's rule in /etc/fnox/config.toml takes the header only as exactly Bearer <placeholder>",
+  'record-uid':
+    'this secret is bound to other kernel users, so the vault fills it in only for their programs',
   'placeholder-repeated': 'a placeholder appears more than once in one header',
   'mcp-server':
     "the placeholder isn't a sign-in of the MCP server at this URL; sign in to this server in Settings › MCP servers",

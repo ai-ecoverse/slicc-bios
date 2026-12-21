@@ -53,9 +53,9 @@ export function trayHub() {
   return { fetch, requests, issued, confirms: (token) => issued.has(token) };
 }
 
-export async function gatewayOf(t, hub = trayHub()) {
+export async function gatewayOf(t, hub = trayHub(), { keepalive = 45000 } = {}) {
   const gateway = fakeGateway({ confirm: (token) => hub.confirms(token) });
-  const ntfy = await fakeNtfy({ gateway });
+  const ntfy = await fakeNtfy({ gateway, keepalive });
   t.after(() => ntfy.close());
   const base = `http://127.0.0.1:${ntfy.port}`;
   const fetch = (url, init) =>
@@ -65,14 +65,38 @@ export async function gatewayOf(t, hub = trayHub()) {
   return { hub, gateway, ntfy, base, fetch };
 }
 
+export function sealer({ locked = false } = {}) {
+  const records = new Map();
+  const seals = [];
+  const state = { locked, refuse: null };
+  return {
+    records,
+    seals,
+    state,
+    forwardEpoch: () => (state.locked ? null : 1),
+    async seal(fields) {
+      seals.push(fields);
+      if (state.refuse) throw state.refuse;
+      const placeholder =
+        records.get(fields.name)?.placeholder ??
+        `fnox_proxy_${(records.size + 1).toString(16).padStart(24, '0')}`;
+      records.set(fields.name, { ...fields, placeholder });
+      return { name: fields.name, placeholder, state: 'inert' };
+    },
+  };
+}
+
 export const gatewayCalls = (ntfy) =>
   ntfy.requests
     .filter(({ path }) => path.startsWith('/api/'))
     .map(({ method, path }) => `${method} ${path}`);
 
-export async function seven(t, { kept = storage(), shared, lead = true } = {}) {
+export async function seven(t, { kept = storage(), shared, lead = true, vault = sealer() } = {}) {
   const net = shared ?? (await gatewayOf(t));
-  const made = tray(kept, { shared: { fetch: net.fetch, requests: net.hub.requests } });
+  const made = tray(kept, {
+    shared: { fetch: net.fetch, requests: net.hub.requests },
+    vault: () => vault,
+  });
   if (lead) await made.lead();
   const network = networkOf(made);
   const trays = trayRequests({ tray: made.tray, network, hub: ORIGIN, ask: async () => false });
@@ -92,7 +116,15 @@ export async function seven(t, { kept = storage(), shared, lead = true } = {}) {
     conn.send(record(CONTROL, JSON.stringify({ v: 1, open: { kind: 'tray', ...open } })));
     return bounded(answered, `the answer to tray ${open.op}`, 10_000);
   };
-  return { ...net, made, kept, network, ask, home: () => JSON.parse(kept.getItem(NTFY_KEY)) };
+  return {
+    ...net,
+    made,
+    kept,
+    network,
+    ask,
+    vault,
+    home: () => JSON.parse(kept.getItem(NTFY_KEY)),
+  };
 }
 
 export const opened = (answer) => {

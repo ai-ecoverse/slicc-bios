@@ -227,7 +227,11 @@ export async function fakeNtfy({
   const requests = [];
   const opened = new Map();
 
+  const bearerOf = (request) =>
+    /^Bearer (\S+)$/i.exec(request.headers.authorization ?? '')?.[1] ?? null;
+
   const allowed = (topic, request, query) => {
+    if (gateway) return gateway.live(bearerOf(request));
     const token = tokens[topic];
     if (!token) return true;
     const header = request.headers.authorization ?? '';
@@ -314,7 +318,7 @@ export async function fakeNtfy({
         method: request.method,
         path: url.pathname,
         query: Object.fromEntries(query),
-        bearer: /^Bearer (\S+)$/i.exec(request.headers.authorization ?? '')?.[1] ?? null,
+        bearer: bearerOf(request),
         json,
         base,
       });
@@ -399,7 +403,9 @@ export async function fakeNtfy({
       for (const message of backlog) response.write(`${JSON.stringify(message)}\n`);
       const stream = { topics, response };
       live.add(stream);
+      const bearer = bearerOf(request);
       const timer = setInterval(() => {
+        if (gateway && !gateway.live(bearer)) return response.end();
         const beat = { id: id(), time: now(), event: 'keepalive', topic: topics.join(',') };
         response.write(`${JSON.stringify(beat)}\n`);
       }, keepalive);
