@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import cli from '@ai-ecoverse/slicc/package.json' with { type: 'json' };
 import puppeteer from 'puppeteer-core';
 import { SCRIPTS, UNGUARDED } from '../../src/seed/guard.js';
-import { customHostBindingRefusal } from './guard-link-binding-proof.mjs';
 import { guardHost, ROW_MS, targets } from './guard-set.mjs';
-import { CLI_OVERRIDE } from './linked-node.mjs';
 
 const wide = 'stockBoundaryBinding';
 const source = `this.stockBoundaryMark = location.href; this.${wide}?.(location.href)`;
@@ -110,35 +107,12 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
           e.params.name === wide &&
           e.params.payload === payload
       );
-    let refusedBinding;
-    const subscribe = async () => {
+    if (initial) {
       await send('Page.enable');
       await send('Runtime.enable');
       const script = await send('Page.addScriptToEvaluateOnNewDocument', { source });
       assert.ok(script.identifier);
-      const answer = await send('Runtime.addBinding', { name: wide }).catch(async (error) => {
-        if (!custom || error.cdp?.code !== -32000 || error.cdp.message !== SCRIPTS) throw error;
-        const proof = await client.bindingProof();
-        refusedBinding = customHostBindingRefusal(
-          proof,
-          { name: wide, sessionId, frameId: targetId, origin: targets.ordinary },
-          CLI_OVERRIDE === undefined ? cli.version : undefined
-        );
-        assert.ok(
-          refusedBinding,
-          `unexpected custom-host binding refusal: ${error.message}; scoped wire: ${JSON.stringify(proof)}`
-        );
-      });
-      if (refusedBinding) {
-        assert.deepEqual(await observed.evaluate(read), {
-          url: parent,
-          origin: targets.ordinary,
-          binding: 'undefined',
-          marked: false,
-        });
-        return;
-      }
-      assert.deepEqual(answer, {});
+      assert.deepEqual(await send('Runtime.addBinding', { name: wide }), {});
       if (custom) {
         const proof = await client.bindingProof();
         assert.equal(proof.length, 1, JSON.stringify(proof));
@@ -162,8 +136,7 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
         const call = await bindingCall(start, targets.ordinary);
         assert.equal(call.params.executionContextId, root.executionContextId);
       }
-    };
-    if (initial) await subscribe();
+    }
     assert.deepEqual(await child.evaluate(read), {
       url: inner,
       origin: new URL(inner).origin,
@@ -210,26 +183,6 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
         binding: 'undefined',
         marked: false,
       });
-    } else if (refusedBinding) {
-      const witness = await observed
-        .waitForFunction(
-          (url) => globalThis.stockBoundaryMark === url,
-          { polling: 50, timeout: 15000 },
-          next
-        )
-        .catch(async (error) => {
-          throw new Error(
-            `waiting for startup in ${next} after the CLI refused the binding: saw ${JSON.stringify(await observed.evaluate(read))}`,
-            { cause: error }
-          );
-        });
-      await witness.dispose();
-      assert.deepEqual(await observed.evaluate(read), {
-        url: next,
-        origin: targets.ordinary,
-        binding: 'undefined',
-        marked: true,
-      });
     } else await bindingCall(calledFrom, next);
     const blockedFrom = reader.events.length;
     const denied = await ask('Page.navigate', { url: inner });
@@ -266,7 +219,7 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
         (e) =>
           e.method === 'Runtime.bindingCalled' &&
           e.params.name === wide &&
-          (Boolean(refusedBinding) || e.params.payload === inner)
+          e.params.payload === inner
       ),
       []
     );
@@ -287,11 +240,6 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
               e.params.frame.url === inner
           ),
         'the protected URL must never commit'
-      );
-    }
-    if (refusedBinding) {
-      t.diagnostic(
-        `GUARD-KNOWN ${refusedBinding}: scoped CLI refusal; protected child clean; same-tab navigation blocked and error document clean`
       );
     }
   });
