@@ -98,10 +98,11 @@ test('a slicc that forgot this seven: its offline row says so, and pairing again
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const home = await scratch(t, 'pair-forgot-');
+  const env = { SLICC_LOOPBACK_PORTS: '17190-17190' };
   const page = await chrome.page(t);
   await boot(page);
-  let node = slicc(t, pairArgs('quay-studio'), { home });
-  const [, , fp] = fragment(await node.url());
+  let node = slicc(t, pairArgs('quay-studio'), { home, env });
+  const [port, , fp] = fragment(await node.url());
   assert.equal(await enter(page, node.urls[0]), null);
   await confirm(page);
   await deviceIs(page, fp, 'connected');
@@ -112,8 +113,8 @@ test('a slicc that forgot this seven: its offline row says so, and pairing again
     unpair.out.join('\n'),
     /^(?:forgot 1 paired sevens|paired SLICC instances forgotten: 1)$/
   );
-  node = slicc(t, pairArgs('quay-studio'), { home });
-  await node.url();
+  node = slicc(t, pairArgs('quay-studio'), { home, env });
+  assert.equal(fragment(await node.url())[0], port);
   await page.within(
     STEP,
     (id) =>
