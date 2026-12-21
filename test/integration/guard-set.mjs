@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
-import { errorPageTrace } from './guard-error-page-trace.mjs';
+import { errorPageTrace, tracesErrorPage } from './guard-error-page-trace.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
@@ -365,9 +365,11 @@ export async function guardHost(
   });
   const rows = new Map();
   await seven.expose('guardEvent', ([row, text]) => rows.get(row)?.push(JSON.parse(text)));
-  await seven.expose('guardTransport', ([row, message]) =>
-    rows.get(row)?.transportEvents.push(message)
-  );
+  await seven.expose('guardTransport', ([row, message]) => {
+    const record = rows.get(row);
+    if (record?.clientEvents) message.clientIndex = record.clientEvents.length;
+    record?.transportEvents.push(message);
+  });
   await seven.expose('guardRaw', ([row, text]) => {
     if (!exposure.listed && listedWrong(text)) {
       exposure.listed = true;
@@ -935,7 +937,12 @@ export async function guardHost(
     const messages = [];
     const transportEvents = [];
     const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
-    rows.set(row, { push, messages, transportEvents });
+    rows.set(row, {
+      push,
+      messages,
+      transportEvents,
+      clientEvents: tracesErrorPage(vector?.id) && events,
+    });
     let unguarded = sharedReader;
     let popup;
     const close = async () => {
@@ -1117,6 +1124,7 @@ export async function guardHost(
       client,
       unguarded,
       transportVariant: true,
+      dir: seven.dir,
       workerHost,
       close,
       disposableBrowser: link?.disposableBrowser,
@@ -1289,7 +1297,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         trace('run', path, target, variant);
         const evidence = new Map();
         const workerHosts = new Map();
-        let errorPage;
+        const errorPages = new Map();
         const jarReads = [];
         const options = {
           ...(path === 'link' ? { jarReads } : {}),
@@ -1300,9 +1308,11 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
-            if (path === 'extension' && here.id === 'C8.protected-error-page.query') {
-              errorPage = errorPageTrace(made.client, made.unguarded);
-              made.unguarded = errorPage.observer;
+            if (tracesErrorPage(here.id)) {
+              const trace = errorPageTrace(made.client, made.unguarded);
+              errorPages.set(here.id, { trace, dir: made.dir });
+              made.client = trace.guarded;
+              made.unguarded = trace.observer;
             }
             if (made.workerHost) workerHosts.set(here.id, made.workerHost);
             if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
@@ -1321,13 +1331,26 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             openCommandScopeReplay: scopeFixture(path),
           },
           log: (row) => {
-            if (row.id === 'C8.protected-error-page.query' && errorPage)
+            if (tracesErrorPage(row.id)) {
+              const page = errorPages.get(row.id);
+              const report = page?.trace.report(row) ?? { sampled: false };
+              const withheld = row.observations?.guarded?.preEnabledEventsWithheld;
+              const file = `${row.id}-${row.target}-${row.variant}.json`;
+              if (page)
+                writeFileSync(
+                  new URL(file, page.dir),
+                  JSON.stringify({ path, withheld, ...report })
+                );
               console.log(
                 'GUARD-ERROR-EVENTS',
+                path,
                 leg(row),
-                row.observations?.guarded?.preEnabledEventsWithheld,
-                JSON.stringify(errorPage.report(row))
+                withheld,
+                report.sampled,
+                page ? file : 'no client'
               );
+              errorPages.delete(row.id);
+            }
             const history = row.id === 'C8.history-lock.back' && row.evidence?.guarded?.history;
             if (history && row.guarded !== 'pass') {
               const { failures, locks } = history;

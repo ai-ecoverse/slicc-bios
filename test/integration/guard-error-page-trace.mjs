@@ -1,47 +1,112 @@
+export const tracesErrorPage = (id) => id?.startsWith('C8.protected-error-page');
+
+const labels = (prefix) => {
+  const seen = new Map();
+  return (id) => {
+    if (!id) return undefined;
+    if (!seen.has(id)) seen.set(id, `${prefix}${seen.size + 1}`);
+    return seen.get(id);
+  };
+};
+
 export function errorPageTrace(client, reader) {
+  const attached = new Map();
   const frames = new Map();
   const samples = new Map();
+  const guarded = Object.create(client);
+  guarded.send = (method, params, sessionId) => {
+    const answer = client.send(method, params, sessionId);
+    if (method === 'Target.attachToTarget')
+      void answer.then(
+        ({ sessionId: child }) => {
+          if (child) attached.set(child, params.targetId);
+        },
+        () => {}
+      );
+    return answer;
+  };
   const observer = Object.create(reader);
   observer.send = (method, params, sessionId) => {
     if (method === 'Runtime.enable') {
-      const loader = frames.get(sessionId);
-      if (loader && !samples.has(loader)) samples.set(loader, client.events.length);
+      const frame = frames.get(sessionId);
+      if (frame && !samples.has(frame.loaderId))
+        samples.set(frame.loaderId, { target: frame.id, sessionId, at: client.events.length });
     }
     const answer = reader.send(method, params, sessionId);
     if (method === 'Page.getFrameTree')
       void answer.then(
         (reply) => {
           const frame = reply?.frameTree?.frame;
-          frames.set(sessionId, frame?.unreachableUrl && frame.loaderId);
+          frames.set(
+            sessionId,
+            frame?.unreachableUrl && frame.loaderId
+              ? { id: frame.id, loaderId: frame.loaderId }
+              : null
+          );
         },
         () => {}
       );
     return answer;
   };
   return {
+    guarded,
     observer,
     report(row) {
       const frame = row.evidence?.guarded?.errorPage?.errorCommit?.frame;
-      const sample = samples.get(frame?.loaderId);
-      if (!frame || sample === undefined) return { sampled: false };
-      const session = client.events.find(
-        (e) =>
-          (e.method === 'Target.attachedToTarget' && e.params.targetInfo?.targetId === frame.id) ||
-          (e.method === 'Target.detachedFromTarget' && e.params.targetId === frame.id)
-      )?.params.sessionId;
-      if (!session) return { sampled: true, session: false };
-      const commit = client.events.findIndex(
-        (e) =>
-          e.sessionId === session &&
-          e.method === 'Page.frameNavigated' &&
-          e.params.frame.loaderId === frame.loaderId
+      if (!frame?.id) return { sampled: false };
+      const session = labels('s');
+      const loader = labels('d');
+      const clientSessions = new Set(
+        [...attached].filter(([, target]) => target === frame.id).map(([id]) => id)
       );
-      const methods = new Map();
-      for (const e of client.events.slice(commit < 0 ? sample : Math.min(sample, commit))) {
-        if (e.sessionId !== session) continue;
-        methods.set(e.method, (methods.get(e.method) ?? 0) + 1);
+      const measured = clientSessions.values().next().value;
+      for (const { method, params } of client.events)
+        if (method === 'Target.attachedToTarget' && params.targetInfo?.targetId === frame.id)
+          clientSessions.add(params.sessionId);
+      const events = [];
+      for (const [at, { method, params, sessionId }] of client.events.entries()) {
+        const child =
+          method === 'Target.attachedToTarget' || method === 'Target.detachedFromTarget';
+        if (!clientSessions.has(sessionId) && !(child && clientSessions.has(params.sessionId)))
+          continue;
+        events.push({
+          at,
+          method,
+          session: session(sessionId) ?? 'root',
+          child: child ? session(params.sessionId) : undefined,
+          loader: loader(
+            params.frame?.loaderId ?? params.loaderId ?? params.context?.auxData?.loaderId
+          ),
+        });
       }
-      return { sampled: true, clientCommit: commit >= 0, methods: Object.fromEntries(methods) };
+      const transport = client.transportEvents ?? [];
+      const related = new Set(clientSessions);
+      for (const m of transport)
+        if (m.target === frame.id || m.targetInfo?.targetId === frame.id) related.add(m.sessionId);
+      const wire = transport
+        .filter((m) => related.has(m.sessionId))
+        .map((m) => ({
+          at: m.clientIndex,
+          direction: m.direction,
+          method: m.method,
+          session: session(m.sessionId),
+          errorDocument: m.method === 'Page.frameNavigated' ? m.errorPage : undefined,
+        }));
+      const documents = [...samples]
+        .filter(([, s]) => s.target === frame.id)
+        .map(([id, s]) => ({
+          at: s.at,
+          session: session(s.sessionId),
+          loader: loader(id),
+        }));
+      return {
+        sampled: samples.has(frame.loaderId),
+        firstLoader: loader(frame.loaderId),
+        measured: session(measured),
+        documents,
+        events,
+        wire,
+      };
     },
   };
 }
