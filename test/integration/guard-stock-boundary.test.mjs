@@ -99,6 +99,17 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
     });
     let sessionId = initial?.sessionId;
     const send = (method, params = {}) => client.send(method, params, sessionId);
+    const bindingCall = (start, payload) =>
+      notice(
+        client,
+        start,
+        `binding call from ${payload}`,
+        (e) =>
+          e.sessionId === sessionId &&
+          e.method === 'Runtime.bindingCalled' &&
+          e.params.name === wide &&
+          e.params.payload === payload
+      );
     let refusedBinding;
     const subscribe = async () => {
       await send('Page.enable');
@@ -130,11 +141,14 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
       assert.deepEqual(answer, {});
       if (custom) {
         const proof = await client.bindingProof();
+        assert.equal(proof.length, 1, JSON.stringify(proof));
+        const [root] = proof;
         assert.ok(
-          proof.some(
-            (c) =>
-              c.name === wide && c.ack && c.frameId === targetId && c.origin === targets.ordinary
-          ),
+          root.ack &&
+            root.name === wide &&
+            root.sessionId === sessionId &&
+            root.frameId === targetId &&
+            root.origin === targets.ordinary,
           `custom-host root binding: saw ${JSON.stringify(proof)}`
         );
         assert.deepEqual(await observed.evaluate(read), {
@@ -143,6 +157,10 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
           binding: 'function',
           marked: false,
         });
+        const start = client.events.length;
+        await observed.evaluate((name) => globalThis[name](location.origin), wide);
+        const call = await bindingCall(start, targets.ordinary);
+        assert.equal(call.params.executionContextId, root.executionContextId);
       }
     };
     if (initial) await subscribe();
@@ -212,17 +230,7 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
         binding: 'undefined',
         marked: true,
       });
-    } else
-      await notice(
-        client,
-        calledFrom,
-        `startup binding call from ${next}`,
-        (e) =>
-          e.sessionId === sessionId &&
-          e.method === 'Runtime.bindingCalled' &&
-          e.params.name === wide &&
-          e.params.payload === next
-      );
+    } else await bindingCall(calledFrom, next);
     const blockedFrom = reader.events.length;
     const denied = await ask('Page.navigate', { url: inner });
     assert.equal(denied.errorText, 'net::ERR_BLOCKED_BY_CLIENT', JSON.stringify(denied));
@@ -262,7 +270,7 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
       ),
       []
     );
-    if (refusedBinding) {
+    if (custom) {
       const final = (await ask('Page.getFrameTree')).frameTree.frame;
       assert.deepEqual(
         [final.id, final.loaderId, final.url, final.unreachableUrl],
@@ -280,6 +288,8 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
           ),
         'the protected URL must never commit'
       );
+    }
+    if (refusedBinding) {
       t.diagnostic(
         `GUARD-KNOWN ${refusedBinding}: scoped CLI refusal; protected child clean; same-tab navigation blocked and error document clean`
       );

@@ -1,5 +1,5 @@
 export function customHostBindingRefusal(calls, { name, sessionId, frameId, origin }, version) {
-  if (version !== '1.96.7' || calls?.length !== 1) return null;
+  if (version !== '1.96.8' || calls?.length !== 1) return null;
   const [call] = calls;
   if (
     call.name !== name ||
@@ -19,7 +19,7 @@ export function customHostBindingRefusal(calls, { name, sessionId, frameId, orig
       "slicc: refused: can't verify the binding in its ordinary isolated world"
   )
     return null;
-  return 'https://github.com/ai-ecoverse/slicc-cli/issues/1482';
+  return 'https://github.com/ai-ecoverse/slicc-cli/issues/1485';
 }
 
 export function linkBindingRecorder() {

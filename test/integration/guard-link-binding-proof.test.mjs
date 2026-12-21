@@ -66,10 +66,12 @@ test('the link wire witness needs a numbered install, a plain acknowledgement an
     },
   ]);
   const root = { name: 'wide', origin, sessionId, frameId: frame.id };
-  const known = (calls, expected = root, version = '1.96.7') =>
+  const known = (calls, expected = root, version = '1.96.8') =>
     customHostBindingRefusal(calls, expected, version);
-  assert.match(known(refused), /slicc-cli\/issues\/1482$/);
-  assert.equal(known(refused, root, '1.96.8'), null);
+  assert.equal(known(refused), 'https://github.com/ai-ecoverse/slicc-cli/issues/1485');
+  assert.equal(known(refused, root, '1.96.7'), null);
+  assert.equal(known(refused, root, '1.96.9'), null);
+  assert.equal(known(proof()), null);
   assert.equal(customHostBindingRefusal(refused, root, undefined), null);
   assert.equal(known([...refused, ...refused]), null);
   for (const mismatch of [
@@ -96,7 +98,9 @@ test('the link wire witness needs a numbered install, a plain acknowledgement an
     { params: { executionContextId: undefined } },
     { params: { executionContextName: '' } },
     { params: { executionContextId: 4 } },
+    { context: { uniqueId: '' } },
     { context: { origin: 'http://other.test' } },
+    { context: { auxData: { frameId: 'child', isDefault: true } } },
     { context: { auxData: { frameId: frame.id, isDefault: false } } },
     { frame: { unreachableUrl: 'http://ordinary.test/failed' } },
     { frame: { parentId: 'parent' } },
@@ -104,6 +108,7 @@ test('the link wire witness needs a numbered install, a plain acknowledgement an
     { reply: { result: [] } },
     { reply: { result: { acknowledged: true } } },
     { reply: { error: { code: -32000 } } },
+    { reply: { error: { code: -32000 }, result: undefined } },
     { reply: { sessionId: 'other' } },
     { event: { method: 'Runtime.executionContextsCleared' } },
     { event: { method: 'Runtime.executionContextDestroyed', params: { executionContextId: 3 } } },
