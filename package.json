@@ -68,7 +68,7 @@
     "@ai-ecoverse/slicc-webcomponents": "1.1.1",
     "@biomejs/biome": "2.6.11",
     "aws4fetch": "1.0.20",
-    "es-module-lexer": "3.0.5",
+    "es-module-lexer": "3.0.6",
     "fake-indexeddb": "6.2.9",
     "lefthook": "2.3.2",
     "modern-tar": "0.8.7",
