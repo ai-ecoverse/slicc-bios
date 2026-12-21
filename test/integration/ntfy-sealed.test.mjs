@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NTFY, NTFY_KEY, SEAL_LATER } from '../../src/seed/ntfy.js';
+import { NTFY, NTFY_KEY, NTFY_UNSAVED, SEAL_LATER } from '../../src/seed/ntfy.js';
 import { storage } from './full-storage-security-fixture.mjs';
 import {
   CONE,
@@ -135,6 +135,28 @@ test('a seal the vault refuses revokes the token just minted and answers EAGAIN;
     [old.token]
   );
   assert.equal(vault.records.get(given.secret).value, old.token);
+});
+
+test('a rotation this browser’s storage refuses seals the earlier token again, even when the revoke can’t reach the gateway', async (t) => {
+  const kept = storage();
+  const net = await gatewayOf(t);
+  let down = false;
+  const fetch = (url, init) =>
+    down && init?.method === 'DELETE'
+      ? Promise.reject(new TypeError('the network is down'))
+      : net.fetch(url, init);
+  const made = await seven(t, { kept, shared: { ...net, fetch } });
+  const given = opened(await made.ask({ op: 'ntfy' }));
+  const old = made.home().users.cone;
+  kept.set.push(NTFY_KEY);
+  down = true;
+  assert.deepEqual(await made.ask({ op: 'ntfy', rotate: true }), {
+    reset: `EIO: ${NTFY_UNSAVED}`,
+  });
+  const record = made.vault.records.get(given.secret);
+  assert.deepEqual([record.value, record.placeholder], [old.token, given.placeholder]);
+  assert.equal(made.vault.seals.length, 3);
+  assert.deepEqual(made.home().users.cone, old);
 });
 
 test('no facade answer, error, tray status or log carries a gateway token, whichever request fails and however', async (t) => {

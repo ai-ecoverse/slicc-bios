@@ -269,10 +269,9 @@ export function ntfyHome({
       placeholder: sealed.placeholder,
       ...(stale.length ? { stale } : {}),
     };
-    await keep(ctx, { ...ctx.record, users: { ...ctx.record.users, [user]: entry } }, async () => {
-      await revoke(ctx, id);
-      if (prior?.secret === secret) await seal(prior.token);
-    });
+    await keep(ctx, { ...ctx.record, users: { ...ctx.record.users, [user]: entry } }, () =>
+      Promise.allSettled([revoke(ctx, id), prior?.secret === secret && seal(prior.token)])
+    );
     return entry;
   }
 
