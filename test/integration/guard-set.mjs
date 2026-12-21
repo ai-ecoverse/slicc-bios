@@ -1299,8 +1299,18 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const workerHosts = new Map();
         const errorPages = new Map();
         const jarReads = [];
+        const observe = (made, id) => {
+          if (tracesErrorPage(id)) {
+            const trace = errorPageTrace(made.client, made.unguarded);
+            errorPages.set(id, { trace, dir: made.dir });
+            return { ...made, client: trace.guarded, unguarded: trace.observer };
+          }
+          if (id === 'C10.cookie-plant')
+            return { ...made, unguarded: traceJarReads(made.unguarded, jarReads) };
+          return made;
+        };
         const options = {
-          ...(path === 'link' ? { jarReads } : {}),
+          ...(path === 'link' ? { observe } : {}),
           browserInstance: (configuration) =>
             hosts[configuration.slot].browserInstance(configuration),
           clientFactory: async (configuration) => {
@@ -1308,16 +1318,8 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
-            if (tracesErrorPage(here.id)) {
-              const trace = errorPageTrace(made.client, made.unguarded);
-              errorPages.set(here.id, { trace, dir: made.dir });
-              made.client = trace.guarded;
-              made.unguarded = trace.observer;
-            }
             if (made.workerHost) workerHosts.set(here.id, made.workerHost);
-            if (path !== 'link' && configuration.vector.id === 'C10.cookie-plant')
-              made.unguarded = traceJarReads(made.unguarded, jarReads);
-            return made;
+            return path === 'link' ? made : observe(made, here.id);
           },
           rowTimeoutMs: ROW_MS,
           plannedTransport: path,
