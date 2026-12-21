@@ -256,7 +256,10 @@ const control = browserControl({
   previews: () => served.bridge(),
 });
 const protectedHttp = guardOf(location.origin);
-const exits = createExitRouter({ protectedUrl: (url) => protectedHttp.url(url) });
+const exits = createExitRouter({
+  protectedUrl: (url) => protectedHttp.url(url),
+  credentialHost: (url) => protectedHttp.credentialHost(url),
+});
 const tailscale = createTailscale(await tailscaleConfig(), { router: exits });
 clearHandOff();
 const remote = createRemote({
@@ -356,6 +359,7 @@ const tray = hub
       page: home(),
       onWebhook: toAgent,
       onGuest: (seat, stream) => bridgeAgent(owner, stream, { guest: seat }),
+      vault: () => vault,
     })
   : null;
 tray?.on(() => cdpIn.revoked());

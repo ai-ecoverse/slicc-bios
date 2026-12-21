@@ -52,9 +52,13 @@ test('bad arguments answer EINVAL, and a caller without a kernel user name EACCE
     assert.deepEqual(await made.ask(open), { reset: `EINVAL: ${text}` }, JSON.stringify(open));
   const nameless = { ...CONE, user: undefined };
   assert.deepEqual(await made.ask({ op: 'ntfy' }, nameless), { reset: `EACCES: ${NO_USER}` });
-  assert.deepEqual(await made.ask({ op: 'ntfy' }, { ...CONE, user: 'a b' }), {
-    reset: `EACCES: ${NO_USER}`,
-  });
+  for (const caller of [
+    { ...CONE, user: 'a b' },
+    { ...CONE, uid: undefined },
+    { ...CONE, uid: -1 },
+    { ...CONE, uid: '1000' },
+  ])
+    assert.deepEqual(await made.ask({ op: 'ntfy' }, caller), { reset: `EACCES: ${NO_USER}` });
   assert.deepEqual(gatewayCalls(made.ntfy), []);
 });
 
@@ -113,11 +117,12 @@ test('the owner secret, the tokens, the controller token and hook secrets never 
   for (const method of ['log', 'info', 'warn', 'error', 'debug'])
     t.mock.method(console, method, (...args) => logged.push(args.map(String).join(' ')));
   const made = await seven(t);
-  const cone = opened(await made.ask({ op: 'ntfy' }));
-  const scoop = opened(await made.ask({ op: 'ntfy' }, SCOOP));
+  opened(await made.ask({ op: 'ntfy' }));
+  opened(await made.ask({ op: 'ntfy' }, SCOOP));
   const secret = 'whsec-hook-secret-value';
   opened(await made.ask({ op: 'ntfy-hook', name: 'github', secret }));
-  const { ownerSecret } = made.home();
+  const { ownerSecret, users } = made.home();
+  const [cone, scoop] = [users.cone, users.scoop];
   const controller = JSON.parse(made.kept.getItem(SESSION_KEY)).controllerUrl.split('/').at(-1);
   const hidden = [ownerSecret, cone.token, scoop.token, controller, secret];
   made.gateway.fault('POST', /^\/api\/hooks$/, ({ bearer, json }) =>
@@ -154,7 +159,8 @@ test('when this browser’s storage refuses the record, a claimed home is delete
   assert.equal(home.deleted, true);
   assert.equal(kept.getItem(NTFY_KEY), null);
   kept.set.length = 0;
-  const cone = opened(await made.ask({ op: 'ntfy' }));
+  opened(await made.ask({ op: 'ntfy' }));
+  const cone = made.home().users.cone;
   kept.set.push(NTFY_KEY);
   assert.deepEqual(await made.ask({ op: 'ntfy' }, SCOOP), { reset: `EIO: ${NTFY_UNSAVED}` });
   assert.deepEqual(await made.ask({ op: 'ntfy', rotate: true }), {
@@ -166,13 +172,15 @@ test('when this browser’s storage refuses the record, a claimed home is delete
     [['kernel:cone', cone.token]]
   );
   assert.deepEqual(Object.keys(made.home().users), ['cone']);
+  assert.equal(made.vault.records.get('NTFY_TOKEN_U1000').value, cone.token);
+  assert.equal(made.vault.records.get('NTFY_TOKEN_U1000').placeholder, cone.placeholder);
 });
 
 test('a record this browser’s storage can’t give back whole is left behind, and a new home is claimed', async (t) => {
   const made = await seven(t, { kept: storage({ [NTFY_KEY]: '{"homeId":' }) });
   const given = opened(await made.ask({ op: 'ntfy' }));
   assert.equal(made.gateway.claims.length, 1);
-  assert.equal(made.home().users.cone.token, given.token);
+  assert.equal(made.home().users.cone.placeholder, given.placeholder);
   made.kept.setItem(NTFY_KEY, JSON.stringify({ homeId: made.home().homeId }));
   opened(await made.ask({ op: 'ntfy' }));
   assert.equal(made.gateway.claims.length, 2);

@@ -890,6 +890,7 @@ function leadTray(
     onGuest = null,
     makePeer = (config) => new RTCPeerConnection(config),
     now = Date.now,
+    vault = () => null,
   },
   lease
 ) {
@@ -1049,7 +1050,7 @@ function leadTray(
   return {
     ...signaling,
     guests: guestHub,
-    ntfy: ntfyHome({ fetch: fetcher, storage, session: () => session }),
+    ntfy: ntfyHome({ fetch: fetcher, storage, session: () => session, vault }),
     status: () => described(state, error, session, page),
     ...deviceApi({ devices, unlinked, links, save, changed, notify: notifier(timers) }),
     rotate: () =>
