@@ -721,19 +721,8 @@ class Guard {
     const guardian = this.guardians.get(targetId);
     if (!guardian) return this.startup.interceptCut(method, params, sessionId);
     this.startup.moved(guardian, method, params);
-    if (method === 'Fetch.requestPaused') {
-      const { requestId } = params;
-      if (!this.is.url(params.request?.url) || this.mixed.admits(guardian, targetId, params))
-        return void this.internal('Fetch.continueRequest', { requestId }, sessionId);
-      const hop =
-        !guardian.startupRegistered &&
-        !guardian.frames.get(params.frameId)?.parentId &&
-        params.redirectedRequestId;
-      const [answer, how] = hop
-        ? ['Fetch.fulfillRequest', { responseCode: 204 }]
-        : ['Fetch.failRequest', { errorReason: 'BlockedByClient' }];
-      return void this.internal(answer, { requestId, ...how }, sessionId);
-    }
+    if (method === 'Fetch.requestPaused')
+      return this.mixed.intercept(guardian, targetId, params, sessionId);
     if (method.startsWith('Runtime.'))
       return guardian.early
         ? void guardian.early.push({ method, params })
@@ -843,7 +832,7 @@ class Guard {
       return session && this.startup.event(session, message, binding) && this.deliver(message);
     if (!session || this.cut.has(session.targetId)) return;
     const seen = await this.mixed.event(message, session);
-    if (seen) this.sessionEvent(session, seen);
+    if (seen && !this.cut.has(session.targetId)) this.sessionEvent(session, seen);
   }
 
   sessionEvent(session, message) {

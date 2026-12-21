@@ -86,6 +86,131 @@ test('a new tab opens in the background, and closing the client releases the gua
   );
 });
 
+for (const route of ['devtools', 'extension', 'link'])
+  for (const detach of ['prompt', 'lagging'])
+    test(`${route}, ${detach} detach: a protected error commit cannot deliver lifecycle events ahead of its guardian notification`, async (t) => {
+      const b = fakeBrowser(t, { route: { kind: route } });
+      const root = route === 'extension' ? 'different-frame-id' : 'tab';
+      const tab = b.page('tab', ORDINARY, {
+        frames: [{ id: root, url: ORDINARY, loaderId: 'ordinary' }],
+      });
+      if (detach === 'lagging') b.replies.set('Target.detachFromTarget', 'hold');
+      b.page('other', OTHER);
+      const sessions = [await b.attach('tab'), await b.attach('tab')];
+      const other = await b.attach('other');
+      const methods = ['Runtime.executionContextsCleared', 'DOM.documentUpdated'];
+      for (const session of [...sessions, other])
+        for (const domain of ['Runtime', 'DOM']) await passed(b, `${domain}.enable`, {}, session);
+      const signal = () => {
+        for (const sessionId of [...sessions, other])
+          for (const method of methods) b.emit({ method, sessionId, params: {} });
+      };
+      const pause = (params) =>
+        b.emit({
+          method: 'Fetch.requestPaused',
+          sessionId: b.guardian('tab'),
+          params: {
+            requestId: 'blocked',
+            request: { url: SEVEN },
+            resourceType: 'Document',
+            frameId: root,
+            ...params,
+          },
+        });
+      await passed(b, 'Page.navigate', { url: ORDINARY }, sessions[0]);
+      pause({ requestId: 'ordinary-hop', request: { url: OTHER } });
+      pause({ requestId: 'redirect', redirectedRequestId: 'ordinary-hop' });
+      signal();
+      await flush();
+      assert.deepEqual(
+        b.internal('Fetch.continueRequest').map((m) => m.params.requestId),
+        ['ordinary-hop']
+      );
+      assert.deepEqual(
+        b.internal('Fetch.fulfillRequest').map((m) => m.params.responseCode),
+        [204]
+      );
+      for (const method of methods)
+        assert.deepEqual(
+          b.events(method).map((m) => m.sessionId),
+          [...sessions, other]
+        );
+      const before = b.got.length;
+      const guardian = b.guardian('tab');
+      const frame = {
+        id: root,
+        loaderId: 'error',
+        url: 'chrome-error://chromewebdata/',
+        unreachableUrl: SEVEN,
+        securityOrigin: '://',
+      };
+      b.replies.set('Fetch.failRequest', 'hold');
+      b.emit({ method: methods[0], sessionId: sessions[0], params: {} });
+      queueMicrotask(() => {
+        pause({});
+        tab.frames = [frame];
+        tab.info.url = SEVEN;
+        signal();
+      });
+      await flush();
+      assert.deepEqual(
+        b.internal('Fetch.failRequest').map((m) => m.params.requestId),
+        ['blocked']
+      );
+      for (const method of methods)
+        assert.deepEqual(
+          b.events(method, before).map((m) => m.sessionId),
+          [other],
+          method
+        );
+      assert.deepEqual(
+        b.events('Target.detachedFromTarget', before).map((m) => m.params.sessionId),
+        sessions
+      );
+      await refused(
+        b,
+        'Target.attachToTarget',
+        { targetId: 'tab', flatten: true },
+        undefined,
+        PROTECTED
+      );
+      b.emit({ method: 'Page.frameNavigated', sessionId: guardian, params: { frame } });
+      signal();
+      await flush();
+      for (const method of methods)
+        assert.deepEqual(
+          b.events(method, before).map((m) => m.sessionId),
+          [other, other],
+          method
+        );
+      assert.equal(b.events('Target.detachedFromTarget', before).length, sessions.length);
+    });
+
+test('a known root with a different frame id is not an untouched embedded child', async (t) => {
+  const b = fakeBrowser(t, { route: { kind: 'extension' } });
+  b.page('tab', ORDINARY, { frames: [{ id: 'root', url: ORDINARY, loaderId: 'ordinary' }] });
+  const session = await b.attach('tab');
+  b.emit({
+    method: 'Fetch.requestPaused',
+    sessionId: b.guardian('tab'),
+    params: {
+      requestId: 'main',
+      resourceType: 'Document',
+      frameId: 'root',
+      request: { url: VAULT },
+    },
+  });
+  await flush();
+  assert.deepEqual(
+    b.internal('Fetch.failRequest').map((m) => m.params.requestId),
+    ['main']
+  );
+  assert.deepEqual(
+    b.events('Target.detachedFromTarget').map((m) => m.params.sessionId),
+    [session]
+  );
+});
+
 test('a root error page for a protected URL cuts the tab; the client is told and refused', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('ordinary', ORDINARY);

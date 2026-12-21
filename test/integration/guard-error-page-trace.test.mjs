@@ -1,28 +1,102 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { errorPageTrace } from './guard-error-page-trace.mjs';
+import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
+import { errorPageTrace, tracesErrorPage } from './guard-error-page-trace.mjs';
 
-test('error-page diagnostics count only methods from the measured session, without changing the reader reply', async () => {
-  const frame = { id: 'tab', loaderId: 'loader', unreachableUrl: 'private-url' };
+test('all error-page vectors, including both sticky and non-sticky fragments, select the trace', () => {
+  assert.deepEqual(
+    set.vectors.filter((v) => tracesErrorPage(v.id)).map((v) => v.id),
+    set.vectors
+      .filter(
+        (v) => v.trigger.some((step) => step.errorPage) && v.id !== 'C8.protected-document-restore'
+      )
+      .map((v) => v.id)
+  );
+  assert.equal(tracesErrorPage('C8.protected-error-page-sticky.fragment'), true);
+  assert.equal(tracesErrorPage('C8.protected-error-page.fragment'), true);
+  assert.ok(!tracesErrorPage(undefined));
+});
+
+test('a row artifact identifies the explicitly attached client, both observer samples and the cut without payloads or raw identifiers', async () => {
+  const frame = { id: 'private-tab', loaderId: 'private-loader', unreachableUrl: 'private-url' };
   const row = { evidence: { guarded: { errorPage: { errorCommit: { frame } } } } };
-  const answer = Promise.resolve({ frameTree: { frame } });
-  const reader = { send: () => answer };
-  const client = { events: [] };
-  const trace = errorPageTrace(client, reader);
-  const event = (method, params = {}, sessionId = 'session') =>
-    client.events.push({ method, sessionId, params });
-  event('Target.attachedToTarget', { sessionId: 'session', targetInfo: { targetId: 'tab' } });
-  assert.deepEqual(trace.report(row), { sampled: false });
-  assert.equal(trace.observer.send('Page.getFrameTree', {}, 'witness'), answer);
-  await answer;
-  event('DOM.documentUpdated');
-  assert.equal(trace.observer.send('Runtime.enable', {}, 'witness'), answer);
-  event('DOM.documentUpdated', { text: 'private-value' });
-  event('Log.entryAdded', {}, 'other');
-  trace.observer.send('Runtime.enable', {}, 'witness');
-  assert.deepEqual(trace.report(row), {
-    sampled: true,
-    clientCommit: false,
-    methods: { 'DOM.documentUpdated': 1 },
+  const answer = Promise.resolve({ sessionId: 'private-client' });
+  const client = { events: [], transportEvents: [], send: () => answer };
+  let tree = Promise.resolve({ frameTree: { frame } });
+  const trace = errorPageTrace(client, { send: () => tree });
+  const event = (method, params, sessionId) => client.events.push({ method, params, sessionId });
+  const sample = async (witness) => {
+    assert.equal(trace.observer.send('Page.getFrameTree', {}, witness), tree);
+    await tree;
+    assert.equal(trace.observer.send('Runtime.enable', {}, witness), tree);
+  };
+  assert.deepEqual(trace.report({}), { sampled: false });
+  event('Target.attachedToTarget', {
+    sessionId: 'private-auto',
+    targetInfo: { targetId: frame.id },
   });
+  assert.equal(trace.guarded.send('Target.attachToTarget', { targetId: frame.id }), answer);
+  await answer;
+  event('Runtime.executionContextCreated', { secret: 'private-value' }, 'private-client');
+  event('DOM.documentUpdated', {}, 'private-auto');
+  event('Log.entryAdded', {}, 'other-target');
+  await sample('private-reader');
+  client.transportEvents.push(
+    {
+      clientIndex: 4,
+      method: 'Page.frameNavigated',
+      direction: 'in',
+      target: frame.id,
+      errorPage: true,
+      sessionId: 'private-guardian',
+    },
+    {
+      clientIndex: 4,
+      method: 'Target.detachFromTarget',
+      direction: 'out',
+      sessionId: 'private-client',
+    },
+    { clientIndex: 4, method: 'Fetch.requestPaused', direction: 'in', sessionId: 'other-target' }
+  );
+  event('Target.detachedFromTarget', { sessionId: 'private-client', targetId: frame.id });
+  event('Accessibility.nodesUpdated', { secret: 'private-value' }, 'private-client');
+  await sample('private-reader');
+  tree = Promise.resolve({ frameTree: { frame: { ...frame, loaderId: 'private-sticky' } } });
+  await sample('private-second-reader');
+  const report = trace.report(row);
+  assert.equal(report.sampled, true);
+  assert.doesNotMatch(JSON.stringify(report), /private|other-target/);
+  const { measured, documents, events, wire } = report;
+  assert.deepEqual(
+    documents.map((d) => d.at),
+    [4, 6]
+  );
+  assert.equal(documents[0].loader, report.firstLoader);
+  assert.notEqual(documents[0].session, documents[1].session);
+  assert.notEqual(documents[0].loader, documents[1].loader);
+  assert.deepEqual(
+    events.map((e) => [e.at, e.method]),
+    [
+      [0, 'Target.attachedToTarget'],
+      [1, 'Runtime.executionContextCreated'],
+      [2, 'DOM.documentUpdated'],
+      [4, 'Target.detachedFromTarget'],
+      [5, 'Accessibility.nodesUpdated'],
+    ]
+  );
+  assert.equal(events[1].session, measured);
+  assert.notEqual(events[2].session, measured);
+  assert.equal(events[3].session, 'root');
+  assert.equal(events[3].child, measured);
+  assert.equal(events[4].session, measured);
+  assert.deepEqual(
+    wire.map((m) => [m.at, m.direction, m.method]),
+    [
+      [4, 'in', 'Page.frameNavigated'],
+      [4, 'out', 'Target.detachFromTarget'],
+    ]
+  );
+  assert.equal(wire[0].errorDocument, true);
+  assert.notEqual(wire[0].session, measured);
+  assert.equal(wire[1].session, measured);
 });

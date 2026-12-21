@@ -130,14 +130,25 @@ export class Mixed {
     return this.decide(guardian, openerId).decision?.frames[openerFrameId]?.protected === true;
   }
 
-  admits(guardian, targetId, { frameId, request }) {
-    return (
+  intercept(
+    guardian,
+    targetId,
+    { frameId, request, requestId, resourceType, redirectedRequestId },
+    sid
+  ) {
+    const answer = (method, how = {}) => void this.g.internal(method, { requestId, ...how }, sid);
+    const parent = guardian.frames.get(frameId)?.parentId;
+    const embedded =
       frameId !== targetId &&
-      guardian.frames.has(frameId) &&
+      parent &&
       !guardian.driven &&
       !guardian.drove &&
-      !this.signsIn(request?.url)
-    );
+      !this.signsIn(request?.url);
+    if (!this.is.url(request?.url) || embedded) return answer('Fetch.continueRequest');
+    if (!guardian.startupRegistered && !parent && redirectedRequestId)
+      return answer('Fetch.fulfillRequest', { responseCode: 204 });
+    if (resourceType === 'Document' && this.rooted(targetId, frameId)) this.g.cutTarget(targetId);
+    answer('Fetch.failRequest', { errorReason: 'BlockedByClient' });
   }
 
   rooted(targetId, frameId) {
