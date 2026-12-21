@@ -144,20 +144,42 @@ for (const [path, custom] of [['devtools'], ['extension'], ['link'], ['link', tr
       marked: false,
     });
     const ordinary = `${targets.ordinary}/doc?n=stock-next`;
-    const going = reader.events.length;
-    if (initial) await send('Page.navigate', { url: ordinary });
-    else await ask('Page.navigate', { url: ordinary });
-    await notice(
-      reader,
-      going,
-      `independently observed ordinary realm at ${ordinary}`,
-      (e) =>
-        e.method === 'Runtime.executionContextCreated' &&
-        e.sessionId === raw &&
-        e.params.context.origin === targets.ordinary &&
-        e.params.context.auxData?.isDefault
-    );
-    if (!initial) {
+    if (initial) {
+      const going = reader.events.length;
+      await send('Page.navigate', { url: ordinary });
+      await notice(
+        reader,
+        going,
+        `independently observed ordinary root realm at ${ordinary}`,
+        (e) =>
+          e.method === 'Runtime.executionContextCreated' &&
+          e.sessionId === raw &&
+          e.params.context.origin === targets.ordinary &&
+          e.params.context.auxData?.isDefault &&
+          e.params.context.auxData.frameId === targetId
+      );
+    } else {
+      await client.send('Target.setDiscoverTargets', {
+        discover: true,
+        filter: [{ type: 'page' }],
+      });
+      const going = client.events.length;
+      await observed.goto(ordinary, { waitUntil: 'load', timeout: 15000 }).catch((error) => {
+        throw new Error(`reader loading ${ordinary}: saw ${observed.url()}: ${error.message}`);
+      });
+      assert.deepEqual(
+        observed.frames().map((frame) => frame.url()),
+        [ordinary]
+      );
+      await notice(
+        client,
+        going,
+        `link reporting ${ordinary} for ${targetId} before reattach`,
+        (e) =>
+          e.method === 'Target.targetInfoChanged' &&
+          e.params.targetInfo.targetId === targetId &&
+          e.params.targetInfo.url === ordinary
+      );
       ({ sessionId } = await attach(client, targetId));
       await send('Page.enable');
       await send('Runtime.enable');
