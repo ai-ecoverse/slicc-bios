@@ -1,10 +1,13 @@
-import { attachKernel } from '@ai-ecoverse/slicc-kernel';
+import { attachKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel';
 import { plainName } from './link.js';
 import { told } from './tabs.js';
 import { enforced, PROTECTED } from './update.js';
 import { keepMounts, underProtected } from './users.js';
 
 export const KEY = 'slicc-os.mounts';
+export const CREST_KEY = 'slicc-os.crest-folders';
+export const CREST = 'crest:';
+const CREST_GONE = new Set(['ENOENT', 'EACCES']);
 const FOLDERS = new Set(['fsa', 'hostfs']);
 const SKIP = new Set(['node_modules', '.git']);
 const LIMIT = 5000;
@@ -153,23 +156,87 @@ async function settle(kernel, before, update) {
   }
 }
 
-export function hostfsHook(linked) {
-  if (!linked) return null;
+export const fromCrest = (entry) =>
+  entry?.type === 'hostfs' && typeof entry.source === 'string' && entry.source.startsWith(CREST);
+const bridgeOf = (scope) => scope?.crestFolders ?? null;
+
+async function crestGrant({ scope, serve, lost }, source, { readonly }) {
+  const bridge = bridgeOf(scope);
+  if (!bridge) {
+    const error = new Error(`ENOTCONN: Crest's folders aren't here for ${source}`);
+    throw Object.assign(error, { code: 'ENOTCONN' });
+  }
+  let transport;
+  try {
+    transport = await bridge.connect(source, { readonly: Boolean(readonly) });
+  } catch (error) {
+    if (CREST_GONE.has(error?.code)) lost(source, error);
+    throw error;
+  }
+  const { port1, port2 } = new MessageChannel();
+  serve(port1, transport);
+  return { port: port2, token: transport.token, capabilities: transport.capabilities };
+}
+
+export function hostfsHook({
+  linked = null,
+  scope = globalThis,
+  serve = serveHostfsPort,
+  lost = () => {},
+} = {}) {
   return (source, options) => {
-    if (linked.claims(source)) return linked.fsGrant(source, options);
+    if (fromCrest({ type: 'hostfs', source }))
+      return crestGrant({ scope, serve, lost }, source, options);
+    if (linked?.claims(source)) return linked.fsGrant(source, options);
     return Promise.reject(new Error(`no host folder ${source}`));
   };
 }
 
-function kernelOptions({ secret, pick, pending, allow, linked }) {
-  const hostfs = hostfsHook(linked);
+function kernelOptions({ secret, pick, pending, allow, hostfs }) {
   return {
     ...(secret ? { media: false } : {}),
     requestDirectory: () => pick(),
     onMountPending: pending,
     processMounts: allow,
-    ...(hostfs ? { hostfs } : {}),
+    hostfs,
   };
+}
+
+function crestNames(storage) {
+  try {
+    const names = JSON.parse(storage.getItem(CREST_KEY) ?? '{}');
+    if (names && typeof names === 'object' && !Array.isArray(names)) return names;
+  } catch {}
+  return {};
+}
+
+function nameCrest(storage, source, name) {
+  const names = crestNames(storage);
+  if (name === undefined) delete names[source];
+  else names[source] = name;
+  keepMounts(storage, CREST_KEY, names);
+}
+
+function unremember(storage, source) {
+  nameCrest(storage, source);
+  let list;
+  try {
+    list = JSON.parse(storage.getItem(KEY) ?? '[]');
+  } catch {
+    return;
+  }
+  if (Array.isArray(list))
+    keepMounts(
+      storage,
+      KEY,
+      list.filter((entry) => entry?.source !== source)
+    );
+}
+
+function crestName(storage, source) {
+  const names = crestNames(storage);
+  const name = Object.hasOwn(names, source) ? names[source] : undefined;
+  return typeof name === 'string' && name ? name : 'Crest folder';
 }
 
 export function chosen(picking) {
@@ -186,8 +253,11 @@ function markFolders(session) {
   document.documentElement.dataset.folders = session ? 'session' : 'remembered';
 }
 
-const info = ({ target, source, type }) =>
-  type === 'hostfs' ? { target, source, type } : { target, type };
+const info = (storage) => (entry) => {
+  const { target, source, type } = entry;
+  if (fromCrest(entry)) return { target, source: crestName(storage, source), type };
+  return type === 'hostfs' ? { target, source, type } : { target, type };
+};
 
 function linkedActions(state, update, owner) {
   const at = (source) =>
@@ -229,8 +299,8 @@ export async function pickFolder(scope = globalThis) {
   return scope.showDirectoryPicker({ mode: 'readwrite' });
 }
 
-async function restoreMounts({ kernel, fs, storage, secret, owner, update, protects }) {
-  for (const { type, source, target, options } of remembered(storage, secret)) {
+async function restoreMounts({ entries, kernel, fs, owner, update, protects, crest }) {
+  for (const { type, source, target, options } of entries) {
     if (typeof target !== 'string') {
       console.warn('a remembered folder without a target was not mounted again');
       continue;
@@ -242,12 +312,14 @@ async function restoreMounts({ kernel, fs, storage, secret, owner, update, prote
     try {
       const user = owner();
       if (!(await fs.exists(target))) await mountPoint(kernel, target, user);
-      await kernel.mount({
-        type,
-        source,
-        target,
-        options: mountOpts(type, options, user),
-      });
+      if (fromCrest({ type, source })) await crest({ source, target, options, user });
+      else
+        await kernel.mount({
+          type,
+          source,
+          target,
+          options: mountOpts(type, options, user),
+        });
     } catch (error) {
       console.warn(`${target} was not mounted again: ${error.message}`);
     }
@@ -330,6 +402,100 @@ function folderUpdates({ timers, page, mounts, scan, publish }) {
   return { refresh, watch };
 }
 
+function crestMounts({ storage, scope, owner, update, state }) {
+  const gone = new Map();
+  const connecting = new Set();
+  let deferred = null;
+  const forget = (source) => Promise.resolve(bridgeOf(scope)?.forget(source));
+
+  function released(previous, next) {
+    const kept = new Set(
+      folders(next)
+        .filter(fromCrest)
+        .map((entry) => entry.source)
+    );
+    for (const { source } of previous.filter(fromCrest)) {
+      if (kept.has(source)) continue;
+      kept.add(source);
+      nameCrest(storage, source);
+      void forget(source).catch((error) => console.warn(`Crest kept ${source}: ${error.message}`));
+    }
+  }
+
+  async function drop(source, error) {
+    const { kernel, table } = state();
+    const targets = folders(table).filter((entry) => entry.source === source);
+    if (targets.length === 0) return;
+    for (const { target } of targets) {
+      console.warn(`${target} was ejected: ${error.message}`);
+      await kernel.umount(target).catch(() => {});
+    }
+    await update(await kernel.mounts());
+  }
+
+  function lost(source, error) {
+    gone.set(source, error);
+    if (!connecting.has(source)) void drop(source, error).catch(() => {});
+  }
+
+  async function mount({ source, target, options = {}, user }) {
+    const { kernel } = state();
+    gone.delete(source);
+    connecting.add(source);
+    try {
+      const opts = mountOpts('hostfs', options, user);
+      await kernel.mount({ type: 'hostfs', source, target, options: opts });
+    } finally {
+      connecting.delete(source);
+    }
+    const error = gone.get(source);
+    if (!error) return;
+    await kernel.umount(target).catch(() => {});
+    unremember(storage, source);
+    throw error;
+  }
+
+  async function pick(picking) {
+    const picked = await picking;
+    if (!picked) return null;
+    const { source, name } = picked;
+    if (!fromCrest({ type: 'hostfs', source }))
+      throw new Error(`Crest gave a folder this page can’t mount: ${source}`);
+    const { kernel, fs, table } = state();
+    const label = typeof name === 'string' && name ? name : 'folder';
+    const target = mountName(label, new Set(table.map((entry) => entry.target)));
+    nameCrest(storage, source, label);
+    try {
+      const user = owner();
+      if (!(await fs.exists(target))) await mountPoint(kernel, target, user);
+      await mount({ source, target, user });
+    } catch (error) {
+      nameCrest(storage, source);
+      void forget(source).catch(() => {});
+      throw error;
+    }
+    await update(await kernel.mounts());
+    return target;
+  }
+
+  function restore(all, restoring) {
+    const later = bridgeOf(scope) ? [] : all.filter(fromCrest);
+    deferred = later.length ? later : null;
+    return restoring(all.filter((entry) => !later.includes(entry)));
+  }
+
+  function listen(restoring) {
+    scope.addEventListener?.('crestfolders', () => {
+      if (!bridgeOf(scope) || !deferred) return;
+      const entries = deferred;
+      deferred = null;
+      void restoring(entries).catch((error) => console.warn(`Crest folders: ${error.message}`));
+    });
+  }
+
+  return { released, lost, mount, pick, restore, listen };
+}
+
 export function createFolders({
   storage,
   secret: initial = false,
@@ -343,6 +509,8 @@ export function createFolders({
   linked = null,
   owner = () => ROOT,
   protects = (target) => enforced() && underProtected(target, PROTECTED),
+  scope = globalThis,
+  serve = serveHostfsPort,
 }) {
   let secret = initial;
   mark(secret);
@@ -391,6 +559,7 @@ export function createFolders({
     const previous = folders(table);
     table = next;
     remember(storage, secret, previous, folders(next));
+    crest.released(previous, next);
     for (const target of waiting.keys()) {
       if (next.find((mount) => mount.target === target)?.state !== 'nomedium') {
         waiting.delete(target);
@@ -425,11 +594,22 @@ export function createFolders({
 
   async function allow(req) {
     const hostfs = req.op === 'mount' && req.type === 'hostfs';
-    const link = hostfs && linked?.claims(req.source);
+    const link = hostfs && !fromCrest(req) && linked?.claims(req.source);
     if (hostfs && !link) return false;
     void settle(kernel, await kernel.mounts(), update);
     return true;
   }
+
+  const crest = crestMounts({
+    storage,
+    scope,
+    owner,
+    update,
+    state: () => ({ kernel, fs, table }),
+  });
+  const restoring = (entries) =>
+    restoreMounts({ entries, kernel, fs, owner, update, protects, crest: crest.mount });
+  const hostfs = hostfsHook({ linked, scope, serve, lost: crest.lost });
 
   const port = {
     on(type, listener) {
@@ -455,10 +635,12 @@ export function createFolders({
     accept: (path) => files.accept(path),
     revert: (path) => files.revert(path),
     mounts: mounted,
-    mountInfo: () => folders(table).map(info),
+    mountInfo: () => folders(table).map(info(storage)),
     needsFolder: () => [...waiting.keys()],
     async mountFolder(path) {
       if (path) return fill(path);
+      const bridge = bridgeOf(scope);
+      if (bridge) return crest.pick(bridge.pick());
       const handle = await chosen(pick());
       if (!handle) return null;
       const target = mountName(handle.name, new Set(table.map((entry) => entry.target)));
@@ -486,7 +668,7 @@ export function createFolders({
   };
 
   return {
-    options: kernelOptions({ secret: initial, pick, pending, allow, linked }),
+    options: kernelOptions({ secret: initial, pick, pending, allow, hostfs }),
     async attach(attached, model) {
       kernel = attached;
       files = model.files;
@@ -495,9 +677,10 @@ export function createFolders({
       files.on('file', (path) => emit('file', path));
       files.on('changes', (changes) => emit('changes', changes));
       await watch(fs);
+      crest.listen(restoring);
       return { ...model, files: port };
     },
     ...linkedActions(() => ({ fs, kernel, table }), update, owner),
-    restore: () => restoreMounts({ kernel, fs, storage, secret, owner, update, protects }),
+    restore: () => crest.restore(remembered(storage, secret), restoring),
   };
 }

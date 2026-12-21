@@ -88,6 +88,7 @@ Install a runtime from Optional packages and SLICC runs that system's binaries f
 ### Folders
 
 - **Mount a folder…** in Files picks a local folder and mounts it at `/mnt/<name>`. SLICC remembers it where the browser allows; otherwise it asks again after a reload.
+- **In [Crest](https://github.com/ai-ecoverse/Crest)**, on iPhone, iPad and Mac, WebKit has no folder picker, so **Mount a folder…** opens Crest's Files picker (`crestFolders`) instead and mounts the folder as `hostfs` at `/mnt/<name>`, named as above. Files shows it by its name, and it comes back after a reload with no new pick while Crest keeps the grant. **Eject**, or `umount`, makes Crest forget the folder; the folder itself is untouched. A folder Crest no longer knows, or won't let this page use, is unmounted and forgotten. Programs can't mount a Crest folder themselves. If Crest adds `crestFolders` after seven has started, remembered Crest folders come back once it arrives, and **Mount a folder…** uses it from then on.
 - `mount -t fsa none /mnt/x` from any shell mounts an empty drive; **Insert folder…** in Files fills it. `umount /mnt/x` ejects it.
 - `mount -t hostfs <device>/<name> /mnt/h` mounts a folder a linked computer shares.
 
