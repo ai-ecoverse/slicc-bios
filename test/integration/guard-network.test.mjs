@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vectors from '@ai-ecoverse/slicc-browsers/protected.json' with { type: 'json' };
 import { PROTECTED, protection, redacting, signsIn, UNSEEN } from '../../src/seed/guard.js';
+import { NTFY } from '../../src/seed/ntfy.js';
+import { refusesBoot } from '../../src/seed/seven-host.js';
 import { flush, ORDINARY, OTHER, OWN, passed, refused, SEVEN } from './guard-fake.mjs';
 import { attached, cookie } from './guard-network-fixture.mjs';
 
@@ -51,6 +53,42 @@ test('cookie reads leave out protected cookies and writes to them are refused', 
     session
   );
   await passed(browser, 'Network.deleteCookies', { name: 'x', url: ORDINARY }, session);
+});
+
+test('the ntfy gateway is not a seven UI host, but its page, cookies and storage stay protected', async (t) => {
+  const { browser, session } = await attached(t);
+  const url = `${NTFY}/docs`;
+  browser.page('gateway', url);
+  const listed = await passed(browser, 'Target.getTargets');
+  assert.deepEqual(
+    listed.result.targetInfos.map((info) => info.targetId),
+    ['ordinary']
+  );
+  await refused(browser, 'Page.navigate', { url }, session, PROTECTED);
+
+  const gateway = cookie('gateway', new URL(url).hostname);
+  const ordinary = cookie('ordinary', new URL(ORDINARY).hostname);
+  browser.replies.set('Network.getCookies', () => ({ cookies: [gateway, ordinary] }));
+  const jar = await passed(browser, 'Network.getCookies', { urls: [url, ORDINARY] }, session);
+  assert.deepEqual(jar.result.cookies, [ordinary]);
+  for (const scope of [{ domain: gateway.domain }, { url }])
+    await refused(
+      browser,
+      'Network.setCookie',
+      { name: 'x', value: 'y', ...scope },
+      session,
+      PROTECTED
+    );
+
+  await refused(browser, 'Storage.getUsageAndQuota', { origin: NTFY }, session, PROTECTED);
+  await refused(
+    browser,
+    'IndexedDB.requestDatabaseNames',
+    { storageKey: `${NTFY}/` },
+    session,
+    PROTECTED
+  );
+  assert.equal(refusesBoot(new URL(url)), true, 'the BIOS does not start on the gateway');
 });
 
 test('storage commands need an ordinary origin and protected storage events stay hidden', async (t) => {

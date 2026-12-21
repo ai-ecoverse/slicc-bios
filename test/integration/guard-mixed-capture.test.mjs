@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PROTECTED } from '../../src/seed/guard.js';
+import { NTFY } from '../../src/seed/ntfy.js';
 import { IDNA_ZONE, passed, refused } from './guard-fake.mjs';
 import {
   CAST,
@@ -55,6 +57,45 @@ test('a screenshot of a page that embeds seven keeps seven’s pixels, and a pla
   );
   await passed(plain, 'Page.captureSnapshot', {}, other);
   assert.deepEqual(fills, []);
+});
+
+test('a mixed page keeps its ntfy frame unreadable and blanks its box in a screenshot', async (t) => {
+  canvas(t);
+  const child = `${NTFY}/topic`;
+  const browser = mixedBrowser(t, { child });
+  const session = await browser.attach('top');
+  const tree = await passed(browser, 'Page.getFrameTree', {}, session);
+  assert.equal(tree.result.frameTree.childFrames[0].frame.url, NTFY);
+  await refused(
+    browser,
+    'Page.getResourceContent',
+    { frameId: 'child', url: child },
+    session,
+    PROTECTED
+  );
+  const shot = await passed(browser, 'Page.captureScreenshot', { format: 'png' }, session);
+  assert.notEqual(
+    shot.result.data,
+    browser.scene.shot,
+    'the client never receives the raw screenshot'
+  );
+  assert.deepEqual(painted(shot.result.data).fills, [[32, 32, 96, 64]]);
+  await refused(browser, 'Page.printToPDF', {}, session, REFUSED);
+});
+
+test('a screencast paints over an HTTPS ntfy frame', async (t) => {
+  canvas(t);
+  const browser = mixedBrowser(t, { child: `${NTFY}/topic` });
+  const session = await browser.attach('top');
+  await passed(browser, 'Page.startScreencast', { format: 'png' }, session);
+  await emitted(browser, session, 'Page.screencastFrame', {
+    data: browser.scene.shot,
+    sessionId: 1,
+    metadata: CAST,
+  });
+  const [frame] = browser.events('Page.screencastFrame');
+  assert.notEqual(frame.params.data, browser.scene.shot, 'the client never receives the raw frame');
+  assert.deepEqual(painted(frame.params.data).fills, [[32, 32, 96, 64]]);
 });
 
 for (const { origin, frameOrigin, seven } of IDNA_ZONE) {
