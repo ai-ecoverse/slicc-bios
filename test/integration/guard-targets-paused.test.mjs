@@ -86,6 +86,85 @@ test('a new tab opens in the background, and closing the client releases the gua
   );
 });
 
+for (const root of ['tab', 'different-frame-id'])
+  test(`failing a protected root document (${root}) cuts the subscribed sessions without waiting for the error commit or the fail reply`, async (t) => {
+    const b = fakeBrowser(t, { route: { kind: 'extension' } });
+    b.page('tab', ORDINARY, { frames: [{ id: root, url: ORDINARY, loaderId: 'ordinary' }] });
+    b.page('other', OTHER);
+    const sessions = [await b.attach('tab'), await b.attach('tab')];
+    const other = await b.attach('other');
+    const method = 'Runtime.executionContextsCleared';
+    for (const session of [...sessions, other]) await passed(b, 'Runtime.enable', {}, session);
+    const signal = () => {
+      for (const sessionId of [...sessions, other]) b.emit({ method, sessionId, params: {} });
+    };
+    const pause = (params) =>
+      b.emit({
+        method: 'Fetch.requestPaused',
+        sessionId: b.guardian('tab'),
+        params: {
+          requestId: 'blocked',
+          request: { url: SEVEN },
+          resourceType: 'Document',
+          frameId: root,
+          ...params,
+        },
+      });
+    pause({ requestId: 'ordinary-hop', request: { url: OTHER } });
+    pause({ requestId: 'redirect', redirectedRequestId: 'ordinary-hop' });
+    signal();
+    await flush();
+    assert.deepEqual(
+      b.internal('Fetch.continueRequest').map((m) => m.params.requestId),
+      ['ordinary-hop']
+    );
+    assert.deepEqual(
+      b.internal('Fetch.fulfillRequest').map((m) => m.params.responseCode),
+      [204]
+    );
+    assert.deepEqual(
+      b.events(method).map((m) => m.sessionId),
+      [...sessions, other]
+    );
+    const before = b.got.length;
+    b.replies.set('Fetch.failRequest', 'hold');
+    b.emit({ method, sessionId: sessions[0], params: {} });
+    queueMicrotask(() => {
+      pause({});
+      signal();
+    });
+    await flush();
+    assert.deepEqual(
+      b.internal('Fetch.failRequest').map((m) => m.params.requestId),
+      ['blocked']
+    );
+    assert.deepEqual(
+      b.events(method, before).map((m) => m.sessionId),
+      [other]
+    );
+    assert.deepEqual(
+      b.events('Target.detachedFromTarget', before).map((m) => m.params.sessionId),
+      sessions
+    );
+    await refused(
+      b,
+      'Target.attachToTarget',
+      { targetId: 'tab', flatten: true },
+      undefined,
+      PROTECTED
+    );
+    b.navigate('tab', 'chrome-error://chromewebdata/', {
+      frame: { id: root, unreachableUrl: SEVEN },
+    });
+    signal();
+    await flush();
+    assert.deepEqual(
+      b.events(method, before).map((m) => m.sessionId),
+      [other, other]
+    );
+    assert.equal(b.events('Target.detachedFromTarget', before).length, sessions.length);
+  });
+
 test('a root error page for a protected URL cuts the tab; the client is told and refused', async (t) => {
   const browser = fakeBrowser(t);
   browser.page('ordinary', ORDINARY);
