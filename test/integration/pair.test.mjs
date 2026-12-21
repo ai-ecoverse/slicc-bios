@@ -17,7 +17,6 @@ import {
   fragment,
   openNetwork,
   origin,
-  PORTS,
   pairArgs,
   pairing,
   press,
@@ -108,14 +107,11 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
   await boot(page);
   await ready(page);
   const args = pairArgs('quay-studio', ['--mount', `${folder}:proj`]);
-  const env = { SLICC_PROTECTED_PORTS: String(decoy.port) };
+  const env = { SLICC_LOOPBACK_PORTS: '17191-17191', SLICC_PROTECTED_PORTS: String(decoy.port) };
   let node = slicc(t, args, { home, env });
   const url = await node.url();
   const [port, , fp] = fragment(url);
-  assert.ok(
-    Number(port) >= PORTS[0] && Number(port) <= PORTS[1],
-    url.replace(/\.[^.]+\./, '.…token….')
-  );
+  assert.equal(port, '17191', url.replace(/\.[^.]+\./, '.…token….'));
   assert.equal(await pairing(page).then((p) => p?.state), 'idle');
   assert.equal(await enter(page, url), null);
   await block(page, 'confirm');
@@ -200,6 +196,7 @@ test('seven pairs slicc pair on this computer without CDP: the link carries kern
   await node.stop();
   await deviceIs(page, fp, 'offline');
   node = slicc(t, args, { home, env });
+  assert.equal(fragment(await node.url())[0], port);
   await node.saw(/this computer: quay-studio/);
   await deviceIs(page, fp, 'connected');
 
