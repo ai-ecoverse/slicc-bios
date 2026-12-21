@@ -8,7 +8,7 @@
     "@ai-ecoverse/slicc-capture": "1.5.0",
     "@ai-ecoverse/slicc-devices": "1.7.3",
     "@ai-ecoverse/slicc-kernel": "1.205.13",
-    "@ai-ecoverse/slicc-spectrum": "2.35.0",
+    "@ai-ecoverse/slicc-spectrum": "2.36.0",
     "@ai-ecoverse/slicc-webcomponents": "1.1.1",
     "@ai-ecoverse/wasi-fnox": "1.52.0-2",
     "@ai-ecoverse/wasi-pnpm": "12.9.1-22",
