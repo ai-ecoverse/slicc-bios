@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { ready } from './bios.mjs';
@@ -21,9 +20,6 @@ const SED = '@ai-ecoverse/wasm-sed';
 const PLACEHOLDER = '0.0.0';
 const [OLD, NEW] = ['2.55.1-1', '2.56.1-1'];
 const HOMES = { root: '/usr/local/share/pnpm', cone: '/home/cone/.local/share/pnpm' };
-const PINS = JSON.parse(
-  await readFile(new URL('../../src/packages/package.json', import.meta.url), 'utf8')
-).dependencies;
 
 async function serve(name, change) {
   const packument = JSON.parse(await download(`${REGISTRY}${name}`));
@@ -106,8 +102,9 @@ async function hookRuns(page, user) {
     `d=$(mktemp -d) && cd "$d" && git init -q && printf '#!/bin/sh\\necho "$BASH_VERSION" | sed "s/^/hook in bash /"\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one && git log --format=%s`,
     user
   );
-  const bash = PINS[BASH].split('-')[0].replaceAll('.', '\\.');
-  assert.match(said, new RegExp(`^hook in bash ${bash}\\b`, 'm'), said);
+  const own = (await sh(page, 'echo "$BASH_VERSION"', user)).split('\n')[0];
+  assert.match(own, /^5\./);
+  assert.ok(said.split('\n').includes(`hook in bash ${own}`), `SLICC's bash is ${own}: ${said}`);
   assert.match(said, /^one$/m, said);
   assert.match(said, /status=0$/, said);
 }
@@ -145,7 +142,11 @@ test('with every bash and sed but 0.0.0 deprecated, the git a cone installed wit
   await allDeprecated(SED);
   await start(page);
   await state(page, 'git', 'available');
-  const added = await sh(page, `pnpm add -g ${GIT}@${OLD} 2>&1`, 'cone');
+  const added = await sh(
+    page,
+    `pnpm add -g --config.minimum-release-age=0 ${GIT}@${OLD} 2>&1`,
+    'cone'
+  );
   assert.match(added, /status=0$/, added);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await state(page, 'git', 'outdated');
