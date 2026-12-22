@@ -89,8 +89,7 @@ export async function fakeRelease({ name, from, version, repository, dependencie
         time: { ...real.time, [version]: real.time?.[from] ?? new Date(0).toISOString() },
       });
     }
-    if (path === `/${name}/latest` || path === `/${name}/${version}`)
-      return JSON.stringify((await packument()).doc);
+    if (path === `/${name}/latest`) return JSON.stringify((await packument()).doc);
     if (path === `/${name}/-/${short(name)}-${version}.tgz`) return tarball;
     if (release.provenance && path === `/-/npm/v1/attestations/${name}@${version}`) {
       const payload = Buffer.from(JSON.stringify(statement())).toString('base64');
