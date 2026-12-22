@@ -339,6 +339,16 @@ async function current(path, entry, changed) {
   return true;
 }
 
+async function intact(path) {
+  const { sha256 } = await import(INTEGRITY);
+  const files = await (await integrity()).files(path);
+  for (const { path: at, size, sha256: expected } of files) {
+    const bytes = await (await read(at.slice(1))).arrayBuffer();
+    if (bytes.byteLength !== size || (await sha256(bytes)) !== expected) return false;
+  }
+  return files.length > 0;
+}
+
 async function headers(bytes, path) {
   const { createTarDecoder } = await tar();
   const gzip = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
@@ -394,7 +404,7 @@ async function repair(entries, fresh) {
   return repaired;
 }
 
-async function add([path, entry], changed, stamps, fresh, replacing, waits, started) {
+async function add([path, entry], changed, stamps, fresh, replacing, waits, started, spared) {
   const { resolved, integrity: expected } = entry;
   if (await current(path, entry, changed).catch(() => false)) {
     await receipted(path, entry).catch((error) =>
@@ -404,7 +414,11 @@ async function add([path, entry], changed, stamps, fresh, replacing, waits, star
   }
   if (waits(path)) return 0;
   started(path);
-  const bytes = await download(resolved);
+  const bytes = await download(resolved).catch(async (error) => {
+    if (await spared(path)) return null;
+    throw error;
+  });
+  if (!bytes) return 0;
   await verify(bytes, expected, path);
   const write = async () => {
     const files = await unpack(bytes, path, stamps);
@@ -480,10 +494,11 @@ async function holders() {
   return `held by ${by}${waiting > 1 ? `, ${waiting - 1} more waiting` : ''}`;
 }
 
-async function packages({ from, held = false, base = '', keep = [] }, progress, work = {}) {
+async function packages(args, progress, work = {}) {
+  const { from, held = false, base = '', keep = [], spare = [] } = args;
   const run = () => {
     work.phase = 'running';
-    return replay(from, progress, base, work, new Set(keep));
+    return replay(from, progress, base, work, new Set(keep), new Set(spare));
   };
   if (held) return run();
   const now = await navigator.locks.request('slicc-packages', { ifAvailable: true }, (lock) =>
@@ -575,7 +590,7 @@ async function outcome(ledger, prefix, task) {
   return { ...result, repaired: healed.map(({ path }) => path), stopped };
 }
 
-async function replay(from, progress, base, work = {}, keep = new Set()) {
+async function replay(from, progress, base, work, keep, spare) {
   const ledger = await integrity();
   return outcome(ledger, '/node_modules/', async () => {
     progress({ note: 'reading the lockfile' });
@@ -603,6 +618,12 @@ async function replay(from, progress, base, work = {}, keep = new Set()) {
       if (keep.has(path) && !changed.has(path)) waiting.add(path);
       return waiting.has(path);
     };
+    const spared = async (path) => {
+      if (!spare.has(path) || changed.has(path)) return false;
+      if (!(await intact(path).catch(() => false))) return false;
+      waiting.add(path);
+      return true;
+    };
     const inflight = new Set();
     work.inflight = inflight;
     const started = (path) => {
@@ -613,7 +634,7 @@ async function replay(from, progress, base, work = {}, keep = new Set()) {
       while (queue.length && !failure) {
         const entry = queue.shift();
         try {
-          const size = await add(entry, changed, stamps, fresh, replacing, waits, started);
+          const size = await add(entry, changed, stamps, fresh, replacing, waits, started, spared);
           done += 1;
           downloaded += size ? 1 : 0;
           bytes += size;

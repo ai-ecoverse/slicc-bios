@@ -52,7 +52,7 @@ function published(name, at, bytes, engines) {
   return { version: at, resolved, integrity, ...(engines ? { engines } : {}) };
 }
 
-async function pack(name, manifest, files = {}) {
+export async function pack(name, manifest, files = {}) {
   const all = { 'package.json': JSON.stringify({ name, ...manifest }), ...files };
   const tar = await packTar(
     Object.entries(all).map(([file, body]) => ({
@@ -93,7 +93,7 @@ export const NEXT = {
   [ADDED]: await pack(ADDED, { version: '1.0.0', engines: { 'slicc-kernel': `>=${NEWER}` } }),
 };
 
-export const served = { files: new Map(), asked: [], down: null };
+export const served = { files: new Map(), asked: [], down: null, damaged: null };
 
 let deployments = 0;
 
@@ -118,8 +118,8 @@ export function deploy(set) {
 globalThis.fetch = async (input) => {
   const url = String(input);
   served.asked.push(url);
-  const body =
-    url === served.down ? null : (tarballs.get(url) ?? served.files.get(url.slice(FROM.length)));
+  const found = tarballs.get(url) ?? served.files.get(url.slice(FROM.length));
+  const body = url === served.down ? null : url === served.damaged ? 'damaged' : found;
   const response = new Response(body ?? 'not here', { status: body ? 200 : 503 });
   Object.defineProperty(response, 'type', { value: 'cors' });
   Object.defineProperty(response, 'url', { value: url });
@@ -162,10 +162,12 @@ export const record = (op, args) => seed.installer(op, args, connect);
 
 const args = { from: `${FROM}package-lock.json`, base: 'opt/slicc/base' };
 
-export const bios = (keep = []) => record('packages', { ...args, keep });
+export const bios = (keep = [], spare = []) => record('packages', { ...args, keep, spare });
 
 export const secondTab = async () =>
   bios(await seed.installedOf([...(await seed.outgrown(args.from)).keys()]));
+
+export const reload = async () => bios([], await seed.spares(args.from));
 
 export async function profile(set) {
   root = memoryRoot();
