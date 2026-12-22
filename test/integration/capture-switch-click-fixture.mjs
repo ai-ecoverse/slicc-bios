@@ -8,10 +8,22 @@ import {
   UNANSWERED,
 } from '../../src/seed/requests.js';
 import { createSwitches, switchedOff } from '../../src/seed/switches.js';
+import { deviceGroups } from '../../src/seed/users.js';
 
-export const CONE = { uid: 1000, tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }) };
+await deviceGroups({
+  users: {
+    mode: 'enforce',
+    list: async () => [
+      { name: 'cone', uid: 1000 },
+      { name: 'scoop-a', uid: 1001 },
+    ],
+  },
+  groups: { add: async () => {}, addMember: async () => {} },
+});
 
-export const SCOOP = { uid: 1001, tag: JSON.stringify({ kind: 'agent', agentId: 'cone/scoop' }) };
+export const CONE = { uid: 1000, tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }) };
+
+export const SCOOP = { uid: 1001, tag: JSON.stringify({ kind: 'agent', agentId: 'scoop:a' }) };
 
 export const TERMINAL = { uid: 0, tag: JSON.stringify({ kind: 'user', where: 'terminal:2' }) };
 
@@ -158,6 +170,7 @@ export function seven({
     live: live.port,
     events,
     seen,
+    handlers,
     request,
     ids,
   };

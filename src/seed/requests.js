@@ -1,5 +1,6 @@
 import { protection } from './guard.js';
 import { switchedOff } from './switches.js';
+import { fits } from './users.js';
 
 export const NOT_URL = "that isn't a URL";
 export const SCHEME = 'SLICC opens only http and https URLs';
@@ -318,6 +319,7 @@ export function personal(hook, guard, extras) {
 }
 
 export const STOPPED = 'stopped in SLICC';
+export const UNIDENTIFIED = "SLICC can't identify the process that asks to capture";
 export const CAPTURE_DENIED = 'the request to capture was denied';
 export const UNANSWERED = "the agent couldn't answer the request to capture";
 export const DECIDING = 'waiting for the agent to answer the request to capture';
@@ -581,6 +583,12 @@ export function captures({
   };
   const asking = async (request, capture, prompt, gesture) => {
     const { stamp, signal } = request;
+    if (
+      capture.whats.length &&
+      stamp?.uid !== 0 &&
+      !tagsOf(stamp).some((tag) => fits(tag, stamp?.uid))
+    )
+      throw refused(UNIDENTIFIED);
     const answer = capture.asks ? await asked(request, capture) : null;
     if (signal?.aborted) throw signal.reason;
     if (answer === null) {

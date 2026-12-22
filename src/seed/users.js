@@ -34,6 +34,16 @@ export function agentFor(user) {
   return null;
 }
 
+const names = new Map();
+
+const knowUser = ({ uid, name }) => names.set(uid, name);
+
+export function fits(tag, uid) {
+  if (tag?.kind === 'user') return typeof tag.where === 'string';
+  if (tag?.kind !== 'agent' || typeof tag.agentId !== 'string') return false;
+  return tag.agentId === 'root' || tag.agentId === agentFor(names.get(uid));
+}
+
 function refused(text) {
   return Object.assign(new Error(`bios refuses ${text}`), { code: 'EPERM' });
 }
@@ -94,6 +104,7 @@ export function kernelSource(kernel, requests) {
       mode: users.mode,
       add: async (asked) => {
         const added = await users.add(spec(asked));
+        knowUser(added);
         await shareMounts(asked.name);
         return added;
       },
@@ -111,7 +122,9 @@ export function kernelSource(kernel, requests) {
 export async function deviceGroups(kernel) {
   if (!kernel.users || kernel.users.mode === 'off') return [];
   for (const [group, gid] of Object.entries(DEVICE_GROUPS)) await kernel.groups.add(group, { gid });
-  const agents = (await kernel.users.list()).filter((user) => agentFor(user.name));
+  const users = await kernel.users.list();
+  users.forEach(knowUser);
+  const agents = users.filter((user) => agentFor(user.name));
   for (const user of agents) {
     for (const group of DEVICES) await kernel.groups.addMember(group, user.name);
     if (user.name === 'cone') continue;
