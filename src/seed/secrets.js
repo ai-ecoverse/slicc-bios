@@ -1,5 +1,5 @@
-import { followerDevice, session } from './tags.js';
-import { agentFor } from './users.js';
+import { followerDevice, labelsOf, session, tagsOf } from './tags.js';
+import { agentFor, connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
 
 export const REST_MS = 10_000;
 export const DISMISSED_ASK = 'another request was just dismissed';
@@ -15,31 +15,41 @@ export const entersInFrame = (flag, knob) => (typeof knob === 'boolean' ? knob :
 
 export const clean = (text) => String(text).replace(CONTROL, '').slice(0, 128);
 
-function tagOf(caller) {
-  try {
-    return JSON.parse(caller?.tag);
-  } catch {
-    return null;
-  }
-}
-
-function placeOf(tag, caller, device) {
+function placeOf(tag, device) {
   if (tag?.kind === 'agent')
     return typeof tag.agentId === 'string' ? tag.agentId.replace(/^cone:/, '') : undefined;
-  if (tag?.kind !== 'user') return agentFor(caller?.user)?.replace(/^cone:/, '');
-  if (typeof tag.where !== 'string') return undefined;
+  if (tag?.kind !== 'user' || typeof tag.where !== 'string') return undefined;
   if (tag.where.startsWith('terminal:')) return 'a terminal';
-  const linked = followerDevice(caller.tag);
+  const linked = followerDevice(tag);
   return linked ? (device(linked) ?? 'on a linked device') : tag.where;
 }
 
+function guestAsker(own, label) {
+  const ids = [own, label?.kind === 'agent' && label.agentId];
+  const cone = ids.find((id) => typeof id === 'string' && id.startsWith('cone:'));
+  return {
+    kind: 'agent',
+    name: clean(cone ? `a guest’s run on ${cone.slice(5)}` : 'a guest’s run'),
+  };
+}
+
 export function askedBy(caller, device = () => undefined) {
-  const tag = tagOf(caller);
-  const agent = tag?.kind === 'agent' || (tag?.kind !== 'user' && agentFor(caller?.user) !== null);
-  const where = placeOf(tag, caller, device);
+  if (unidentified(caller)) return null;
+  const { user } = caller;
+  const own = agentFor(user);
+  const tags = tagsOf(caller);
+  const [first] = tags;
+  const label = own
+    ? connectionLabel(caller, user)
+    : tags.find((tag) => ['agent', 'user'].includes(tag?.kind));
+  if (labelsOf(caller).some((tag) => typeof tag === 'string' && tag.startsWith('slicc-taint:')))
+    return guestAsker(own, label);
+  const agent =
+    label?.kind === 'agent' || first?.kind === 'agent' || (own !== null && first?.kind !== 'user');
+  const where = placeOf(label, device);
   return {
     kind: agent ? 'agent' : 'user',
-    name: clean(typeof caller?.user === 'string' ? caller.user : `uid ${caller?.uid}`),
+    name: clean(user),
     ...(where ? { where: clean(where) } : {}),
   };
 }
@@ -90,9 +100,11 @@ export function askRelay({ call, device = () => undefined, shows = () => true, r
     };
     signal?.addEventListener?.('abort', leave, { once: true });
     try {
+      const requester = askedBy(caller, device);
+      if (!requester) return refusal('EACCES', UNIDENTIFIED);
       const { reply } = await call(
         'sealed',
-        { req: askOf(req, askedBy(caller, device)), stamp: caller },
+        { req: askOf(req, requester), stamp: caller },
         { signal, dropAway: true, held: true, asked }
       );
       if (reply?.state === 'cancelled') rest.dismissed(caller);

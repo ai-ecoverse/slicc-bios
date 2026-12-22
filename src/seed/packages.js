@@ -53,6 +53,16 @@ const USER_FLAGS = [
   '--config.minimum-release-age=0',
 ];
 
+const addGlobal = (name, version) => [
+  'pnpm',
+  'add',
+  '-g',
+  `${name}@${version}`,
+  '--config.auto-install-peers=false',
+  '--config.strict-peer-dependencies=false',
+  '--config.minimum-release-age-exclude=@ai-ecoverse/*',
+];
+
 const PACKAGE = /^ {2}'?((?:@[^/\s]+\/)?[^@'\s]+)@([^'(\s]+?)(?:\([^\n]*\))?'?:$/gm;
 
 export function installedLock(text) {
@@ -252,7 +262,7 @@ const PROVENANCE = {
   'built outside the release workflow': OUTSIDE,
 };
 
-const deprecation = (name, version, doc) =>
+export const deprecation = (name, version, doc) =>
   doc?.deprecated ? `${short(name)} ${version} is deprecated on npm: ${doc.deprecated}` : null;
 
 async function withdrawn(name, version, ctx) {
@@ -1073,13 +1083,7 @@ export async function updateFor({ kernel, entry, gate, owned, start, rescan }) {
   for (const install of stale) {
     const report = start();
     const add = (to) =>
-      pnpmAs(kernel, install, report, to, [
-        'pnpm',
-        'add',
-        '-g',
-        `${entry.package}@${to}`,
-        ...USER_FLAGS,
-      ]);
+      pnpmAs(kernel, install, report, to, [...addGlobal(entry.package, to), ...USER_FLAGS]);
     await add(entry.offered);
     const now = ((await rescan()).get(entry.package) ?? []).find(
       ({ user }) => user === install.user
@@ -1299,7 +1303,7 @@ export function replacer(attempt, run, live, changed) {
   return {
     remove: (old) => attempt(old, 'remove'),
     restore: (old, version) =>
-      run(old, 'install', ['pnpm', 'add', '-g', `${old.package}@${version}`]).finally(() => {
+      run(old, 'install', addGlobal(old.package, version)).finally(() => {
         live.delete(old.id);
         changed();
       }),
@@ -1477,7 +1481,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
 
   async function add(entry, action) {
     const previous = action === 'update' ? (installed.get(entry.package) ?? null) : null;
-    await run(entry, action, ['pnpm', 'add', '-g', `${entry.package}@${entry.offered}`]);
+    await run(entry, action, addGlobal(entry.package, entry.offered));
     const key = `${entry.package}@${entry.offered}`;
     const mine = (await refresh()).filter(
       ({ name, lock }) => name === entry.package && lock.has(key)
@@ -1485,7 +1489,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     const refused = await judged(npm, mine, key);
     if (refused) {
       const removal = ['pnpm', 'remove', '-g', entry.package];
-      const back = previous ? ['pnpm', 'add', '-g', `${entry.package}@${previous}`] : removal;
+      const back = previous ? addGlobal(entry.package, previous) : removal;
       await run(entry, previous ? 'update' : 'remove', back).catch(() =>
         run(entry, 'remove', removal)
       );

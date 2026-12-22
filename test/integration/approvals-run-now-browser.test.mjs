@@ -94,7 +94,10 @@ test('browser: timed-out agent sudo Run now goes through sudoRun, with notices a
       const tried = await client.run(['bash', '-c', `sudo ${path} </dev/null`], {
         user: 'cone',
         cwd: '/',
-        tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
+        tag: [
+          JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
+          `slicc-clean:${crypto.randomUUID()}`,
+        ],
       });
       const req = asked.find((entry) => entry.argv[0] === path);
       if (!req) throw new Error(tried.stderr || tried.stdout || `no sudo request for ${path}`);
