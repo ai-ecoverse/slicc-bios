@@ -15,6 +15,7 @@ import { realVault } from './real-vault.mjs';
 
 const NAME = 'forward.link.test';
 const HOST = `https://${NAME}/`;
+const ADDRESS = '127.0.0.3';
 const ORDINARY = 'synthetic-link-credential-00000000';
 const QUERY = 'synthetic-link-query-00000000';
 
@@ -41,7 +42,7 @@ execFileSync(
   ],
   { stdio: 'ignore' }
 );
-writeFileSync(join(dir, 'hosts'), `127.0.0.1 ${NAME}\n`);
+writeFileSync(join(dir, 'hosts'), `${ADDRESS} ${NAME}\n`);
 
 const received = [];
 const site = createServer(
@@ -61,7 +62,7 @@ const site = createServer(
 );
 const listening = await new Promise((resolve) => {
   site.once('error', (error) => resolve(error));
-  site.listen(443, '127.0.0.1', () => resolve(null));
+  site.listen(443, ADDRESS, () => resolve(null));
 });
 after(() => site.close());
 
@@ -114,7 +115,7 @@ test('the released slicc CLI carries a vault-filled request: the credential reac
   timeout: 900000,
 }, async (t) => {
   assert.ok(CLI, 'the slicc CLI from devDependencies is installed');
-  assert.equal(listening, null, `the upstream can listen on 127.0.0.1:443: ${listening?.message}`);
+  assert.equal(listening, null, `the upstream can listen on ${ADDRESS}:443: ${listening?.message}`);
   const page = await opened(t);
   const cliLog = await linked(t, page);
   const { placeholder } = await record(page, 'LINK_TOKEN', ORDINARY);
