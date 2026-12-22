@@ -110,7 +110,7 @@ Choosing a device always goes through the browser's own chooser. When an agent a
 
 ### Screen, camera and microphone
 
-`screencapture`, `media` (camera) and `hear` (microphone) pass a switch in Settings, the agent's consent or your prompt, the browser's own picker or prompt, and show a live chip with **Stop**. SLICC never captures its own pages or the vault, and refuses a browser tab it can't identify (share a window or the screen instead). The composer's **+** menu records audio, video and screenshots into a message. Programs can also open URLs; anything you didn't just type waits for your click.
+`screencapture`, `media` (camera) and `hear` (microphone) pass a switch in Settings, the agent's consent or your prompt, the browser's own picker or prompt, and show a live chip with **Stop**. SLICC never captures its own pages or the vault, and refuses a browser tab it can't identify (share a window or the screen instead). It also refuses a capture from a program it can't identify. The composer's **+** menu records audio, video and screenshots into a message. Programs can also open URLs; anything you didn't just type waits for your click.
 
 ### Sprinkles that show web pages
 
