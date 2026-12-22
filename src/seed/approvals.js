@@ -21,6 +21,7 @@ import {
   withoutArgv,
 } from './approvals-run.js';
 import { told } from './tabs.js';
+import { dreaming } from './tags.js';
 
 export {
   DEFAULT_MAX_AGE,
@@ -860,6 +861,8 @@ export function createApprovals({
   };
 }
 
+export const NO_DREAM = "sudo: a knowledge-base dream can't use sudo";
+
 export function routeSudo({
   agent,
   judges = () => false,
@@ -868,6 +871,7 @@ export function routeSudo({
   debug = globalThis,
 }) {
   return async (req, options = {}) => {
+    if (dreaming(req)) return { answer: 'deny', message: NO_DREAM };
     const stand = debug.sliccKernelDebug === true ? debug.sliccSudoAgent : undefined;
     const owner = stand ?? agent();
     if (typeof owner?.approve !== 'function' || !(stand ?? judges())) return fallback(req, options);

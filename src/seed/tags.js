@@ -2,6 +2,31 @@ export function agentTag(agentId) {
   return JSON.stringify({ kind: 'agent', agentId });
 }
 
+function agentIn(tag) {
+  try {
+    const { kind, agentId } = JSON.parse(tag);
+    return kind === 'agent' && typeof agentId === 'string' ? agentId : '';
+  } catch {
+    return '';
+  }
+}
+
+export function dreaming(stamp) {
+  const tags = [stamp?.tag, ...(stamp?.tags ?? [])];
+  return /^dream-/.test(stamp?.user ?? '') || tags.some((tag) => agentIn(tag).startsWith('dream:'));
+}
+
+export function noDream(stamp, what) {
+  if (dreaming(stamp))
+    throw new DOMException(`a knowledge-base dream can't ${what}`, 'NotAllowedError');
+}
+
+export const NO_HTTP = 'SLICC refuses HTTP requests from a knowledge-base dream';
+
+export function noDreamHttp(stamp) {
+  if (dreaming(stamp)) throw Object.assign(new Error(NO_HTTP), { code: 'ENETUNREACH' });
+}
+
 export function terminalTag(where) {
   return JSON.stringify({ kind: 'user', where: `terminal:${where}` });
 }
