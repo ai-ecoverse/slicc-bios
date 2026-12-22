@@ -9,6 +9,7 @@ import {
   attached as agentAttached,
   deployed as agentDeployed,
   judges as agentJudges,
+  marksRuns as agentMarksRuns,
   namesGuests as agentNamesGuests,
   project as agentProject,
   startable as agentStartable,
@@ -474,6 +475,7 @@ const approvals = hostApprovals({
   kernel: () => kernel,
   deliver: (notice) => deliverApprovalRunNotice(owner, notice),
   nameOf: seats.nameOf,
+  marks: agentMarksRuns,
 });
 const asking = withSecrets(approvals.port, vault.port);
 const clicks = createClicks();

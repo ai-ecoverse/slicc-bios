@@ -4,6 +4,7 @@ import {
   ABSENT,
   judges,
   KEEPS,
+  marksRuns,
   NO_REPLACEMENT,
   namesGuests,
   restartChat,
@@ -133,11 +134,13 @@ test('Restart agent admits the replacement before it imports anything: a refused
   assert.equal(judges(), true);
 });
 
-test('an agent takes a guest’s sudo only from the release that names guests', async (t) => {
+test('an agent takes a guest’s sudo from the release that names guests, and its runs carry a mark from the release that sets one', async (t) => {
   freshRecord(t);
-  for (const [version, takes] of [
-    ['10.6.2', false],
-    ['10.6.3', true],
+  for (const [version, takes, marks] of [
+    ['10.6.2', false, false],
+    ['10.6.3', true, false],
+    ['10.6.5', true, false],
+    ['10.6.6', true, true],
   ]) {
     const { load } = agents();
     opfs(checking(installed(version)));
@@ -145,7 +148,7 @@ test('an agent takes a guest’s sudo only from the release that names guests', 
       ms: 1000,
       locks: navigator.locks,
     });
-    assert.deepEqual([judges(), namesGuests()], [true, takes], version);
+    assert.deepEqual([judges(), namesGuests(), marksRuns()], [true, takes, marks], version);
     await running.release();
   }
 });

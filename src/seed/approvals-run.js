@@ -1,3 +1,5 @@
+import { marked } from './tags.js';
+
 export const SUDO_RUN_PROTOCOL = Object.freeze([1, 16]);
 export const RUNS_DIR = '.slicc/sudo-runs';
 export const RUN_TAG = 'sudo-run:';
@@ -12,6 +14,8 @@ export const RUN_REASONS = Object.freeze({
   running: 'This request is already running.',
   ran: 'This request already ran.',
   terminal: 'Run it again in the terminal.',
+  unidentified:
+    "SLICC can't tell which program asked, so it must be asked again. If it was a scheduled job from before the agent's update, its cone must set the job up again first.",
   validate: 'sudo -v has no command to run.',
   stdin: 'Its input is gone, so it must be asked again.',
   old: 'This request is from before Run now, so it must be asked again.',
@@ -71,6 +75,8 @@ export function runnable(record, now = Date.now(), gates = {}) {
   if (run) return { reason: runStateReason(run) };
   if (item.requester?.kind !== 'agent' || !item.requester?.agentId)
     return { reason: RUN_REASONS.terminal };
+  if (gates.marks && gates.replay && !marked(gates.replay))
+    return { reason: RUN_REASONS.unidentified };
   const blocked = replayBlocked(gates.replay, item, record, now, gates);
   return blocked ? { reason: blocked } : true;
 }

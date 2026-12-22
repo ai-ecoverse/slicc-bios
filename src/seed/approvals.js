@@ -694,6 +694,7 @@ export function createApprovals({
   pollMs = RUN_POLL_MS,
   now = Date.now,
   nameOf = itself,
+  marks = () => false,
 } = {}) {
   const events = emitter();
   const waiting = new Map();
@@ -714,6 +715,7 @@ export function createApprovals({
   const gatesOf = (replay) => ({
     maxAgeMinutes: typeof maxAgeMinutes === 'function' ? maxAgeMinutes() : maxAgeMinutes,
     kernel: kernelGate(kernel()),
+    marks: marks(),
     replay,
   });
   const listed = () =>
