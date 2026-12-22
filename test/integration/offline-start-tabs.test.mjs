@@ -3,8 +3,8 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { after, test } from 'node:test';
-import { ready } from './bios.mjs';
-import { launch, options } from './chrome.mjs';
+import { ready, watch } from './bios.mjs';
+import { launch } from './chrome.mjs';
 import { certificate } from './real-extension.mjs';
 
 const MOUNTS = [
@@ -46,13 +46,18 @@ const chrome = await launch({
   ],
 });
 
-async function serve() {
-  front.listen(port, '127.0.0.1');
-  await once(front, 'listening');
-}
+let down = () => false;
+
+chrome.cdp.on(({ method, params }) => {
+  if (method !== 'Fetch.requestPaused' || !down(params.request.url)) return;
+  const { requestId } = params;
+  chrome.cdp
+    .send('Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' })
+    .catch(() => {});
+});
 
 async function unplug() {
-  await chrome.cdp.send('Fetch.disable');
+  down = () => true;
   if (!front.listening) return;
   const closed = once(front, 'close');
   front.close();
@@ -61,9 +66,10 @@ async function unplug() {
 }
 
 async function plug() {
-  const patterns = options.intercept.map((remote) => ({ urlPattern: `${remote}*` }));
-  await chrome.cdp.send('Fetch.enable', { patterns });
-  if (!front.listening) await serve();
+  down = () => false;
+  if (front.listening) return;
+  front.listen(port, '127.0.0.1');
+  await once(front, 'listening');
 }
 
 after(async () => {
@@ -86,6 +92,11 @@ async function says(page) {
     /^SLICC needs a connection\s+You’re offline/
   );
 }
+
+const tryAgain = (page) =>
+  page.evaluate(() => {
+    document.querySelector('main[data-offline] button').click();
+  });
 
 const append = (page, path, tail) =>
   page.evaluate(
@@ -162,10 +173,8 @@ for (const { origin, bios } of MOUNTS) {
     });
 
     await t.test('Try again puts the page back once SLICC’s site answers', async () => {
-      await serve();
-      await page.evaluate(() => {
-        document.querySelector('main[data-offline] button').click();
-      });
+      await plug();
+      await tryAgain(page);
       await ready(page, undefined, { tools: false });
       assert.equal(await page.evaluate(() => location.pathname), '/os/');
       await unplug();
@@ -174,7 +183,7 @@ for (const { origin, bios } of MOUNTS) {
       assert.deepEqual(await opened(page), ['/os/']);
     });
 
-    await t.test('a missing install says so', async () => {
+    await t.test('a missing install says so, and Try again boots it once online', async () => {
       await open(page, `${origin}${bios}?restore`);
       await says(page);
       await page.until(async () => {
@@ -186,6 +195,61 @@ for (const { origin, bios } of MOUNTS) {
       });
       await open(page, `${origin}${bios}`);
       await says(page);
+      await plug();
+      await tryAgain(page);
+      await ready(page, undefined, { tools: false });
+      assert.equal(await page.evaluate(() => location.pathname), '/os/');
     });
   });
 }
+
+const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@';
+
+for (const [what, matches, error] of [
+  ['npm', (url) => url.startsWith('https://registry.npmjs.org/'), /Failed to fetch/],
+  ['the unpacker', (url) => url.startsWith(TAR), /import/],
+]) {
+  test(`a first install whose installer can’t reach ${what} says so, and Try again finishes it once it can`, {
+    timeout: 10 * 60 * 1000,
+  }, async (t) => {
+    await plug();
+    const page = await chrome.page(t);
+    const steps = await watch(page);
+    const seen = [];
+    down = (url) => {
+      if (!matches(url)) return false;
+      seen.push(url);
+      return true;
+    };
+    const [{ origin }] = MOUNTS;
+    await page.goto(`${origin}/`);
+    await page.until(
+      () => document.querySelector('[data-step="packages"]')?.dataset.state === 'failed'
+    );
+    const said = steps.texts('packages').at(-1);
+    t.diagnostic(`offline: ${said}; failed ${seen.length} requests, first ${seen[0]}`);
+    assert.match(said, error);
+    down = () => false;
+    await page.evaluate(() => document.querySelector('.retry:not([hidden])').click());
+    try {
+      await ready(page, undefined, { tools: false });
+    } finally {
+      t.diagnostic(`installer: ${steps.texts('installer').join(' | ')}`);
+      t.diagnostic(`packages: ${steps.texts('packages').slice(-3).join(' | ')}`);
+    }
+  });
+}
+
+test('probe: a failed import() in the same realm, tried again with the same address and with another fragment', async (t) => {
+  await plug();
+  const page = await chrome.page(t);
+  chrome.overrides.set('/probe.html', '<!doctype html><title>probe</title>');
+  await page.goto('/probe.html');
+  const tar = `${TAR}0.8.7/dist/web/index.js`;
+  const load = (url) =>
+    page.evaluate((url) => import(url).then((all) => Object.keys(all).length, String), url);
+  down = (url) => url.startsWith(TAR);
+  const failed = await load(tar);
+  down = () => false;
+  t.diagnostic(JSON.stringify({ failed, same: await load(tar), fragment: await load(`${tar}#2`) }));
+});
