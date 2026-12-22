@@ -1,17 +1,44 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boot, run, shows } from './bios.mjs';
+import { boot, run, screen, shows } from './bios.mjs';
 import { freshChrome, helpers, NAMED, press, TITLE, target } from './capture-fixture.mjs';
 
 const PNG = '89 50 4e 47';
 
 const magic = (file) => `od -An -tx1 -N4 ${file} | tr -s ' ' | sed 's/^ //'`;
 
-const late = (text) => {
-  const exit = /late exit (\d{1,3})/.exec(text)?.[1];
-  const line = RegExp(`late \\d+ ${PNG}`).test(text) ? 'with' : /late \d/.test(text) && 'without';
-  return `${exit ? `capture exit ${exit}` : 'no capture exit line'} and ${line ? `a result line ${line} the PNG signature` : 'no result line'}`;
-};
+const shoot = (name) =>
+  `screencapture -x /tmp/${name}.png; echo "${name} $? $(${magic(`/tmp/${name}.png`)})"; echo "${name}" ended`;
+
+const shares = `
+  window.shares = [];
+  if (navigator.mediaDevices) {
+    const display = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getDisplayMedia = async (...args) => {
+      const stream = await display(...args);
+      window.shares.push(stream.getVideoTracks()[0]);
+      return stream;
+    };
+  }
+`;
+
+const said = async (page) => (await screen(page)).replace(/\s+/g, ' ').trim();
+
+async function waited(page, promise) {
+  return promise.catch(async (error) => {
+    const text = await said(page).catch(() => 'nothing readable');
+    throw new Error(`${error.message}\nthe terminal ends with: ${text.slice(-400)}`);
+  });
+}
+
+async function finished(page, name, ...lines) {
+  await waited(page, shows(page, `${name} ended`));
+  const text = await said(page);
+  for (const line of lines)
+    assert.ok(text.includes(line), `no "${line}", the terminal ends with: ${text.slice(-400)}`);
+}
+
+const captured = (page, name) => finished(page, name, `${name} 0 ${PNG}`);
 
 test('screencapture through /dev/embedder: typed it captures the picked tab, delayed it asks first, Cancel refuses, and -c copies the PNG', async (t) => {
   const page = await freshChrome(t);
@@ -19,14 +46,11 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
   await boot(page);
   const close = await target();
 
-  await run(page, `screencapture -x /tmp/typed.png; echo "typed $? $(${magic('/tmp/typed.png')})"`);
-  await shows(page, `typed 0 ${PNG}`);
+  await run(page, shoot('typed'));
+  await captured(page, 'typed');
   assert.equal(await page.evaluate(() => window.findConfirm()), null);
 
-  await run(
-    page,
-    `sleep 8; screencapture -x /tmp/late.png; s=$?; echo "late exit $s"; echo "late $s $(${magic('/tmp/late.png')})"`
-  );
+  await run(page, `sleep 8; ${shoot('late')}`);
   await page.until(() => !!window.findConfirm(), undefined);
   assert.match(
     await page.evaluate(() => window.findConfirm().shadowRoot.textContent),
@@ -51,20 +75,7 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
   await page.send('Emulation.clearDeviceMetricsOverride');
   await page.until(() => document.querySelector('slicc-app').screen === 'desktop');
   await press(page, 'action');
-  await shows(page, `late 0 ${PNG}`).catch(async (error) => {
-    const text = await page
-      .within(5000, () => {
-        const { dock } = document.querySelector('slicc-app');
-        const id = dock.api.panels
-          .map((panel) => panel.id)
-          .findLast((id) => id.startsWith('terminal:'));
-        return dock.content(id).screen.textContent || ' ';
-      })
-      .catch(() => null);
-    throw new Error(
-      `${error.message}\n${text === null ? "the terminal couldn't be read within 5 s" : `the terminal then showed ${late(text)}`}`
-    );
-  });
+  await captured(page, 'late');
 
   await run(page, `sleep 8; screencapture -x /tmp/no.png; echo "no $?"; ls /tmp/no.png`);
   await page.until(() => !!window.findConfirm(), undefined);
@@ -72,26 +83,10 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
   await shows(page, 'no 1');
   await shows(page, 'No such file or directory');
 
-  await run(page, 'sleep 12; screencapture -c; echo "clip $?"');
+  await run(page, 'sleep 12; screencapture -c; echo "clip $?"; echo "clip" ended');
   await page.until(() => !!window.findConfirm(), undefined);
   await press(page, 'action');
-  await shows(page, 'KB to clipboard').catch(async (error) => {
-    const seen = await page
-      .within(5000, () => {
-        const { dock } = document.querySelector('slicc-app');
-        const id = dock.api.panels
-          .map((panel) => panel.id)
-          .findLast((id) => id.startsWith('terminal:'));
-        const exit = /clip (\d{1,3})/.exec(dock.content(id).screen.textContent)?.[1];
-        return { copied: window.copied.length, exit: exit ?? null };
-      })
-      .catch(() => null);
-    throw new Error(
-      `${error.message}\n${seen === null ? "the stand-in clipboard and the terminal couldn't be read within 5 s" : `the stand-in clipboard had finished recording ${seen.copied || 'no'} item${seen.copied === 1 ? '' : 's'} and the terminal then showed ${seen.exit ? `clip exit ${seen.exit}` : 'no clip exit line'}`}`,
-      { cause: error }
-    );
-  });
-  await shows(page, 'clip 0');
+  await finished(page, 'clip', 'KB to clipboard', 'clip 0');
   const copied = await page.evaluate(() => window.copied);
   assert.equal(copied.length, 1, JSON.stringify(copied));
   assert.equal(copied[0].type, 'image/png');
@@ -106,6 +101,28 @@ test('screencapture through /dev/embedder: typed it captures the picked tab, del
   await shows(page, 'big 1');
   assert.equal((await page.evaluate(() => window.copied)).length, 1);
 
+  await close();
+  assert.deepEqual(page.errors, []);
+});
+
+test('a capture of an idle tab gets its picture while SLICC stays in the background', async (t) => {
+  const page = await freshChrome(t);
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `${helpers}${shares}` });
+  await boot(page);
+  const close = await target();
+  for (const [index, name] of ['one', 'two', 'three', 'four', 'five'].entries()) {
+    await run(page, shoot(name));
+    const state = await waited(
+      page,
+      page.within(
+        60000,
+        (count) => window.shares[count]?.readyState === 'ended' && document.visibilityState,
+        index
+      )
+    );
+    assert.equal(state, 'hidden', `SLICC was in front when capture ${name} ended`);
+    await captured(page, name);
+  }
   await close();
   assert.deepEqual(page.errors, []);
 });

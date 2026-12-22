@@ -1,4 +1,4 @@
-import { followerDevice, labelsOf, session, tagsOf } from './tags.js';
+import { followerDevice, fromGuest, session, tagsOf } from './tags.js';
 import { agentFor, connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
 
 export const REST_MS = 10_000;
@@ -42,8 +42,7 @@ export function askedBy(caller, device = () => undefined) {
   const label = own
     ? connectionLabel(caller, user)
     : tags.find((tag) => ['agent', 'user'].includes(tag?.kind));
-  if (labelsOf(caller).some((tag) => typeof tag === 'string' && tag.startsWith('slicc-taint:')))
-    return guestAsker(own, label);
+  if (fromGuest(caller)) return guestAsker(own, label);
   const agent =
     label?.kind === 'agent' || first?.kind === 'agent' || (own !== null && first?.kind !== 'user');
   const where = placeOf(label, device);

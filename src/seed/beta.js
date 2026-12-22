@@ -1,6 +1,6 @@
 import { KNOWN, profileNumber, profileRefusal, profileSchema, schemaOf } from './durable.js';
 import { GATED } from './layer.js';
-import { compare, locked } from './packages.js';
+import { compare, deprecation, locked } from './packages.js';
 import { satisfies } from './semver.js';
 import { BIOS } from './site.js';
 import { AGAIN, fetchText, pnpm, remove, text, versions, write } from './update.js';
@@ -221,21 +221,32 @@ async function have(root, deployed) {
   };
 }
 
-async function latestOf(ctx) {
-  const response = await ctx.fetcher(`${REGISTRY}${AGENT.name}/latest`, { cache: 'no-cache' });
+async function published(ctx, version = 'latest') {
+  const response = await ctx.fetcher(`${REGISTRY}${AGENT.name}/${version}`, { cache: 'no-cache' });
   if (!response.ok) throw new Error(`${response.status} from npm`);
   const doc = await response.json();
-  if (doc?.name !== AGENT.name || !EXACT.test(doc?.version ?? ''))
+  if (
+    doc?.name !== AGENT.name ||
+    !EXACT.test(doc?.version ?? '') ||
+    (version !== 'latest' && doc.version !== version)
+  )
     throw new Error('npm gave no version');
   return doc;
+}
+
+async function checkRunning(ctx, version, latest) {
+  if (!version || withheld(version)) return;
+  const doc = version === latest.version ? latest : await published(ctx, version).catch(() => null);
+  ctx.deprecated = { version, reason: deprecation(AGENT.name, version, doc) };
 }
 
 async function look(ctx) {
   const deployed = await deployment(ctx.from);
   const record = readBeta(ctx.storage);
-  const doc = await latestOf(ctx);
+  const doc = await published(ctx);
   const latest = doc.version;
-  const reason = withheld(latest);
+  const reason = withheld(latest) ?? deprecation(AGENT.name, latest, doc);
+  await checkRunning(ctx, record?.version, doc);
   if (reason) return { npm: { state: 'not-offered', latest, reason }, offer: null };
   const running = record?.version ?? (await ctx.installed()) ?? deployed.pin;
   if (compare(latest, deployed.pin) <= 0 || compare(latest, running) <= 0)
@@ -299,11 +310,12 @@ function recordOf(chosen, now) {
   };
 }
 
-function betaWarning(version) {
-  const reason = withheld(version);
-  return reason
-    ? `Beta ${version}: ${reason}. Choose Back to certified to return to SLICC’s own version.`
-    : null;
+function betaWarning(version, deprecated) {
+  const blocked = withheld(version);
+  const reason = blocked
+    ? `Beta ${version}: ${blocked}`
+    : deprecated?.version === version && deprecated?.reason;
+  return reason ? `${reason}. Choose Back to certified to return to SLICC’s own version.` : null;
 }
 
 function betaNotice(record) {
@@ -417,7 +429,7 @@ export function createBetas({
     const active = readBeta(storage);
     const record = active ?? ctx.dropped;
     updates.setBeta(AGENT.id, {
-      warning: betaWarning(active?.version),
+      warning: betaWarning(active?.version, ctx.deprecated),
       beta: record ? { version: record.version, certified: record.certified } : null,
       npm: developerOn(storage) ? npm : null,
     });

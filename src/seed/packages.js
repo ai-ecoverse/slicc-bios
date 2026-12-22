@@ -262,7 +262,7 @@ const PROVENANCE = {
   'built outside the release workflow': OUTSIDE,
 };
 
-const deprecation = (name, version, doc) =>
+export const deprecation = (name, version, doc) =>
   doc?.deprecated ? `${short(name)} ${version} is deprecated on npm: ${doc.deprecated}` : null;
 
 async function withdrawn(name, version, ctx) {

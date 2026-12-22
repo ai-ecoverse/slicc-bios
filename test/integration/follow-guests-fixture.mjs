@@ -5,6 +5,7 @@ import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harne
 import { launch } from './chrome.mjs';
 import { model } from './fake-hub.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
+import { shoot } from './shots.mjs';
 
 export const KEY = 'dummy-bedrock-key-0000';
 
@@ -749,6 +750,82 @@ export async function guestFollows({ guest, hub, minted, owner, probe }) {
   assert.deepEqual(Object.keys(denied), ['s1']);
   assert.ok(Math.abs(denied.s1 - minted.expiresAt) < 1000, `denied until ${denied.s1}`);
   return { follower, closedIn };
+}
+
+export const closeAnswered = (page) =>
+  page.until(() => {
+    const dialog = window.deep('slicc-approvals');
+    if (!dialog?.gone) return true;
+    dialog.close();
+    return false;
+  });
+
+const waitsFor = (page, kind) =>
+  page.within(
+    120000,
+    (wanted) =>
+      document
+        .querySelector('slicc-app')
+        .model.approvals.list()
+        .find((item) => item.kind === wanted),
+    kind
+  );
+
+export async function guestSudo({ cone, guest, owner }) {
+  const seat = await owner.evaluate(async (agentId) => {
+    const made = await document.querySelector('slicc-app').model.guests.mint(agentId, {
+      label: 'Ida',
+      expiresAt: Date.now() + 60 * 60 * 1000,
+      gates: { messages: 'user', tools: 'user' },
+    });
+    return { id: made.seat.id, url: made.url };
+  }, cone.id);
+  await guest.goto(`/${new URL(seat.url).hash}`);
+  await guest.within(
+    5 * 60 * 1000,
+    () => document.querySelector('slicc-chat')?.model?.seat?.label === 'Ida'
+  );
+  await guest.evaluate(() => {
+    const { agent } = document.querySelector('slicc-chat').model;
+    return agent.send(agent.active(), 'Use sudo');
+  });
+  for (const kind of ['guest-message', 'guest-tool']) {
+    const { id } = await waitsFor(owner, kind);
+    await owner.evaluate(
+      (item) => document.querySelector('slicc-app').model.approvals.decide(item, 'once'),
+      id
+    );
+  }
+  const sudo = await waitsFor(owner, 'sudo');
+  assert.equal(sudo.requester.name, `A guest's run on ${cone.name} (Ida)`);
+  assert.equal(sudo.always, false);
+  assert.ok(!sudo.id.startsWith('bios:'), 'SLICC asked instead of the agent');
+  await closeAnswered(owner);
+  await shoot(owner, 'guest-sudo', { show: 'chat' });
+  await owner.evaluate(
+    (id) => document.querySelector('slicc-app').model.guests.revoke(id),
+    seat.id
+  );
+  await owner.within(
+    10000,
+    (id) => {
+      const { approvals } = document.querySelector('slicc-app').model;
+      const record = approvals.history().find((entry) => entry.approval.id === id);
+      return record?.state === 'withdrawn' && approvals.list().every(({ kind }) => kind !== 'sudo');
+    },
+    sudo.id
+  );
+  await owner.within(10000, async () => {
+    const client = await globalThis.sliccKernelClient();
+    try {
+      return (await client.ps()).every(
+        ({ argv, state }) => state === 'Z' || !/(^|\/)sudo$/.test(argv[0])
+      );
+    } finally {
+      await client.close();
+    }
+  });
+  for (const page of [owner, guest]) assert.deepEqual(page.errors, []);
 }
 
 export async function revokeSeats({

@@ -22,6 +22,8 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const folders = (table) => table.filter((entry) => FOLDERS.has(entry.type));
 const same = (a, b) => a.target === b.target && a.source === b.source;
 const ROOT = { uid: 0, gid: 0 };
+const UMASK = '007';
+const OLD_UMASKS = new Set([undefined, '000', '002']);
 export const MNT_REPAIRED = '/var/lib/slicc/mnt-mode';
 const LAYOUT = [
   'umask 022',
@@ -66,8 +68,7 @@ function withoutMask(options = {}) {
 
 export function shared(options = {}, user = ROOT) {
   const { umask, fmask, dmask, ...rest } = options;
-  const keep =
-    fmask !== undefined || dmask !== undefined || (umask !== undefined && umask !== '000');
+  const keep = fmask !== undefined || dmask !== undefined || !OLD_UMASKS.has(umask);
   if (keep) {
     return owned(
       {
@@ -79,7 +80,7 @@ export function shared(options = {}, user = ROOT) {
       user
     );
   }
-  return { ...owned(rest, user), umask: '002' };
+  return { ...owned(rest, user), umask: UMASK };
 }
 
 export function mountOpts(type, options = {}, user = ROOT) {

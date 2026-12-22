@@ -18,7 +18,7 @@ import {
   turn,
 } from './approvals-run-now-fixture.mjs';
 
-function replaying() {
+function replaying(marks) {
   const calls = [];
   const approvals = createApprovals({
     channel: lone(),
@@ -32,6 +32,7 @@ function replaying() {
       run: async () => ({ status: 0, stdout: '', stderr: '' }),
     }),
     lick: async () => {},
+    marks,
   });
   approvals.own();
   return { approvals, calls };
@@ -44,6 +45,23 @@ async function ranLate(approvals, req) {
   for (let i = 0; i < 50 && record()?.run?.state !== 'done'; i += 1) await turn();
   assert.equal(record().run.state, 'done');
 }
+
+test('Run now refuses a request without a mark once the agent marks its runs, says why, and starts nothing; a marked one still runs', async () => {
+  let marks = false;
+  const { approvals, calls } = replaying(() => marks);
+  const { id, record } = await timedOut(approvals, agentReq());
+  assert.equal(record().runnable, true);
+  marks = true;
+  const reason =
+    "SLICC can't tell which program asked, so it must be asked again. If it was a scheduled job from before the agent's update, its cone must set the job up again first.";
+  assert.deepEqual(record().runnable, { reason });
+  await assert.rejects(approvals.port.run(id), { message: reason });
+  assert.deepEqual(calls, []);
+  const { tag } = agentReq();
+  for (const mark of ['slicc-clean:7f0c', 'slicc-taint:guest-1'])
+    await ranLate(approvals, agentReq({ id: `sudo-${mark}`, tags: [tag, mark] }));
+  assert.equal(calls.length, 2);
+});
 
 test('runnable is true only for a timed-out agent sudo with a replay the kernel can re-check', () => {
   const base = {
