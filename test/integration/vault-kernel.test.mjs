@@ -176,7 +176,16 @@ test('the kernel’s sessionMaterialize reaches the vault with exactly its field
   const placeholder = await page.evaluate(
     () => document.querySelector('slicc-app').model.vault.list().secrets[0].placeholder
   );
-  const stamp = { pid: 77, ppid: 1, uid: 0, gid: 0, users: 'enforce', groups: [0], tag: 'curl' };
+  const stamp = {
+    pid: 77,
+    ppid: 1,
+    uid: 0,
+    user: 'root',
+    gid: 0,
+    users: 'enforce',
+    groups: [0],
+    tag: 'curl',
+  };
   const session = {
     stamp,
     session: 'sess_kernel_0123456789',
@@ -252,7 +261,16 @@ test('the kernel’s sessionAnchors reaches the vault with exactly its fields an
     () => document.querySelector('slicc-app').model.vault?.availability() === 'ready'
   );
   await page.until(() => !!globalThis.kernelWorker);
-  const stamp = { pid: 81, ppid: 1, uid: 0, gid: 0, users: 'enforce', groups: [0], tag: 'psql' };
+  const stamp = {
+    pid: 81,
+    ppid: 1,
+    uid: 0,
+    user: 'root',
+    gid: 0,
+    users: 'enforce',
+    groups: [0],
+    tag: 'psql',
+  };
   const ask = {
     stamp,
     session: 'sess_kernel_anchor_0123456789',

@@ -46,7 +46,7 @@ test('root mcpcat started by the cone’s sudo uses the owner’s Settings sign-
         return await client.run(['bash', '-c', command], {
           cwd: '/home/cone',
           user: 'cone',
-          tag: 'cone',
+          tag: '{"kind":"agent","agentId":"cone:cone"}',
           env: { PI_CODING_AGENT_DIR: '/etc/slicc/agent' },
         });
       } finally {

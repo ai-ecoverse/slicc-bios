@@ -9,7 +9,7 @@ const TITLE = 'Ordinary read fixture';
 async function connect() {
   const { browserHook } = await import('/os/cdp.js');
   const { pageClient } = await import('/os/browser.js');
-  const connection = await browserHook()({ runtime: 'extension' });
+  const connection = await browserHook()({ runtime: 'extension', stamp: { uid: 0, user: 'root' } });
   const client = pageClient(() => connection, window);
   const call = async (method, ...args) => {
     try {

@@ -37,7 +37,10 @@ test('a session that only reads a found tab’s frame tree, as slicc-cdp’s gua
   t.after(() => fetch(`http://127.0.0.1:${port}/json/close/${found.id}`));
   await page.until(() => typeof globalThis.sliccBrowserHook === 'function');
   await page.evaluate(async () => {
-    const connection = await globalThis.sliccBrowserHook({ runtime: 'extension' });
+    const connection = await globalThis.sliccBrowserHook({
+      runtime: 'extension',
+      stamp: { uid: 0, user: 'root' },
+    });
     const pending = new Map();
     let next = 0;
     connection.onmessage = (text) => {

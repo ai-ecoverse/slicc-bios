@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { actPackage, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { runAs } from './run-as.mjs';
 
 const ROOT_SHELL = ['slicc:/home# '];
 const URL_HTTP = 'http://127.0.0.1:8470/mcp';
@@ -21,21 +22,19 @@ async function client(page) {
 async function start(page, command, label, user = null) {
   await client(page);
   await page.evaluate(
-    ({ command, label, user }) => {
+    ({ command, label, options }) => {
       globalThis.mcpcatRuns.set(
         label,
-        globalThis.mcpcatClient
-          .run(['bash', '-c', command], user ? { cwd: `/home/${user}`, user } : { cwd: '/' })
-          .then(
-            ({ status, stdout, stderr }) => ({
-              code: String(status),
-              out: `${stdout ?? ''}${stderr ?? ''}`.trim(),
-            }),
-            (error) => ({ code: 'error', out: error.message })
-          )
+        globalThis.mcpcatClient.run(['bash', '-c', command], options).then(
+          ({ status, stdout, stderr }) => ({
+            code: String(status),
+            out: `${stdout ?? ''}${stderr ?? ''}`.trim(),
+          }),
+          (error) => ({ code: 'error', out: error.message })
+        )
       );
     },
-    { command, label, user }
+    { command, label, options: runAs(user) }
   );
 }
 

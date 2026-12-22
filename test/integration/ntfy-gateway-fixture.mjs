@@ -9,6 +9,7 @@ export const CONE = {
   uid: 1000,
   gid: 1000,
   user: 'cone',
+  tag: '{"kind":"agent","agentId":"cone:cone"}',
   groups: [SUDO],
   users: 'enforce',
 };

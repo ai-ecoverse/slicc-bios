@@ -1,4 +1,5 @@
 import { text } from './update.js';
+import { identified } from './users.js';
 
 export const FOLDER = 'opt/slicc/runtimes';
 export const MODULES = `/${FOLDER}/node_modules`;
@@ -241,7 +242,10 @@ export function createRuntimes({
           throw new Error(
             `${info.name}: SLICC declares the ${name} facade only after a reload; reload SLICC`
           );
-        const handle = await (await kernel()).serveFacade(name, hook);
+        const handle = await (await kernel()).serveFacade(name, (stamp, about) => {
+          identified(stamp);
+          return hook(stamp, about);
+        });
         own.served.add(handle);
         return handle;
       },

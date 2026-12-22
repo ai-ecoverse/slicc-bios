@@ -24,7 +24,7 @@ const agentReq = (fields = {}) => ({
   argv: ['printf', "it's %s\\n", 'two words'],
   user: 'cone',
   uid: 1000,
-  tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+  tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
   target: 'root',
   cwd: '/home/cone',
   createdAt: 1_700_000_000_000,

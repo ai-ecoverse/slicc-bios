@@ -136,7 +136,7 @@ test('approvalRunNotice facts fire on start and end with the exact shape', async
   assert.match(id, /^bios:/);
   assert.equal(notices[0].phase, 'start');
   assert.equal(notices[0].id, id);
-  assert.equal(notices[0].agentId, 'cone');
+  assert.equal(notices[0].agentId, 'cone:cone');
   assert.equal(typeof notices[0].command, 'string');
   assert.equal(typeof notices[0].requestedAt, 'number');
   assert.equal(typeof notices[0].at, 'number');

@@ -37,7 +37,15 @@ export const CLASSIFYING = {
   capabilities: { ...WELCOMED.capabilities, mcpClassify: 1 },
 };
 
-export const STAMP = { pid: 41, ppid: 1, uid: 0, gid: 0, groups: [0], users: 'enforce' };
+export const STAMP = {
+  pid: 41,
+  ppid: 1,
+  uid: 0,
+  user: 'root',
+  gid: 0,
+  groups: [0],
+  users: 'enforce',
+};
 
 const AUTO = {
   list: { list: { secrets: [], mcp: [], refused: [], audit: [], auditMore: false } },

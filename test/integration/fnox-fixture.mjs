@@ -1,4 +1,5 @@
 import { after } from 'node:test';
+import { terminalTag } from '../../src/seed/tags.js';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
 
@@ -21,10 +22,10 @@ async function client(page) {
 export async function start(page, command, label) {
   await client(page);
   await page.evaluate(
-    ({ command, label }) => {
+    ({ command, label, tag }) => {
       globalThis.fnoxRuns.set(
         label,
-        globalThis.fnoxClient.run(['bash', '-c', command], { cwd: '/' }).then(
+        globalThis.fnoxClient.run(['bash', '-c', command], { cwd: '/', tag }).then(
           ({ status, stdout, stderr }) => ({
             code: String(status),
             out: `${stdout ?? ''}${stderr ?? ''}`.trim(),
@@ -33,7 +34,7 @@ export async function start(page, command, label) {
         )
       );
     },
-    { command, label }
+    { command, label, tag: terminalTag('fnox') }
   );
 }
 

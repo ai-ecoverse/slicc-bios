@@ -45,7 +45,10 @@ function oauthTab(t) {
       pair = { placeholders: [PLACEHOLDER], scrub: { needed: true, version: 1, ready: true } };
     },
     capabilities: () =>
-      tab.vault.sealed({ op: 'capabilities', caller: { pid: 7, uid: 0, tag: 'cone' } }),
+      tab.vault.sealed({
+        op: 'capabilities',
+        caller: { pid: 7, uid: 0, user: 'root', tag: 'cone' },
+      }),
   };
 }
 

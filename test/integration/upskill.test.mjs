@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import { boot } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeRegistry, localRelease, REMOTES } from './fake-npm.mjs';
+import { runAs } from './run-as.mjs';
 
 const UPSKILL = '@ai-ecoverse/gh-upskill';
 const TOOLS = `/opt/slicc/tools/node_modules/${UPSKILL}`;
@@ -103,21 +104,19 @@ async function client(page) {
 async function start(page, command, label, user = null) {
   await client(page);
   await page.evaluate(
-    ({ command, label, user }) => {
+    ({ command, label, options }) => {
       globalThis.upskillRuns.set(
         label,
-        globalThis.upskillClient
-          .run(['bash', '-c', command], user ? { cwd: `/home/${user}`, user } : { cwd: '/' })
-          .then(
-            ({ status, stdout, stderr }) => ({
-              code: String(status),
-              out: `${stdout ?? ''}${stderr ?? ''}`.trim(),
-            }),
-            (error) => ({ code: 'error', out: error.message })
-          )
+        globalThis.upskillClient.run(['bash', '-c', command], options).then(
+          ({ status, stdout, stderr }) => ({
+            code: String(status),
+            out: `${stdout ?? ''}${stderr ?? ''}`.trim(),
+          }),
+          (error) => ({ code: 'error', out: error.message })
+        )
       );
     },
-    { command, label, user }
+    { command, label, options: runAs(user) }
   );
 }
 

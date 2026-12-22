@@ -1,3 +1,5 @@
+import { identifiedUid } from './users.js';
+
 export const REFUSED =
   "The clipboard needs SLICC's tab to be in front, and clipboard access allowed";
 
@@ -8,14 +10,16 @@ function refused(error) {
 
 export function clipboardHook(board = () => navigator.clipboard) {
   return {
-    read: async () => {
+    read: async (stamp) => {
+      await identifiedUid(stamp);
       try {
         return await board().readText();
       } catch (error) {
         return refused(error);
       }
     },
-    write: async (text) => {
+    write: async (text, stamp) => {
+      await identifiedUid(stamp);
       try {
         await board().writeText(text);
       } catch (error) {

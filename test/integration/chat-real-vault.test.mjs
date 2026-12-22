@@ -13,6 +13,7 @@ import {
   previewed,
   signIns,
 } from './chat-fixture.mjs';
+import { runAs } from './run-as.mjs';
 
 const VAULT_PREVIEW = 'https://vault-preview.sliccy.ai';
 
@@ -45,15 +46,12 @@ test('on a pull request’s preview with the real vault, a CIMD sign-in in Setti
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
   const shell = (command, user) =>
     page.evaluate(
-      async ({ command, user }) => {
+      async ({ command, options }) => {
         const client = await globalThis.sliccKernelClient();
-        const { status, stdout, stderr } = await client.run(
-          ['bash', '-c', command],
-          user ? { cwd: `/home/${user}`, user } : { cwd: '/root' }
-        );
+        const { status, stdout, stderr } = await client.run(['bash', '-c', command], options);
         return { status, stdout: stdout ?? '', out: `${stdout ?? ''}${stderr ?? ''}` };
       },
-      { command, user }
+      { command, options: runAs(user, '/root') }
     );
   const sealed = async (request, user) => {
     const { stdout } = await shell(

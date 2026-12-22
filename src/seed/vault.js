@@ -1,9 +1,10 @@
 import { vaultCause } from './causes.js';
-import { kernelOAuthOp, oauthRelay } from './kernel-oauth.js';
+import { kernelOAuthOp, oauthError, oauthRelay } from './kernel-oauth.js';
 import { policyDependent } from './policy.js';
 import { ScrubWorkers } from './scrub-receipts.js';
 import { askRelay } from './secrets.js';
 import { production } from './site.js';
+import { UNIDENTIFIED, unidentified } from './users.js';
 
 export const VAULT = 'https://vault.sliccy.ai';
 export const PREVIEW = 'https://vault-preview.sliccy.ai';
@@ -475,6 +476,13 @@ function restrictedSealed(rest, policyReady, framed) {
   return null;
 }
 
+function identifiedRelay(relay) {
+  return async (req, context) => {
+    if (!unidentified(req?.caller)) return relay(req, context);
+    return kernelOAuthOp(req?.op) ? oauthError('EACCES') : refusal('EACCES', UNIDENTIFIED);
+  };
+}
+
 export function sealedRelay({
   call,
   forward,
@@ -488,8 +496,8 @@ export function sealedRelay({
   generation,
 }) {
   const oauth = oauthRelay({ call, barrier, generation });
-  return async (req, { signal } = {}) => {
-    const { caller, ...rest } = req ?? {};
+  return identifiedRelay(async (req, { signal } = {}) => {
+    const { caller, ...rest } = req;
     if (kernelOAuthOp(rest.op)) return oauth(rest, caller, signal);
     const restricted = restrictedSealed(rest, policyReady, framed);
     if (restricted) return restricted;
@@ -519,7 +527,7 @@ export function sealedRelay({
     } catch (error) {
       return refusal(error.code, error.message);
     }
-  };
+  });
 }
 
 function vaultState(now) {

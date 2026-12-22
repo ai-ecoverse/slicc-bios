@@ -12,7 +12,7 @@ const PLACEHOLDER = `fnox_proxy_${'e'.repeat(24)}`;
 const VALUE = 'synthetic-link-credential-0451';
 const STORED = 'synthetic-stored-mcp-value-0451';
 const REDACTED = '[redacted:SYNTHETIC]';
-const CALLER = { pid: 7, ppid: 1, uid: 0, gid: 0, groups: [0], users: 'enforce' };
+const CALLER = { pid: 7, ppid: 1, uid: 0, user: 'root', gid: 0, groups: [0], users: 'enforce' };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const deferred = () => Promise.withResolvers();

@@ -8,7 +8,7 @@ export const PLACEHOLDER = `fnox_proxy_${'b'.repeat(24)}`;
 
 export const request = {
   v: 1,
-  caller: { pid: 7, ppid: 1, uid: 0, gid: 0, users: 'enforce', tag: 'cone' },
+  caller: { pid: 7, ppid: 1, uid: 0, user: 'root', gid: 0, users: 'enforce', tag: 'cone' },
   method: 'POST',
   url: 'https://mcp.example.test/mcp',
   headers: [['Authorization', `Bearer ${PLACEHOLDER}`]],

@@ -3,6 +3,7 @@ import { HID_SWITCH, hidLive } from './hid.js';
 import { MIDI_SWITCH, midiLive } from './midi.js';
 import { plugged, programOf, requesterOf, who } from './requests.js';
 import { closing, USB_SWITCH, usbLive } from './usb.js';
+import { identifiedUid } from './users.js';
 
 export const SERIAL_SWITCH = { key: 'serial', label: 'Serial ports' };
 export const SERIAL_LABEL = 'Serial port open';
@@ -98,7 +99,12 @@ export function serialPorts({ create, switches, clicks, live }) {
   return {
     kinds: devices.kinds,
     handlers: plugged(devices, serialPrompts(devices), undefined, guard),
-    devices: { open: (request) => devices.devices.open(request) },
+    devices: {
+      async open(request) {
+        await identifiedUid(request.stamp);
+        return devices.devices.open(request);
+      },
+    },
     nodes(kernel) {
       try {
         return devices.devices.nodes(kernel);

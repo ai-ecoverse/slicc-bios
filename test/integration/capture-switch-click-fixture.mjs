@@ -27,9 +27,9 @@ export const SCOOP = { uid: 1001, tag: JSON.stringify({ kind: 'agent', agentId: 
 
 export const TERMINAL = { uid: 0, tag: JSON.stringify({ kind: 'user', where: 'terminal:2' }) };
 
-export const GUEST = { ...CONE, tags: ['slicc-taint:guest-seat-1'] };
+export const GUEST = { ...CONE, tags: [CONE.tag, 'slicc-taint:guest-seat-1'] };
 
-export const OTHER_GUEST = { ...CONE, tags: ['slicc-taint:guest-seat-2'] };
+export const OTHER_GUEST = { ...CONE, tags: [CONE.tag, 'slicc-taint:guest-seat-2'] };
 
 export const STILL = { type: 'image/png' };
 

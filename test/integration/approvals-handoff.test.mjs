@@ -51,7 +51,7 @@ const ask = (id, fields = {}) => ({
   argv: ['/usr/local/bin/job', '--long'],
   user: 'cone',
   uid: 1000,
-  tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+  tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
   target: 'root',
   cwd: '/',
   createdAt: Date.now(),
@@ -397,7 +397,7 @@ test('browser: when the owner tab closes, the tab that takes over keeps a timed-
       const tried = await client.run(['bash', '-c', `sudo ${path} </dev/null`], {
         user: 'cone',
         cwd: '/',
-        tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+        tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
       });
       const got = captured.find((entry) => entry.argv[0] === path);
       if (!got) throw new Error(tried.stderr || tried.stdout || `no sudo request for ${path}`);

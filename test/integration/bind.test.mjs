@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { actPackage, boot, ready, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
+import { runAs } from './run-as.mjs';
 
 const chrome = await launch({ timeout: 120000, intercept: [] });
 const registry = await fakeCatalog(chrome.cdp);
@@ -25,16 +26,15 @@ const rows = (page) =>
 async function sh(page, line, user = 'root') {
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
   return page.evaluate(
-    async ([line, user]) => {
+    async ([line, options]) => {
       globalThis.bindClient ??= await globalThis.sliccKernelClient();
-      const options = user === 'root' ? { cwd: '/' } : { cwd: `/home/${user}`, user };
       const { status, stdout, stderr } = await globalThis.bindClient.run(
         ['bash', '-c', line],
         options
       );
       return `${stdout ?? ''}${stderr ?? ''}status=${status}`;
     },
-    [line, user]
+    [line, runAs(user)]
   );
 }
 
