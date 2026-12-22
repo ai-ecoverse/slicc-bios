@@ -7,6 +7,7 @@ import { ASSETS, EXPORTER, retired } from './sw/six.js';
 import { nodeStub } from './sw/stubs.js';
 import { transform } from './sw/transform.js';
 
+import { KERNEL_WORKER_POLICY } from './sw/kernel-worker-policy.js';
 import { BROWSERS, freshPin, releaseLock } from './sw/lock.js';
 import { NEEDS_CONNECTION, RESTORE, usable } from './sw/offline.js';
 import { ranged } from './sw/range.js';
@@ -67,6 +68,7 @@ const PANEL_FRAME = {
     "frame-ancestors 'self' chrome-extension://akjjllgokmbgpbdbmafpiefnhidlmbgf",
 };
 const framing = (at) => (at === PANEL_PAGE ? PANEL_FRAME : {});
+const KERNEL_WORKER = /\/@ai-ecoverse\/+slicc-kernel\/+dist\/+[\w-]+-worker\.js$/;
 const SCOPE = new URL(self.registration.scope).pathname;
 const BIOS = `/${new URL('./', self.location).pathname.slice(SCOPE.length)}`;
 const BIOS_URL = new URL('./', self.location).href;
@@ -331,15 +333,29 @@ function respond(body, type, origin, status = 200, extra = {}) {
   return new Response(body, { status, headers: { ...headers, ...unkept(type), ...extra } });
 }
 
-function unkeptDocument(response, request) {
-  if (request.destination !== 'document' || response.type === 'opaqueredirect') return response;
+function amended(response, amend) {
+  if (response.type === 'opaqueredirect') return response;
   const headers = new Headers(response.headers);
-  for (const [name, value] of Object.entries(UNKEPT)) headers.set(name, value);
+  amend(headers);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
+}
+
+function unkeptDocument(response, request) {
+  if (request.destination !== 'document') return response;
+  return amended(response, (headers) => {
+    for (const [name, value] of Object.entries(UNKEPT)) headers.set(name, value);
+  });
+}
+
+function policed(response, request) {
+  if (!KERNEL_WORKER.test(new URL(request.url).pathname)) return response;
+  return amended(response, (headers) =>
+    headers.append('content-security-policy', KERNEL_WORKER_POLICY)
+  );
 }
 
 const PATIENCE = 30000;
@@ -725,8 +741,8 @@ self.addEventListener('fetch', (event) => {
     );
   } else if (servable(request)) {
     event.respondWith(
-      answer(request, (asked, controller) =>
-        serve(asked, controller, clientId, event.resultingClientId)
+      answer(request, async (asked, controller) =>
+        policed(await serve(asked, controller, clientId, event.resultingClientId), asked)
       )
     );
   }
