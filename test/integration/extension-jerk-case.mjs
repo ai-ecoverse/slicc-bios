@@ -11,6 +11,7 @@ import { exerciseReceipt, requires, SetupFailure, setupStep } from './jerk-recei
 import { provider } from './native-jerk-provider.mjs';
 import { display, front, stableExtension, unpacked } from './real-extension.mjs';
 import { realVault } from './real-vault.mjs';
+import { ownCandidate } from './wasi-pnpm-candidate.mjs';
 
 const host = 'receipt-fixture.sliccy.ai';
 const origin = `https://${host}`;
@@ -36,6 +37,7 @@ async function exercise(home, mode, version, digest) {
   });
   mark('zip-verified');
   const site = await setupStep('bios-site', () => serve({ aliases: [['/os/', 'src/seed/']] }));
+  await ownCandidate(site, origin);
   const tls = await setupStep('bios-site', () =>
     front({ url: new URL(site.url) }, { onlyHost: host, record: false })
   );

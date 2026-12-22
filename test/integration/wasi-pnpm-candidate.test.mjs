@@ -64,12 +64,17 @@ const checked = (page) =>
 
 const version = async (page) => JSON.parse(await read(page, `${PNPM}/package.json`)).version;
 
+const DEBUG = '() => { globalThis.sliccKernelDebug = true; }';
+
 const steady = (text) =>
   text
-    .replace(/\/v11\/[^/\s]+-[0-9a-f]+-\d+/g, '/v11/<install>')
-    .replace(/Done in [\d.]+m?s/g, 'Done in <time>')
-    .replace(/^Progress: .*(?<!, done)\n/gm, '')
-    .replace(/^Downloading .*\n/gm, '');
+    .replace(/^\S*\/v11\/\S+ +\| /gm, '')
+    .replace(/\/v11\/\S+?-[0-9a-f]+-\d+/g, '/v11/<install>')
+    .replace(/Done in .+? using/g, 'Done in <time> using')
+    .replace(/^Done in .+$/gm, 'Done')
+    .replace(/ \((?:verified|\d+ entr)[^)]*\)/g, '')
+    .replace(/^Progress: .*(?<!, done)(?:\n|$)/gm, '')
+    .replace(/^Downloading .*(?:\n|$)/gm, '');
 
 async function facts(page) {
   const both = {};
@@ -140,6 +145,7 @@ test('the unpublished wasi-pnpm build replaces the published one in a running se
   timeout: 60 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
+  await page.init(DEBUG);
   offer({ [XXD]: HEX });
   deployed(chrome.overrides, PINS[PUBLISHED]);
   await boot(page, PROMPTS);
@@ -192,6 +198,7 @@ test('the BIOS installs the unpublished wasi-pnpm build over the published one a
   timeout: 20 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
+  await page.init(DEBUG);
   await page.init('() => { globalThis.sliccTools = false; }');
   deployed(chrome.overrides, PINS[PUBLISHED]);
   await boot(page, PROMPTS, { tools: false });
