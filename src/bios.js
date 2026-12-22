@@ -331,6 +331,7 @@ await step('seed', async () => {
     'kernel-oauth.js',
     'pair.js',
     'placeholders.js',
+    'pnpm-events.js',
     'policy.js',
     'projects.js',
     'present.js',
@@ -386,23 +387,19 @@ await step('seed', async () => {
   ];
   const from = new URL('seed/', import.meta.url).href;
   const install = seedInstaller();
-  const {
-    bytes,
-    repaired: changed,
-    stopped: kept,
-  } = await install({
+  const seeded = await install({
     from,
     to: 'os/',
     files,
     sources: { 'semver.js': '../sw/semver.js', 'seven-rule.js': '../sw/seven-rule.js' },
     source: 'os',
   });
-  repaired.push(...changed);
-  stopped.push(...kept);
+  repaired.push(...seeded.repaired);
+  stopped.push(...seeded.stopped);
   await install({ from, to: 'opt/slicc/', files: ['os-release'] }).catch((error) =>
     console.warn(`os-release: ${error.message}`)
   );
-  return `os/{${files.join(',')}} ${size(bytes)}${fixed(changed)}`;
+  return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
 });
 
 const root = new URL('/', import.meta.url);
