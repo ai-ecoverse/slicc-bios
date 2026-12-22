@@ -50,8 +50,9 @@ function recordStarts(lock) {
   note({ loaded: location.pathname });
 }
 
-async function opened(t, throttle, { chrome, countStarts }) {
+async function opened(t, throttle, { chrome, countStarts }, broken = null) {
   const page = await chrome.page(t);
+  if (broken) chrome.overrides.set('/seed/refused-start.js', broken);
   await page.init(countStarts);
   await page.init(`() => (${recordStarts})(${JSON.stringify(LOCK)})`);
   await boot(page);
@@ -125,11 +126,12 @@ export async function broken(t, name, fixture, runs) {
     'utf8'
   );
   if (!source.includes(SKIP)) throw new Error('refused-start.js changed');
-  fixture.chrome.overrides.set(
-    '/seed/refused-start.js',
+  const page = await opened(
+    t,
+    1,
+    fixture,
     `${source.replace(SKIP, 'skips += 1; return skips === 1 && sameStart(refusedFor, key);')}\nlet skips = 0;\n`
   );
-  const page = await opened(t, 1, fixture);
   const served = await page.evaluate(async () => (await fetch('/os/refused-start.js')).text());
   if (!served.includes('let skips = 0;')) throw new Error('seven is not broken');
   let caught = 0;
