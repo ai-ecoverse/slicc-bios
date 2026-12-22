@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BETA, CERTIFIED, INSTALLED, NAME, seven } from './beta-drop-fixture.mjs';
+import { memoryRoot } from '@ai-ecoverse/slicc-kernel/node';
+import { write } from '../../src/seed/update.js';
+import {
+  BETA,
+  CERTIFIED,
+  INSTALLED,
+  integrity,
+  lockOf,
+  NAME,
+  seven,
+} from './beta-drop-fixture.mjs';
+import { fakeNpm } from './npm-fixture.mjs';
 
 const reason =
   'a skill folder with more than 500 files or 8 MiB can be left out of the prompt; the next version fixes it';
@@ -38,10 +49,52 @@ test('npm metadata for a different version cannot mark the installed agent beta 
     manifest = { name: NAME, version };
     await world.betas.set(true);
     const row = world.updates.get('agent');
-    assert.equal(row.npm.state, 'failed');
-    assert.match(row.npm.reason, /npm gave no version/);
+    if (!version) {
+      assert.equal(row.npm.state, 'failed');
+      assert.match(row.npm.reason, /npm gave no version/);
+    } else assert.deepEqual(row.npm, { state: 'current', latest: CERTIFIED });
     assert.equal(row.error, null);
   }
+  assert.deepEqual([world.installs, world.restarts], [[], []]);
+});
+
+test('an unavailable running beta manifest clears its warning and does not hide a newer offer', async (t) => {
+  const latest = '8.99.1';
+  const tarball = integrity(latest);
+  const answers = new Map();
+  const npm = fakeNpm(
+    [
+      { name: NAME, version: BETA, deprecated: 'no longer supported' },
+      {
+        name: NAME,
+        version: latest,
+        served: tarball,
+        subject: tarball,
+        built: { repository: 'ai-ecoverse/slicc-agent', path: '.github/workflows/ci.yml' },
+      },
+    ],
+    { answers }
+  );
+  const root = memoryRoot();
+  t.mock.getter(globalThis, 'navigator', () => ({
+    storage: { getDirectory: async () => root },
+    locks: { request: (_name, run) => run() },
+  }));
+  const kernel = {
+    run: async (_argv, { cwd }) => {
+      await write(root, `${cwd.slice(1)}/pnpm-lock.yaml`, lockOf(latest));
+      return { status: 0 };
+    },
+  };
+  const world = await seven(t, { root, kernel, certs: async () => ({}), fetcher: npm.fetcher });
+  await world.betas.set(true);
+  assert.match(world.updates.get('agent').error, /no longer supported/);
+  answers.set(`https://registry.npmjs.org/${NAME}/${BETA}`, [404]);
+  await world.betas.check();
+  const row = world.updates.get('agent');
+  assert.equal(row.error, null);
+  assert.deepEqual([row.npm.state, row.npm.latest], ['offered', latest]);
+  assert.ok(row.actions.includes('install-beta'));
   assert.deepEqual([world.installs, world.restarts], [[], []]);
 });
 

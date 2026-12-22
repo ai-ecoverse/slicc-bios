@@ -236,7 +236,7 @@ async function published(ctx, version = 'latest') {
 
 async function checkRunning(ctx, version, latest) {
   if (!version || withheld(version)) return;
-  const doc = version === latest.version ? latest : await published(ctx, version);
+  const doc = version === latest.version ? latest : await published(ctx, version).catch(() => null);
   ctx.deprecated = { version, reason: deprecation(AGENT.name, version, doc) };
 }
 
@@ -246,8 +246,7 @@ async function look(ctx) {
   const doc = await published(ctx);
   const latest = doc.version;
   const reason = withheld(latest) ?? deprecation(AGENT.name, latest, doc);
-  if (reason) await checkRunning(ctx, record?.version, doc).catch(() => {});
-  else await checkRunning(ctx, record?.version, doc);
+  await checkRunning(ctx, record?.version, doc);
   if (reason) return { npm: { state: 'not-offered', latest, reason }, offer: null };
   const running = record?.version ?? (await ctx.installed()) ?? deployed.pin;
   if (compare(latest, deployed.pin) <= 0 || compare(latest, running) <= 0)
