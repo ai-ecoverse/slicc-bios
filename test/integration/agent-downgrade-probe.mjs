@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { agentUp, boot } from './bios.mjs';
+import { agentUp, boot, ready } from './bios.mjs';
 
 const LOCK = 'slicc-agent-install';
 
@@ -126,10 +126,12 @@ export async function broken(t, name, fixture, runs) {
   );
   if (!source.includes(SKIP)) throw new Error('refused-start.js changed');
   fixture.chrome.overrides.set(
-    '/os/refused-start.js',
+    '/seed/refused-start.js',
     `${source.replace(SKIP, 'skips += 1; return skips === 1 && sameStart(refusedFor, key);')}\nlet skips = 0;\n`
   );
   const page = await opened(t, 1, fixture);
+  const served = await page.evaluate(async () => (await fetch('/os/refused-start.js')).text());
+  if (!served.includes('let skips = 0;')) throw new Error('seven is not broken');
   let caught = 0;
   for (let at = 1; at <= runs; at += 1) {
     const failed = await row(page, fixture);
@@ -174,4 +176,42 @@ export async function late(t, fixture, delays) {
     );
     await marker(page, null);
   }
+}
+
+export async function flood(t, fixture, runs) {
+  const { chrome, notStarted } = fixture;
+  const page = await opened(t, 1, fixture);
+  let heard = [];
+  chrome.cdp.on(({ method, params }) => {
+    const text = method === 'Runtime.consoleAPICalled' ? String(params.args[0]?.value) : '';
+    if (text.includes('flood')) heard.push(Number(text.split(' ').at(-1)));
+  });
+  let lossy = 0;
+  for (let at = 1; at <= runs; at += 1) {
+    heard = [];
+    const before = await notStarted(page);
+    await page.evaluate(() => {
+      let sent = 0;
+      let last = 0;
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        if (performance.now() - last >= 1) {
+          last = performance.now();
+          sent += 1;
+          console.warn(`the agent did not start: flood ${sent}`);
+        }
+        port2.postMessage(0);
+      };
+      port2.postMessage(0);
+    });
+    await page.goto('/');
+    await ready(page);
+    const counted = (await notStarted(page)) - before;
+    const lost = counted - heard.length;
+    if (lost > 0) lossy += 1;
+    console.log(
+      `probe: flood ${at}: the page counted ${counted}, the console showed ${heard.length}, last heard ${heard.at(-1)}, lost ${lost}`
+    );
+  }
+  console.log(`probe: flood: ${lossy} of ${runs} navigations lost console lines the page counted`);
 }
