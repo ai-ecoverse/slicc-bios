@@ -40,9 +40,12 @@ export function typed(stamp) {
   );
 }
 
+const ofGuest = ({ agentId }) => typeof agentId === 'string' && agentId.startsWith('guest:');
+
 export function asker(stamp) {
   const agent = tagsOf(stamp).find((tag) => tag?.kind === 'agent');
   if (!agent) return 'A program';
+  if (ofGuest(agent)) return 'A guest’s program';
   return typeof agent.agentId === 'string' ? `The agent ${agent.agentId}` : 'The agent';
 }
 
@@ -390,6 +393,7 @@ export function capturing(kind, options, prompt = null) {
 
 export function who(stamp) {
   const agent = tagsOf(stamp).find((tag) => tag?.kind === 'agent');
+  if (agent && ofGuest(agent)) return 'a guest';
   if (agent)
     return typeof agent.agentId === 'string' ? agent.agentId.replace(/^cone:/, '') : 'the agent';
   return typed(stamp) ? 'a terminal' : 'a program';
@@ -574,6 +578,7 @@ export function captures({
   const asking = async (request, capture, prompt, gesture) => {
     const { stamp, signal } = request;
     if (capture.whats.length) await demandUid(stamp, 'capture', { said: NO_CAPTURE });
+    if (capture.listing) await demandUid(stamp, 'listing');
     const answer = capture.asks ? await asked(request, capture) : null;
     if (signal?.aborted) throw signal.reason;
     if (answer === null) {

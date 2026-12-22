@@ -1,3 +1,4 @@
+import { asksForGuest, demoteGuests, guestAgent, guestUsers, RESERVED, refused } from './guests.js';
 import { production } from './site.js';
 import { agentTag, tagsOf } from './tags.js';
 
@@ -56,9 +57,8 @@ export async function userOf(uid) {
   return (await directory?.list())?.find((entry) => entry.uid === uid)?.name;
 }
 
-function refused(text) {
-  return Object.assign(new Error(`bios refuses ${text}`), { code: 'EPERM' });
-}
+const privileged = (group) =>
+  group === 'sudo' || DEVICES.includes(group) || agentFor(group) !== null;
 
 function agentUser(name) {
   if (!agentFor(name))
@@ -89,7 +89,9 @@ function spec({ name, home, groups: asked = [], umask, homeGroup, homeMode }) {
   };
 }
 
-export function kernelSource(kernel, requests) {
+export function kernelSource(kernel, requests, attach) {
+  const guests = guestUsers({ kernel, requests, attach, privileged });
+  const { supports } = guests;
   const bound = requests ? { requests } : {};
   const connect = (options) => {
     if (options === undefined || options === null || !('user' in options))
@@ -97,13 +99,14 @@ export function kernelSource(kernel, requests) {
     const { user, agentId } = options;
     if (typeof user !== 'string')
       throw refused(`${agentId ?? 'an agent'} as a kernel user that isn't a name`);
+    if (asksForGuest(options)) return guests.connect(options);
     if (agentFor(user) !== agentId) {
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     }
     return kernel.connect({ user, tag: agentTag(agentId), ...bound });
   };
   const users = kernel.users;
-  if (!users || users.mode === 'off') return { connect };
+  if (!users || users.mode === 'off') return { connect, supports };
   const shareMounts = async (name) => {
     if (name === 'cone' || !agentFor(name)) return;
     try {
@@ -112,9 +115,11 @@ export function kernelSource(kernel, requests) {
   };
   return {
     connect,
+    supports,
     users: {
       mode: users.mode,
       add: async (asked) => {
+        if (RESERVED.test(asked.name)) return guests.add(asked);
         const added = await users.add(spec(asked));
         await shareMounts(asked.name);
         return added;
@@ -135,6 +140,8 @@ export async function deviceGroups(kernel) {
   if (!kernel.users || kernel.users.mode === 'off') return [];
   for (const [group, gid] of Object.entries(DEVICE_GROUPS)) await kernel.groups.add(group, { gid });
   const users = await kernel.users.list();
+  const guests = users.map(({ name }) => name).filter(guestAgent);
+  await demoteGuests(kernel, privileged, guests);
   const agents = users.filter((user) => agentFor(user.name));
   for (const user of agents) {
     for (const group of DEVICES) await kernel.groups.addMember(group, user.name);

@@ -1,4 +1,9 @@
-import { attachKernel, createNodeKernel, memoryRoot } from '@ai-ecoverse/slicc-kernel/node';
+import {
+  attachKernel,
+  createNodeKernel,
+  memoryRoot,
+  serveHostfsPort,
+} from '@ai-ecoverse/slicc-kernel/node';
 import { routeSudo } from '../../src/seed/approvals.js';
 import { browserHook } from '../../src/seed/cdp.js';
 import { clipboardHook } from '../../src/seed/clipboard.js';
@@ -11,6 +16,7 @@ import { serialPorts } from '../../src/seed/serial.js';
 import { agentTag } from '../../src/seed/tags.js';
 import { addCone, deviceGroups } from '../../src/seed/users.js';
 import { sealedRelay } from '../../src/seed/vault.js';
+import { memoryFolder } from './fake-crest.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
 import { sealingVault } from './ntfy-sealed-fixture.mjs';
 
@@ -27,8 +33,13 @@ export const PEOPLE = {
   'a user the owner made': { user: 'ada' },
   'a cone without its tag': { user: 'cone' },
   'a scoop with its cone’s tag': { user: 'scoop-a', tag: agentTag('cone:cone') },
+  'a guest': { user: 'guest-0123456789', tag: agentTag('guest:0123456789') },
   'the user guest-0123456789': { user: 'guest-0123456789' },
   'the user dream-notes as the agent': { user: 'dream-notes', tag: agentTag('root') },
+  'a guest with another guest’s tag': {
+    user: 'guest-0123456789',
+    tag: agentTag('guest:9876543210'),
+  },
   'a cone tagged as a guest': { user: 'cone', tag: agentTag('guest:0123456789') },
 };
 
@@ -168,6 +179,13 @@ function farExit(used) {
   };
 }
 
+async function linkedFolder(_source, { readonly }) {
+  const transport = memoryFolder({ 'a.txt': 'linked' }).transport(readonly);
+  const { port1, port2 } = new MessageChannel();
+  serveHostfsPort(port1, transport);
+  return { port: port2, capabilities: transport.capabilities };
+}
+
 async function linuxRuntime(kernel, root) {
   const name = '@test/fake-linux';
   await kernel.writeFile(
@@ -277,6 +295,10 @@ export async function rightsKernel(t, kinds, users = 'enforce') {
     },
   };
   const base = { traits: { redirectPolicy: true, encodedBodies: false }, fetch: null };
+  const requests = pageRequests({
+    kinds: Object.fromEntries(kinds.map((kind) => [kind, {}])),
+    handlers: Object.fromEntries(kinds.map((kind) => [kind, async () => 'answered'])),
+  });
   const kernel = await createNodeKernel({
     root,
     users,
@@ -285,10 +307,8 @@ export async function rightsKernel(t, kinds, users = 'enforce') {
       readText: async () => 'on the clipboard',
       writeText: async (text) => void seen.copied.push(text),
     })),
-    requests: pageRequests({
-      kinds: Object.fromEntries(kinds.map((kind) => [kind, {}])),
-      handlers: Object.fromEntries(kinds.map((kind) => [kind, async () => 'answered'])),
-    }),
+    requests,
+    hostfs: linkedFolder,
     devices: devices(),
     cdp: browserHook(),
     facades: {
@@ -329,5 +349,5 @@ export async function rightsKernel(t, kinds, users = 'enforce') {
     await kernel.writeFile(`/node_modules/rights-probe/${name}.mjs`, source);
   const run = (who, argv) =>
     bounded(kernel.run(argv, { cwd: '/', ...PEOPLE[who] }), `${argv[0]} as ${who}`, 30_000);
-  return { kernel, run, exits, seen };
+  return { kernel, requests, run, exits, seen };
 }

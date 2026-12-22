@@ -26,7 +26,11 @@ const COLUMNS = {
   processMounts: 'mounts',
 };
 
-const ASKED_ELSEWHERE = { capture: 'requests.handle', runtimes: 'serveFacade' };
+const ASKED_ELSEWHERE = {
+  capture: 'requests.handle',
+  listing: 'requests.handle',
+  runtimes: 'serveFacade',
+};
 
 const NO_PROGRAM_ASKS = [
   'hostfs',
