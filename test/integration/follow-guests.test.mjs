@@ -130,7 +130,6 @@ async function rulesAfter({ cone, owner }) {
   assert.equal(await asRoot(['crontab', '-u', cone.id, '-r']), 0);
   await owner.within(90000, (found) => !!window.deep(found), after);
   await titled(after, `${cone.name} has no guests any more`);
-  await click(`${after} [data-action=show]`);
   await owner.until((found) => !!window.deep(found), `${after} [data-action="back:1"]`);
   await shoot(owner, 'guests-rules-after', { show: 'chat', target: after });
   await click(`${after} [data-action=all]`);
