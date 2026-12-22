@@ -1,12 +1,4 @@
-import {
-  automaticCheckKeepsRefusal,
-  chrome,
-  countStarts,
-  marker,
-  markerAboveThreeRefuses,
-  notStarted,
-  refused,
-} from './agent-downgrade-fixture.mjs';
+import { readFile } from 'node:fs/promises';
 import { agentUp, boot } from './bios.mjs';
 
 const LOCK = 'slicc-agent-install';
@@ -58,7 +50,7 @@ function recordStarts(lock) {
   note({ loaded: location.pathname });
 }
 
-async function opened(t, throttle) {
+async function opened(t, throttle, { chrome, countStarts }) {
   const page = await chrome.page(t);
   await page.init(countStarts);
   await page.init(`() => (${recordStarts})(${JSON.stringify(LOCK)})`);
@@ -91,67 +83,95 @@ function told(list) {
     .join('\n    ');
 }
 
-export async function loop(t, { pairs, throttle }) {
-  const page = await opened(t, throttle);
+const lines = (page) =>
+  page.console.filter((line) => line.includes('the agent did not start')).length;
+
+export async function loop(t, fixture, { pairs, throttle }) {
+  const page = await opened(t, throttle, fixture);
   let flips = 0;
   for (let at = 1; at <= pairs; at += 1) {
     await taken(page);
-    const lines = () => page.console.filter((line) => line.includes('the agent did not start'));
     page.console.length = 0;
-    await markerAboveThreeRefuses({ page })();
-    await noted(page, 'the marker-above-3 subtest ended');
-    const afters = [];
-    const failed = await automaticCheckKeepsRefusal({ page })({
-      after: (fn) => afters.push(fn),
-    }).then(
-      () => null,
-      (error) => error.message.split('\n').at(-1)
-    );
-    await noted(page, 'the automatic-check subtest ended');
-    const said = lines().length;
-    for (const fn of afters) await fn();
+    await fixture.markerAboveThreeRefuses({ page })();
+    const failed = await row(page, fixture);
     const list = await taken(page);
     const warned = list.filter((entry) => entry.warn).length;
-    if (failed || warned !== 2) {
-      flips += 1;
-      console.log(
-        `probe: FLIP pair ${at}, throttle ${throttle}: ${failed}; ${warned} warnings in the pages, ${said} console lines\n    ${told(list)}`
-      );
-    } else if (at <= 2)
-      console.log(`probe: normal pair ${at}, throttle ${throttle}\n    ${told(list)}`);
+    if (!failed && warned === 2) continue;
+    flips += 1;
+    console.log(
+      `probe: FLIP pair ${at}, throttle ${throttle}: ${failed}; ${warned} warnings in the pages, ${lines(page)} console lines\n    ${told(list)}`
+    );
   }
   console.log(`probe: throttle ${throttle}: ${flips} flips in ${pairs} pairs`);
 }
 
-export async function held(t) {
-  const page = await opened(t, 1);
-  await taken(page);
-  await page.evaluate(() => {
-    localStorage.removeItem('slicc-os.agent-schema');
-    sessionStorage.setItem('probe-hold', '1');
-  });
-  await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
-  await refused(page);
-  await page.until(() => Boolean(window.probe.gate.key));
-  await noted(page, 'refused() returned; the boot check has not compared the profile yet');
-  await marker(page, null);
-  await noted(page, 'marker removed: the marker-above-3 subtest ended');
-  await page.evaluate(() => {
-    localStorage.removeItem('slicc-os.agent-schema');
-    window.probe.gate.holdLock = true;
-    window.probe.gate.key();
-  });
-  await page.until(() => Boolean(window.probe.gate.lock));
-  await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
-  const before = await notStarted(page);
-  await noted(page, `marker written again, before=${before}`);
-  await page.evaluate(() => window.probe.gate.lock());
-  await page.until((before) => {
-    const seen = Number(sessionStorage.getItem('slicc-test.agent-did-not-start') ?? 0);
-    return seen > before;
-  }, before);
-  await refused(page);
-  const counted = (await notStarted(page)) - before;
-  console.log(`probe: held: counted ${counted}\n    ${told(await taken(page))}`);
-  await marker(page, null);
+async function row(page, { automaticCheckKeepsRefusal }) {
+  const afters = [];
+  const failed = await automaticCheckKeepsRefusal({ page })({
+    after: (fn) => afters.push(fn),
+  }).then(
+    () => null,
+    (error) => error.message.split('\n').filter(Boolean).slice(-3).join(' / ').slice(0, 300)
+  );
+  for (const fn of afters.reverse()) await fn();
+  return failed;
+}
+
+const SKIP = 'return sameStart(refusedFor, key);';
+
+export async function broken(t, name, fixture, runs) {
+  const source = await readFile(
+    new URL('../../src/seed/refused-start.js', import.meta.url),
+    'utf8'
+  );
+  if (!source.includes(SKIP)) throw new Error('refused-start.js changed');
+  fixture.chrome.overrides.set(
+    '/os/refused-start.js',
+    `${source.replace(SKIP, 'skips += 1; return skips === 1 && sameStart(refusedFor, key);')}\nlet skips = 0;\n`
+  );
+  const page = await opened(t, 1, fixture);
+  let caught = 0;
+  for (let at = 1; at <= runs; at += 1) {
+    const failed = await row(page, fixture);
+    if (failed) caught += 1;
+    console.log(`probe: broken seven, ${name} row, run ${at}: ${failed ?? 'passed'}`);
+  }
+  console.log(`probe: broken seven: the ${name} row failed ${caught} of ${runs} runs`);
+}
+
+export async function late(t, fixture, delays) {
+  const { marker, notStarted, refused } = fixture;
+  const page = await opened(t, 1, fixture);
+  for (const delay of delays) {
+    await taken(page);
+    await page.evaluate(() => {
+      localStorage.removeItem('slicc-os.agent-schema');
+      sessionStorage.setItem('probe-hold', '1');
+    });
+    await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
+    page.console.length = 0;
+    await refused(page);
+    await page.until(() => Boolean(window.probe.gate.key));
+    await marker(page, null);
+    await page.evaluate(() => {
+      localStorage.removeItem('slicc-os.agent-schema');
+      window.probe.gate.holdLock = true;
+      window.probe.gate.key();
+    });
+    await page.until(() => Boolean(window.probe.gate.lock));
+    await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
+    const before = await notStarted(page);
+    const said = lines(page);
+    await page.evaluate((delay) => {
+      const go = () => setTimeout(() => window.probe.gate.lock(), delay);
+      if (delay < 0) addEventListener('pagehide', () => window.probe.gate.lock());
+      else go();
+    }, delay);
+    await refused(page);
+    const counted = (await notStarted(page)) - before;
+    console.log(
+      `probe: late ${delay} ms: counted ${counted}, console lines ${lines(page) - said}, in all ${lines(page)}`
+    );
+    await marker(page, null);
+  }
 }
