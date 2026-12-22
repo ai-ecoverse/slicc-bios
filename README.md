@@ -52,7 +52,7 @@ Chat needs a model account under **Settings → Accounts**: an AWS Bedrock API k
 
 Cones are agents you talk to, each its own user. A cone starts scoops with `agent --prompt …` (wait for the answer) or `agent --async …` (report back later), and `agent send` in a `crontab` schedules work. **Settings → MCP servers** adds MCP servers by name and `https:` URL. See [slicc-agent](https://github.com/ai-ecoverse/slicc-agent).
 
-The agent installs in the background into `/opt/agent`, so boot never waits for it; a new version offers **Restart agent**, which keeps your conversation. In developer mode, Install / Update says why an agent beta isn’t offered. If you already have it, **Back to certified** returns to SLICC’s own version.
+The agent installs in the background into `/opt/agent`, so boot never waits for it; a new version offers **Restart agent**, which keeps your conversation. Developer mode doesn’t offer deprecated agent versions. Install / Update shows npm’s reason. If you already have it, **Back to certified** returns to SLICC’s own version.
 
 ### sudo and approvals
 
