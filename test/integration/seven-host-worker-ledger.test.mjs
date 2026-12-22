@@ -205,7 +205,7 @@ test('a refused UI import waits for its own repair navigation, not another tabâ€
   Object.defineProperty(request, 'destination', { value: 'script' });
   const replies = [];
   const imported = running
-    .request(path, { clientId: 'importer', request })
+    .fetchFile(path, { clientId: 'importer', request })
     .then((reply) => replies.push(reply));
   await eventually(() =>
     assert.deepEqual(
@@ -218,7 +218,9 @@ test('a refused UI import waits for its own repair navigation, not another tabâ€
   assert.deepEqual(replies, []);
   tabs[0].reject(new DOMException('navigation cancelled', 'AbortError'));
   await imported;
-  assert.deepEqual(replies, [refusal]);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].status, 500);
+  assert.equal(await replies[0].text(), `sw: ${path} was changed after SLICC installed it\n`);
 });
 
 test('a missing file that already needed repair records stopped and appends its log', async () => {
