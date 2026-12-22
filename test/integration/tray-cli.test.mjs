@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { terminalTag } from '../../src/seed/tags.js';
 import { actPackage, ready, run, screen } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { follower, model, startHub } from './fake-hub.mjs';
@@ -15,11 +16,11 @@ after(async () => {
 
 const sh = (page, command) =>
   page.evaluate(
-    (command) =>
+    ({ command, tag }) =>
       globalThis.trayClient
-        .run(['bash', '-c', command], { cwd: '/' })
+        .run(['bash', '-c', command], { cwd: '/', tag })
         .then(({ status, stdout, stderr }) => ({ status, out: `${stdout ?? ''}${stderr ?? ''}` })),
-    command
+    { command, tag: terminalTag('tray') }
   );
 
 const start = (page, command, label) =>

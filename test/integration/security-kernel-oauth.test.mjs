@@ -11,6 +11,7 @@ const caller = {
   pid: 7,
   ppid: 1,
   uid: 1001,
+  user: 'tester',
   gid: 1001,
   tag: 'test',
   groups: [27],

@@ -352,12 +352,13 @@ test('the fallback dialog says when a cone’s sudo comes from a guest’s run, 
   }
 });
 
-test('a guest’s sudo without an agent’s tag never reads as something you ran', async () => {
+test('the fallback refuses a guest’s sudo when the cone’s connection can’t be identified', async () => {
   const approvals = createApprovals({ channel: lone() });
   approvals.own();
   const answer = approvals.approve(request({ tag: 'slicc-taint:guest-1', tags: undefined }));
-  const [item] = await listed(approvals);
-  assert.deepEqual(item.requester, { kind: 'agent', name: 'cone', where: 'a guest’s run' });
-  await approvals.port.decide(item.id, 'deny');
-  assert.equal(await answer, 'deny');
+  assert.deepEqual(approvals.port.list(), []);
+  assert.deepEqual(await answer, {
+    answer: 'deny',
+    message: "sudo: SLICC can't identify this agent process",
+  });
 });

@@ -1,6 +1,7 @@
 import { explained, FORWARD_CAUSES, scopedCause, scrubExplained, vaultCause } from './causes.js';
 import { hasPlaceholder } from './placeholders.js';
 import { checkRedirect } from './redirects.js';
+import { unidentified } from './users.js';
 
 export const FORWARD_BODY_MAX = 64 * 1024 * 1024;
 export const FORWARD_CHUNK_MAX = 32 * 1024;
@@ -261,6 +262,7 @@ const routeCause = (why) =>
 function selectedFor(request, options) {
   if (request.v !== 1) throw refused('protocol-version');
   if (request.caller?.users !== 'enforce') throw refused('users-off');
+  if (unidentified(request.caller)) throw refused('unidentified');
   if (request.body !== undefined && request.bodyStream !== undefined) throw refused('body-framing');
   const epoch = options.vault.forwardEpoch();
   if (!Number.isSafeInteger(epoch) || epoch < 1)
@@ -718,6 +720,7 @@ export function createScrubForwarder({ vault, wait = SCRUB_ASK_MS }) {
       return plain();
     }
     try {
+      if (unidentified(stamp)) throw refused('unidentified', 403, undefined, SCRUBBED);
       return await scrubbedSend(await afterClassify(first, context), context);
     } catch (error) {
       await flow.cancel();

@@ -22,6 +22,7 @@ import {
   withoutArgv,
 } from './approvals-run.js';
 import { told } from './tabs.js';
+import { connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
 
 export {
   DEFAULT_MAX_AGE,
@@ -48,11 +49,9 @@ export function quote(word) {
   return SAFE.test(word) ? word : `'${String(word).replaceAll("'", `'\\''`)}'`;
 }
 
-export function requester({ user, tag }) {
-  let parsed = null;
-  try {
-    parsed = JSON.parse(tag);
-  } catch {}
+export function requester(stamp) {
+  const { user } = stamp;
+  const parsed = connectionLabel(stamp, user);
   if (parsed?.kind === 'agent' && typeof parsed.agentId === 'string') {
     return { kind: 'agent', name: user, agentId: parsed.agentId };
   }
@@ -62,6 +61,8 @@ export function requester({ user, tag }) {
   }
   return { kind: 'user', name: user };
 }
+
+const unidentifiedSudo = () => ({ answer: 'deny', message: `sudo: ${UNIDENTIFIED}` });
 
 export const BIOS_APPROVAL = 'bios:';
 
@@ -838,7 +839,8 @@ export function createApprovals({
     async adopt() {
       await adoptAll(ctx);
     },
-    approve(req, { signal } = {}) {
+    async approve(req, { signal } = {}) {
+      if (unidentified(req)) return unidentifiedSudo();
       return wait(approval(req), signal, replayOf(req)).then((decision) => {
         if (decision !== 'once') return 'deny';
         return req.timestamp === true ? { answer: 'once', timestamp: true } : 'once';
@@ -869,6 +871,7 @@ export function routeSudo({
   debug = globalThis,
 }) {
   return async (req, options = {}) => {
+    if (unidentified(req)) return unidentifiedSudo();
     const stand = debug.sliccKernelDebug === true ? debug.sliccSudoAgent : undefined;
     const owner = stand ?? agent();
     if (typeof owner?.approve !== 'function' || !(stand ?? judges())) return fallback(req, options);

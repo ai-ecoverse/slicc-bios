@@ -14,7 +14,15 @@ const elsewhere = (path) => {
   return at.href;
 };
 
-const stamp = { pid: 40, ppid: 1, uid: 1000, gid: 1000, groups: [], users: 'enforce' };
+const stamp = {
+  user: 'tester',
+  pid: 40,
+  ppid: 1,
+  uid: 1000,
+  gid: 1000,
+  groups: [],
+  users: 'enforce',
+};
 
 test('the Browser panel shows a stated intent only for a cdp hook request whose kernel stamp has clean tags', async (t) => {
   const page = await chrome.page(t);
@@ -43,9 +51,17 @@ test('the Browser panel shows a stated intent only for a cdp hook request whose 
   const rows = await page.evaluate(async (requests) => {
     const browser = document.querySelector('slicc-app').model.browser;
     const heard = [];
+    const refused = [];
     browser.on('action', (row) => heard.push(row));
     for (const [name, request] of Object.entries(requests)) {
-      const connection = await globalThis.sliccBrowserHook({ runtime: 'extension', ...request });
+      const connection = await globalThis
+        .sliccBrowserHook({ runtime: 'extension', ...request })
+        .catch((error) => {
+          if (error.name !== 'NotAllowedError') throw error;
+          refused.push(name);
+          return null;
+        });
+      if (!connection) continue;
       const action = (params) =>
         connection.send(JSON.stringify({ method: 'Slicc.action', params }));
       action({
@@ -57,17 +73,16 @@ test('the Browser panel shows a stated intent only for a cdp hook request whose 
       action({ phase: 'end', ok: true });
       connection.close();
     }
-    return { actions: browser.actions(), heard };
+    return { actions: browser.actions(), heard, refused };
   }, requests);
+  assert.deepEqual(rows.refused, ['today', 'not a list']);
   const intents = Object.fromEntries(rows.actions.map((row) => [row.agentId, row.intent ?? null]));
   assert.deepEqual(intents, {
-    today: null,
     device: null,
     'device-with-a-stamp': null,
     'users-off': null,
     tainted: null,
     'tainted-second-tag': null,
-    'not-a-list': null,
     untagged: 'Reading the page for untagged',
     trusted: 'Reading the page for trusted',
   });

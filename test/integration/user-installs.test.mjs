@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { actPackage, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
+import { runAs } from './run-as.mjs';
 
 const XXD = '@ai-ecoverse/wasm-xxd';
 const DIG = '@ai-ecoverse/wasi-dig';
@@ -30,16 +31,15 @@ function offer(xxd) {
 async function sh(page, line, user = 'root') {
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
   return page.evaluate(
-    async ([line, user]) => {
+    async ([line, options]) => {
       globalThis.installsClient ??= await globalThis.sliccKernelClient();
-      const options = user === 'root' ? { cwd: '/' } : { cwd: `/home/${user}`, user };
       const { status, stdout, stderr } = await globalThis.installsClient.run(
         ['bash', '-c', line],
         options
       );
       return `${stdout ?? ''}${stderr ?? ''}status=${status}`;
     },
-    [line, user]
+    [line, runAs(user)]
   );
 }
 

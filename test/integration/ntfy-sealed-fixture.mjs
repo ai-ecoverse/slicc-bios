@@ -7,7 +7,7 @@ import { NTFY } from '../../src/seed/ntfy.js';
 import { createVault } from '../../src/seed/vault.js';
 import { eventually } from './bios.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
-import { gatewayOf, opened, seven } from './ntfy-gateway-fixture.mjs';
+import { CONE, gatewayOf, opened, seven } from './ntfy-gateway-fixture.mjs';
 
 export const SEVEN = 'https://seven.sliccy.ai';
 
@@ -291,11 +291,11 @@ export async function sealedPath(t) {
   for (const [name, source] of Object.entries(PROGRAMS))
     await kernel.writeFile(`/node_modules/ntfy-probe/${name}.mjs`, source);
   const setup = async (stamp) => opened(await made.ask({ op: 'ntfy' }, stamp));
+  const options = (user) => ({ cwd: '/', user, ...(user === 'cone' ? { tag: CONE.tag } : {}) });
   const pub = async (user, placeholder, topic, body) => {
     const { stdout } = await bounded(
       kernel.run(['pub', `${NTFY}/${topic}`, body], {
-        cwd: '/',
-        user,
+        ...options(user),
         env: { NTFY_AUTH: `Bearer ${placeholder}` },
       }),
       `pub as ${user}`,
@@ -307,8 +307,7 @@ export async function sealedPath(t) {
     const events = [];
     let rest = '';
     const run = kernel.run(['sub', `${NTFY}/${topic}/json`, String(connects), String(lines)], {
-      cwd: '/',
-      user,
+      ...options(user),
       env: { NTFY_AUTH: `Bearer ${placeholder}` },
       onStdout: (chunk) => {
         rest += typeof chunk === 'string' ? chunk : decoder.decode(chunk);

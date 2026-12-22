@@ -12,7 +12,7 @@ import { unfollowed } from '../../src/seed/vault.js';
 const bytes = (text) => new TextEncoder().encode(text);
 const request = {
   v: 1,
-  caller: { pid: 1, uid: 0, gid: 0, users: 'enforce' },
+  caller: { pid: 1, uid: 0, user: 'root', gid: 0, users: 'enforce' },
   method: 'POST',
   url: 'https://forward.example.test/path',
   headers: [['Authorization', `Bearer fnox_proxy_${'a'.repeat(24)}`]],

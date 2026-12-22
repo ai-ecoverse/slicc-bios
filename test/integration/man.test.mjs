@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { boot } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeRegistry, REMOTES } from './fake-npm.mjs';
+import { runAs } from './run-as.mjs';
 
 const MAN = '@ai-ecoverse/slicc-man';
 const TOOL = `/opt/slicc/tools/node_modules/${MAN}`;
@@ -46,14 +47,17 @@ await fakeRegistry(chrome.cdp, [site], [...REMOTES, 'https://raw.githubuserconte
 
 async function sh(page, command) {
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
-  return page.evaluate(async (command) => {
-    globalThis.manClient ??= await globalThis.sliccKernelClient();
-    const { status, stdout, stderr } = await globalThis.manClient.run(['bash', '-c', command], {
-      cwd: '/home/cone',
-      user: 'cone',
-    });
-    return { code: String(status), out: (stdout ?? '').trimEnd(), err: (stderr ?? '').trim() };
-  }, command);
+  return page.evaluate(
+    async ({ command, options }) => {
+      globalThis.manClient ??= await globalThis.sliccKernelClient();
+      const { status, stdout, stderr } = await globalThis.manClient.run(
+        ['bash', '-c', command],
+        options
+      );
+      return { code: String(status), out: (stdout ?? '').trimEnd(), err: (stderr ?? '').trim() };
+    },
+    { command, options: runAs('cone') }
+  );
 }
 
 test('seven ships slicc-man as one of its tools: the cone finds man, apropos, whatis and scman in /usr/bin, apropos finds a page by a word of its description and whatis and man show it, and nothing asked the docs site before the cone did', {

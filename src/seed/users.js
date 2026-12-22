@@ -1,5 +1,5 @@
 import { production } from './site.js';
-import { agentTag } from './tags.js';
+import { agentTag, tagsOf } from './tags.js';
 
 const MODES = ['off', 'report', 'enforce'];
 const KEY = 'slicc-os.users';
@@ -34,14 +34,40 @@ export function agentFor(user) {
   return null;
 }
 
-const names = new Map();
+export const UNIDENTIFIED = "SLICC can't identify this agent process";
 
-const knowUser = ({ uid, name }) => names.set(uid, name);
+let directory;
 
-export function fits(tag, uid) {
-  if (tag?.kind === 'user') return typeof tag.where === 'string';
-  if (tag?.kind !== 'agent' || typeof tag.agentId !== 'string') return false;
-  return tag.agentId === 'root' || tag.agentId === agentFor(names.get(uid));
+function fits(tag, user) {
+  if (tag?.kind === 'user')
+    return typeof tag.where === 'string' && /^(terminal|follower):.+/.test(tag.where);
+  return (
+    tag?.kind === 'agent' &&
+    (tag.agentId === 'root' || (typeof tag.agentId === 'string' && tag.agentId === agentFor(user)))
+  );
+}
+
+export function connectionLabel(stamp, user) {
+  return tagsOf(stamp)?.find((tag) => fits(tag, user));
+}
+
+export function unidentified(stamp, needsLabel = false) {
+  const user = stamp?.user;
+  const tags = tagsOf(stamp);
+  if (typeof user !== 'string' || !user || !tags) return true;
+  return (needsLabel || agentFor(user) !== null) && !tags.some((tag) => fits(tag, user));
+}
+
+export function identified(stamp) {
+  if (unidentified(stamp)) throw new DOMException(UNIDENTIFIED, 'NotAllowedError');
+}
+
+export async function identifiedUid(stamp, captureMessage) {
+  const uid = stamp?.uid;
+  const user =
+    uid === 0 ? 'root' : (await directory?.list())?.find((entry) => entry.uid === uid)?.name;
+  if (unidentified({ ...stamp, user }, !!captureMessage && uid !== 0))
+    throw new DOMException(captureMessage ?? UNIDENTIFIED, 'NotAllowedError');
 }
 
 function refused(text) {
@@ -104,7 +130,6 @@ export function kernelSource(kernel, requests) {
       mode: users.mode,
       add: async (asked) => {
         const added = await users.add(spec(asked));
-        knowUser(added);
         await shareMounts(asked.name);
         return added;
       },
@@ -120,10 +145,10 @@ export function kernelSource(kernel, requests) {
 }
 
 export async function deviceGroups(kernel) {
+  directory = kernel.users;
   if (!kernel.users || kernel.users.mode === 'off') return [];
   for (const [group, gid] of Object.entries(DEVICE_GROUPS)) await kernel.groups.add(group, { gid });
   const users = await kernel.users.list();
-  users.forEach(knowUser);
   const agents = users.filter((user) => agentFor(user.name));
   for (const user of agents) {
     for (const group of DEVICES) await kernel.groups.addMember(group, user.name);

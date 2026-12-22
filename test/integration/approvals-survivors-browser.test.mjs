@@ -48,7 +48,7 @@ test('browser: a Run now whose script leaves a background process shows it as a 
       const tried = await client.run(['bash', '-c', `sudo ${path} </dev/null`], {
         user: 'cone',
         cwd: '/',
-        tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+        tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
       });
       req = asked.find((entry) => entry.argv[0] === path);
       if (!req) throw new Error(tried.stderr || tried.stdout || `no sudo request for ${path}`);

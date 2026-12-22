@@ -36,7 +36,8 @@ const adjacency = {
   held: 'guard-engine',
   'seven-host': 'C handoff seven-rule',
   'seven-rule': 'export:S',
-  vault: 'causes kernel-oauth policy scrub-receipts secrets site',
+  vault: 'causes kernel-oauth policy scrub-receipts secrets site users',
+  causes: 'users',
   secrets: 'tags users',
   users: 'site tags',
 };

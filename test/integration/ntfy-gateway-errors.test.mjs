@@ -13,6 +13,7 @@ import {
   UNREADY,
 } from '../../src/seed/ntfy.js';
 import { SESSION_KEY } from '../../src/seed/tray.js';
+import { UNIDENTIFIED } from '../../src/seed/users.js';
 import { storage } from './full-storage-security-fixture.mjs';
 import { CONE, gatewayCalls, opened, ROOT, SCOOP, seven } from './ntfy-gateway-fixture.mjs';
 
@@ -51,7 +52,7 @@ test('bad arguments answer EINVAL, and a caller without a kernel user name EACCE
   for (const [open, text] of cases)
     assert.deepEqual(await made.ask(open), { reset: `EINVAL: ${text}` }, JSON.stringify(open));
   const nameless = { ...CONE, user: undefined };
-  assert.deepEqual(await made.ask({ op: 'ntfy' }, nameless), { reset: `EACCES: ${NO_USER}` });
+  assert.deepEqual(await made.ask({ op: 'ntfy' }, nameless), { reset: `EACCES: ${UNIDENTIFIED}` });
   for (const caller of [
     { ...CONE, user: 'a b' },
     { ...CONE, uid: undefined },

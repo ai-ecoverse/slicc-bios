@@ -74,7 +74,7 @@ export const ask = (id, fields = {}) => ({
   argv: ['/usr/local/bin/job', '--long'],
   user: 'cone',
   uid: 1000,
-  tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+  tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
   target: 'root',
   cwd: '/',
   createdAt: Date.now(),
@@ -182,7 +182,7 @@ export const forwardable = { locked: false, capabilities: { forward: 1 } };
 
 const credentialed = {
   v: 1,
-  caller: { pid: 7, uid: 0, users: 'enforce', tag: 'cone' },
+  caller: { pid: 7, uid: 0, user: 'root', users: 'enforce', tag: 'cone' },
   method: 'GET',
   url: 'https://mcp.example.test/mcp',
   headers: [['Authorization', `Bearer ${PLACEHOLDER}`]],

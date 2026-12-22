@@ -1,6 +1,7 @@
 import { protection } from './guard.js';
 import { switchedOff } from './switches.js';
-import { fits } from './users.js';
+import { tagsOf as labels } from './tags.js';
+import { identifiedUid } from './users.js';
 
 export const NOT_URL = "that isn't a URL";
 export const SCHEME = 'SLICC opens only http and https URLs';
@@ -26,17 +27,7 @@ const STEP_MS = 50;
 
 export const refused = (message) => new DOMException(message, 'NotAllowedError');
 
-function parsed(tag) {
-  try {
-    return JSON.parse(tag);
-  } catch {
-    return null;
-  }
-}
-
-export function tagsOf(stamp) {
-  return [stamp?.tag, ...(stamp?.tags ?? [])].filter((tag) => typeof tag === 'string').map(parsed);
-}
+export const tagsOf = (stamp) => labels(stamp) ?? [];
 
 export function session(stamp) {
   return JSON.stringify([stamp?.uid ?? null, stamp?.tag ?? null, stamp?.tags ?? []]);
@@ -214,6 +205,7 @@ export function pageRequests({
       const answer = Object.hasOwn(listed, request.kind) ? handlers[request.kind] : null;
       if (!answer)
         throw new DOMException(`SLICC doesn't answer ${request.kind}`, 'NotSupportedError');
+      await identifiedUid(request.stamp);
       return answer(request, { gesture });
     },
   };
@@ -584,12 +576,7 @@ export function captures({
   };
   const asking = async (request, capture, prompt, gesture) => {
     const { stamp, signal } = request;
-    if (
-      capture.whats.length &&
-      stamp?.uid !== 0 &&
-      !tagsOf(stamp).some((tag) => fits(tag, stamp?.uid))
-    )
-      throw refused(UNIDENTIFIED);
+    if (capture.whats.length) await identifiedUid(stamp, UNIDENTIFIED);
     const answer = capture.asks ? await asked(request, capture) : null;
     if (signal?.aborted) throw signal.reason;
     if (answer === null) {

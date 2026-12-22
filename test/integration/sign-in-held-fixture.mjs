@@ -126,7 +126,10 @@ export async function navigate(targetId, url) {
 export async function guarded(page, via, name) {
   await page.evaluate(
     async ([via, name]) => {
-      const connection = await globalThis.sliccBrowserHook({ runtime: via });
+      const connection = await globalThis.sliccBrowserHook({
+        runtime: via,
+        stamp: { uid: 0, user: 'root' },
+      });
       const pending = new Map();
       const events = [];
       let next = 0;

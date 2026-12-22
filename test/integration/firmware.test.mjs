@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { boot } from './bios.mjs';
 import { launch, RELEASE } from './chrome.mjs';
+import { runAs } from './run-as.mjs';
 
 const chrome = await launch({ tools: false });
 after(() => chrome.close());
@@ -16,16 +17,15 @@ const ID = '/sys/class/dmi/id';
 async function sh(page, line, user) {
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
   return page.evaluate(
-    async ([line, user]) => {
+    async ([line, options]) => {
       globalThis.firmwareClient ??= await globalThis.sliccKernelClient();
-      const options = user === 'root' ? { cwd: '/' } : { cwd: `/home/${user}`, user };
       const { status, stdout, stderr } = await globalThis.firmwareClient.run(
         ['bash', '-c', line],
         options
       );
       return { status, out: (stdout ?? '').trimEnd(), err: (stderr ?? '').trim() };
     },
-    [line, user]
+    [line, runAs(user)]
   );
 }
 

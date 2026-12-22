@@ -4,8 +4,8 @@ import { CONTROL, linkFacade, permitted, record } from '../../src/seed/facade.js
 import { facadeLeases } from '../../src/seed/lease-facade.js';
 import { leaseRequests } from '../../src/seed/lease-job.js';
 
-const stamp = { users: 'enforce', uid: 1010, groups: [27] };
-const other = { ...stamp, uid: 1011 };
+const stamp = { users: 'enforce', user: 'alice', uid: 1010, groups: [27] };
+const other = { ...stamp, user: 'bob', uid: 1011 };
 const pin = 'ab'.repeat(32);
 const jobPin = 'cd'.repeat(32);
 const start = { op: 'start', allow: 'https://example.test', for: '2m' };

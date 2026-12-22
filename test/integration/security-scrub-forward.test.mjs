@@ -62,6 +62,24 @@ test('a kernel program’s fetch without a placeholder under enforce reaches the
   assert.equal(sent.method, 'POST');
 });
 
+test('unidentified callers can fetch plain HTTP but not a registered MCP request', async (t) => {
+  const route = routes(t, {
+    answer: (data) => (data.head.url === MCP ? scrubbedReply(data) : { unmatched: true }),
+  });
+  await route.vault.welcome();
+  const caller = { pid: 2, uid: 1000, user: 'cone', users: 'enforce' };
+  assert.equal((await call(route, ITEMS, {}, caller)).status, 200);
+  await assert.rejects(call(route, MCP, {}, caller), {
+    code: 'EACCES',
+    message: refusedWith('unidentified'),
+  });
+  assert.deepEqual(
+    route.plain.sent.map(({ url }) => url),
+    [ITEMS]
+  );
+  assert.deepEqual(route.scrubbed.sent, []);
+});
+
 test('a registered answer to a kernel program asks for the body only then, sends exactly the scrubbed head and body once with manual redirects on the selected route, and scrubs the response', async (t) => {
   const route = routes(t, {
     answer: (data, n) => (n === 1 ? { needsBody: true, scope: 'registered' } : scrubbedReply(data)),

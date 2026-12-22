@@ -1,6 +1,7 @@
 import { browserOpener } from './cdp.js';
 import { protection } from './guard.js';
 import { told } from './tabs.js';
+import { labelsOf } from './tags.js';
 
 export const HOLD = 10000;
 export const FRESH = 2000;
@@ -149,17 +150,11 @@ export function intentOf(value) {
   return chars.length > INTENT_CAP ? chars.slice(0, INTENT_CAP).join('').trimEnd() : line;
 }
 
-function tagsOf(stamp) {
-  const { tag, tags } = stamp;
-  if (tags === undefined) return tag === undefined ? [] : [tag];
-  return Array.isArray(tags) && (tag === undefined || tags[0] === tag) ? tags : null;
-}
-
 export function trusted(caller) {
   if (caller?.kind !== 'kernel') return false;
   const stamp = caller.stamp;
   if (!stamp || typeof stamp !== 'object' || !TAGGING.has(stamp.users)) return false;
-  const tags = tagsOf(stamp);
+  const tags = labelsOf(stamp);
   return Boolean(tags) && tags.every((tag) => typeof tag === 'string' && !tag.startsWith(TAINT));
 }
 

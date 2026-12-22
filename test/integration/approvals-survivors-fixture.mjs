@@ -23,7 +23,7 @@ export const ask = (id) => ({
   argv: ['/usr/local/bin/job'],
   user: 'cone',
   uid: 1000,
-  tag: JSON.stringify({ kind: 'agent', agentId: 'cone' }),
+  tag: JSON.stringify({ kind: 'agent', agentId: 'cone:cone' }),
   target: 'root',
   cwd: '/',
   createdAt: Date.now(),

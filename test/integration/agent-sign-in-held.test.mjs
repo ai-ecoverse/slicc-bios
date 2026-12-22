@@ -14,7 +14,10 @@ const devtools = (path) => fetch(`http://127.0.0.1:${port}${path}`).then((r) => 
 
 async function client(page, via) {
   await page.evaluate(async (via) => {
-    const connection = await globalThis.sliccBrowserHook({ runtime: via });
+    const connection = await globalThis.sliccBrowserHook({
+      runtime: via,
+      stamp: { uid: 0, user: 'root' },
+    });
     const pending = new Map();
     const events = [];
     let next = 0;
