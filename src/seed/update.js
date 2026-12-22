@@ -1,4 +1,5 @@
 import { PNPM_IDLE } from './limits.js';
+import { satisfies } from './semver.js';
 import { BIOS } from './site.js';
 import { own } from './writers.js';
 
@@ -543,6 +544,41 @@ export async function versions(dir, names, prefix = '', reading = text) {
   return found;
 }
 
+const RUNNING = 'slicc-kernel-running:';
+
+export function kernelRuns(version) {
+  const name = `${RUNNING}${version}`;
+  return navigator.locks.request(name, { mode: 'shared' }, () => new Promise(() => {}));
+}
+
+export async function outgrown(from) {
+  const { held = [] } = (await navigator.locks.query?.()) ?? {};
+  const running = held
+    .filter(({ name }) => name.startsWith(RUNNING))
+    .map(({ name }) => name.slice(RUNNING.length));
+  if (!running.length) return new Map();
+  const { packages } = JSON.parse(await fetchText('package-lock.json', from, AGAIN));
+  const refused = ({ engines, optional }) =>
+    !optional &&
+    engines?.['slicc-kernel'] &&
+    !running.every((at) => satisfies(at, engines['slicc-kernel']));
+  return new Map(
+    Object.entries(packages)
+      .filter(([, entry]) => refused(entry))
+      .map(([path, { version }]) => [path, version])
+  );
+}
+
+const packageAt = (path) => path.slice('node_modules/'.length);
+
+export async function installedOf(paths) {
+  const root = await navigator.storage.getDirectory();
+  const found = await versions(root, paths.map(packageAt));
+  return paths.filter((path) => found[packageAt(path)]);
+}
+
+const LOCKED = 'var/lib/slicc/pnpm-lock.yaml';
+let told = null;
 let unreported = null;
 
 function changes(names, before, after) {
@@ -559,15 +595,13 @@ async function reported(root) {
   return found.length ? found : null;
 }
 
-async function install(kernel, from, report, record, ready) {
-  const root = await navigator.storage.getDirectory();
-  const lock = await fetchText('pnpm-lock.yaml', from, AGAIN);
-  if (lock === (await text(root, 'var/lib/slicc/pnpm-lock.yaml'))) return reported(root);
-  await ready();
-  const manifest = await fetchText('package.json', from, AGAIN);
-  const names = Object.keys(JSON.parse(manifest).dependencies ?? {});
-  const before = { ...(await versions(root, names, '', present)), ...unreported?.before };
-  unreported = { names, before };
+async function waiting(root, keep) {
+  const later = Object.fromEntries([...keep].map(([path, at]) => [packageAt(path), at]));
+  const names = Object.keys(later);
+  return changes(names, await versions(root, names, '', present), later);
+}
+
+async function replace(kernel, { from, report, root, lock, manifest }) {
   const { folder, cwd, flags } = project();
   await write(root, `${folder}package.json`, manifest);
   await write(root, `${folder}pnpm-lock.yaml`, lock);
@@ -587,12 +621,40 @@ async function install(kernel, from, report, record, ready) {
     await write(root, RECEIPT, JSON.stringify(written));
   }
   await pnpm(kernel, cwd, report, null, [...INSTALL, ...flags], true, STALL);
-  const base = guard.on ? { base: BASE } : {};
-  await record('packages', { from: new URL('package-lock.json', from).href, held: true, ...base });
-  await write(root, 'var/lib/slicc/pnpm-lock.yaml', lock);
+}
+
+async function install(kernel, from, report, record, ready) {
+  const root = await navigator.storage.getDirectory();
+  const lock = await fetchText('pnpm-lock.yaml', from, AGAIN);
+  const installed = await text(root, LOCKED);
+  if (lock === installed) return reported(root);
+  const keep = await outgrown(from);
+  const partly = installed?.startsWith(lock);
+  if (keep.size && partly) {
+    const found = (await reported(root)) ?? [];
+    if (told !== lock) found.push(...(await waiting(root, keep)));
+    told = lock;
+    return found.length ? found : null;
+  }
+  await ready();
+  const manifest = await fetchText('package.json', from, AGAIN);
+  const names = Object.keys(JSON.parse(manifest).dependencies ?? {});
+  const before = { ...(await versions(root, names, '', present)), ...unreported?.before };
+  unreported = { names, before };
+  if (keep.size || partly) report({ progress: null, log: '' });
+  else await replace(kernel, { from, report, root, lock, manifest });
+  await record('packages', {
+    from: new URL('package-lock.json', from).href,
+    held: true,
+    ...(guard.on ? { base: BASE } : {}),
+    keep: [...keep.keys()],
+  });
+  if (!keep.size) await write(root, LOCKED, lock);
   const found = changes(names, before, await versions(root, names, '', present));
+  const later = await waiting(root, keep);
   unreported = null;
-  return found;
+  told = lock;
+  return [...found, ...later];
 }
 
 export function update(

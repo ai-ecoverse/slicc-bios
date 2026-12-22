@@ -1,23 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
-import { compare } from '../../src/seed/packages.js';
 import { ready, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
-
-const KERNEL = 'node_modules/@ai-ecoverse/slicc-kernel';
-const PACKUMENT = 'https://registry.npmjs.org/@ai-ecoverse/slicc-kernel';
-
-async function previous(shipped) {
-  const { versions } = JSON.parse(await download(PACKUMENT));
-  const below = Object.keys(versions)
-    .filter((version) => /^\d+\.\d+\.\d+$/.test(version) && compare(version, shipped) < 0)
-    .sort(compare);
-  const version = below.at(-1);
-  assert.ok(version, `npm lists no slicc-kernel release below the shipped ${shipped}`);
-  const { tarball: resolved, integrity } = versions[version].dist;
-  return { version, resolved, integrity };
-}
+import { KERNEL, previous } from './older-kernel.mjs';
 
 const chrome = await launch({ tools: false, timeout: 120000 });
 after(() => chrome.close());
@@ -44,7 +29,7 @@ test('an update that finds the network down stops with its error, and a reload o
     readFileSync(new URL('../../src/packages/package-lock.json', import.meta.url), 'utf8')
   );
   const older = structuredClone(shipped);
-  const old = await previous(shipped.packages[KERNEL].version);
+  const old = await previous();
   older.packages[KERNEL] = { ...older.packages[KERNEL], ...old };
   t.diagnostic(
     `starts from slicc-kernel ${old.version}, shipped ${shipped.packages[KERNEL].version}`

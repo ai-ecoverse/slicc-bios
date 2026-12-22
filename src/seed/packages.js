@@ -1,4 +1,4 @@
-import { provenance, REGISTRY, satisfies } from './beta.js';
+import { provenance, REGISTRY } from './beta.js';
 import {
   folder,
   installProject,
@@ -11,9 +11,12 @@ import {
 } from './projects.js';
 import { changeRuntimes, runtimeVersion } from './runtime-project.js';
 import { FOLDER as RUNTIMES } from './runtimes.js';
+import { compare, satisfies } from './semver.js';
 import { BIOS } from './site.js';
 import { linkSkills, unlinkSkills } from './skills.js';
 import { fetchText, pnpm, pnpmAs, text, write } from './update.js';
+
+export { compare };
 
 const deployed = new URL('packages/optional/', BIOS);
 export const GLOBAL = 'home/.local/share/pnpm/global/v11';
@@ -49,34 +52,6 @@ const USER_FLAGS = [
   '--config.verify-store-integrity=true',
   '--config.minimum-release-age=0',
 ];
-
-function parts(version) {
-  const [main, ...rest] = version.split('-');
-  return { main: main.split('.').map(Number), pre: rest.length ? rest.join('-').split('.') : [] };
-}
-
-function compareIds(a, b) {
-  const numeric = /^\d+$/.test(a) && /^\d+$/.test(b);
-  if (numeric) return Number(a) - Number(b);
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-export function compare(a, b) {
-  const x = parts(a);
-  const y = parts(b);
-  for (let i = 0; i < 3; i++) {
-    const d = (x.main[i] ?? 0) - (y.main[i] ?? 0);
-    if (d) return Math.sign(d);
-  }
-  if (!x.pre.length || !y.pre.length) return Math.sign(y.pre.length - x.pre.length);
-  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
-    if (x.pre[i] === undefined) return -1;
-    if (y.pre[i] === undefined) return 1;
-    const d = compareIds(x.pre[i], y.pre[i]);
-    if (d) return Math.sign(d);
-  }
-  return 0;
-}
 
 const PACKAGE = /^ {2}'?((?:@[^/\s]+\/)?[^@'\s]+)@([^'(\s]+?)(?:\([^\n]*\))?'?:$/gm;
 
@@ -529,7 +504,7 @@ function lockKeys(lock) {
   return found;
 }
 
-export async function loadCatalog(from = deployed, { fetcher } = {}) {
+export async function loadCatalog(from = deployed, { fetcher, kernel } = {}) {
   const read = async (name) => JSON.parse(await fetchText(name, from));
   const [catalog, base, bundled, extra, certs] = await Promise.all([
     read('catalog.json'),
@@ -572,7 +547,7 @@ export async function loadCatalog(from = deployed, { fetcher } = {}) {
     offered: null,
     retired: true,
   }));
-  const have = { [KERNEL]: base.packages?.[`node_modules/${KERNEL}`]?.version ?? null };
+  const have = { [KERNEL]: kernel ?? base.packages?.[`node_modules/${KERNEL}`]?.version ?? null };
   const npm = createNpm({ base: certified, shipped, sources, bundled, have, fetcher });
   return { entries, certified, retired, npm };
 }

@@ -18,6 +18,8 @@ const locked = JSON.parse(
 
 export const SHIPPED = locked.version;
 
+export const OLDER_BASH = '5.3.0-13';
+
 const shipped = locked.integrity;
 
 const older =
@@ -25,10 +27,11 @@ const older =
 
 const files = ['package.json', 'package-lock.json', 'pnpm-lock.yaml'];
 
-async function downgrade() {
+async function downgrade(pins) {
+  const all = [[SHIPPED, OLDER_BASH], [shipped, older], ...pins];
   for (const file of files) {
     const text = await readFile(new URL(`../../src/packages/${file}`, import.meta.url), 'utf8');
-    const pinned = text.replaceAll(SHIPPED, '5.3.0-13').replaceAll(shipped, older);
+    const pinned = all.reduce((data, [from, to]) => data.replaceAll(from, to), text);
     chrome.overrides.set(`/packages/${file}`, pinned);
   }
 }
@@ -62,12 +65,12 @@ export async function row(page, id) {
   );
 }
 
-const OLDER = ['slicc:/home# ', 'slicc:/home$ '];
+export const OLDER = ['slicc:/home# ', 'slicc:/home$ '];
 
-export async function bootOlder(page) {
-  await downgrade();
+export async function bootOlder(page, pins = []) {
+  await downgrade(pins);
   await boot(page, OLDER);
-  assert.equal(await version(page), '5.3.0-13');
+  assert.equal(await version(page), OLDER_BASH);
   assert.equal((await row(page, 'bios')).state, 'current');
 }
 

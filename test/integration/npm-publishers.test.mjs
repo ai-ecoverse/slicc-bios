@@ -30,7 +30,7 @@ function releasesOf(name, change = {}) {
   }));
 }
 
-async function shipped(releases, options = {}) {
+async function shipped(releases, { kernel, ...options } = {}) {
   const { fetcher, asked } = fakeNpm(releases, options);
   const real = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -43,13 +43,26 @@ async function shipped(releases, options = {}) {
   };
   try {
     const { loadCatalog } = await import('../../src/seed/packages.js');
-    const catalog = await loadCatalog(OPTIONAL, { fetcher });
+    const catalog = await loadCatalog(OPTIONAL, { fetcher, kernel });
     const byName = new Map(catalog.entries.map((entry) => [entry.package, entry]));
     return { ...catalog, byName, asked };
   } finally {
     globalThis.fetch = real;
   }
 }
+
+test('a release that needs a newer kernel than the running one is withheld for the newest one that fits, even when the deployed base set has that kernel', async () => {
+  const lock = await readFile(new URL('../package-lock.json', OPTIONAL), 'utf8');
+  const { version } = JSON.parse(lock).packages['node_modules/@ai-ecoverse/slicc-kernel'];
+  const engines = { 'slicc-kernel': `>=${version}` };
+  const releases = [GIT, { ...GIT, version: '2.55.0-19', engines }];
+  const offered = async (kernel) => {
+    const { npm, byName } = await shipped(releases, { kernel });
+    return (await npm.offer(byName.get(GIT.name), new Map())).version;
+  };
+  assert.equal(await offered(version), '2.55.0-19');
+  assert.equal(await offered('1.129.0'), '2.55.0-18');
+});
 
 test('with no optional pins, the catalog names the publishers of slicc-jsh, mcpcat, wasi-slicc and sliccy-browser, and seven offers each at npm’s latest when its provenance passes', async () => {
   const names = Object.keys(PUBLISHERS);

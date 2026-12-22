@@ -67,7 +67,7 @@
       "allowedVersions": "!/^12\\.9\\.1-1[12]$/"
     },
     {
-      "description": "Skipped: wasm-bash 5.3.0-26 raises its kernel floor from >=1.130.2 to >=1.206.2, which seven first shipped in v3.15.1. SLICC updates the base set in place while the tab's kernel keeps running, so an install on an older kernel would lose every bash, the agent's shell included, until Reload (ai-ecoverse/slicc-bios#2876). Later versions stay allowed: a 5.3.0-27 with the same floor needs the same decision.",
+      "description": "Skipped: wasm-bash 5.3.0-26 raises its kernel floor from >=1.130.2 to >=1.206.2, so a tab that still runs an older kernel would lose every bash, the agent's shell included, when SLICC updates the base set in place (ai-ecoverse/slicc-bios#2876). Use 5.3.0-27 or later.",
       "matchPackageNames": ["@ai-ecoverse/wasm-bash"],
       "allowedVersions": "!/^5\\.3\\.0-26$/"
     },
