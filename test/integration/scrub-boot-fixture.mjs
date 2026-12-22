@@ -171,9 +171,12 @@ export const OFFLINE =
 export function kernel(network = { up: true }) {
   const ran = [];
   const started = async () => ({
-    run: async (argv, { cwd } = {}) => {
+    run: async (argv, { cwd, onStderr } = {}) => {
       ran.push({ argv: argv.join(' '), cwd });
-      if (argv[0] === 'pnpm' && !network.up) return { status: 1, stdout: '', stderr: OFFLINE };
+      if (argv[0] === 'pnpm' && !network.up) {
+        onStderr(`${OFFLINE}\n`);
+        return { status: 1 };
+      }
       return { status: 0, stdout: '', stderr: '' };
     },
     terminate() {},

@@ -1,10 +1,10 @@
 import { PNPM_IDLE } from './limits.js';
+import { follow, REPORTER } from './pnpm-events.js';
 import { satisfies } from './semver.js';
 import { BIOS } from './site.js';
 import { INSTALLER_NAME, own, releasing } from './writers.js';
 
 const deployed = new URL('packages/', BIOS);
-const LOG = 8192;
 
 async function read(dir, path) {
   const names = path.split('/');
@@ -137,38 +137,6 @@ export async function fetchText(name, from, again = 0) {
     await new Promise((resolve) => setTimeout(resolve, again));
     return fetchOnce(url);
   }
-}
-
-const UNITS = { B: 1, kB: 1e3, MB: 1e6, GB: 1e9 };
-const DOWNLOADING = /Downloading (\S+): ([\d.]+) (B|kB|MB|GB)\/([\d.]+) (B|kB|MB|GB)(, done)?/g;
-
-export function progress(output, downloads = new Map()) {
-  for (const [, name, done, unit, total, of, finished] of output.matchAll(DOWNLOADING))
-    downloads.set(name, {
-      done: Math.round(done * UNITS[unit]),
-      total: Math.round(total * UNITS[of]),
-      finished: Boolean(finished),
-    });
-  const last = [
-    ...output.matchAll(/resolved (\d+), reused (\d+), downloaded (\d+), added (\d+)/g),
-  ].at(-1);
-  const [resolved, reused, downloaded, added] = last ? last.slice(1).map(Number) : [0, 0, 0, 0];
-  if (added > 0) return { phase: 'link', done: added, total: resolved };
-  if (downloads.size) {
-    const all = [...downloads.values()];
-    const bytes = {
-      done: all.reduce((sum, item) => sum + item.done, 0),
-      total: all.reduce((sum, item) => sum + item.total, 0),
-    };
-    const total = Math.max(resolved, all.length);
-    const done = Math.min(
-      Math.max(reused + downloaded, all.filter((item) => item.finished).length),
-      total
-    );
-    return { phase: 'download', done, total, bytes };
-  }
-  if (!last) return null;
-  return { phase: 'download', done: reused + downloaded, total: resolved };
 }
 
 export const WRITER = 'bios-installer';
@@ -454,37 +422,36 @@ function watchdog(limit, command) {
 }
 
 async function pnpmAlone(kernel, cwd, report, to, argv, writer, as = null, limit = 0) {
-  let log = '';
-  const downloads = new Map();
-  report({ progress: null, log });
-  const line = writer ? hygiene(argv) : argv;
+  const events = follow();
+  report({ progress: null, log: '' });
+  const line = [...(writer ? hygiene(argv) : argv), REPORTER];
   const command = limit ? ['timeout', '-k', '10', String(CEILING), ...line] : line;
   const dog = limit ? watchdog(limit, command) : null;
-  const onStdout = (chunk) => {
+  const hear = (read) => (chunk) => {
     dog?.heard();
-    log = (log + chunk).slice(-LOG);
-    report({ progress: progress(log, downloads), log });
+    if (read(chunk)) report(events.state());
   };
+  const heard = { collect: false, onStdout: hear(events.stdout), onStderr: hear(events.stderr) };
   if (writer && guard.on) await fence(await navigator.storage.getDirectory(), cwd);
   const run = as
-    ? { cwd, ...as, onStdout }
+    ? { cwd, ...as, ...heard }
     : writer
-      ? { ...writing(cwd), onStdout }
-      : { cwd, env: TRAPS, onStdout };
+      ? { ...writing(cwd), ...heard }
+      : { cwd, env: TRAPS, ...heard };
   const ran = () => kernel.run(command, run);
-  const { status, stderr } = await (writer
-    ? writing_(kernel, writes(cwd, argv), ran)
-    : ran()
-  ).finally(() => dog?.done());
+  const { status } = await (writer ? writing_(kernel, writes(cwd, argv), ran) : ran()).finally(() =>
+    dog?.done()
+  );
   if (status) {
+    const { log, failure } = events.end();
     const late = limit && (status === 124 || status === 137);
     const reason = dog?.stalled()
       ? `pnpm wrote nothing for ${limit} s`
       : late
         ? `pnpm didn't finish within ${CEILING} s`
-        : stderr.trim() || `pnpm exited with ${status}`;
+        : failure || `pnpm exited with ${status}`;
     const error = new Error(reason);
-    error.log = (log + stderr).slice(-LOG);
+    error.log = log;
     error.to = to;
     throw error;
   }

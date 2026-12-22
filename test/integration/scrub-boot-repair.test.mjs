@@ -233,7 +233,8 @@ test("a Tailscale install whose pnpm fails keeps the lock saved before it, and t
   const network = { up: false };
   const { ran, started } = kernel(network);
   const install = () => installTailscale(started, { root: directory(files), from, locks: LOCKS });
-  const pnpm = { argv: 'pnpm install --frozen-lockfile --trust-lockfile', cwd: '/opt/tailscale' };
+  const argv = 'pnpm install --frozen-lockfile --trust-lockfile --reporter=ndjson';
+  const pnpm = { argv, cwd: '/opt/tailscale' };
   const project = () => [
     files['opt/tailscale/package.json'],
     files['opt/tailscale/pnpm-lock.yaml'],

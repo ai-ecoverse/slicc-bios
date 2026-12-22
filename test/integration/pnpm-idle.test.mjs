@@ -33,7 +33,8 @@ function quietPnpm(t) {
   useKernelFiles({
     stop: async (what) => {
       stops.push(what);
-      runs.at(-1).resolve({ status: 143, stderr: 'Terminated\n' });
+      runs.at(-1).options.onStderr('Terminated\n');
+      runs.at(-1).resolve({ status: 143 });
     },
   });
   t.after(() => useKernelFiles(null));
@@ -46,27 +47,34 @@ function quietPnpm(t) {
 }
 
 const TOOLS = idleLimit();
+const PNPM = ['pnpm', 'install', '--reporter=ndjson'];
+const event = (body) => `${JSON.stringify({ time: Date.now(), level: 'debug', ...body })}\n`;
 
 for (const [what, limit] of [
   ["the BIOS packages update's pnpm", STALL],
   ["a tools round's pnpm", TOOLS],
   ["a runtime project's pnpm", RUNTIMES],
 ])
-  test(`${what} that writes nothing for 3 min is stopped, and fails saying pnpm wrote nothing for 180 s; output restarts the count`, async (t) => {
+  test(`${what} that writes nothing for 3 min is stopped, and fails saying pnpm wrote nothing for 180 s; any event restarts the count`, async (t) => {
     const pnpmRun = quietPnpm(t);
     const ran = pnpmRun.start(limit);
     await pnpmRun.begun(1);
     const [{ command, options }] = pnpmRun.runs;
-    assert.deepEqual(command, ['timeout', '-k', '10', String(CEILING), 'pnpm', 'install']);
+    assert.deepEqual(command, ['timeout', '-k', '10', String(CEILING), ...PNPM]);
     mock.timers.tick(170_000);
-    options.onStdout('Progress: resolved 12, reused 12, downloaded 0, added 0\n');
+    options.onStderr(event({ name: 'pnpm:progress', status: 'resolved', packageId: 'a@1.0.0' }));
+    mock.timers.tick(175_000);
+    options.onStderr(event({ name: 'pnpm:a-channel-seven-does-not-know' }));
     mock.timers.tick(175_000);
     assert.deepEqual(pnpmRun.stops, []);
     mock.timers.tick(5_000);
     assert.deepEqual(pnpmRun.stops, [{ argv: command, since: 0, uid: 0 }]);
     await assert.rejects(ran, (error) => {
       assert.equal(error.message, 'pnpm wrote nothing for 180 s');
-      assert.match(error.log, /^Progress: resolved 12, .*\nTerminated\n$/);
+      assert.equal(
+        error.log,
+        'Progress: resolved 1, reused 0, downloaded 0, added 0\nTerminated\n'
+      );
       return true;
     });
   });
@@ -75,9 +83,9 @@ test('a pnpm run without an idle limit runs plain pnpm with no watchdog, however
   const pnpmRun = quietPnpm(t);
   const unbounded = pnpmRun.start(0);
   await pnpmRun.begun(1);
-  assert.deepEqual(pnpmRun.runs[0].command, ['pnpm', 'install']);
+  assert.deepEqual(pnpmRun.runs[0].command, PNPM);
   mock.timers.tick(60 * 60 * 1000);
   assert.deepEqual(pnpmRun.stops, []);
-  pnpmRun.runs[0].resolve({ status: 0, stderr: '' });
+  pnpmRun.runs[0].resolve({ status: 0 });
   await unbounded;
 });

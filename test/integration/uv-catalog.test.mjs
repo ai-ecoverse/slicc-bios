@@ -162,9 +162,9 @@ test('with root’s old uv shim installed, the panel lists Astral’s uv to inst
   ]);
   await packages.act('uv', 'install');
   assert.deepEqual(pnpm, [
-    `pnpm add -g ${PYTHON}@${PINS[PYTHON]}`,
-    `pnpm remove -g ${SHIM}`,
-    `pnpm add -g ${UV}@${PINS[UV]}`,
+    `pnpm add -g ${PYTHON}@${PINS[PYTHON]} --reporter=ndjson`,
+    `pnpm remove -g ${SHIM} --reporter=ndjson`,
+    `pnpm add -g ${UV}@${PINS[UV]} --reporter=ndjson`,
   ]);
   assert.deepEqual(rows(), [
     {
