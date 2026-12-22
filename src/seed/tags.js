@@ -28,7 +28,7 @@ export function followerTag(device) {
 
 export function followerDevice(tag) {
   try {
-    const { kind, where } = JSON.parse(tag);
+    const { kind, where } = typeof tag === 'string' ? JSON.parse(tag) : tag;
     return kind === 'user' && typeof where === 'string' && where.startsWith('follower:')
       ? where.slice('follower:'.length)
       : null;

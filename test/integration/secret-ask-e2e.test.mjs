@@ -115,22 +115,25 @@ test('^C in the terminal withdraws the sealed ask its program was waiting on: th
   );
 
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
-  await page.evaluate((tag) => {
-    globalThis.independent = null;
-    void (async () => {
-      const client = await globalThis.sliccKernelClient();
-      try {
-        globalThis.independent = await client.run(['sealed', 'ask', 'HARBOR_TOKEN'], {
-          user: 'cone',
-          tag,
-        });
-      } catch (error) {
-        globalThis.independent = { error: error.message };
-      } finally {
-        await client.close();
-      }
-    })();
-  }, AGENT);
+  await page.evaluate(
+    (tag) => {
+      globalThis.independent = null;
+      void (async () => {
+        const client = await globalThis.sliccKernelClient();
+        try {
+          globalThis.independent = await client.run(['sealed', 'ask', 'HARBOR_TOKEN'], {
+            user: 'cone',
+            tag,
+          });
+        } catch (error) {
+          globalThis.independent = { error: error.message };
+        } finally {
+          await client.close();
+        }
+      })();
+    },
+    [AGENT, 'slicc-taint:guest-1']
+  );
   const both = await waitFor(
     `an agent’s ask listed next to ${own.id}`,
     () => secrets(page),
@@ -138,8 +141,8 @@ test('^C in the terminal withdraws the sealed ask its program was waiting on: th
   );
   const other = both.find((item) => item.id !== own.id);
   assert.deepEqual(
-    [other.name, other.requester.kind, other.requester.where],
-    ['HARBOR_TOKEN', 'agent', 'cone']
+    [other.name, other.requester],
+    ['HARBOR_TOKEN', { kind: 'agent', name: 'a guest’s run on cone' }]
   );
   assert.deepEqual(
     (await onScreen(page)).dialogs.map((dialog) => dialog.approval),
@@ -150,12 +153,12 @@ test('^C in the terminal withdraws the sealed ask its program was waiting on: th
     () =>
       fake.log
         .filter((entry) => entry.role === 'page' && entry.op === 'ask')
-        .map((entry) => [entry.name, entry.requester.where]),
+        .map(({ name, requester }) => [name, requester.name, requester.where]),
     (list) => list.length === 2
   );
   assert.deepEqual(asked, [
-    ['REEF_TOKEN', 'a terminal'],
-    ['HARBOR_TOKEN', 'cone'],
+    ['REEF_TOKEN', 'root', 'a terminal'],
+    ['HARBOR_TOKEN', 'a guest’s run on cone', undefined],
   ]);
   assert.deepEqual(cancels(fake), []);
 
