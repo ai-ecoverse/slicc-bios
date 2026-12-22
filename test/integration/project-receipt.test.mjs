@@ -44,6 +44,7 @@ const retired = [
 ];
 const npm = {
   lookAll: async () => new Map([[XXD, { version: '1.0.0', description: 'Hex dumps.' }]]),
+  insecure: () => null,
 };
 
 function memory(files, unreadable) {
@@ -276,6 +277,7 @@ test('installing the data tools next to an outdated Python runs pnpm add -g for 
         lookAll: async () => new Map([[PYTHON, info]]),
         offer: async () => info,
         gate: async () => null,
+        insecure: () => null,
       },
     },
     root,

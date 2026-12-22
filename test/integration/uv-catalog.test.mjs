@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createPackages, loadCatalog, RETIRED } from '../../src/seed/packages.js';
 import { catalog as listed } from './catalog.mjs';
+import { memory } from './memory-fixture.mjs';
 import { drifted, PYTHON, recorded, recordedNpm, UV, uvDrift } from './uv-drift.mjs';
 
 const OPTIONAL = new URL('../../src/packages/optional/', import.meta.url);
@@ -61,47 +62,6 @@ async function catalog() {
   }
 }
 
-function memory(files) {
-  const kinds = (prefix) => {
-    const found = new Map();
-    for (const path of Object.keys(files)) {
-      if (!path.startsWith(prefix)) continue;
-      const [name, ...rest] = path.slice(prefix.length).split('/');
-      found.set(name, rest.length ? 'directory' : 'file');
-    }
-    return found;
-  };
-  const dir = (prefix) => ({
-    kind: 'directory',
-    name: prefix.split('/').filter(Boolean).pop() ?? '',
-    async getDirectoryHandle(name, { create } = {}) {
-      if (!create && kinds(prefix).get(name) !== 'directory')
-        throw new DOMException(name, 'NotFoundError');
-      return dir(`${prefix}${name}/`);
-    },
-    async getFileHandle(name, { create } = {}) {
-      const path = `${prefix}${name}`;
-      if (!(path in files) && !create) throw new DOMException(name, 'NotFoundError');
-      return {
-        kind: 'file',
-        name,
-        getFile: async () => ({ text: async () => files[path] }),
-        createWritable: async () => ({
-          write: async (data) => {
-            files[path] = String(data);
-          },
-          close: async () => {},
-        }),
-      };
-    },
-    async *values() {
-      for (const [name, kind] of kinds(prefix))
-        yield kind === 'directory' ? dir(`${prefix}${name}/`) : { kind, name };
-    },
-  });
-  return dir('');
-}
-
 const PINS = {
   [PYTHON]: record[UV][0].dependencies[PYTHON],
   [UV]: record[UV][0].version,
@@ -147,6 +107,7 @@ function bench() {
     lookAll: async () => offers,
     offer: async ({ package: name }) => offers.get(name),
     gate: async () => null,
+    insecure: () => null,
   };
   return { files, kernel, npm, pnpm };
 }

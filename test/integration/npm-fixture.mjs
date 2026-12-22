@@ -115,7 +115,7 @@ export const CDP_RELEASE = {
   path: '.github/workflows/release.yml',
 };
 
-export const GIT = { name: '@ai-ecoverse/wasm-git', version: '2.55.0-18' };
+export const GIT = { name: '@ai-ecoverse/wasm-git', version: '2.56.0-18' };
 
 export const BASH = { name: '@ai-ecoverse/wasm-bash', version: '5.3.0-19' };
 

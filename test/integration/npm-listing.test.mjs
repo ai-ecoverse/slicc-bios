@@ -31,7 +31,7 @@ test('the listing takes the version, description, commands without helpers and t
   };
   const { npm, fetcher } = gate(
     [
-      { ...GIT, version: '2.55.0-17' },
+      { ...GIT, version: '2.56.0-17' },
       { ...GIT, commands, description: 'Git for slicc', size: 55748565 },
       cdp,
       browser,
@@ -45,7 +45,7 @@ test('the listing takes the version, description, commands without helpers and t
   ];
   const found = await npm.lookAll(entries, new Map());
   assert.deepEqual(found.get(GIT.name), {
-    version: '2.55.0-18',
+    version: '2.56.0-18',
     integrity: integrityOf(key(GIT)),
     description: 'Git for slicc',
     commands: ['git', 'scalar'],
@@ -131,55 +131,55 @@ test('a row with no npm data offers nothing to install: checking, then unreachab
   assert.deepEqual(checking.notes, ['A caveat.']);
   const down = describe(withNpm(entry, undefined, 'unreachable'), null, undefined);
   assert.deepEqual([down.registry, down.actions], ['unreachable', ['retry']]);
-  const installed = describe(withNpm(entry, undefined, 'unreachable'), '2.55.0-1', undefined);
+  const installed = describe(withNpm(entry, undefined, 'unreachable'), '2.56.0-1', undefined);
   assert.deepEqual([installed.state, installed.actions], ['installed', ['remove']]);
-  const info = { version: '2.55.0-18', description: 'Git', commands: ['git'], size: 5 };
+  const info = { version: '2.56.0-18', description: 'Git', commands: ['git'], size: 5 };
   const offered = describe(withNpm(entry, info), null, undefined);
   assert.deepEqual(
     [offered.offered, offered.size, offered.unpacked, offered.registry, offered.actions],
-    ['2.55.0-18', 5, true, undefined, ['install']]
+    ['2.56.0-18', 5, true, undefined, ['install']]
   );
-  const outdated = describe(withNpm(entry, info), '2.55.0-1', undefined);
+  const outdated = describe(withNpm(entry, info), '2.56.0-1', undefined);
   assert.deepEqual([outdated.state, outdated.actions], ['outdated', ['update', 'remove']]);
-  const newer = describe(withNpm(entry, info), '2.56.0-1', undefined);
+  const newer = describe(withNpm(entry, info), '2.57.0-1', undefined);
   assert.deepEqual([newer.state, newer.actions], ['installed', ['remove']], 'never a downgrade');
   const why = 'needs slicc-kernel 1.200.0 or newer';
-  const withheld = describe(withNpm(entry, { ...info, withheld: why }), '2.55.0-1', undefined);
+  const withheld = describe(withNpm(entry, { ...info, withheld: why }), '2.56.0-1', undefined);
   assert.deepEqual(
     [withheld.state, withheld.offered, withheld.withheld, withheld.newer, withheld.actions],
-    ['installed', '2.55.0-1', undefined, { version: '2.55.0-18', reason: why }, ['remove']],
+    ['installed', '2.56.0-1', undefined, { version: '2.56.0-18', reason: why }, ['remove']],
     'an installed row names the newer version it can’t take, and is never withheld'
   );
-  const ahead = describe(withNpm(entry, { ...info, withheld: why }), '2.56.0-1', undefined);
+  const ahead = describe(withNpm(entry, { ...info, withheld: why }), '2.57.0-1', undefined);
   assert.deepEqual(
     [ahead.offered, ahead.newer, ahead.withheld],
-    ['2.56.0-1', undefined, undefined]
+    ['2.57.0-1', undefined, undefined]
   );
   const fresh = describe(withNpm(entry, { ...info, withheld: why }), null, undefined);
   assert.deepEqual(
     [fresh.state, fresh.offered, fresh.withheld, fresh.actions],
     ['available', null, why, []]
   );
-  const fallback = { ...info, version: '2.55.0-17', newer: { version: '2.55.0-18', reason: why } };
+  const fallback = { ...info, version: '2.56.0-17', newer: { version: '2.56.0-18', reason: why } };
   const older = describe(withNpm(entry, fallback), null, undefined);
   assert.deepEqual(
     [older.offered, older.newer, older.actions],
-    ['2.55.0-17', fallback.newer, ['install']]
+    ['2.56.0-17', fallback.newer, ['install']]
   );
 });
 
 test('a refusal reads “Not offered: …”, drift keeps MISMATCH, and an update keeps the version it had', () => {
   assert.equal(refusal({ why: 'x', drift: true }, 'git', null), MISMATCH);
   assert.equal(
-    refusal({ why: 'x', drift: true }, 'git', '2.55.0-1'),
-    "This version doesn't match the tested build, so git 2.55.0-1 stays. Retry later."
+    refusal({ why: 'x', drift: true }, 'git', '2.56.0-1'),
+    "This version doesn't match the tested build, so git 2.56.0-1 stays. Retry later."
   );
   assert.equal(
     refusal({ why: 'npm has no record of where it was built' }, 'git', null),
     'Not offered: npm has no record of where it was built.'
   );
   assert.equal(
-    refusal({ why: 'needs slicc-kernel 1.200.0 or newer' }, 'git', '2.55.0-1'),
-    'Not offered: needs slicc-kernel 1.200.0 or newer. git 2.55.0-1 stays.'
+    refusal({ why: 'needs slicc-kernel 1.200.0 or newer' }, 'git', '2.56.0-1'),
+    'Not offered: needs slicc-kernel 1.200.0 or newer. git 2.56.0-1 stays.'
   );
 });

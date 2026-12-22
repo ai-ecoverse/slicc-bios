@@ -85,7 +85,7 @@ test('every test run keeps slicc-cdp off 127.0.0.1:9222-9229', async () => {
   assert.match(harness, /^env\.SLICC_CDP_PORTS \?\?= '9300-9309';$/m);
 });
 
-test("the bundled copy of homescoop's certification exceptions is byte for byte homescoop's at the pinned commit", async () => {
+test("without seven's own security withdrawals, which only deny, the bundled copy of homescoop's certification exceptions is byte for byte homescoop's at the pinned commit", async () => {
   const { repo, path, ref } = EXCEPTIONS;
   assert.match(ref, /^[0-9a-f]{40}$/);
   const bundled = await read('optional/exceptions.json');
@@ -93,12 +93,17 @@ test("the bundled copy of homescoop's certification exceptions is byte for byte 
   const response = await fetch(url, { signal: AbortSignal.timeout(60000) });
   assert.equal(response.status, 200, url);
   assert.equal(
-    bundled,
+    bundled.replace(/ {4}\{\n(?: {6}.*\n)*? {6}"security": .*\n(?: {6}.*\n)* {4}\},\n/g, ''),
     await response.text(),
     `bump src/packages/optional/exceptions.json to ${url}`
   );
   const { exceptionsOf } = await import('../../src/seed/packages.js');
-  assert.ok(exceptionsOf(JSON.parse(bundled))?.length > 10, 'and the page reads it as schema 1');
+  const entries = exceptionsOf(JSON.parse(bundled));
+  assert.ok(entries?.length > 10, 'and the page reads it as schema 1');
+  for (const entry of entries.filter((entry) => 'security' in entry)) {
+    assert.equal(entry.verdict, 'fail', entry.package);
+    assert.match(entry.issue, /^https:\/\/github\.com\/ai-ecoverse\//, entry.package);
+  }
 });
 
 test('the base set pins exactly what UI boot and the agent install need, and every other tool is in tools.json, first the ones the agent reaches for, and pinned nowhere', async () => {
