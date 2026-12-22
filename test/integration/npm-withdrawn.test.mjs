@@ -16,26 +16,43 @@ const GH = '@ai-ecoverse/wasi-gh';
 const ISSUE = 'https://github.com/ai-ecoverse/homescoop/issues/2800';
 const WHY =
   "cloning a malicious repository can run its code (CVE-2026-111760). Update it before you clone anything you don't trust.";
+const RUBY = '@ai-ecoverse/wasix-ruby';
+const RUBY_ISSUE = 'https://github.com/ai-ecoverse/homescoop/issues/2848';
+const RUBY_WHY =
+  "crafted text or a crafted pattern can run code. Update it before you use it on anything you don't trust.";
 const PANEL = 'usr/local/share/pnpm';
 const homeOf = (user) => (user ? `home/${user}/.local/share/pnpm` : PANEL);
 const git = (version, extra = {}) => ({ name: GIT, version, ...extra });
+const ruby = (version, extra = {}) => ({ name: RUBY, version, ...extra });
 const entry = { id: 'git', label: 'git', package: GIT, requires: [] };
 const gh = { id: 'gh', label: 'GitHub CLI', package: GH, requires: [] };
+const rubyEntry = { id: 'ruby', label: 'Ruby', package: RUBY, requires: [] };
 
-test('every git before 2.55.1 is refused with homescoop#2800, whatever its build number, and 2.55.1-1 passes', async () => {
-  const old = ['2.54.0-1', '2.55.0-1', '2.55.0-14', '2.55.0-23', '2.55.0-99', '2.55.0'];
-  const { npm } = gate([...old, '2.55.1-1', '2.55.1-2', '2.56.1-1'].map((one) => git(one)));
-  for (const version of old) {
-    const it = key(git(version));
-    assert.deepEqual(
-      await npm.gate(lockOf(it), it),
-      { why: `wasm-git ${version} has a known security problem (${ISSUE})` },
-      version
-    );
-  }
-  for (const version of ['2.55.1-1', '2.55.1-2', '2.56.1-1']) {
-    const it = key(git(version));
-    assert.equal(await npm.gate(lockOf(it), it), null, version);
+test('every git before 2.55.1 is refused with homescoop#2800 and every Ruby before 3.4.13 with homescoop#2848, whatever the build number, and 2.55.1-1 and 3.4.13-1 pass', async () => {
+  const cases = [
+    {
+      of: git,
+      old: ['2.54.0-1', '2.55.0-1', '2.55.0-14', '2.55.0-23', '2.55.0-99', '2.55.0'],
+      safe: ['2.55.1-1', '2.55.1-2', '2.56.1-1'],
+      why: (version) => `wasm-git ${version} has a known security problem (${ISSUE})`,
+    },
+    {
+      of: ruby,
+      old: ['3.4.11-1', '3.4.11-10', '3.4.11-28', '3.4.12-1'],
+      safe: ['3.4.13-1', '3.4.13-2', '3.4.14-1'],
+      why: (version) => `wasix-ruby ${version} has a known security problem (${RUBY_ISSUE})`,
+    },
+  ];
+  for (const { of, old, safe, why } of cases) {
+    const { npm } = gate([...old, ...safe].map((one) => of(one)));
+    for (const version of old) {
+      const it = key(of(version));
+      assert.deepEqual(await npm.gate(lockOf(it), it), { why: why(version) }, it);
+    }
+    for (const version of safe) {
+      const it = key(of(version));
+      assert.equal(await npm.gate(lockOf(it), it), null, it);
+    }
   }
 });
 
@@ -58,12 +75,15 @@ test('the listing offers git 2.55.1-1, and offers no git at all, never an older 
   );
 });
 
-test('only git’s withdrawal is marked as a security problem, and a mark on anything but a refusal makes the file invalid', () => {
+test('only git’s and Ruby’s withdrawals are marked as security problems, and a mark on anything but a refusal makes the file invalid', () => {
   assert.deepEqual(
     exceptionsOf(bundled)
       .filter(({ security }) => security)
       .map(({ package: name, range, issue, security }) => [name, range, issue, security]),
-    [[GIT, '<2.55.1-0', ISSUE, WHY]]
+    [
+      [RUBY, '<3.4.13-0', RUBY_ISSUE, RUBY_WHY],
+      [GIT, '<2.55.1-0', ISSUE, WHY],
+    ]
   );
   const rule = { package: GIT, versions: ['1.0.0'], verdict: 'fail' };
   const file = (extra) => ({ schema: 1, entries: [{ ...rule, ...extra }] });
@@ -89,6 +109,8 @@ function storage() {
   return { getItem: (id) => kept.get(id) ?? null, setItem: (id, value) => kept.set(id, value) };
 }
 
+const RELEASES = [git('2.55.0-23'), git('2.55.1-1'), ruby('3.4.11-28'), ruby('3.4.13-1')];
+
 function bench(installed, { releases, failing, files = {} } = {}) {
   files['etc/passwd'] = ['root:x:0:0', 'cone:x:1000:1000', 'ada:x:1001:1001']
     .map(
@@ -108,12 +130,12 @@ function bench(installed, { releases, failing, files = {} } = {}) {
       return { status: 0, stderr: '' };
     },
   };
-  const npm = gate(releases ?? [git('2.55.0-23'), git('2.55.1-1')], { failing }).npm;
+  const npm = gate(releases ?? RELEASES, { failing }).npm;
   const kept = storage();
   const start = () => {
     const notices = createNotices({ storage: kept });
     const packages = createPackages({
-      catalog: { entries: [entry, gh], retired: [], npm },
+      catalog: { entries: [entry, gh, rubyEntry], retired: [], npm },
       root: memory(files),
       kernel,
       global: `${PANEL}/global/v11`,
@@ -128,10 +150,10 @@ function bench(installed, { releases, failing, files = {} } = {}) {
   return { files, pnpm, start };
 }
 
-const said = (body) => ({
-  id: `security:${GIT}`,
+const said = (body, name = GIT, label = 'git') => ({
+  id: `security:${name}`,
   tone: 'warning',
-  title: 'Update git',
+  title: `Update ${label}`,
   body,
   actions: [{ id: 'show-updates', label: 'Open Install / Update' }],
   session: true,
@@ -173,9 +195,33 @@ test('with git 2.55.0-23 installed, seven says so once per start and on the row,
   );
 });
 
-test('git 2.55.1-1 and builds withdrawn for other reasons bring no notice and no warning', async () => {
+test('with git and Ruby both old, each has its own notice and its own line on its row, and updating Ruby to 3.4.13-1 ends only Ruby’s', async () => {
+  const { pnpm, start } = bench([
+    [GIT, '2.55.0-23'],
+    [RUBY, '3.4.11-28'],
+  ]);
+  const { notices, packages, row } = start();
+  await packages.refresh();
+  const gitLine = `git 2.55.0-23 has a known security problem: ${WHY}`;
+  const rubyLine = `Ruby 3.4.11-28 has a known security problem: ${RUBY_WHY}`;
+  assert.deepEqual(notices.list(), [said(gitLine), said(rubyLine, RUBY, 'Ruby')]);
+  assert.deepEqual(
+    [row('ruby').state, row('ruby').offered, row('ruby').warnings, row().warnings],
+    ['outdated', '3.4.13-1', [rubyLine], [gitLine]]
+  );
+  await packages.act('ruby', 'update');
+  assert.deepEqual(pnpm, [`root: pnpm add -g ${RUBY}@3.4.13-1`]);
+  assert.deepEqual(notices.list(), [said(gitLine)]);
+  assert.deepEqual(
+    [row('ruby').state, row('ruby').version, row('ruby').warnings],
+    ['installed', '3.4.13-1', undefined]
+  );
+});
+
+test('git 2.55.1-1, Ruby 3.4.13-1 and builds withdrawn for other reasons bring no notice and no warning', async () => {
   const { start } = bench([
     [GIT, '2.55.1-1'],
+    [RUBY, '3.4.13-1'],
     [GH, '2.102.0-1'],
     [GH, '2.102.0-1', 'cone'],
   ]);
@@ -183,8 +229,12 @@ test('git 2.55.1-1 and builds withdrawn for other reasons bring no notice and no
   await packages.refresh();
   assert.deepEqual(notices.list(), []);
   assert.deepEqual(
-    [row().version, row().warnings, row('gh').version, row('gh').warnings],
-    ['2.55.1-1', undefined, '2.102.0-1', undefined]
+    ['git', 'ruby', 'gh'].map((id) => [row(id).version, row(id).warnings]),
+    [
+      ['2.55.1-1', undefined],
+      ['3.4.13-1', undefined],
+      ['2.102.0-1', undefined],
+    ]
   );
 });
 

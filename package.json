@@ -57,12 +57,12 @@
     "format": "biome check --write ."
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc": "1.97.1",
+    "@ai-ecoverse/slicc": "1.97.2",
     "@ai-ecoverse/slicc-browsers": "1.85.0",
     "@ai-ecoverse/slicc-cdp": "2.17.7",
-    "@ai-ecoverse/slicc-kernel": "1.209.0",
+    "@ai-ecoverse/slicc-kernel": "1.209.2",
     "@ai-ecoverse/slicc-serve-bridge": "1.5.4",
-    "@ai-ecoverse/slicc-shared-web": "3.17.2",
+    "@ai-ecoverse/slicc-shared-web": "3.17.3",
     "@ai-ecoverse/slicc-spectrum": "2.36.1",
     "@ai-ecoverse/slicc-vault": "1.35.2",
     "@ai-ecoverse/slicc-webcomponents": "1.1.1",
@@ -74,7 +74,7 @@
     "modern-tar": "0.8.7",
     "monocart-coverage-reports": "3.3.1",
     "playwright-core": "1.66.0",
-    "puppeteer-core": "26.1.0",
+    "puppeteer-core": "26.2.0",
     "semantic-release": "26.0.2",
     "ws": "8.23.2"
   }

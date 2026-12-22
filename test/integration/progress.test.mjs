@@ -1,33 +1,14 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { after, test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { type } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/server.mjs';
 import { actPackage, boot } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { shoot } from './shots.mjs';
+import { slowTarballs } from './slow-tarballs.mjs';
 
 const REMOTES = ['https://cdn.jsdelivr.net/', 'https://registry.npmjs.org/'];
-const SLOW = /\/wasix-python-[^/]+\.tgz$/;
-const CHUNK = 128 * 1024;
-const PACE = 50;
-
-const slow = createServer(async (request, response) => {
-  const body = await download(decodeURIComponent(request.url.slice(1))).catch(() => null);
-  if (!body) return response.writeHead(404).end();
-  response.writeHead(200, {
-    'access-control-allow-origin': '*',
-    'content-type': 'application/gzip',
-    'content-length': String(body.length),
-  });
-  for (let at = 0; at < body.length && !response.destroyed; at += CHUNK) {
-    response.write(body.subarray(at, at + CHUNK));
-    await new Promise((resolve) => setTimeout(resolve, PACE));
-  }
-  response.end();
-});
-await new Promise((resolve) => slow.listen(0, '127.0.0.1', resolve));
-const port = slow.address().port;
+const slow = await slowTarballs(/\/wasix-python-[^/]+\.tgz$/, () => 128 * 1024);
 
 const chrome = await launch({ tools: false, timeout: 120000, intercept: [] });
 after(() => {
@@ -37,13 +18,8 @@ after(() => {
 chrome.cdp.on(async ({ method, params }) => {
   if (method !== 'Fetch.requestPaused') return;
   const { requestId, request } = params;
-  if (SLOW.test(new URL(request.url).pathname))
-    return chrome.cdp
-      .send('Fetch.continueRequest', {
-        requestId,
-        url: `http://127.0.0.1:${port}/${encodeURIComponent(request.url)}`,
-      })
-      .catch(() => {});
+  const url = slow.route(request.url);
+  if (url) return chrome.cdp.send('Fetch.continueRequest', { requestId, url }).catch(() => {});
   const body = await download(request.url).catch(() => null);
   if (!body) return chrome.cdp.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
   await chrome.cdp
@@ -63,7 +39,7 @@ await chrome.cdp.send('Fetch.enable', {
   patterns: REMOTES.map((remote) => ({ urlPattern: `${remote}*` })),
 });
 
-test('a catalog install of one large package reports its download in bytes, summed from pnpm’s Downloading lines, and the bar shows them (#619)', async (t) => {
+test('a catalog install of one large package reports its download in bytes, summed from pnpm’s events, the bar shows them and the log stays text (#619)', async (t) => {
   const page = await chrome.page(t);
   await boot(page);
   const offered = await page
@@ -113,8 +89,11 @@ test('a catalog install of one large package reports its download in bytes, summ
   for (const { phase, bytes: got } of bytes) {
     assert.equal(phase, 'download');
     assert.ok(got.done <= got.total, JSON.stringify(got));
-    assert.ok(Math.abs(got.total - size) < 10000, `${got.total} is not about ${size}`);
+    assert.equal(got.total, size);
   }
+  const log = await page.evaluate(() => window.sliccLog);
+  assert.match(log, /^Downloading @ai-ecoverse\/wasix-python@\S+: [\d.]+ MB\/[\d.]+ MB$/m);
+  assert.doesNotMatch(log, /[{}]/);
   const done = bytes.map((progress) => progress.bytes.done);
   assert.deepEqual(
     done,

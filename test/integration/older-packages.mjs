@@ -23,6 +23,17 @@ export const BASH_PINS = [
   ],
 ];
 
+const pnpm = locked['node_modules/@ai-ecoverse/wasi-pnpm'];
+export const SHIPPED_PNPM = pnpm.version;
+
+export const PNPM_PINS = [
+  [SHIPPED_PNPM, '12.9.1-21'],
+  [
+    pnpm.integrity,
+    'sha512-9UmGRnBXtZpRSH+9+X5LUeafqURymTnP0OZuN3h3Tf4bdin6H103zYnvMjiXm9I7XKi0CcfHlDOtLeHwxDTtnQ==',
+  ],
+];
+
 export const COREUTILS_PINS = [
   [SHIPPED_COREUTILS, OLDER_COREUTILS],
   [

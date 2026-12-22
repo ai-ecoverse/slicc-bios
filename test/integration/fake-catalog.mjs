@@ -31,6 +31,7 @@ export async function fakeCatalog(cdp, upstream = download) {
     only: null,
     hold: null,
     missing: null,
+    slow: null,
     asked: [],
     upstream: [],
     names: new Set(),
@@ -44,6 +45,7 @@ export async function fakeCatalog(cdp, upstream = download) {
       state.only = null;
       state.hold = null;
       state.missing = null;
+      state.slow = null;
       state.asked.length = 0;
       state.upstream.length = 0;
     },
@@ -63,6 +65,8 @@ export async function fakeCatalog(cdp, upstream = download) {
     const { requestId, request } = params;
     state.asked.push(request.url);
     if (state.hold?.test(request.url)) return;
+    const slow = state.slow?.(request.url);
+    if (slow) return cdp.send('Fetch.continueRequest', { requestId, url: slow }).catch(() => {});
     if (state.missing?.test(request.url))
       return cdp
         .send('Fetch.fulfillRequest', { requestId, responseCode: 404, responseHeaders: [cors] })
