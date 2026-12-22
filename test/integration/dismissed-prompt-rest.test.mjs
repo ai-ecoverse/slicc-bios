@@ -1,97 +1,104 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createClicks } from '../../src/seed/clicks.js';
-import { BUSY, gestures } from '../../src/seed/requests.js';
-import { DISMISSED_ASK, REST_MS, resting } from '../../src/seed/secrets.js';
-import { agentTag } from '../../src/seed/tags.js';
-import { click, lone, manual } from './access-subscribers-fixture.mjs';
+import { attachKernel, createNodeKernel } from '@ai-ecoverse/slicc-kernel/node';
+import { BUSY, openUrl, pageRequests } from '../../src/seed/requests.js';
+import { addCone, deviceGroups, kernelSource } from '../../src/seed/users.js';
+import { sealedRelay } from '../../src/seed/vault.js';
+import { eventually } from './bios.mjs';
+import { seven } from './capture-switch-click-fixture.mjs';
+import { bounded } from './full-storage-security-fixture.mjs';
 
-const AGENT = agentTag('cone:cone');
-const command = (mark, fields = {}) => ({
-  uid: 1000,
-  user: 'cone',
-  users: 'enforce',
-  tag: AGENT,
-  tags: [AGENT, mark],
-  ...fields,
-});
-const FIRST = command('slicc-clean:7f0c');
-const NEXT = command('slicc-clean:b21e');
-const GUEST = command('slicc-taint:guest-1');
-const OTHER = command('slicc-clean:7f0c', { uid: 1001 });
-const outcome = (asked) =>
-  asked.then(
-    () => 'allowed',
-    ({ message }) => message
-  );
+const PROBE = `export default async function (ctx) {
+  const file = await ctx.open('/dev/embedder', { read: true, write: true });
+  await ctx.write(file.fd, ctx.argv[1] + '\\n');
+  await ctx.read(file.fd, 100);
+  return 0;
+}
+`;
+const PAGE = ['probe', JSON.stringify({ kind: 'open.url', url: 'https://example.test/' })];
+const MICROPHONE = ['probe', JSON.stringify({ kind: 'audio.record', seconds: 1 })];
+const SECRET = ['sealed', 'ask', 'TIDE_TOKEN'];
 
-function page() {
-  let now = 0;
-  const shown = [];
-  const ask = gestures({
-    ask: ({ title }) => {
-      const answer = Promise.withResolvers();
-      shown.push({ title, answer: answer.resolve });
-      return { result: answer.promise, close: () => answer.resolve(false) };
-    },
-    active: () => false,
-    timers: manual(),
-    now: () => now,
-  });
-  const { signal } = new AbortController();
-  return {
-    shown,
-    after: (ms) => {
-      now = ms;
-    },
-    open: (stamp) =>
-      outcome(ask(stamp, { title: 'Open it?', dismissed: 'dismissed', late: 'late' }, signal)),
+async function desk(t) {
+  const prompts = [];
+  const state = { answer: async () => false };
+  const prompted = (what) => {
+    prompts.push(what);
+    return state.answer();
   };
+  const pages = pageRequests({
+    show: ({ title }) => prompted(title),
+    handlers: { 'open.url': openUrl({ open: () => {} }) },
+  });
+  const { clicks, handlers } = seven();
+  clicks.on('approvals', (list) => {
+    for (const { id, title } of list)
+      void prompted(title).then((yes) => clicks.decide(id, yes ? 'once' : 'deny'));
+  });
+  const kernel = await createNodeKernel({
+    users: 'enforce',
+    sealed: sealedRelay({
+      call: async () => ({
+        reply: (await prompted('Enter TIDE_TOKEN'))
+          ? { v: 1, state: 'done', placeholder: `fnox_proxy_${'a'.repeat(24)}`, record: 'ready' }
+          : { v: 1, state: 'cancelled' },
+      }),
+    }),
+  });
+  t.after(() => kernel.terminate());
+  await addCone(kernel);
+  await deviceGroups(kernel);
+  await kernel.writeFile(
+    '/node_modules/probe/package.json',
+    JSON.stringify({ slicc: { commands: { probe: { abi: 'js', module: 'probe.mjs' } } } })
+  );
+  await kernel.writeFile('/node_modules/probe/probe.mjs', PROBE);
+  const source = kernelSource(kernel, {
+    kinds: { 'open.url': {}, 'audio.record': {} },
+    handle: async (request) => {
+      if (request.kind === 'open.url') return pages.handle(request);
+      await handlers[request.kind](request, { gesture: async () => {} });
+      return 'recorded';
+    },
+  });
+  const cone = await attachKernel(await source.connect({ user: 'cone', agentId: 'cone:cone' }));
+  const run = (argv, tag) => bounded(cone.run(argv, { cwd: '/', tag }), `${argv[0]} as ${tag}`);
+  return { prompts, run, state };
 }
 
-test('an agent’s next command is still at rest after you dismiss its prompt, though every command has a mark of its own; a guest’s run and another agent aren’t', async () => {
-  const { after, open, shown } = page();
-  const first = open(FIRST);
-  assert.equal(await open(NEXT), BUSY);
-  shown[0].answer(false);
-  assert.equal(await first, 'dismissed');
-  after(REST_MS - 1);
-  assert.equal(await open(NEXT), 'dismissed');
-  assert.equal(shown.length, 1);
-  for (const [i, stamp] of [GUEST, OTHER].entries()) {
-    const asked = open(stamp);
-    shown[i + 1].answer(true);
-    assert.equal(await asked, 'allowed');
-  }
-  after(REST_MS);
-  const again = open(NEXT);
-  shown[3].answer(true);
-  assert.equal(await again, 'allowed');
-});
-
-test('an agent’s next command can’t ask for a second click while the first waits', async (t) => {
-  const clicks = createClicks({
-    channel: lone(),
-    tab: 'tab-1',
-    events: {},
-    notice: () => () => {},
-    timers: manual(),
+for (const [what, argv] of [
+  ['open a page', PAGE],
+  ['use the microphone', MICROPHONE],
+  ['enter a secret', SECRET],
+])
+  test(`after you dismiss a cone’s request to ${what}, its next command is refused without a prompt, and a guest’s run still asks`, async (t) => {
+    const { prompts, run, state } = await desk(t);
+    const first = await run(argv, 'slicc-clean:7f0c');
+    assert.equal(prompts.length, 1, `prompts: ${prompts.join(', ')}`);
+    assert.notEqual(first.status, 0);
+    state.answer = async () => true;
+    const next = await run(argv, 'slicc-clean:b21e');
+    assert.equal(prompts.length, 1, `the next command prompted again: ${prompts.join(', ')}`);
+    assert.notEqual(next.status, 0);
+    assert.match(next.stderr, /dismissed/);
+    const guest = await run(argv, 'slicc-taint:guest-1');
+    assert.equal(prompts.length, 2, `the guest’s run didn’t prompt: ${prompts.join(', ')}`);
+    assert.equal(guest.status, 0, guest.stderr);
   });
-  const ended = new AbortController();
-  t.after(() => ended.abort(new Error('the test ended')));
-  const first = outcome(clicks.ask({ ...click, stamp: FIRST, signal: ended.signal }));
-  assert.equal(await outcome(clicks.ask({ ...click, stamp: NEXT })), BUSY);
-  assert.equal(clicks.port.list().length, 1);
-  ended.abort(new Error('withdrawn'));
-  assert.notEqual(await first, 'allowed');
-});
 
-test('a dismissed secret request rests for the agent’s next command too', () => {
-  let now = 0;
-  const rest = resting({ now: () => now });
-  rest.dismissed(FIRST);
-  assert.deepEqual([rest.busy(NEXT), rest.busy(GUEST), rest.busy(OTHER)], [true, false, false]);
-  now = REST_MS;
-  assert.equal(rest.busy(NEXT), false);
-  assert.match(DISMISSED_ASK, /dismissed/);
+test('while a cone’s request waits, its next command is refused instead of opening a second prompt', async (t) => {
+  const waiting = Promise.withResolvers();
+  t.after(() => waiting.resolve(false));
+  const { prompts, run, state } = await desk(t);
+  state.answer = () => waiting.promise;
+  const first = run(PAGE, 'slicc-clean:7f0c');
+  first.catch(() => undefined);
+  await eventually(() => assert.equal(prompts.length, 1, 'the first command never prompted'));
+  state.answer = async () => false;
+  const next = await run(PAGE, 'slicc-clean:b21e');
+  assert.equal(prompts.length, 1, `a second prompt opened: ${prompts.join(', ')}`);
+  assert.notEqual(next.status, 0);
+  assert.ok(next.stderr.includes(BUSY), next.stderr);
+  waiting.resolve(true);
+  assert.equal((await first).status, 0);
 });
