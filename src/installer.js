@@ -394,7 +394,7 @@ async function repair(entries, fresh) {
   return repaired;
 }
 
-async function add([path, entry], changed, stamps, fresh, replacing, started = () => {}) {
+async function add([path, entry], changed, stamps, fresh, replacing, waits, started) {
   const { resolved, integrity: expected } = entry;
   if (await current(path, entry, changed).catch(() => false)) {
     await receipted(path, entry).catch((error) =>
@@ -402,6 +402,7 @@ async function add([path, entry], changed, stamps, fresh, replacing, started = (
     );
     return 0;
   }
+  if (waits(path)) return 0;
   started(path);
   const bytes = await download(resolved);
   await verify(bytes, expected, path);
@@ -479,10 +480,10 @@ async function holders() {
   return `held by ${by}${waiting > 1 ? `, ${waiting - 1} more waiting` : ''}`;
 }
 
-async function packages({ from, held = false, base = '' }, progress, work = {}) {
+async function packages({ from, held = false, base = '', keep = [] }, progress, work = {}) {
   const run = () => {
     work.phase = 'running';
-    return replay(from, progress, base, work);
+    return replay(from, progress, base, work, new Set(keep));
   };
   if (held) return run();
   const now = await navigator.locks.request('slicc-packages', { ifAvailable: true }, (lock) =>
@@ -509,6 +510,7 @@ async function packages({ from, held = false, base = '' }, progress, work = {}) 
 
 const ROOTED = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc'];
 const RECEIPT = 'var/lib/slicc/rooted.json';
+const LOCKED = 'var/lib/slicc/pnpm-lock.yaml';
 
 async function bytesAt(path) {
   try {
@@ -573,7 +575,7 @@ async function outcome(ledger, prefix, task) {
   return { ...result, repaired: healed.map(({ path }) => path), stopped };
 }
 
-async function replay(from, progress, base, work = {}) {
+async function replay(from, progress, base, work = {}, keep = new Set()) {
   const ledger = await integrity();
   return outcome(ledger, '/node_modules/', async () => {
     progress({ note: 'reading the lockfile' });
@@ -581,7 +583,9 @@ async function replay(from, progress, base, work = {}) {
     const queue = Object.entries(lock.packages).filter(
       ([path, entry]) => path && entry.resolved && !entry.os && !entry.cpu && !entry.optional
     );
-    const removed = await prune(new Set(queue.map(([path]) => path)), await moved(from));
+    const removed = keep.size
+      ? 0
+      : await prune(new Set(queue.map(([path]) => path)), await moved(from));
     const tampered = (await ledger.tampered()).filter((path) => path.startsWith('/node_modules/'));
     const names = queue.map(([path]) => path);
     const changed = new Set(tampered.map((path) => owner(path, names)).filter(Boolean));
@@ -594,6 +598,11 @@ async function replay(from, progress, base, work = {}) {
     const entries = [...queue];
     const { replacing } = await meta();
     let failure = null;
+    const waiting = new Set();
+    const waits = (path) => {
+      if (keep.has(path) && !changed.has(path)) waiting.add(path);
+      return waiting.has(path);
+    };
     const inflight = new Set();
     work.inflight = inflight;
     const started = (path) => {
@@ -604,7 +613,7 @@ async function replay(from, progress, base, work = {}) {
       while (queue.length && !failure) {
         const entry = queue.shift();
         try {
-          const size = await add(entry, changed, stamps, fresh, replacing, started);
+          const size = await add(entry, changed, stamps, fresh, replacing, waits, started);
           done += 1;
           downloaded += size ? 1 : 0;
           bytes += size;
@@ -622,12 +631,24 @@ async function replay(from, progress, base, work = {}) {
       throw failure;
     }
     if (await stamp(stamps)) await marked([...fresh]);
-    const restamped = await repair(entries, fresh);
+    const restamped = await repair(entries, new Set([...fresh, ...waiting]));
     const deployed = new URL('./', from);
     const retired = await project(deployed, base);
     await install({ from: deployed, to: 'var/lib/slicc/', files: ['pnpm-lock.yaml'] }, () => {});
+    if (waiting.size) {
+      const saved = await (await read(LOCKED)).text();
+      await save(LOCKED, `${saved}# waiting for a newer kernel: ${[...waiting].join(' ')}\n`);
+    }
     await ledger.bump('node_modules');
-    return { packages: total, downloaded, removed, bytes, restamped: restamped.length, retired };
+    return {
+      packages: total,
+      downloaded,
+      removed,
+      bytes,
+      restamped: restamped.length,
+      retired,
+      waiting: [...waiting],
+    };
   });
 }
 

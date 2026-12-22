@@ -2,6 +2,7 @@ import { activated } from './seed/activate.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
 import { STUCK_MS as STUCK } from './seed/limits.js';
 import { neverCached } from './seed/site.js';
+import { installedOf, outgrown } from './seed/update.js';
 import { usersMode } from './seed/users.js';
 import { resetInstaller, writers } from './seed/writers.js';
 import { disarmLine, disarmSix } from './sw/disarm.js';
@@ -203,6 +204,7 @@ await step('installer', async (report) => {
 
 await step('packages', async (report) => {
   const from = new URL('packages/package-lock.json', import.meta.url).href;
+  const keep = await installedOf([...(await outgrown(from)).keys()]);
   const {
     packages,
     downloaded,
@@ -210,7 +212,8 @@ await step('packages', async (report) => {
     bytes,
     repaired: changed,
     stopped: kept,
-  } = await installer('packages', { from, ...baseProject() }, (progress) =>
+    waiting = [],
+  } = await installer('packages', { from, ...baseProject(), keep }, (progress) =>
     progress.note
       ? report(progress.note)
       : report(`${progress.done}/${progress.total} ${progress.path}`, progress)
@@ -218,7 +221,8 @@ await step('packages', async (report) => {
   const pruned = removed ? `, ${removed} removed` : '';
   repaired.push(...changed);
   stopped.push(...kept);
-  return `${downloaded}/${packages} downloaded from npm, ${size(bytes)}${pruned}${fixed(changed)}`;
+  const later = waiting.length ? `, ${waiting.length} waiting for the other tab to reload` : '';
+  return `${downloaded}/${packages} downloaded from npm, ${size(bytes)}${pruned}${later}${fixed(changed)}`;
 });
 
 function seedInstaller() {
@@ -334,6 +338,7 @@ await step('seed', async () => {
     'runtimes/slicc-runtime-net/package.json',
     'scrub-receipts.js',
     'secrets.js',
+    'semver.js',
     'serial.js',
     'serve.js',
     'serve-hub.js',
@@ -382,11 +387,9 @@ await step('seed', async () => {
   });
   repaired.push(...changed);
   stopped.push(...kept);
-  await install({
-    from,
-    to: 'opt/slicc/',
-    files: ['os-release'],
-  }).catch((error) => console.warn(`os-release: ${error.message}`));
+  await install({ from, to: 'opt/slicc/', files: ['os-release'] }).catch((error) =>
+    console.warn(`os-release: ${error.message}`)
+  );
   return `os/{${files.join(',')}} ${size(bytes)}${fixed(changed)}`;
 });
 

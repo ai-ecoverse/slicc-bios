@@ -149,6 +149,7 @@ import {
   enforced,
   installing,
   kernelFiles,
+  kernelRuns,
   PROTECTED,
   protectInstalls,
   protection,
@@ -1101,6 +1102,8 @@ async function own() {
   const link = ownerLink(denials);
   const relay = createRelay({ client: () => kernelConnect(kernel, attachKernel)() });
   const declared = runtimeFacades(await installedRuntimes(root).catch(() => []), [LINK_PORT]);
+  const version = (await versions(root, [KERNEL]))[KERNEL];
+  void kernelRuns(version);
   kernel = await opening(createKernel, {
     root,
     users: 'off',
@@ -1124,7 +1127,7 @@ async function own() {
       ],
     },
     facades: { link: { port: LINK_PORT, hook: link }, ...declared },
-    ...sealedOption((await versions(root, [KERNEL]))[KERNEL], vault, {
+    ...sealedOption(version, vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,
       fetch: forwarder,
     }),
@@ -1134,7 +1137,7 @@ async function own() {
   });
   if (!kernel) return;
   useKernelFiles(await kernelFiles(kernel, attachKernel));
-  catalogs = loadCatalog();
+  catalogs = loadCatalog(undefined, { kernel: version });
   void startTools();
   const connect = kernelConnect(kernel, attachKernel);
   runtimes = createRuntimes({

@@ -1,8 +1,11 @@
 import { KNOWN, profileNumber, profileRefusal, profileSchema, schemaOf } from './durable.js';
 import { GATED } from './layer.js';
 import { compare, locked } from './packages.js';
+import { satisfies } from './semver.js';
 import { BIOS } from './site.js';
 import { AGAIN, fetchText, pnpm, remove, text, versions, write } from './update.js';
+
+export { satisfies };
 
 export const DEVELOPER = 'slicc-os.developer';
 export const BETAS = 'slicc-os.beta';
@@ -28,75 +31,6 @@ export async function digest(value) {
     await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
   );
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function triple(version) {
-  const [main] = version.split('-');
-  return main.split('.').map(Number);
-}
-
-function filled(partial) {
-  const parts = partial.split('-')[0].split('.');
-  const pre = partial.includes('-') ? partial.slice(partial.indexOf('-')) : '';
-  return { parts: parts.length, version: `${[0, 1, 2].map((i) => parts[i] ?? 0).join('.')}${pre}` };
-}
-
-function bump(version, at) {
-  const next = triple(version).map((part, i) => (i < at ? part : i === at ? part + 1 : 0));
-  return `${next.join('.')}-0`;
-}
-
-function comparators(token) {
-  if (token === '*' || token === 'x' || token === '') return [];
-  const match = token.match(/^(\^|~|>=|<=|>|<|=)?v?(\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?)$/);
-  if (!match) return null;
-  const [, op = '=', raw] = match;
-  const { parts, version } = filled(raw);
-  if (op === '^') {
-    const [major, minor] = triple(version);
-    const at = major > 0 || parts === 1 ? 0 : minor > 0 || parts === 2 ? 1 : 2;
-    return [
-      ['>=', version],
-      ['<', bump(version, at)],
-    ];
-  }
-  if (op === '~') {
-    return [
-      ['>=', version],
-      ['<', bump(version, parts === 1 ? 0 : 1)],
-    ];
-  }
-  if (op === '=' && parts < 3) {
-    return [
-      ['>=', version],
-      ['<', bump(version, parts - 1)],
-    ];
-  }
-  if (op === '<=' && parts < 3) return [['<', bump(version, parts - 1)]];
-  if (op === '>' && parts < 3) return [['>=', bump(version, parts - 1)]];
-  return [[op, version]];
-}
-
-const CHECKS = {
-  '=': (d) => d === 0,
-  '>=': (d) => d >= 0,
-  '<=': (d) => d <= 0,
-  '>': (d) => d > 0,
-  '<': (d) => d < 0,
-};
-
-export function satisfies(version, range) {
-  if (typeof range !== 'string' || !EXACT.test(version)) return false;
-  return range.split('||').some((set) => {
-    const tokens = set.trim().split(/\s+/).filter(Boolean);
-    const all = [];
-    for (const token of tokens.length ? tokens : ['*']) {
-      const found = comparators(token);
-      if (!found) return false;
-      all.push(...found);
-    }
-    return all.every(([op, at]) => CHECKS[op](compare(version, at)));
-  });
 }
 
 function decode(base64) {
