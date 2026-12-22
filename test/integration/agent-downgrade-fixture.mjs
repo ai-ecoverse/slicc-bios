@@ -69,9 +69,22 @@ export function countStarts() {
 export const notStarted = (page) =>
   page.evaluate(() => Number(sessionStorage.getItem('slicc-test.agent-did-not-start') ?? 0));
 
+const CHECKED = 5 * 60 * 1000;
+
+const bootChecked = (page) =>
+  page
+    .within(CHECKED, () => import('/os/start.js').then(() => true))
+    .catch((error) => {
+      throw new Error(
+        `seven's /os/start.js didn't settle its top-level await start() within ${CHECKED / 1000} s, so the boot's update check() didn't finish\n${error.message}`,
+        { cause: error }
+      );
+    });
+
 export async function refused(page) {
   await page.goto('/');
   await ready(page);
+  await bootChecked(page);
   return page.within(
     5 * 60 * 1000,
     (text) => {
@@ -126,8 +139,6 @@ const markerText = (page) =>
   });
 
 const SCHEDULED = 15 * 60 * 1000;
-
-const CHECKED = 5 * 60 * 1000;
 
 function startGate({ lock, every }) {
   const gate = {
@@ -242,15 +253,19 @@ function startGate({ lock, every }) {
   };
 }
 
+async function gated(page, t) {
+  const { identifier } = await page.init(
+    `() => (${startGate})(${JSON.stringify({ lock: OWNER_LOCK, every: SCHEDULED })})`
+  );
+  t.after(async () => {
+    await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => {});
+    await page.evaluate(() => window.sliccStartGate?.release()).catch(() => {});
+    await marker(page, null).catch(() => {});
+  });
+}
+
 async function checkedBoot(page) {
-  const booted = await page
-    .within(CHECKED, () => import('/os/start.js').then(() => window.sliccStartGate.pick()))
-    .catch((error) => {
-      throw new Error(
-        `seven's /os/start.js didn't settle its top-level await start() within ${CHECKED / 1000} s, so the boot's update check() didn't finish\n${error.message}`,
-        { cause: error }
-      );
-    });
+  const booted = await page.evaluate(() => window.sliccStartGate.pick());
   const seen = JSON.stringify(booted);
   assert.equal(
     booted.owned,
@@ -356,12 +371,13 @@ export function automaticCheckKeepsRefusal({ page }) {
   return async (t) => {
     await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
     await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
-    t.after(() => marker(page, null).catch(() => {}));
+    await gated(page, t);
     const before = await notStarted(page);
     const seen = await refused(page);
     assert.equal(seen.error, OLDER);
     assert.equal(seen.agents, 0);
-    const checkedAt = await page.evaluate(() => {
+    await checkedBoot(page);
+    await page.evaluate(() => {
       const { updates } = document.querySelector('slicc-app').model;
       window.agentStates = [];
       const note = () => {
@@ -370,23 +386,12 @@ export function automaticCheckKeepsRefusal({ page }) {
       };
       note();
       updates.on('items', note);
-      return updates.list().find((item) => item.id === 'bios')?.checkedAt ?? null;
     });
-    assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.until((before) => {
-      const bios = document
-        .querySelector('slicc-app')
-        .model.updates.list()
-        .find((item) => item.id === 'bios');
-      return bios?.checkedAt != null && bios.checkedAt !== before;
-    }, checkedAt);
-    await page.until(() => {
-      const items = document.querySelector('slicc-app').model.updates.list();
-      return items.every(
-        (item) => !/checking|downloading|linking|starting|queued/.test(item.state)
-      );
-    });
+    await page
+      .evaluate(() => window.sliccStartGate.check())
+      .catch((error) => {
+        throw new Error(`the automatic check didn't finish: ${error.message}`, { cause: error });
+      });
     const after = await page.evaluate(() => {
       const { updates, notices, agent } = document.querySelector('slicc-app').model;
       const row = updates.list().find((item) => item.id === 'agent');
@@ -415,14 +420,7 @@ export function overlappingChecksRefuse({ page }) {
   return async (t) => {
     await page.evaluate(() => localStorage.removeItem('slicc-os.agent-schema'));
     await marker(page, JSON.stringify({ durableSchema: 4, agent: '11.0.0' }));
-    const { identifier } = await page.init(
-      `() => (${startGate})(${JSON.stringify({ lock: OWNER_LOCK, every: SCHEDULED })})`
-    );
-    t.after(async () => {
-      await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => {});
-      await page.evaluate(() => window.sliccStartGate?.release()).catch(() => {});
-      await marker(page, null).catch(() => {});
-    });
+    await gated(page, t);
     const before = await notStarted(page);
     const seen = await refused(page);
     assert.equal(seen.error, OLDER);
