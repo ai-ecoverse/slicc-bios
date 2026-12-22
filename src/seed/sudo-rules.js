@@ -100,19 +100,21 @@ async function readAside(client) {
       throw new Error(`others than root can change ${path}`);
   }
   const text = await textOf(client, ASIDE);
-  const rules = (text ? JSON.parse(text) : []).map(({ file, line }) => ({
+  const rules = (text ? JSON.parse(text) : []).map(({ file, line, guests = [] }) => ({
     file,
     line,
+    guests,
     ...standing(line),
   }));
-  if (rules.some(({ file, who }) => !POLICY.test(file) || !who))
-    throw new Error(`${ASIDE} isn’t as SLICC wrote it`);
+  const wrong = ({ file, who, guests }) =>
+    !POLICY.test(file) || !who || !guests.every((cone) => CONE.test(cone));
+  if (rules.some(wrong)) throw new Error(`${ASIDE} isn’t as SLICC wrote it`);
   return rules;
 }
 
 async function writeAside(client, rules) {
   if (!(await client.fs.exists(HOME))) await client.fs.mkdir(HOME);
-  const kept = rules.map(({ file, line }) => ({ file, line }));
+  const kept = rules.map(({ file, line, guests }) => ({ file, line, guests }));
   await client.fs.writeFile(ASIDE, JSON.stringify(kept));
 }
 
@@ -125,7 +127,7 @@ async function setAside(client, rules) {
     if (!lines.some(moves)) continue;
     const have = new Set(aside.map(keyOf));
     for (const line of new Set(lines.filter(moves)))
-      if (!have.has(keyOf({ file, line }))) aside.push({ file, line });
+      if (!have.has(keyOf({ file, line }))) aside.push({ file, line, guests: [] });
     await writeAside(client, aside);
     await change(client, file, lines.filter((line) => !moves(line)).join('\n'));
   }
@@ -145,6 +147,16 @@ async function putBack(client, rules) {
     aside = aside.filter((rule) => rule.file !== file || !back.has(keyOf(rule)));
     await writeAside(client, aside);
   }
+}
+
+async function mark(client, live, cones) {
+  const aside = await readAside(client);
+  const applies = await Promise.all(cones.map((cone) => subjects(live, [cone])));
+  const marked = aside.map((rule) => {
+    const guests = cones.filter((_, i) => applies[i](rule.who));
+    return { ...rule, guests: [...new Set([...rule.guests, ...guests])].sort() };
+  });
+  if (JSON.stringify(marked) !== JSON.stringify(aside)) await writeAside(client, marked);
 }
 
 async function ownersOf({ users, groups }) {
@@ -227,6 +239,7 @@ export function sudoRules({ kernel, attach }) {
     allAside: () => using(readAside, []),
     setAside: async (rules) => rules.length && using((client) => setAside(client, rules)),
     putBack: async (rules) => rules.length && using((client) => putBack(client, rules)),
+    mark: async (cones) => cones.length && using((client, live) => mark(client, live, cones)),
     left: () => using(leftBehind, []),
     ask: (cones) =>
       using(async (client, live) => {
@@ -268,6 +281,14 @@ export const putBackPrompt = (rule, name) =>
 
 export const keepPrompt = (rule, name) => activePrompt(rule, name, 'Keep this rule?', 'Keep');
 
+export const returnPrompt = (rules) => ({
+  title: rules.length === 1 ? 'Put this rule back?' : `Put ${rules.length} rules back?`,
+  body: `${rules.map(described).join('\n')}\n${rules.length === 1 ? 'This command then runs' : 'These commands then run'} without asking.`,
+  action: 'Put back',
+  cancel: 'Cancel',
+  variant: 'destructive',
+});
+
 export function sharedNotice(id, { name, rules, keepable, elsewhere = false }) {
   const choice = keepable
     ? 'Guests wait until you set aside or keep each rule.'
@@ -304,6 +325,23 @@ export function asideNotice(id, { name, rules, keepable, open, elsewhere = false
           { id: 'show', label: open ? 'Hide rules' : 'Show rules' },
           ...(open && keepable ? backs : []),
         ],
+    session: true,
+  };
+}
+
+export function afterNotice(id, { name, rules, open }) {
+  const count = rules.length === 1 ? '1 sudo rule is' : `${rules.length} sudo rules are`;
+  const backs = rules.map((_, i) => ({ id: `back:${i}`, label: `Put back ${i + 1}…` }));
+  return {
+    id,
+    tone: 'info',
+    title: `${name} has no guests any more`,
+    body: `${count} still set aside.${open ? ` ${numbered(rules)}.` : ''}`,
+    actions: [
+      { id: 'show', label: open ? 'Hide rules' : 'Show rules' },
+      ...(open ? backs : []),
+      ...(rules.length > 1 ? [{ id: 'all', label: 'Put all back…' }] : []),
+    ],
     session: true,
   };
 }

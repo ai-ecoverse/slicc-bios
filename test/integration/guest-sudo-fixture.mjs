@@ -112,7 +112,12 @@ export async function machine(t) {
     const answers = [];
     const ask = async (prompt) => {
       prompts.push(prompt);
-      return answers.shift() === true;
+      return (await answers.shift()) === true;
+    };
+    const hold = () => {
+      const { promise, resolve } = Promise.withResolvers();
+      answers.push(promise);
+      return resolve;
     };
     const seats = createSeats({
       storage,
@@ -131,7 +136,7 @@ export async function machine(t) {
     );
     await seats.start();
     const notice = (id) => notices.list().find((each) => each.id.startsWith(`${id}:`)) ?? null;
-    return { seats, notices, notice, timers, prompts, answers, ask };
+    return { seats, notices, notice, timers, prompts, answers, ask, hold };
   };
   const agentOf = async (cone) =>
     attachKernel(await kernel.connect({ user: cone, tag: agentTag(`cone:${cone}`) }));
