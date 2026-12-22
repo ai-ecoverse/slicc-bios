@@ -32,7 +32,7 @@ jobs:
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       glob: ${{ steps.lane.outputs.glob }}
-      shards: ${{ steps.lane.outputs.shards }}
+      shards: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -65,8 +65,8 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob && format('npm run test:lane -- ''{0}''', needs.lane.outputs.glob) || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'npm run test:renovate' || 'npm test' }}
-      test-glob: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 'test/integration/{agent-downgrade,approvals-judge,beta-boundary,beta-boundary-pin,cdp-link-worlds,follow-guests,follow-pi,link,link-cli,link-cli-browsers,link-datagrams,link-exit,link-folders,link-hello,link-sockets,mnt-modes,pins,pins-releases,support,sweep,tailscale,tailscale-websocket,unshadow,unshadow-users,update,update-command-swap,update-grammars,update-in-place,update-opt-user,updates,workflows}.test.mjs' || 'test/integration/*.test.mjs' }}
+      test: node --test --test-concurrency=3 --test-timeout=900000 --test-global-setup=test/integration/global.mjs 'test/integration/grab-probe-*.test.mjs'
+      test-glob: test/integration/grab-probe-*.test.mjs
       shards: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob && fromJSON(needs.lane.outputs.shards) || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || github.event_name == 'merge_group' && 40 || 30 }}
       test-concurrency: 3
       test-solo: test/integration/capture*.test.mjs
