@@ -3,6 +3,7 @@ import {
   DEFAULT_MAX_AGE,
   endNotice,
   ensureDir,
+  guested,
   kernelGate,
   leaderOf,
   messageOf,
@@ -73,7 +74,7 @@ export function approval(req) {
   return {
     id: biosApprovalId(req.id),
     kind: 'sudo',
-    requester: requester(req),
+    requester: guested(req, requester(req)),
     command: req.validate
       ? `start a sudo timestamp for ${req.user} (no command)`
       : [req.path ?? req.argv[0], ...req.argv.slice(1)].map(quote).join(' '),
