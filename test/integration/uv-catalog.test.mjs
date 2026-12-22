@@ -67,6 +67,8 @@ const PINS = {
   [UV]: record[UV][0].version,
   [SHIM]: '0.1.0-6',
 };
+const FLAGS =
+  '--config.auto-install-peers=false --config.strict-peer-dependencies=false --config.minimum-release-age-exclude=@ai-ecoverse/*';
 const NEEDS = { [UV]: PYTHON, [SHIM]: PYTHON };
 
 function globalAdd(files, name, version) {
@@ -162,9 +164,9 @@ test('with root’s old uv shim installed, the panel lists Astral’s uv to inst
   ]);
   await packages.act('uv', 'install');
   assert.deepEqual(pnpm, [
-    `pnpm add -g ${PYTHON}@${PINS[PYTHON]} --reporter=ndjson`,
+    `pnpm add -g ${PYTHON}@${PINS[PYTHON]} ${FLAGS} --reporter=ndjson`,
     `pnpm remove -g ${SHIM} --reporter=ndjson`,
-    `pnpm add -g ${UV}@${PINS[UV]} --reporter=ndjson`,
+    `pnpm add -g ${UV}@${PINS[UV]} ${FLAGS} --reporter=ndjson`,
   ]);
   assert.deepEqual(rows(), [
     {
@@ -177,4 +179,33 @@ test('with root’s old uv shim installed, the panel lists Astral’s uv to inst
     { id: 'uv', label: 'uv', state: 'installed', version: PINS[UV], actions: ['remove'] },
   ]);
   assert.equal(packages.list().find(({ id }) => id === 'uv').warnings, undefined);
+});
+
+test('when uv, or a newer Python, fails its check after pnpm added it, seven puts back the shim or the older Python with the same pnpm options', async () => {
+  const loaded = await catalog();
+  const { files, kernel, npm, pnpm } = bench();
+  const older = '3.15.3-1';
+  globalAdd(files, PYTHON, older);
+  const packages = createPackages({
+    catalog: { ...loaded, npm: { ...npm, gate: async () => ({ why: 'the bench refuses it' }) } },
+    root: memory(files),
+    kernel,
+    global: GLOBAL,
+    ask: async () => true,
+    emit: () => {},
+  });
+  await packages.refresh();
+  await packages.check({ force: true });
+  await assert.rejects(packages.act('uv', 'install'), /the bench refuses it/);
+  assert.deepEqual(pnpm.splice(0), [
+    `pnpm remove -g ${SHIM} --reporter=ndjson`,
+    `pnpm add -g ${UV}@${PINS[UV]} ${FLAGS} --reporter=ndjson`,
+    `pnpm remove -g ${UV} --reporter=ndjson`,
+    `pnpm add -g ${SHIM}@${PINS[SHIM]} ${FLAGS} --reporter=ndjson`,
+  ]);
+  await assert.rejects(packages.act('python', 'update'), /the bench refuses it/);
+  assert.deepEqual(pnpm, [
+    `pnpm add -g ${PYTHON}@${PINS[PYTHON]} ${FLAGS} --reporter=ndjson`,
+    `pnpm add -g ${PYTHON}@${older} ${FLAGS} --reporter=ndjson`,
+  ]);
 });
