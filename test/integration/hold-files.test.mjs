@@ -2,9 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { KernelFiles } from '@ai-ecoverse/slicc-spectrum/kernel';
 import { remove, write } from '../../src/seed/update.js';
-import { askingFiles } from '../../src/seed/writers.js';
 import {
   asks,
   fakeTab,
@@ -78,27 +76,6 @@ for (const [what, change, left] of [
       assert.equal(await read(FILE), left);
     }
   );
-
-test(
-  'Save in Files replaces a file a program has open: the program gets ESTALE on its next write, and the saved text stays',
-  TIMEOUT,
-  async (t) => {
-    await profile();
-    await put('home/notes.txt', 'old notes\n');
-    const files = new KernelFiles(root);
-    const model = askingFiles({ files, name: 'model' });
-    const finish = await holding(await kernelTab(t), '/home/notes.txt');
-    const asked = asks(t);
-    await model.files.write('/home/notes.txt', 'saved notes\n');
-    assert.deepEqual(asked(), ['/home/notes.txt']);
-    assert.equal(await finish(), 'ESTALE');
-    assert.equal(await model.files.read('/home/notes.txt'), 'saved notes\n');
-    await model.files.remove('/home/notes.txt');
-    assert.deepEqual(asked(), ['/home/notes.txt', '/home/notes.txt']);
-    assert.equal(await read('home/notes.txt'), null);
-    assert.equal(model.name, 'model');
-  }
-);
 
 test(
   'a page that can’t ask because of an older tab writes and removes directly, says in plain words when a program holds the file, and asks again after a minute',

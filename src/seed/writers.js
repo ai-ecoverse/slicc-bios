@@ -191,15 +191,21 @@ export function releasing(path, reason, change) {
   return ask(`/${at}`, reason, () => unheld(at, change));
 }
 
+async function saving(path, save) {
+  try {
+    return await save();
+  } catch (error) {
+    if (error?.name !== HELD) throw error;
+  }
+  return releasing(path, 'replace', save);
+}
+
 export function askingFiles(model) {
   const { files } = model;
-  const asked = {
-    write: (path, ...rest) => releasing(path, 'replace', () => files.write(path, ...rest)),
-    remove: (path, ...rest) => releasing(path, 'remove', () => files.remove(path, ...rest)),
-  };
+  const write = (path, ...rest) => saving(path, () => files.write(path, ...rest));
   const asking = new Proxy(files, {
     get(target, key) {
-      if (Object.hasOwn(asked, key)) return asked[key];
+      if (key === 'write') return write;
       const value = Reflect.get(target, key, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },
