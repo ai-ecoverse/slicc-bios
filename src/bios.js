@@ -2,7 +2,7 @@ import { activated } from './seed/activate.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
 import { STUCK_MS as STUCK } from './seed/limits.js';
 import { neverCached } from './seed/site.js';
-import { installedOf, outgrown } from './seed/update.js';
+import { installedOf, outgrown, spares } from './seed/update.js';
 import { usersMode } from './seed/users.js';
 import { resetInstaller, writers } from './seed/writers.js';
 import { disarmLine, disarmSix } from './sw/disarm.js';
@@ -205,6 +205,7 @@ await step('installer', async (report) => {
 await step('packages', async (report) => {
   const from = new URL('packages/package-lock.json', import.meta.url).href;
   const keep = await installedOf([...(await outgrown(from)).keys()]);
+  const spare = await spares(from);
   const {
     packages,
     downloaded,
@@ -213,7 +214,7 @@ await step('packages', async (report) => {
     repaired: changed,
     stopped: kept,
     waiting = [],
-  } = await installer('packages', { from, ...baseProject(), keep }, (progress) =>
+  } = await installer('packages', { from, ...baseProject(), keep, spare }, (progress) =>
     progress.note
       ? report(progress.note)
       : report(`${progress.done}/${progress.total} ${progress.path}`, progress)
@@ -221,9 +222,20 @@ await step('packages', async (report) => {
   const pruned = removed ? `, ${removed} removed` : '';
   repaired.push(...changed);
   stopped.push(...kept);
-  const later = waiting.length ? `, ${waiting.length} waiting for the other tab to reload` : '';
+  const later = held(waiting, keep);
   return `${downloaded}/${packages} downloaded from npm, ${size(bytes)}${pruned}${later}${fixed(changed)}`;
 });
+
+function held(waiting, keep) {
+  const running = waiting.filter((path) => keep.includes(path)).length;
+  return [
+    [running, 'waiting for the other tab to reload'],
+    [waiting.length - running, 'not updated yet because npm didn’t deliver it'],
+  ]
+    .filter(([count]) => count)
+    .map(([count, why]) => `, ${count} ${why}`)
+    .join('');
+}
 
 function seedInstaller() {
   let hostRepair = false;

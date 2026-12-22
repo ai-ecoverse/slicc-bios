@@ -60,7 +60,7 @@ Your terminals are root; agents aren't. When a cone runs `sudo`, the agent's jud
 
 ### Packages
 
-**Install / Update** has a row per part of SLICC (Agent, Kernel, UI, BIOS packages, Tailscale) with version, release notes and pnpm's log. SLICC checks for updates at start, on return to the tab and every 15 minutes, and installs them in place; running programs keep their code, and **Reload** applies the rest. A package whose new version needs a newer kernel than the one that's running keeps its installed version until then, so its commands go on working.
+**Install / Update** has a row per part of SLICC (Agent, Kernel, UI, BIOS packages, Tailscale) with version, release notes and pnpm's log. SLICC checks for updates at start, on return to the tab and every 15 minutes, and installs them in place; running programs keep their code, and **Reload** applies the rest. A package whose new version needs a newer kernel than the one that's running keeps its installed version until then, so its commands go on working. If npm can’t deliver the new version at that Reload, SLICC starts with the installed one and installs the new one at a later check.
 
 **Optional packages** lists tools SLICC doesn't preinstall, each at npm's latest release that passes SLICC's gate: npm provenance from its publisher's release workflow on `main`, not deprecated, and fit for SLICC's kernel. Otherwise the row says why and offers the newest older release that passes:
 

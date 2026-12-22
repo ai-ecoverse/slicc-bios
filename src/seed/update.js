@@ -578,6 +578,31 @@ export async function installedOf(paths) {
 }
 
 const LOCKED = 'var/lib/slicc/pnpm-lock.yaml';
+const WAITING = /^# waiting for a newer kernel: (.+)$/m;
+const KERNEL = 'node_modules/@ai-ecoverse/slicc-kernel';
+
+async function enginesOf(root, path) {
+  try {
+    return JSON.parse(await read(root, `${path}/package.json`)).engines ?? {};
+  } catch {
+    return null;
+  }
+}
+
+export async function spares(from) {
+  const root = await navigator.storage.getDirectory();
+  const waited = WAITING.exec((await text(root, LOCKED)) ?? '')?.[1].split(' ') ?? [];
+  if (!waited.length) return [];
+  const { packages } = JSON.parse(await fetchText('package-lock.json', from, AGAIN));
+  const { version } = packages[KERNEL];
+  const accepted = [];
+  for (const path of waited) {
+    const engines = await enginesOf(root, path);
+    if (engines && satisfies(version, engines['slicc-kernel'] ?? '*')) accepted.push(path);
+  }
+  return accepted;
+}
+
 let told = null;
 let unreported = null;
 
