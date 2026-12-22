@@ -4,7 +4,7 @@ import { STUCK_MS as STUCK } from './seed/limits.js';
 import { neverCached } from './seed/site.js';
 import { installedOf, outgrown, spares } from './seed/update.js';
 import { usersMode } from './seed/users.js';
-import { resetInstaller, writers } from './seed/writers.js';
+import { INSTALLER_NAME, resetInstaller, writers } from './seed/writers.js';
 import { disarmLine, disarmSix } from './sw/disarm.js';
 import { intercept } from './sw/register.js';
 import { sixStep } from './sw/six.js';
@@ -52,7 +52,7 @@ function size(bytes) {
 }
 
 function connect() {
-  const { port } = new SharedWorker(new URL('installer.js', import.meta.url), 'slicc-installer');
+  const { port } = new SharedWorker(new URL('installer.js', import.meta.url), INSTALLER_NAME);
   const calls = new Map();
   let id = 0;
   port.onmessage = ({ data }) => {

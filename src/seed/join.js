@@ -183,7 +183,13 @@ export function preparing(root, { install = installAgent } = {}) {
   let prepared = null;
   return () => {
     prepared ??= install(() =>
-      createKernel({ root, users: 'off', network: { transport: fetchTransport() }, media: false })
+      createKernel({
+        root,
+        holdFiles: true,
+        users: 'off',
+        network: { transport: fetchTransport() },
+        media: false,
+      })
     ).catch((error) => {
       prepared = null;
       throw error;

@@ -64,6 +64,16 @@ test('/opt/agent pins the same slicc-kernel as the base set, and pnpm resolves o
   assert.deepEqual([...new Set(resolved)], [base]);
 });
 
+test('the installer loads requestRelease from the slicc-kernel version the base set pins', async () => {
+  const base = JSON.parse(await read('package.json')).dependencies[KERNEL];
+  const source = await readFile(new URL('../../src/installer.js', import.meta.url), 'utf8');
+  const loaded = [...source.matchAll(/npm\/@ai-ecoverse\/slicc-kernel@([^/]+)\//g)];
+  assert.deepEqual(
+    loaded.map(([, version]) => version),
+    [base]
+  );
+});
+
 test('a package whose shipped code the unit tests load from the root is pinned at the root as in the base set', async () => {
   const root = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
   const base = JSON.parse(await read('package.json')).dependencies;

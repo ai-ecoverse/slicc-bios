@@ -182,7 +182,7 @@ import {
   takesVault,
   vaultOrigin,
 } from './vault.js';
-import { writers } from './writers.js';
+import { askingFiles, writers } from './writers.js';
 
 if (refusesBoot(location)) {
   notSeven(document, location.origin);
@@ -1106,6 +1106,7 @@ async function own() {
   void kernelRuns(version);
   kernel = await opening(createKernel, {
     root,
+    holdFiles: true,
     users: 'off',
     env: { PYTHONPATH: `/${PYTHON}`, FNOX_CONFIG_DIR: FNOX_DIR, ...kernelPort.env() },
     ...protection(),
@@ -1259,13 +1260,15 @@ async function follow() {
     attach: (port) => attachKernel(port, { requests }),
   });
   serveLoopback(facade);
-  model = createKernelModel({
-    kernel: facade,
-    root,
-    storage: localStorage,
-    files: { skip: [...skip, ...homeSkips(await text(root, 'etc/passwd'))], hide },
-    terminals: { env: { PS1: 'slicc:\\w\\$ ', SLICC_TAB: board.id } },
-  });
+  model = askingFiles(
+    createKernelModel({
+      kernel: facade,
+      root,
+      storage: localStorage,
+      files: { skip: [...skip, ...homeSkips(await text(root, 'etc/passwd'))], hide },
+      terminals: { env: { PS1: 'slicc:\\w\\$ ', SLICC_TAB: board.id } },
+    })
+  );
   files = model;
   const waiting = claimed.owner ? updates : createUpdates({ ready: true });
   app.model = {
@@ -1312,12 +1315,14 @@ if (!shared && !claimed.owner) {
   void claimed.next.then(alone);
   tabs.set({ role: 'alone' });
   app.model = {
-    ...createKernelModel({
-      kernel: { openTerminal: () => new Promise(() => {}) },
-      root,
-      storage: localStorage,
-      terminals: { open: 0 },
-    }),
+    ...askingFiles(
+      createKernelModel({
+        kernel: { openTerminal: () => new Promise(() => {}) },
+        root,
+        storage: localStorage,
+        terminals: { open: 0 },
+      })
+    ),
     tabs,
   };
 } else {

@@ -1,23 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import { gzipSync } from 'node:zlib';
 import { IDBFactory } from 'fake-indexeddb';
 import { packTar } from 'modern-tar';
 import { installer } from '../../src/seed/update.js';
 import { openIntegrity } from '../../src/sw/integrity.js';
-
-const INSTALLER = new URL('../../src/installer.js', import.meta.url);
-
-const TAR = /const TAR = '([^']+)'/.exec(readFileSync(INSTALLER, 'utf8'))[1];
-
-registerHooks({
-  resolve: (specifier, context, next) =>
-    specifier === TAR
-      ? { url: import.meta.resolve('modern-tar'), shortCircuit: true }
-      : next(specifier, context),
-});
+import { INSTALLER } from './installer-imports.mjs';
 
 const ORIGIN = 'https://fixture.invalid';
 
@@ -104,10 +92,11 @@ function file(name, path) {
   const handle = { kind: 'file', name, bytes: new Uint8Array(), lastModified: ++clock };
   handle.getFile = async () =>
     new File([handle.bytes], name, { lastModified: handle.lastModified });
-  handle.createWritable = async () => {
+  handle.createWritable = async ({ keepExistingData = false } = {}) => {
     refuse('write', path);
-    const chunks = [];
+    const chunks = keepExistingData ? [handle.bytes] : [];
     return {
+      seek: async (at) => assert.equal(at, handle.bytes.length, `${path} is only appended to`),
       write: async (data) => void chunks.push(data),
       close: async () => {
         handle.bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
@@ -141,6 +130,7 @@ function folder(name, path) {
       return lookup(part, create, 'file', file);
     },
     removeEntry: async (part) => {
+      refuse('remove', child(part));
       if (!children.delete(part)) throw new DOMException(child(part), 'NotFoundError');
     },
     values: async function* () {

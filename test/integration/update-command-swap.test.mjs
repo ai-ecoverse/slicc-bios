@@ -166,7 +166,7 @@ test('the BIOS installer updates a command’s wasm before its glue and its pack
   const result = await other.evaluate(
     () =>
       new Promise((resolve) => {
-        const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+        const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
         port.onmessage = ({ data }) => {
           if ('progress' in data) return;
           resolve(data);

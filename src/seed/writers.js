@@ -1,4 +1,5 @@
 export const WRITERS = 'slicc-storage-writers';
+export const INSTALLER_NAME = 'slicc-installer-2';
 
 export const WAITING = 'waiting for another SLICC tab to finish updating SLICC’s storage';
 export const UNSETTLED = 'slicc-bios.unsettled';
@@ -130,4 +131,84 @@ export function writers(locks = globalThis.navigator?.locks) {
 export function sharing(task, locks = globalThis.navigator?.locks) {
   if (typeof locks?.request !== 'function') return task();
   return locks.request(WRITERS, { mode: 'shared' }, () => task());
+}
+
+const HELD = 'NoModificationAllowedError';
+
+export async function unheld(path, change) {
+  try {
+    return await change();
+  } catch (error) {
+    if (error?.name !== HELD) throw error;
+    const text = `A program has /${path} open, so SLICC can't change it yet. Close that program, then try again.`;
+    throw Object.assign(new Error(text, { cause: error }), { name: HELD });
+  }
+}
+
+export function asker(load, { signal, quiet = Number.POSITIVE_INFINITY } = {}) {
+  let request;
+  let until = 0;
+  const without = (error) => {
+    request = Promise.resolve(null);
+    until = Date.now() + quiet;
+    console.warn(`replacing files without asking the open tabs: ${error.message}`);
+    return null;
+  };
+  const ready = () => {
+    if (until && Date.now() >= until) {
+      request = undefined;
+      until = 0;
+    }
+    request ??= Promise.resolve().then(load).catch(without);
+    return request;
+  };
+  const ask = async (path, reason, write) => {
+    signal?.throwIfAborted();
+    const requestRelease = await ready();
+    if (!requestRelease) return write();
+    let writing = false;
+    try {
+      return await requestRelease(path, { reason, signal }, () => {
+        writing = true;
+        return write();
+      });
+    } catch (error) {
+      if (writing || error?.name === 'AbortError') throw error;
+      without(error);
+      return write();
+    }
+  };
+  ask.ready = ready;
+  return ask;
+}
+
+const ask = asker(async () => (await import('@ai-ecoverse/slicc-kernel')).requestRelease, {
+  quiet: 60_000,
+});
+
+export function releasing(path, reason, change) {
+  const at = path.split('/').filter(Boolean).join('/');
+  return ask(`/${at}`, reason, () => unheld(at, change));
+}
+
+async function saving(path, save) {
+  try {
+    return await save();
+  } catch (error) {
+    if (error?.name !== HELD) throw error;
+  }
+  return releasing(path, 'replace', save);
+}
+
+export function askingFiles(model) {
+  const { files } = model;
+  const write = (path, ...rest) => saving(path, () => files.write(path, ...rest));
+  const asking = new Proxy(files, {
+    get(target, key) {
+      if (key === 'write') return write;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { ...model, files: asking };
 }

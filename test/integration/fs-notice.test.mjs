@@ -58,7 +58,7 @@ async function polled(page) {
 const installer = ([op, args]) =>
   new Promise((resolve, reject) => {
     const bios = new URL('./', navigator.serviceWorker.controller.scriptURL);
-    const { port } = new SharedWorker(new URL('installer.js', bios), 'slicc-installer');
+    const { port } = new SharedWorker(new URL('installer.js', bios), 'slicc-installer-2');
     port.onmessage = ({ data }) => {
       if ('progress' in data) return;
       port.close();

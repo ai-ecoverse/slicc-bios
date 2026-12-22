@@ -60,15 +60,18 @@ function graph(starts) {
 
 export const lock = JSON.parse(readFileSync(new URL('packages/package-lock.json', SRC), 'utf8'));
 
-const TAR = /const TAR = '([^']+)'/.exec(readFileSync(new URL('installer.js', SRC), 'utf8'))[1];
+const CDN_MODULE = /'(https:\/\/cdn\.jsdelivr\.net\/npm\/[^']+\/)dist\//g;
 
 const NPM_INSTALLS = {
   tarballs: new Set(Object.values(lock.packages).flatMap(({ resolved }) => resolved ?? [])),
-  unpacker: TAR.slice(0, TAR.indexOf('/dist/') + 1),
+  modules: Array.from(
+    readFileSync(new URL('installer.js', SRC), 'utf8').matchAll(CDN_MODULE),
+    ([, folder]) => folder
+  ),
 };
 
 export const npmInstall = (url) =>
-  NPM_INSTALLS.tarballs.has(url) || url.startsWith(NPM_INSTALLS.unpacker);
+  NPM_INSTALLS.tarballs.has(url) || NPM_INSTALLS.modules.some((folder) => url.startsWith(folder));
 
 const CATALOG_JSON = '/node_modules/@ai-ecoverse/slicc-browsers/catalog.json';
 
@@ -665,7 +668,7 @@ export async function installBrowsers(page) {
   return page.evaluate(
     (path) =>
       new Promise((resolve, reject) => {
-        const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+        const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
         port.onmessage = ({ data }) => {
           if ('progress' in data) return;
           port.close();

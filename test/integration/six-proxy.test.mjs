@@ -41,7 +41,7 @@ function probe(page, url = tarball) {
 
 function keepInstaller(page) {
   return page.evaluate(async () => {
-    window.kept = new SharedWorker('/7/installer.js', 'slicc-installer');
+    window.kept = new SharedWorker('/7/installer.js', 'slicc-installer-2');
     window.kept.port.start();
     return navigator.serviceWorker.controller?.scriptURL;
   });

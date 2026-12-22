@@ -100,21 +100,28 @@ export const LOCK = "lockfileVersion: '9.0'\n";
 
 const MANIFEST = JSON.stringify({ name: 'slicc-bios-agent', private: true });
 
-export function opfs(files, real = false) {
-  const held = [];
-  let busy = Promise.resolve();
-  const serial = {
+function serialLocks(held) {
+  const busy = new Map();
+  return {
+    query: async () => ({ held: [], pending: [] }),
     request(name, run) {
-      held.push(name);
-      const turn = busy.then(run);
-      busy = turn.catch(() => undefined);
+      if (!name.includes('#asker:')) held.push(name);
+      const turn = Promise.resolve(busy.get(name)).then(run);
+      busy.set(
+        name,
+        turn.catch(() => undefined)
+      );
       return turn;
     },
   };
+}
+
+export function opfs(files, real = false) {
+  const held = [];
   Object.defineProperty(globalThis, 'navigator', {
     value: {
       storage: { getDirectory: async () => directory(files) },
-      locks: real ? LOCKS : serial,
+      locks: real ? LOCKS : serialLocks(held),
     },
     configurable: true,
     writable: true,

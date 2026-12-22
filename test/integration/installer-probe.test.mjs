@@ -35,7 +35,7 @@ test('a probe that gets no answer while a packages run still receives data from 
   const holder = await page.tab();
   await holder.goto('/hold.html');
   await holder.evaluate(() => {
-    const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+    const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
     window.kept = port;
     port.onmessage = ({ data }) => {
       window.installerHello = data;

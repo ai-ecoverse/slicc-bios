@@ -97,7 +97,7 @@ test('a BIOS that finds the installer stuck in a packages run for its stuck limi
   await boot(page, undefined, { tools: false });
   const holder = await holdPage(page);
   await holder.evaluate(() => {
-    const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+    const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
     window.installer = { port, note: '', result: null };
     port.onmessage = ({ data }) => {
       if ('progress' in data) window.installer.note = data.progress.note ?? window.installer.note;
