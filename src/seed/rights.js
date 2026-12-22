@@ -34,19 +34,23 @@ const EVERYTHING = {
   mounts: true,
 };
 
+const REFUSAL = "SLICC doesn't let this user do that";
+
 export const RIGHTS = {
-  root: EVERYTHING,
-  cone: EVERYTHING,
-  scoop: EVERYTHING,
-  other: { ...EVERYTHING, capture: LABELLED },
-  unidentified: { http: true, dial: true, udp: true, websocket: true, mounts: true },
-  reserved: {},
+  root: { may: EVERYTHING },
+  cone: { may: EVERYTHING },
+  scoop: { may: EVERYTHING },
+  other: { may: { ...EVERYTHING, capture: LABELLED } },
+  unidentified: {
+    may: { http: true, dial: true, udp: true, websocket: true, mounts: true },
+    refusal: UNIDENTIFIED,
+  },
+  reserved: { may: {} },
 };
 
-export const DENIALS = {
-  unidentified: UNIDENTIFIED,
-  forbidden: "SLICC doesn't let this user do that",
-};
+export const REFUSALS = Object.fromEntries(
+  Object.entries(RIGHTS).map(([kind, { refusal }]) => [kind, refusal || REFUSAL])
+);
 
 const reserved = (user, stamp) =>
   /^(dream|guest)-/.test(user) || agentsIn(stamp).some((id) => /^(dream|guest):/.test(id));
@@ -63,14 +67,15 @@ function kindOf(stamp) {
 
 export function denial(stamp, right, request) {
   const kind = kindOf(stamp);
-  const cell = RIGHTS[kind][right];
+  const cell = RIGHTS[kind].may[right];
   if (cell === true || (Array.isArray(cell) && cell.includes(request))) return null;
-  if (cell !== LABELLED) return kind === 'unidentified' ? kind : 'forbidden';
+  if (cell !== LABELLED) return kind;
   return connectionLabel(stamp, stamp.user) ? null : 'unidentified';
 }
 
 export function whyNot(stamp, right, request) {
-  return DENIALS[denial(stamp, right, request)] ?? null;
+  const kind = denial(stamp, right, request);
+  return kind && REFUSALS[kind];
 }
 
 export function demand(stamp, right) {
@@ -78,8 +83,8 @@ export function demand(stamp, right) {
   if (why) throw new DOMException(why, 'NotAllowedError');
 }
 
-export async function demandUid(stamp, right, { request, said = DENIALS } = {}) {
+export async function demandUid(stamp, right, { request, said = REFUSALS } = {}) {
   const user = await userOf(stamp?.uid);
-  const why = said[denial({ ...stamp, user }, right, request)];
-  if (why) throw new DOMException(why, 'NotAllowedError');
+  const kind = denial({ ...stamp, user }, right, request);
+  if (kind) throw new DOMException(said[kind], 'NotAllowedError');
 }

@@ -99,6 +99,14 @@ async function askedAs(name) {
   return said;
 }
 
+const edits = (kinds, verb) =>
+  kinds
+    .map((kind) => {
+      const at = kind.indexOf('.');
+      return `${verb} '${kind.slice(at + 1)}' in the line '${kind.slice(0, at)}'`;
+    })
+    .join(', ');
+
 const mounted = (page, user, tag) =>
   page.evaluate(
     async (user, tag) => {
@@ -139,9 +147,14 @@ test('every hook SLICC gives its kernel has a column in the table of rights and 
   );
   assert.deepEqual(
     [...new Set([...Object.values(COLUMNS), ...Object.keys(ASKED_ELSEWHERE)])].sort(),
-    Object.keys(RIGHTS.root).sort()
+    Object.keys(RIGHTS.root.may).sort()
   );
-  assert.deepEqual(kinds.sort(), [...RIGHTS.root.requests].sort());
+  const { requests } = RIGHTS.root.may;
+  const fix = 'REQUESTS in src/seed/rights.js lists every page request SLICC answers.';
+  const added = kinds.filter((kind) => !requests.includes(kind));
+  assert.deepEqual(added, [], `${fix} SLICC refuses the new ones until you ${edits(added, 'add')}`);
+  const gone = requests.filter((kind) => !kinds.includes(kind));
+  assert.deepEqual(gone, [], `${fix} Nothing answers these any more: ${edits(gone, 'remove')}`);
 
   const said = await page.evaluate(askedAs, 'guest-rights');
   assert.deepEqual(Object.keys(said), Object.keys(COLUMNS));

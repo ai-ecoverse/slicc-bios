@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { NOT_ENFORCED } from '../../src/seed/facade.js';
 import { LEASE_KINDS } from '../../src/seed/lease-job.js';
 import { createFolders } from '../../src/seed/mounts.js';
 import { KINDS, pageRequests, UNIDENTIFIED as UNKNOWN_CAPTURE } from '../../src/seed/requests.js';
@@ -53,26 +54,44 @@ function expected(who, kinds) {
   return refusals([...asked, ...Object.keys(ONLINE)], FORBIDDEN);
 }
 
+async function gets(run, who, kinds, want) {
+  const { stdout, stderr } = await run(who, ['sudo', 'who']);
+  const reached = await run(who, ['reach', ...kinds, 'page.new']);
+  assert.equal(reached.status, 0, `${who}: ${reached.stderr}`);
+  const got = { sudo: stdout || stderr, ...JSON.parse(reached.stdout) };
+  assert.deepEqual(Object.keys(got).sort(), Object.keys(want).sort());
+  for (const [what, pattern] of Object.entries(want))
+    assert.match(got[what], pattern, `${what} for ${who}`);
+}
+
 test('root, cones, scoops and other users get everything SLICC offers a program, an agent process SLICC can’t identify gets only the network, and a reserved name or tag gets nothing', async (t) => {
-  const kinds = RIGHTS.root.requests;
+  const kinds = RIGHTS.root.may.requests;
   for (const kind of [...Object.keys(KINDS), ...Object.keys(LEASE_KINDS)])
     assert.ok(kinds.includes(kind), kind);
   const { run, seen } = await rightsKernel(t, [...kinds, 'page.new']);
-  for (const who of Object.keys(PEOPLE)) {
-    const { stdout, stderr } = await run(who, ['sudo', 'who']);
-    const reached = await run(who, ['reach', ...kinds, 'page.new']);
-    assert.equal(reached.status, 0, `${who}: ${reached.stderr}`);
-    const got = { sudo: stdout || stderr, ...JSON.parse(reached.stdout) };
-    const want = expected(who, kinds);
-    assert.deepEqual(Object.keys(got).sort(), Object.keys(want).sort());
-    for (const [what, pattern] of Object.entries(want))
-      assert.match(got[what], pattern, `${what} for ${who}`);
-  }
+  for (const who of Object.keys(PEOPLE)) await gets(run, who, kinds, expected(who, kinds));
   const users = (list) => list.map((who) => PEOPLE[who].user);
   assert.deepEqual(seen.copied, users(EVERYTHING));
   assert.deepEqual(seen.sudo, users(EVERYTHING).slice(1));
   assert.equal(seen.used.length, 4 * (EVERYTHING.length + NETWORK.length));
 });
+
+for (const [users, people] of [
+  ['off', ['root', 'nobody']],
+  ['report', [...EVERYTHING, ...NETWORK]],
+])
+  test(`with kernel users '${users}' everybody keeps what they had: sudo changes no user, and secrets and port 7400 stay closed`, async (t) => {
+    const kinds = ['open.url', 'capture.screen'];
+    const { run, seen } = await rightsKernel(t, [...kinds, 'page.new'], users);
+    for (const who of people)
+      await gets(run, who, kinds, {
+        ...expected(who, kinds),
+        sudo: new RegExp(`^${PEOPLE[who].user}$`),
+        credential: /nothing fills it, so it was not sent/,
+        facade: new RegExp(NOT_ENFORCED),
+      });
+    assert.deepEqual(seen.sudo, []);
+  });
 
 async function mounter() {
   let made = 0;

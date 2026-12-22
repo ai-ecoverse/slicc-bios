@@ -1,5 +1,5 @@
 import { protection } from './guard.js';
-import { DENIALS, demandUid } from './rights.js';
+import { demandUid, REFUSALS } from './rights.js';
 import { switchedOff } from './switches.js';
 import { tagsOf as labels, session } from './tags.js';
 
@@ -309,7 +309,7 @@ export function personal(hook, guard, extras) {
 
 export const STOPPED = 'stopped in SLICC';
 export const UNIDENTIFIED = "SLICC can't identify the process that asks to capture";
-const NO_CAPTURE = { ...DENIALS, unidentified: UNIDENTIFIED };
+const NO_CAPTURE = { ...REFUSALS, unidentified: UNIDENTIFIED };
 export const CAPTURE_DENIED = 'the request to capture was denied';
 export const UNANSWERED = "the agent couldn't answer the request to capture";
 export const DECIDING = 'waiting for the agent to answer the request to capture';

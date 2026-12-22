@@ -241,6 +241,12 @@ function forwarderFor(sealing, uids) {
 }
 
 async function everybody(kernel, uids) {
+  if (kernel.users.mode === 'off') {
+    uids.push(0);
+    await deviceGroups(kernel);
+    await kernel.devices.add({ path: '/dev/ttyUSB0' });
+    return;
+  }
   await addCone(kernel);
   for (const name of new Set(Object.values(PEOPLE).map(({ user }) => user)))
     if (!['root', 'nobody', 'cone'].includes(name)) await kernel.users.add({ name });
@@ -252,7 +258,7 @@ async function everybody(kernel, uids) {
   }
 }
 
-export async function rightsKernel(t, kinds) {
+export async function rightsKernel(t, kinds, users = 'enforce') {
   const seen = { sudo: [], copied: [], used: [], callers: [] };
   const root = memoryRoot();
   const uids = [];
@@ -273,7 +279,7 @@ export async function rightsKernel(t, kinds) {
   const base = { traits: { redirectPolicy: true, encodedBodies: false }, fetch: null };
   const kernel = await createNodeKernel({
     root,
-    users: 'enforce',
+    users,
     approve: routeSudo({ agent: () => ({ approve }), judges: () => true, fallback: approve }),
     clipboard: clipboardHook(() => ({
       readText: async () => 'on the clipboard',
