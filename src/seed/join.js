@@ -3,11 +3,13 @@ import { followGuest, installAgent, loadChat } from './agent.js';
 import { createFollow, hubClient, hubOrigin, hubs, joinUrl } from './follow.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { home, neverCached } from './site.js';
+import { SEAT_HELD } from './tray.js';
 import { writers } from './writers.js';
 
 export const SEAT_KEY = 'slicc-os.seat';
 export const REFUSED = 'This guest link isn’t valid any more.';
 export const CONNECTING = 'Connecting to the host…';
+export const WAITING = 'Waiting for the owner…';
 export const RETRY_MS = 2_000;
 const NOWHERE = { setItem() {}, removeItem() {} };
 
@@ -82,6 +84,7 @@ export function joinSeat({
   let busy = false;
   let again = false;
   let over = false;
+  let waiting = false;
   let retry = null;
   const drop = () => {
     const old = connection;
@@ -120,21 +123,31 @@ export function joinSeat({
       later();
     });
   }
+  const reached = () => {
+    const session = follow.session();
+    if (!session) waiting = false;
+    say(waiting ? WAITING : CONNECTING);
+    return Boolean(session);
+  };
+  const failed = (error) => {
+    waiting = error?.code === SEAT_HELD;
+    if (waiting) say(WAITING);
+    if (error?.code === 'EVERSION') refuse(error.message);
+    else if (error?.code === 'EACCES') refuse(REFUSED);
+    else later();
+  };
   async function sync() {
     if (busy) again = true;
     if (over || busy) return;
     if (follow.status().link === 'failed') return refuse(REFUSED);
     if (connection && !follow.session()) drop();
-    if (connection) return;
-    say(CONNECTING);
-    if (!follow.session()) return;
+    if (connection || !reached()) return;
     busy = true;
     try {
       await join();
+      waiting = false;
     } catch (error) {
-      if (error?.code === 'EVERSION') refuse(error.message);
-      else if (error?.code === 'EACCES') refuse(REFUSED);
-      else later();
+      failed(error);
     } finally {
       busy = false;
     }

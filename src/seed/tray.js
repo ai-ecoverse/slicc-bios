@@ -24,6 +24,7 @@ export const ROTATE_SUPERSEDED =
 export const DENIED_KEY = 'slicc-os.revoked-seats';
 export const DENY_MS = 7 * 24 * 60 * 60 * 1000;
 export const SEAT_STOP = 'guest-seat-stop';
+export const SEAT_HELD = 'EHELD';
 const BACKOFF = [1_000, 2_000, 5_000, 10_000, 30_000];
 
 export function fingerprint(sdp) {
@@ -308,7 +309,7 @@ export function seatDenials(storage, now = Date.now) {
   };
 }
 
-function guests({ send, makePeer, serve, timers, denials, expiries }) {
+function guests({ send, makePeer, serve, admit, timers, denials, expiries }) {
   const refuse = refusal(send);
   const live = new Map();
   const close = (item, reason) => {
@@ -316,10 +317,17 @@ function guests({ send, makePeer, serve, timers, denials, expiries }) {
     item.offer.session.close(reason);
   };
 
-  function accept(item, meta) {
-    if (meta.kind !== 'pi') return Promise.reject(failure('EOPNOTSUPP'));
-    if (item.open) return Promise.reject(failure('EBUSY'));
+  async function accept(item, meta) {
+    if (meta.kind !== 'pi') throw failure('EOPNOTSUPP');
+    if (item.open) throw failure('EBUSY');
     item.open = true;
+    try {
+      if (!(await admit(item.seat))) throw failure(SEAT_HELD);
+      item.admitted = true;
+    } catch (error) {
+      item.open = false;
+      throw error;
+    }
     return {
       handle: async (stream) => {
         try {
@@ -367,6 +375,11 @@ function guests({ send, makePeer, serve, timers, denials, expiries }) {
     live.set(controllerId, item);
   }
 
+  const closeSeat = (id, reason, picks = () => true) => {
+    for (const item of [...live.values()])
+      if (item.seat.id === id && picks(item)) close(item, reason);
+  };
+
   const mine = (message) => {
     const item = live.get(message.controllerId);
     return item?.bootstrapId === message.bootstrapId ? item : null;
@@ -386,9 +399,10 @@ function guests({ send, makePeer, serve, timers, denials, expiries }) {
       try {
         denials.add(id, expiries.get(id));
       } finally {
-        for (const item of [...live.values()]) if (item.seat.id === id) close(item, 'revoked');
+        closeSeat(id, 'revoked');
       }
     },
+    hold: (id) => closeSeat(id, 'waiting for the owner', (item) => item.admitted),
   };
 }
 
@@ -530,6 +544,7 @@ function seatHub({ hub, session, stored, page, now, seats, denials, expiries }) 
     return { from: other ? [current, kept.session] : [current], known: true };
   };
   return {
+    hold: (id) => seats?.hold(id),
     async mint({ label, expiresAt, agentId }) {
       const ttl = expiresAt == null ? {} : { ttlMs: Math.max(1, Math.round(expiresAt - now())) };
       const from = session();
@@ -588,11 +603,22 @@ const notifier =
     return Boolean(stream);
   };
 
-function guestSide({ storage, session, now, send, makePeer, onGuest, timers, hub, page }) {
+function guestSide({
+  storage,
+  session,
+  now,
+  send,
+  makePeer,
+  onGuest,
+  admitGuest,
+  timers,
+  hub,
+  page,
+}) {
   const denials = seatDenials(storage, now);
   const expiries = new Map();
   const seats = onGuest
-    ? guests({ send, makePeer, serve: onGuest, timers, denials, expiries })
+    ? guests({ send, makePeer, serve: onGuest, admit: admitGuest, timers, denials, expiries })
     : null;
   const stored = () => {
     let text;
@@ -613,7 +639,7 @@ function guestSide({ storage, session, now, send, makePeer, onGuest, timers, hub
   };
 }
 
-export function seatNotices(guests, notices) {
+export function seatNotices(guests, notices, elsewhere = false) {
   const revoke = async (id) => {
     const notice = `${SEAT_STOP}:${id}`;
     try {
@@ -637,12 +663,17 @@ export function seatNotices(guests, notices) {
     }
   };
   return {
-    mint: (draft) => guests.mint(draft),
+    async mint(draft) {
+      const minted = await guests.mint(draft);
+      if (elsewhere) for (const notice of minted.notices ?? []) notices.show(notice, () => {});
+      return minted;
+    },
     revoke,
     through: (network) =>
       seatNotices(
         { mint: (draft) => network.mintGuest(draft), revoke: (id) => network.revokeGuest(id) },
-        notices
+        notices,
+        true
       ),
   };
 }
@@ -888,6 +919,7 @@ function leadTray(
     timers = globalThis,
     onWebhook = null,
     onGuest = null,
+    admitGuest = async () => true,
     makePeer = (config) => new RTCPeerConnection(config),
     now = Date.now,
     vault = () => null,
@@ -923,7 +955,7 @@ function leadTray(
   const { restricted, follower, seats, guestHub } = trayPeers(
     lease,
     { links, devices, unlinked, save },
-    { storage, session: () => session, now, send, makePeer, onGuest, timers, hub, page }
+    { storage, session: () => session, now, send, makePeer, onGuest, admitGuest, timers, hub, page }
   );
   const handlers = {
     'leader.connected': () => {

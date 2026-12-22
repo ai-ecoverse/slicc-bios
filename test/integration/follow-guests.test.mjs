@@ -20,6 +20,86 @@ import {
 } from './follow-guests-fixture.mjs';
 import { shoot } from './shots.mjs';
 
+const policy = (owner, path, text) =>
+  owner.evaluate(
+    async (at, content) => {
+      const client = await globalThis.sliccKernelClient();
+      try {
+        if (content) await client.fs.writeFile(at, content);
+        return (await client.fs.exists(at)) ? await client.fs.readText(at) : null;
+      } finally {
+        await client.close();
+      }
+    },
+    path,
+    text
+  );
+
+async function guestRules({ cone, guest, owner }) {
+  const OWN = `/etc/sudoers.d/${cone.id}`;
+  const TEAM = '/etc/sudoers.d/team';
+  const click = async (selector) => {
+    await owner.until((found) => !!window.deep(found), selector);
+    await owner.evaluate((found) => window.deep(found).click(), selector);
+  };
+  const answer = async (heading, button) => {
+    await owner.until((text) => window.deep('slicc-confirm')?.heading === text, heading);
+    await owner.evaluate(
+      (found) => window.deep('slicc-confirm').shadowRoot.querySelector(found).click(),
+      button
+    );
+  };
+  const aside = `[data-notice="guest-rules-aside:${cone.id}"]`;
+  const shared = `[data-notice="guest-rules:${cone.id}"]`;
+  const rule = `${cone.id} ALL=(ALL) NOPASSWD: /usr/bin/true\n`;
+
+  await policy(owner, OWN, rule);
+  await click(`${aside} [data-action=show]`);
+  await owner.until((found) => !!window.deep(found), `${aside} [data-action="back:0"]`);
+  assert.equal(await policy(owner, OWN), null);
+  assert.match(
+    await owner.evaluate((found) => window.deep(found).textContent, aside),
+    /asks before every sudo\. 1 standing rule is set aside\. 1\. \/usr\/bin\/true \(for /
+  );
+  await shoot(owner, 'guests-rules-aside', {});
+  await click(`${aside} [data-action="back:0"]`);
+  await owner.until(() => window.deep('slicc-confirm')?.heading === 'Put this rule back?');
+  assert.equal(
+    await owner.evaluate(() => {
+      const { shadowRoot } = window.deep('slicc-confirm');
+      return getComputedStyle(shadowRoot.querySelector('#body')).whiteSpace;
+    }),
+    'pre-line'
+  );
+  await shoot(owner, 'guests-rule-back', {});
+  await answer('Put this rule back?', '[data-cancel]');
+  await owner.until(() => !window.deep('slicc-confirm'));
+  assert.equal(await policy(owner, OWN), null);
+  assert.ok(
+    await guest.evaluate(() => !document.querySelector('slicc-chat').hidden),
+    'the guest lost the chat'
+  );
+
+  await policy(owner, TEAM, '%sudo ALL=(ALL) NOPASSWD: /usr/bin/true\n');
+  await guest.within(
+    60000,
+    () =>
+      document.querySelector('[data-seat-state]')?.textContent === 'Waiting for the owner…' &&
+      document.querySelector('slicc-chat').hidden
+  );
+  await click(`${shared} [data-action="keep:0"]`);
+  await answer('Keep this rule?', '[data-cancel]');
+  await owner.until(() => !window.deep('slicc-confirm'));
+  await owner.until((found) => !!window.deep(found), shared);
+  await shoot(owner, 'guests-rules-shared', {});
+  await click(`${shared} [data-action="aside:0"]`);
+  await guest.within(60000, () => {
+    const chat = document.querySelector('slicc-chat');
+    return !chat.hidden && chat.model?.seat?.label === 'Anna';
+  });
+  assert.equal(await policy(owner, TEAM), null);
+}
+
 test('the owner invites a guest to a live cone; the guest chats through a seat link, can’t drive the cone or reach other streams, a follower sees the seat, and Revoke ends it at once', {
   timeout: 40 * 60 * 1000,
 }, async (t) => {
@@ -248,6 +328,8 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
 
   const { probe, coneState, agentsBefore } = await guestProbes({ guest, hubSeat, owner });
   await ownerSteers({ agentsBefore, cone, coneState, guest, owner, probe });
+
+  await guestRules({ cone, guest, owner });
 
   const { follower, closedIn } = await guestFollows({ guest, hub, minted, owner, probe });
 

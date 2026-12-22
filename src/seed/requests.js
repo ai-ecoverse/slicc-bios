@@ -72,12 +72,13 @@ export function dialogs(root = globalThis.document) {
 }
 
 export const WRAP = '#body { overflow-wrap: anywhere; }';
+export const LINES = '#body { overflow-wrap: anywhere; white-space: pre-line; }';
 
-export function wrapped(element, make = () => new CSSStyleSheet()) {
+export function wrapped(element, make = () => new CSSStyleSheet(), css = WRAP) {
   const root = element.shadowRoot;
   if (!root) return;
   const sheet = make();
-  sheet.replaceSync(WRAP);
+  sheet.replaceSync(css);
   root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
 }
 

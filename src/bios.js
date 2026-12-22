@@ -250,6 +250,11 @@ function seedInstaller() {
     });
 }
 
+const seedRelease = (install, from) =>
+  install({ from, to: 'opt/slicc/', files: ['os-release'] }).catch((error) =>
+    console.warn(`os-release: ${error.message}`)
+  );
+
 await step('seed', async () => {
   const files = [
     'activate.js',
@@ -342,6 +347,7 @@ await step('seed', async () => {
     'releases.js',
     'remote.js',
     'requests.js',
+    'rule-keeper.js',
     'runtime-net.js',
     'runtime-project.js',
     'runtimes.js',
@@ -350,6 +356,7 @@ await step('seed', async () => {
     'runtimes/slicc-runtime-net/net.mjs',
     'runtimes/slicc-runtime-net/package.json',
     'scrub-receipts.js',
+    'seats.js',
     'secrets.js',
     'semver.js',
     'serial.js',
@@ -364,6 +371,7 @@ await step('seed', async () => {
     'snapshot.js',
     'start.js',
     'storage.js',
+    'sudo-rules.js',
     'support.js',
     'switches.js',
     'switchboard-worker.js',
@@ -396,9 +404,7 @@ await step('seed', async () => {
   });
   repaired.push(...seeded.repaired);
   stopped.push(...seeded.stopped);
-  await install({ from, to: 'opt/slicc/', files: ['os-release'] }).catch((error) =>
-    console.warn(`os-release: ${error.message}`)
-  );
+  await seedRelease(install, from);
   return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
 });
 

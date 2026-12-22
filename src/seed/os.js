@@ -98,11 +98,14 @@ import {
   captures,
   displayer,
   KINDS,
+  LINES,
   markCaptured,
   openUrl,
   pageRequests,
   personal,
   plugged,
+  shown,
+  wrapped,
 } from './requests.js';
 import { createRelay, guestTransport } from './runtime-net.js';
 import {
@@ -114,6 +117,7 @@ import {
   STUBS as RUNTIME_STUBS,
   facades as runtimeFacades,
 } from './runtimes.js';
+import { createSeats } from './seats.js';
 import { entersInFrame, showsSecrets, withSecrets } from './secrets.js';
 import { serialPorts } from './serial.js';
 import { publicPreviews, serveHubBase } from './serve.js';
@@ -121,6 +125,7 @@ import { notSeven, notSevenText, refusesBoot, sevenHost } from './seven-host.js'
 import { BIOS, home, sharesOrigin } from './site.js';
 import { importSix, retirePreview, said } from './six.js';
 import { installPrompts, keepStorage, onSend } from './storage.js';
+import { sudoRules } from './sudo-rules.js';
 import { createSupport, offersSupport, supportBase } from './support.js';
 import { createSwitches } from './switches.js';
 import {
@@ -353,6 +358,15 @@ const leaders = createLeaders({
   name: instanceName(),
 });
 const toAgent = (name, delivery) => deliverWebhook(owner, name, delivery);
+const notices = createNotices();
+const askLines = (options) =>
+  shown(options, { show: confirm, wrap: (element) => wrapped(element, undefined, LINES) }).result;
+const seats = createSeats({
+  storage: localStorage,
+  rules: sudoRules({ kernel: () => kernel, attach: attachKernel }),
+  notices,
+  ask: askLines,
+});
 const tray = hub
   ? createTray({
       links,
@@ -360,9 +374,11 @@ const tray = hub
       page: home(),
       onWebhook: toAgent,
       onGuest: (seat, stream) => bridgeAgent(owner, stream, { guest: seat }),
+      admitGuest: seats.admit,
       vault: () => vault,
     })
   : null;
+const guests = tray && seats.hub(tray.guests);
 tray?.on(() => cdpIn.revoked());
 followers = tray
   ? createFollowers({
@@ -382,6 +398,7 @@ const reach = createNetwork(network, {
   router: exits,
   links,
   tray,
+  guests,
   pairing,
   leaders,
   linkedFolders: {
@@ -448,7 +465,6 @@ const notes = createNotes({ releases: createReleases() });
 const launching = claimed.owner && (await agentStartable());
 const opens = bootOpens({ owner: claimed.owner, launching, shared });
 const updates = createUpdates({ developer: true, notes, opens });
-const notices = createNotices();
 reportRepairs(notices);
 reportStopped(notices);
 const registration = await navigator.serviceWorker?.getRegistration();
@@ -503,12 +519,13 @@ const recorder = composerCapture({
   video: personal(capture, guarded, cameraman({ on: guarded.on })),
   still: personal(capture, guarded, displays),
 });
-const sudo = routeSudo({
+const routed = routeSudo({
   agent: () => owner,
   judges: agentJudges,
   fallback: approvals.approve,
   where: (req) => onDevice(followerDevice(req.tag)),
 });
+const sudo = seats.asking(routed);
 const mode = usersMode();
 protectInstalls(mode !== 'off', mode === 'enforce');
 document.documentElement.dataset.users = mode;
@@ -1157,6 +1174,7 @@ async function own() {
     .catch((error) => console.warn(`runtimes watch: ${error.message}`));
   const cone = await addCone(kernel);
   await deviceGroups(kernel).catch((error) => console.warn(`device groups: ${error.message}`));
+  await seats.start();
   serial.nodes(kernel);
   coneIds = cone && { uid: cone.uid, gid: cone.gid };
   denials.drain();
@@ -1296,7 +1314,8 @@ async function follow() {
     versions: mine,
     chat: () => loadChat(),
     wrap: (agent) => onSend(browser.stopping(agent), keep.sent),
-    guests: tray ? seatNotices(tray.guests, notices) : null,
+    guests: guests && seatNotices(guests, notices),
+    watch: seats.watch,
     storage: localStorage,
     login,
     disk: () => biosHash(read),

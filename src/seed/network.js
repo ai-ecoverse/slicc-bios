@@ -75,7 +75,10 @@ const unforgotten = (failures) =>
     `${said(failures[0])} SLICC also couldn’t forget that device as the exit for the next load: ${said(failures[1])}`
   );
 
-function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFolders }, emit) {
+function exitActions(
+  { router, links, tray, guests, pairing, tailnet, storage, linkedFolders },
+  emit
+) {
   if (!router || !links) return {};
   const remember = (id) => {
     if (id) storage.setItem(EXIT_KEY, id);
@@ -172,8 +175,8 @@ function exitActions({ router, links, tray, pairing, tailnet, storage, linkedFol
             await tray.setAccess(id, name, allowed);
             emit();
           },
-          mintGuest: (draft) => tray.guests.mint(draft),
-          revokeGuest: (id) => tray.guests.revoke(id),
+          mintGuest: (draft) => guests.mint(draft),
+          revokeGuest: (id) => guests.revoke(id),
         }
       : {}),
     ...(pairing ? pairingActions(pairing, emit, tray) : {}),

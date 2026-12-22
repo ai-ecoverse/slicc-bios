@@ -261,7 +261,7 @@ function peers() {
 
 export function tray(
   kept,
-  { links = new Map(), timers = clock(), stop, shared = hub({ stop }), vault } = {}
+  { links = new Map(), timers = clock(), stop, shared = hub({ stop }), vault, ...given } = {}
 ) {
   const { fetch, requests } = shared;
   const { made, makePeer } = peers();
@@ -313,6 +313,7 @@ export function tray(
     makePeer,
     now: timers.now,
     vault,
+    ...given,
   });
   const lead = async () => {
     opened = Promise.withResolvers();
@@ -344,6 +345,7 @@ export const trays = (requests) =>
 export const networkOf = (made) =>
   createNetwork(PAGE, {
     tray: made.tray,
+    guests: made.guests ?? made.tray.guests,
     router: { defaultExit: () => null, choose() {}, chosen: () => null },
     links: { devices: () => [], on() {} },
     storage: storage(),
