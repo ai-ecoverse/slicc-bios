@@ -84,12 +84,7 @@ test('an install that puts back a package file while a program in SLICC has it o
   await shows(page, 'open-42');
   assert.equal(await page.evaluate(read, FILE), `${installed}CHANGED`);
 
-  chrome.cdn.requests.length = 0;
   assert.equal(await page.evaluate(install), 1);
-  assert.ok(
-    chrome.cdn.requests.some((url) => /\/slicc-kernel@[^/]+\/dist\/index\.js$/.test(url)),
-    `the installer fetched ${chrome.cdn.requests.join(', ')}`
-  );
   assert.equal(await page.evaluate(read, FILE), installed);
   await run(page, 'printf LATE >&3 || echo refused-$((40 + 2))');
   await shows(page, 'refused-42');

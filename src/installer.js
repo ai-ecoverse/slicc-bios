@@ -56,17 +56,11 @@ async function helper() {
 
 async function asking() {
   const { asker } = await import(ASKER);
-  return asker(helper, halted.signal);
+  return asker(helper, { signal: halted.signal });
 }
 
 async function unheld(path, change) {
-  try {
-    return await change();
-  } catch (error) {
-    if (error?.name !== HELD) throw error;
-    const text = `A program has /${path} open, so SLICC can't change it yet. Close that program, then try again.`;
-    throw Object.assign(new Error(text, { cause: error }), { name: HELD });
-  }
+  return (await import(ASKER)).unheld(path, change);
 }
 
 let root = navigator.storage.getDirectory();

@@ -1,5 +1,5 @@
 import { kernelSink, rooted } from './update.js';
-import { asker } from './writers.js';
+import { releasing } from './writers.js';
 
 export const LOG = 'var/log/slicc/denials.log';
 export const CAP = 1024 * 1024;
@@ -11,10 +11,6 @@ async function folder(root) {
   let dir = await root;
   for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
   return dir;
-}
-
-async function helper() {
-  return (await import('@ai-ecoverse/slicc-kernel')).requestRelease;
 }
 
 async function rotate(dir, handle, text) {
@@ -36,7 +32,7 @@ async function append(root, text, cap) {
   const file = await handle.getFile();
   const bytes = new TextEncoder().encode(text).byteLength;
   if (file.size && file.size + bytes > cap)
-    return asker(helper)(`/${LOG}`, 'replace', () => rotate(dir, handle, text));
+    return releasing(LOG, 'replace', () => rotate(dir, handle, text));
   const writable = await handle.createWritable({ keepExistingData: true });
   await writable.seek(file.size);
   await writable.write(text);

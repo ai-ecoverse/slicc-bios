@@ -133,14 +133,32 @@ export function sharing(task, locks = globalThis.navigator?.locks) {
   return locks.request(WRITERS, { mode: 'shared' }, () => task());
 }
 
-export function asker(load, signal) {
+const HELD = 'NoModificationAllowedError';
+
+export async function unheld(path, change) {
+  try {
+    return await change();
+  } catch (error) {
+    if (error?.name !== HELD) throw error;
+    const text = `A program has /${path} open, so SLICC can't change it yet. Close that program, then try again.`;
+    throw Object.assign(new Error(text, { cause: error }), { name: HELD });
+  }
+}
+
+export function asker(load, { signal, quiet = Number.POSITIVE_INFINITY } = {}) {
   let request;
+  let until = 0;
   const without = (error) => {
     request = Promise.resolve(null);
+    until = Date.now() + quiet;
     console.warn(`replacing files without asking the open tabs: ${error.message}`);
     return null;
   };
   const ready = () => {
+    if (until && Date.now() >= until) {
+      request = undefined;
+      until = 0;
+    }
     request ??= Promise.resolve().then(load).catch(without);
     return request;
   };
@@ -162,4 +180,29 @@ export function asker(load, signal) {
   };
   ask.ready = ready;
   return ask;
+}
+
+const ask = asker(async () => (await import('@ai-ecoverse/slicc-kernel')).requestRelease, {
+  quiet: 60_000,
+});
+
+export function releasing(path, reason, change) {
+  const at = path.split('/').filter(Boolean).join('/');
+  return ask(`/${at}`, reason, () => unheld(at, change));
+}
+
+export function askingFiles(model) {
+  const { files } = model;
+  const asked = {
+    write: (path, ...rest) => releasing(path, 'replace', () => files.write(path, ...rest)),
+    remove: (path, ...rest) => releasing(path, 'remove', () => files.remove(path, ...rest)),
+  };
+  const asking = new Proxy(files, {
+    get(target, key) {
+      if (Object.hasOwn(asked, key)) return asked[key];
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { ...model, files: asking };
 }

@@ -1,7 +1,7 @@
 import { PNPM_IDLE } from './limits.js';
 import { satisfies } from './semver.js';
 import { BIOS } from './site.js';
-import { INSTALLER_NAME, own } from './writers.js';
+import { INSTALLER_NAME, own, releasing } from './writers.js';
 
 const deployed = new URL('packages/', BIOS);
 const LOG = 8192;
@@ -55,8 +55,10 @@ async function removing(dir, path) {
   const name = names.pop();
   try {
     for (const part of names) dir = await dir.getDirectoryHandle(part);
-    await dir.removeEntry(name, { recursive: true });
-  } catch {}
+    await releasing(path, 'remove', () => dir.removeEntry(name, { recursive: true }));
+  } catch (error) {
+    if (error?.name === 'NoModificationAllowedError') throw error;
+  }
 }
 
 export function makeDir(dir, path) {
@@ -78,9 +80,12 @@ async function putting(dir, path, data) {
   const names = path.split('/');
   const name = names.pop();
   for (const part of names) dir = await dir.getDirectoryHandle(part, { create: true });
-  const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
-  await writable.write(data);
-  await writable.close();
+  const handle = await dir.getFileHandle(name, { create: true });
+  await releasing(path, 'replace', async () => {
+    const writable = await handle.createWritable();
+    await writable.write(data);
+    await writable.close();
+  });
 }
 
 export const AGAIN = 1000;
