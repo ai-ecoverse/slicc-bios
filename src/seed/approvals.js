@@ -21,7 +21,7 @@ import {
   withoutArgv,
 } from './approvals-run.js';
 import { told } from './tabs.js';
-import { fromGuest } from './tags.js';
+import { fromGuest, runTags } from './tags.js';
 import { connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
 
 export {
@@ -313,7 +313,7 @@ async function finishStop(ctx, id, record, baseRun, started, paths, replay) {
 }
 
 async function runOwned(ctx, id) {
-  const { listed, held, gatesOf, remember, heard, kernel, runner, runs, tell, now } = ctx;
+  const { listed, held, gatesOf, remember, heard, kernel, folder, runner, runs, tell, now } = ctx;
   const record = listed().find((entry) => entry.approval.id === id);
   if (!record) throw new Error("This request isn't here.");
   const entry = held.get(id);
@@ -338,7 +338,7 @@ async function runOwned(ctx, id) {
   );
   try {
     if (!shown) throw new Error(RUN_ERRORS.unshown);
-    await ensureDir(client, replay.user, paths.dir);
+    await folder(replay, paths.dir);
     const started = await client.sudoRun(replay, {
       stdout: paths.stdout,
       stderr: paths.stderr,
@@ -591,6 +591,14 @@ function safely(procs) {
   };
 }
 
+const watching = ({ procs, ...given }) => ({
+  ...given,
+  procs: safely(procs),
+  inherited: new Set(),
+  attaching: new Map(),
+  lingering: new Set(),
+});
+
 function replaysOf(held, records) {
   return records.flatMap((record) => {
     const replay = held.get(record.approval.id)?.replay;
@@ -675,7 +683,17 @@ export function hostApprovals({
       });
     return procs;
   };
-  const approvals = createApprovals({ kernel, procs: kernelProcs, lick, runner, ...rest });
+  const folder = async (replay, dir) => {
+    const live = kernel();
+    const port = await live.connect?.();
+    const client = port && (await attachClient(port));
+    try {
+      await ensureDir(client ?? live, replay.user, dir, client && runTags(replay));
+    } finally {
+      await client?.close?.();
+    }
+  };
+  const approvals = createApprovals({ kernel, procs: kernelProcs, folder, lick, runner, ...rest });
   if (debug.sliccKernelDebug === true) {
     debug.sliccApprovals = approvals;
     debug.sliccApprovalRunNotices = notices;
@@ -688,6 +706,7 @@ export function createApprovals({
   channel = new BroadcastChannel(CHANNEL),
   kernel = () => null,
   procs = () => null,
+  folder = (replay, dir) => ensureDir(kernel(), replay.user, dir),
   lick = null,
   runner = () => ({ by: 'you' }),
   maxAgeMinutes = DEFAULT_MAX_AGE,
@@ -701,13 +720,7 @@ export function createApprovals({
   const held = new Map();
   const mine = new Set();
   const runs = new Map();
-  const watch = {
-    procs: safely(procs),
-    pollMs,
-    inherited: new Set(),
-    attaching: new Map(),
-    lingering: new Set(),
-  };
+  const watch = watching({ folder, procs, pollMs });
   let shown = [];
   let past = [];
   let owning = false;

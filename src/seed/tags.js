@@ -30,6 +30,14 @@ export const fromGuest = (stamp) => carries(stamp, [GUEST]);
 
 export const marked = (stamp) => carries(stamp, [GUEST, RUN]);
 
+const SPAWN_TAGS = 8;
+
+export function runTags({ tag, tags }) {
+  const given = [tag, ...(tags ?? [])].filter((each) => typeof each === 'string');
+  const marks = [GUEST, RUN].flatMap((prefix) => given.filter((each) => each.startsWith(prefix)));
+  return [...new Set([...given.slice(0, 1), ...marks])].slice(0, SPAWN_TAGS);
+}
+
 export function terminalTag(where) {
   return JSON.stringify({ kind: 'user', where: `terminal:${where}` });
 }
