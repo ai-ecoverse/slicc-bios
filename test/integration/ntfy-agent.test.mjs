@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { actPackage, agentState, agentUp, boot, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
-import { fakeNtfy } from './fake-ntfy.mjs';
+import { fakeCatalog } from './fake-catalog.mjs';
+import { fakeNtfy, WASI_NTFY } from './fake-ntfy.mjs';
 
 const HOST = 'ntfy.example.test';
 const ntfy = await fakeNtfy({ host: HOST });
 const chrome = await launch({
   agent: true,
+  intercept: [],
   args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`],
 });
+const registry = await fakeCatalog(chrome.cdp);
+registry.latest.set(WASI_NTFY.name, WASI_NTFY.version);
 const url = `http://${HOST}:${ntfy.port}`;
 after(async () => {
   await ntfy.close();

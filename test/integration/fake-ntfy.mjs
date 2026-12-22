@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 
+export const WASI_NTFY = { name: '@ai-ecoverse/wasi-ntfy', version: '2.38.4-1' };
+
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 const RESERVED = new Set(['v1', 'file', 'api', 'hook']);
 const UNAUTHORIZED = {

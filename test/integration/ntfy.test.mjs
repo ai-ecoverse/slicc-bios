@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { actPackage, boot, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
-import { fakeNtfy } from './fake-ntfy.mjs';
+import { fakeCatalog } from './fake-catalog.mjs';
+import { fakeNtfy, WASI_NTFY } from './fake-ntfy.mjs';
 
 const HOST = 'ntfy.example.test';
 const QUIET = 50;
 
 const ntfy = await fakeNtfy({ host: HOST });
-const chrome = await launch({ args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`] });
+const chrome = await launch({
+  intercept: [],
+  args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`],
+});
+const registry = await fakeCatalog(chrome.cdp);
+registry.latest.set(WASI_NTFY.name, WASI_NTFY.version);
 const url = `http://${HOST}:${ntfy.port}`;
 after(async () => {
   await ntfy.close();
@@ -96,7 +102,7 @@ describe('ntfy installs from the catalog and talks to an ntfy server from seven:
     assert.equal(await actPackage(page, 'ntfy', 'install'), 'ok', (await row(page, 'ntfy')).log);
     const installed = await row(page, 'ntfy');
     assert.equal(installed.state, 'installed');
-    assert.equal(installed.version, installed.offered);
+    assert.equal(installed.version, WASI_NTFY.version);
     await run(page, 'clear; ntfy --help > /dev/null 2>&1; echo "help $((40 + $?))"');
     await shows(page, 'help 4');
     assert.match(await screen(page), /help 40/);
