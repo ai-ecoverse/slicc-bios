@@ -163,15 +163,6 @@ export function tagsOf(row) {
   return typeof row?.tag === 'string' ? [row.tag] : [];
 }
 
-const GUEST_TAG = 'slicc-taint:';
-export const GUEST_RUN = 'a guest’s run';
-
-export function guested(req, requester) {
-  const tags = [req.tag, ...(req.tags ?? [])];
-  if (!tags.some((tag) => typeof tag === 'string' && tag.startsWith(GUEST_TAG))) return requester;
-  return { ...requester, kind: 'agent', where: GUEST_RUN };
-}
-
 export async function uidOf(client, user = 'root') {
   if (user === 'root') return 0;
   let passwd = '';

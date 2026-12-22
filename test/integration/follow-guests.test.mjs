@@ -4,10 +4,12 @@ import { agentUp, connectAccount, listsAccount, ready } from './bios.mjs';
 import { startHub } from './fake-hub.mjs';
 import {
   asked,
+  closeAnswered,
   deep,
   guestFollows,
   guestProbes,
   guestSaid,
+  guestSudo,
   guests,
   KEY,
   LABEL,
@@ -52,7 +54,13 @@ async function guestRules({ cone, guest, owner }) {
   const aside = `[data-notice="guest-rules-aside:${cone.id}"]`;
   const shared = `[data-notice="guest-rules:${cone.id}"]`;
   const rule = `${cone.id} ALL=(ALL) NOPASSWD: /usr/bin/true\n`;
+  const titled = async (selector, title) =>
+    assert.equal(
+      await owner.evaluate((found) => window.deep(found, '.title').textContent, selector),
+      title
+    );
 
+  await closeAnswered(owner);
   await policy(owner, OWN, rule);
   await click(`${aside} [data-action=show]`);
   await owner.until((found) => !!window.deep(found), `${aside} [data-action="back:0"]`);
@@ -61,7 +69,8 @@ async function guestRules({ cone, guest, owner }) {
     await owner.evaluate((found) => window.deep(found).textContent, aside),
     /asks before every sudo\. 1 standing rule is set aside\. 1\. \/usr\/bin\/true \(for /
   );
-  await shoot(owner, 'guests-rules-aside', {});
+  await titled(aside, `Sudo rules of ${cone.name} are set aside`);
+  await shoot(owner, 'guests-rules-aside', { show: 'chat', target: aside });
   await click(`${aside} [data-action="back:0"]`);
   await owner.until(() => window.deep('slicc-confirm')?.heading === 'Put this rule back?');
   assert.equal(
@@ -91,7 +100,8 @@ async function guestRules({ cone, guest, owner }) {
   await answer('Keep this rule?', '[data-cancel]');
   await owner.until(() => !window.deep('slicc-confirm'));
   await owner.until((found) => !!window.deep(found), shared);
-  await shoot(owner, 'guests-rules-shared', {});
+  await titled(shared, `Some sudo rules also cover ${cone.name}`);
+  await shoot(owner, 'guests-rules-shared', { show: 'chat', target: shared });
   await click(`${shared} [data-action="aside:0"]`);
   await guest.within(60000, () => {
     const chat = document.querySelector('slicc-chat');
@@ -334,4 +344,5 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
   const { follower, closedIn } = await guestFollows({ guest, hub, minted, owner, probe });
 
   await revokeSeats({ closedIn, cone, follower, guest, hub, owner, probe, seatAt, t });
+  await guestSudo({ cone, guest, owner });
 });

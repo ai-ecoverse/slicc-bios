@@ -60,9 +60,20 @@ function state(value) {
   };
 }
 
-export function agent(list = [], vault = OPEN) {
+export const called = (names) => ({
+  active: 'cone',
+  agents: Object.entries(names).map(([id, name]) => ({ id, name, kind: 'cone' })),
+});
+
+export function agent(list = [], vault = OPEN, names = {}) {
   const ended = Promise.withResolvers();
-  return { guests: state(list), vault: state(vault), closed: ended.promise, end: ended.resolve };
+  return {
+    guests: state(list),
+    vault: state(vault),
+    agents: state(called(names)),
+    closed: ended.promise,
+    end: ended.resolve,
+  };
 }
 
 export async function machine(t) {

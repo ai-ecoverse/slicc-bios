@@ -9,6 +9,7 @@ import {
   attached as agentAttached,
   deployed as agentDeployed,
   judges as agentJudges,
+  namesGuests as agentNamesGuests,
   project as agentProject,
   startable as agentStartable,
   version as agentVersion,
@@ -472,6 +473,7 @@ if (registration) watchWaiting({ registration, board, notices, reload: () => loc
 const approvals = hostApprovals({
   kernel: () => kernel,
   deliver: (notice) => deliverApprovalRunNotice(owner, notice),
+  nameOf: seats.nameOf,
 });
 const asking = withSecrets(approvals.port, vault.port);
 const clicks = createClicks();
@@ -522,6 +524,7 @@ const recorder = composerCapture({
 const routed = routeSudo({
   agent: () => owner,
   judges: agentJudges,
+  namesGuests: agentNamesGuests,
   fallback: approvals.approve,
   where: (req) => onDevice(followerDevice(req.tag)),
 });

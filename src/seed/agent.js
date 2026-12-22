@@ -202,6 +202,12 @@ export function judges() {
   return running !== null && compare(running, JUDGED) >= 0;
 }
 
+const NAMES_GUESTS = '10.6.3';
+
+export function namesGuests() {
+  return running !== null && compare(running, NAMES_GUESTS) >= 0;
+}
+
 export const START_HOLD_MS = 60_000;
 
 export const START_TRIES = 3;

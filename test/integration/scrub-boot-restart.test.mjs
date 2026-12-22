@@ -5,6 +5,7 @@ import {
   judges,
   KEEPS,
   NO_REPLACEMENT,
+  namesGuests,
   restartChat,
   STARTS_FROM,
   startChat,
@@ -130,6 +131,23 @@ test('Restart agent admits the replacement before it imports anything: a refused
   assert.equal(loaded.length > 0, true);
   assert.deepEqual([releases, starts.length, made.length], [1, 1, 1]);
   assert.equal(judges(), true);
+});
+
+test('an agent takes a guest’s sudo only from the release that names guests', async (t) => {
+  freshRecord(t);
+  for (const [version, takes] of [
+    ['10.6.2', false],
+    ['10.6.3', true],
+  ]) {
+    const { load } = agents();
+    opfs(checking(installed(version)));
+    const running = await whileStarting(() => startChat({}, { vault: null, load, fresh: true }), {
+      ms: 1000,
+      locks: navigator.locks,
+    });
+    assert.deepEqual([judges(), namesGuests()], [true, takes], version);
+    await running.release();
+  }
 });
 
 test('startChat refuses an installed 9.x before it loads anything on the marker 10.0.0 writes, schema 3 with profile 1, leaving marker and record as they were, and starts it on a valid schema 3 marker without the field, as 9.0.0 writes it', async (t) => {

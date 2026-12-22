@@ -1,10 +1,11 @@
+import { fromGuest } from './tags.js';
+
 const SUDOERS = '/etc/sudoers';
 const SUDOERS_D = '/etc/sudoers.d';
 const HOME = '/root/.slicc';
 const CRON_TAGS = '/var/spool/cron/tags';
 export const ASKS = `${SUDOERS_D}/zz-slicc-guests`;
 export const ASIDE = `${HOME}/sudo-rules-aside.json`;
-const GUEST_TAG = 'slicc-taint:';
 const WORD = String.raw`(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])+`;
 const RECORDED = new RegExp(
   String.raw`^NOPASSWD\s+(\S+)\s+(?:\(([^()]*)\)\s+)?(?:Cwd\s+(${WORD})\s+)?(?:.*?\s)??Cmnd\s+(.+)$`,
@@ -42,8 +43,6 @@ export const keyOf = ({ file, line }) => `${file}\n${line}`;
 export const movable = ({ who, file }) => (CONE.test(who) || SCOOP.test(who)) && file !== SUDOERS;
 
 const tagsOf = ({ tag, tags }) => [tag, ...(tags ?? [])].filter((each) => typeof each === 'string');
-
-export const fromGuest = (row) => tagsOf(row).some((tag) => tag.startsWith(GUEST_TAG));
 
 function userIn(tag) {
   try {
@@ -256,20 +255,20 @@ function described({ who, target, folder, command, file }) {
 const numbered = (rules) => rules.map((rule, i) => `${i + 1}. ${described(rule)}`).join('; ');
 const ELSEWHERE = ' You can do that in the tab that runs SLICC.';
 
-const activePrompt = (rule, cone, title, action) => ({
+const activePrompt = (rule, name, title, action) => ({
   title,
-  body: `${described(rule)}\nThis command then runs without asking while ${cone} has guests.`,
+  body: `${described(rule)}\nThis command then runs without asking while ${name} has guests.`,
   action,
   cancel: 'Cancel',
   variant: 'destructive',
 });
 
-export const putBackPrompt = (rule, cone) =>
-  activePrompt(rule, cone, 'Put this rule back?', 'Put back');
+export const putBackPrompt = (rule, name) =>
+  activePrompt(rule, name, 'Put this rule back?', 'Put back');
 
-export const keepPrompt = (rule, cone) => activePrompt(rule, cone, 'Keep this rule?', 'Keep');
+export const keepPrompt = (rule, name) => activePrompt(rule, name, 'Keep this rule?', 'Keep');
 
-export function sharedNotice(id, { cone, rules, keepable, elsewhere = false }) {
+export function sharedNotice(id, { name, rules, keepable, elsewhere = false }) {
   const choice = keepable
     ? 'Guests wait until you set aside or keep each rule.'
     : 'Guests wait until you set each rule aside. None can be kept while a guest’s tool calls aren’t all reviewed.';
@@ -280,14 +279,14 @@ export function sharedNotice(id, { cone, rules, keepable, elsewhere = false }) {
   return {
     id,
     tone: 'warning',
-    title: `Some sudo rules also cover ${cone}`,
+    title: `Some sudo rules also cover ${name}`,
     body: `These commands run without asking while this cone has guests: ${numbered(rules)}. Others may need these rules. ${choice}${elsewhere ? ELSEWHERE : ''}`,
     actions: elsewhere ? [] : buttons,
     ...(elsewhere ? { session: true } : { dismissible: false }),
   };
 }
 
-export function asideNotice(id, { cone, rules, keepable, open, elsewhere = false }) {
+export function asideNotice(id, { name, rules, keepable, open, elsewhere = false }) {
   const count = rules.length === 1 ? '1 standing rule is' : `${rules.length} standing rules are`;
   const unreviewed = keepable
     ? ''
@@ -297,7 +296,7 @@ export function asideNotice(id, { cone, rules, keepable, open, elsewhere = false
   return {
     id,
     tone: 'info',
-    title: `Sudo rules of ${cone} are set aside`,
+    title: `Sudo rules of ${name} are set aside`,
     body: `While this cone has guests, SLICC asks before every sudo. ${count} set aside.${open ? ` ${numbered(rules)}.${unreviewed}` : where}`,
     actions: elsewhere
       ? []

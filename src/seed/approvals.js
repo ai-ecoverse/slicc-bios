@@ -3,7 +3,6 @@ import {
   DEFAULT_MAX_AGE,
   endNotice,
   ensureDir,
-  guested,
   kernelGate,
   leaderOf,
   messageOf,
@@ -22,6 +21,7 @@ import {
   withoutArgv,
 } from './approvals-run.js';
 import { told } from './tabs.js';
+import { fromGuest } from './tags.js';
 import { connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
 
 export {
@@ -71,11 +71,21 @@ export function biosApprovalId(id) {
   return raw.startsWith(BIOS_APPROVAL) ? raw : `${BIOS_APPROVAL}${raw}`;
 }
 
-export function approval(req) {
+const itself = (user) => user;
+
+function asker(req, nameOf) {
+  const from = requester(req);
+  const guest = fromGuest(req);
+  if (from.kind !== 'agent' && !guest) return from;
+  const on = nameOf(req.user);
+  return { ...from, kind: 'agent', name: guest ? `A guest run on ${on}` : on };
+}
+
+export function approval(req, nameOf = itself) {
   return {
     id: biosApprovalId(req.id),
     kind: 'sudo',
-    requester: guested(req, requester(req)),
+    requester: asker(req, nameOf),
     command: req.validate
       ? `start a sudo timestamp for ${req.user} (no command)`
       : [req.path ?? req.argv[0], ...req.argv.slice(1)].map(quote).join(' '),
@@ -372,6 +382,8 @@ async function peekEnded(ended) {
 
 const liveRun = (run) => run?.state === 'running' || run?.state === 'starting';
 
+const whose = (requester) => requester?.agentId ?? requester?.name;
+
 function sameAsk(item, given) {
   const replay = replayOf(given);
   if (!replay) return null;
@@ -380,7 +392,7 @@ function sameAsk(item, given) {
     made.command === item.command &&
     made.cwd === item.cwd &&
     made.target === item.target &&
-    made.requester.name === item.requester?.name;
+    whose(made.requester) === whose(item.requester);
   return same ? replay : null;
 }
 
@@ -681,6 +693,7 @@ export function createApprovals({
   maxAgeMinutes = DEFAULT_MAX_AGE,
   pollMs = RUN_POLL_MS,
   now = Date.now,
+  nameOf = itself,
 } = {}) {
   const events = emitter();
   const waiting = new Map();
@@ -841,7 +854,7 @@ export function createApprovals({
     },
     async approve(req, { signal } = {}) {
       if (unidentified(req)) return unidentifiedSudo();
-      return wait(approval(req), signal, replayOf(req)).then((decision) => {
+      return wait(approval(req, nameOf), signal, replayOf(req)).then((decision) => {
         if (decision !== 'once') return 'deny';
         return req.timestamp === true ? { answer: 'once', timestamp: true } : 'once';
       });
@@ -866,6 +879,7 @@ export function createApprovals({
 export function routeSudo({
   agent,
   judges = () => false,
+  namesGuests = () => false,
   fallback,
   where = () => undefined,
   debug = globalThis,
@@ -874,7 +888,8 @@ export function routeSudo({
     if (unidentified(req)) return unidentifiedSudo();
     const stand = debug.sliccKernelDebug === true ? debug.sliccSudoAgent : undefined;
     const owner = stand ?? agent();
-    if (typeof owner?.approve !== 'function' || !(stand ?? judges())) return fallback(req, options);
+    const takes = fromGuest(req) ? namesGuests : judges;
+    if (typeof owner?.approve !== 'function' || !(stand ?? takes())) return fallback(req, options);
     const place = where(req);
     try {
       return await owner.approve(req, {

@@ -18,6 +18,11 @@ export function tagsOf(stamp) {
   });
 }
 
+const GUEST = 'slicc-taint:';
+
+export const fromGuest = ({ tag, tags }) =>
+  [tag, ...(tags ?? [])].some((each) => typeof each === 'string' && each.startsWith(GUEST));
+
 export function terminalTag(where) {
   return JSON.stringify({ kind: 'user', where: `terminal:${where}` });
 }

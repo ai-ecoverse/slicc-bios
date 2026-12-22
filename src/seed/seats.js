@@ -1,5 +1,6 @@
 import { createKeeper } from './rule-keeper.js';
-import { fromGuest, reviewed, SCOOP } from './sudo-rules.js';
+import { reviewed, SCOOP } from './sudo-rules.js';
+import { fromGuest } from './tags.js';
 import { SESSION_KEY } from './tray.js';
 import { keepMounts } from './users.js';
 
@@ -38,7 +39,9 @@ function registry(now) {
   const opening = [];
   const fresh = new Set();
   let listed = new Set();
+  let names = new Map();
   let sure = false;
+  const coneNames = () => [...names].filter(([user]) => CONE.test(user));
   const live = () => [...seats.values()].filter(({ until }) => until === null || until > now());
   return {
     seats,
@@ -46,9 +49,16 @@ function registry(now) {
     fresh,
     live,
     sure: () => sure,
-    seen: () => JSON.stringify([sure, [...seats]]),
+    seen: () => JSON.stringify([sure, [...seats], coneNames()]),
+    names: () => Object.fromEntries(coneNames()),
+    nameOf: (user) => names.get(user) ?? user,
+    named(agents) {
+      const now = agents.map(({ id, name }) => [id.replace(/^scoop:/, 'scoop-'), name]);
+      names = new Map([...coneNames(), ...now]);
+    },
     load(record) {
       sure = record !== null;
+      names = new Map(Object.entries(record?.names ?? {}));
       for (const [id, seat] of Object.entries(record?.seats ?? {})) seats.set(id, recordOf(seat));
     },
     cones(left) {
@@ -102,7 +112,13 @@ function follow(connection, { reg, timers, changed }) {
     noting(() => reg.take(connection.guests.value ?? [], mine));
     rearm();
   };
-  const offs = [connection.guests.subscribe(take), connection.vault?.subscribe(rearm)];
+  const name = () => noting(() => reg.named(connection.agents?.value?.agents ?? []));
+  const offs = [
+    connection.guests.subscribe(take),
+    connection.vault?.subscribe(rearm),
+    connection.agents?.subscribe(name),
+  ];
+  name();
   take();
   void connection.closed.then(() => {
     for (const off of offs) off?.();
@@ -130,7 +146,8 @@ export function createSeats({
   const held = new Set();
   const reg = registry(now);
   const { seats } = reg;
-  const keeper = createKeeper({ rules, notices, ask, again: (first) => settle(first) });
+  const again = (first) => settle(first);
+  const keeper = createKeeper({ rules, notices, ask, again, nameOf: reg.nameOf });
 
   const guards = (user) => {
     const names = reg.cones(left);
@@ -144,7 +161,7 @@ export function createSeats({
     return keeper.waits(seats.get(id)?.cone ?? null);
   };
   const save = () => {
-    const record = { seats: Object.fromEntries(seats), ...keeper.record() };
+    const record = { seats: Object.fromEntries(seats), names: reg.names(), ...keeper.record() };
     const text = JSON.stringify(record);
     if (!reg.sure() || text === saved) return;
     saved = text;
@@ -215,6 +232,7 @@ export function createSeats({
   };
 
   return {
+    nameOf: reg.nameOf,
     async start() {
       const record = stored(storage);
       reg.load(record);
