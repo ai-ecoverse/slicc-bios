@@ -347,6 +347,7 @@ await step('seed', async () => {
     'kernel-worker-policy.js',
     'pair.js',
     'placeholders.js',
+    'pnpm-config.js',
     'pnpm-events.js',
     'policy.js',
     'projects.js',

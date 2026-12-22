@@ -68,6 +68,7 @@ import {
 } from './notices.js';
 import { createPackages, globalDir, loadCatalog, watchShadows, writeListing } from './packages.js';
 import { createPairing, PAIRED_CONTROL, takePairing } from './pair.js';
+import { seedPnpmConfig } from './pnpm-config.js';
 import { createPolicySync, seedPolicies } from './policy.js';
 import {
   biosHash,
@@ -1208,6 +1209,7 @@ async function own() {
       console.warn(`slicc-denials: ${error.message}`)
     );
   }
+  await seedPnpmConfig(kernel);
   exits.attach(kernel);
   if (globalThis.sliccKernelDebug === true) {
     globalThis.sliccKernelClient = async () => attachKernel(await kernel.connect());

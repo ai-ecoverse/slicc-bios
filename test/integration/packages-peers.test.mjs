@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { ready } from './bios.mjs';
 import {
   act,
@@ -11,22 +10,16 @@ import {
   packageItems,
   REGISTRY,
   registry,
+  serve,
+  sh,
   state,
 } from './packages-fixture.mjs';
-import { runAs } from './run-as.mjs';
 
 const BASH = '@ai-ecoverse/wasm-bash';
 const SED = '@ai-ecoverse/wasm-sed';
 const PLACEHOLDER = '0.0.0';
 const [OLD, NEW] = ['2.55.1-1', '2.56.1-1'];
 const HOMES = { root: '/usr/local/share/pnpm', cone: '/home/cone/.local/share/pnpm' };
-
-async function serve(name, change) {
-  const packument = JSON.parse(await download(`${REGISTRY}${name}`));
-  change(packument);
-  for (const path of [name, name.replace('/', '%2f'), name.replace('/', '%2F')])
-    registry.docs.set(`${REGISTRY}${path}`, JSON.stringify(packument));
-}
 
 async function releasedToday(name) {
   await serve(name, ({ 'dist-tags': tags, versions, time }) => {
@@ -56,21 +49,6 @@ async function offerGit(version) {
   const { deprecated, ...release } = await doc(GIT, version);
   for (const at of ['latest', version])
     registry.docs.set(`${REGISTRY}${GIT}/${at}`, JSON.stringify(release));
-}
-
-async function sh(page, line, user = 'root') {
-  await page.until(() => typeof globalThis.sliccKernelClient === 'function');
-  return page.evaluate(
-    async ([line, options]) => {
-      globalThis.peersClient ??= await globalThis.sliccKernelClient();
-      const { status, stdout, stderr } = await globalThis.peersClient.run(
-        ['bash', '-c', line],
-        options
-      );
-      return `${stdout ?? ''}${stderr ?? ''}status=${status}`;
-    },
-    [line, runAs(user)]
-  );
 }
 
 async function start(page) {

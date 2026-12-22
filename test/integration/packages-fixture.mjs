@@ -3,6 +3,7 @@ import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harne
 import { actPackage } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
+import { runAs } from './run-as.mjs';
 
 export const chrome = await launch({ timeout: 120000, intercept: [] });
 
@@ -108,3 +109,25 @@ export const settledRow = async (page, id) => {
   );
   return (await packageItems(page)).find((item) => item.id === id);
 };
+
+export async function serve(name, change) {
+  const packument = JSON.parse(await download(`${REGISTRY}${name}`));
+  change(packument);
+  for (const path of [name, name.replace('/', '%2f'), name.replace('/', '%2F')])
+    registry.docs.set(`${REGISTRY}${path}`, JSON.stringify(packument));
+}
+
+export async function sh(page, line, user = 'root') {
+  await page.until(() => typeof globalThis.sliccKernelClient === 'function');
+  return page.evaluate(
+    async ([line, options]) => {
+      globalThis.shClient ??= await globalThis.sliccKernelClient();
+      const { status, stdout, stderr } = await globalThis.shClient.run(
+        ['bash', '-c', line],
+        options
+      );
+      return `${stdout ?? ''}${stderr ?? ''}status=${status}`;
+    },
+    [line, runAs(user)]
+  );
+}
