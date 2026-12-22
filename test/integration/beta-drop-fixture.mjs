@@ -65,13 +65,14 @@ export async function seven(t, before) {
     manifest: manifestOf(CERTIFIED),
     lock: lockOf(CERTIFIED),
   };
+  const beta = before?.beta ?? BETA;
   const files = before?.files ?? {
-    [APPLIED]: manifestOf(BETA),
-    [RECEIPT]: lockOf(BETA),
-    [INSTALLED]: JSON.stringify({ name: NAME, version: BETA }),
+    [APPLIED]: manifestOf(beta),
+    [RECEIPT]: lockOf(beta),
+    [INSTALLED]: JSON.stringify({ name: NAME, version: beta }),
   };
   const kept =
-    before?.kept ?? new Map([[BETAS, JSON.stringify(await recordOf(BETA, deployed.lock))]]);
+    before?.kept ?? new Map([[BETAS, JSON.stringify(await recordOf(beta, deployed.lock))]]);
   const storage = {
     getItem: (key) => kept.get(key) ?? null,
     setItem: (key, value) => kept.set(key, String(value)),
@@ -168,7 +169,8 @@ export async function seven(t, before) {
   world.betas = createBetas({
     storage,
     root: directory(files),
-    kernel: async () => null,
+    kernel: async () => before?.kernel ?? null,
+    fetcher: before?.fetcher,
     updates,
     notices,
     ask: async () => true,

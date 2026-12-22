@@ -1,4 +1,4 @@
-import { followerDevice, labelsOf, tagsOf } from './tags.js';
+import { followerDevice, labelsOf, session, tagsOf } from './tags.js';
 import { agentFor, connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
 
 export const REST_MS = 10_000;
@@ -53,9 +53,6 @@ export function askedBy(caller, device = () => undefined) {
     ...(where ? { where: clean(where) } : {}),
   };
 }
-
-const session = (stamp) =>
-  JSON.stringify([stamp?.uid ?? null, stamp?.tag ?? null, stamp?.tags ?? []]);
 
 export function resting({ now = Date.now, rest = REST_MS } = {}) {
   const until = new Map();

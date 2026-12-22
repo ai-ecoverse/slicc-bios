@@ -1,6 +1,7 @@
 import { tabList } from './live.js';
-import { APPROVAL_MS, BUSY, REST_MS, refused, session } from './requests.js';
+import { APPROVAL_MS, BUSY, REST_MS, refused } from './requests.js';
 import { told } from './tabs.js';
+import { session } from './tags.js';
 
 export const CLICKS_CHANNEL = 'slicc-clicks';
 export { APPROVAL_MS };

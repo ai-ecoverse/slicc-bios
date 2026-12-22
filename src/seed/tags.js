@@ -36,3 +36,9 @@ export function followerDevice(tag) {
     return null;
   }
 }
+
+export function session(stamp) {
+  const { uid = null, tag, tags = [] } = stamp ?? {};
+  const kept = [tag, ...(tags ?? [])].filter((each) => !String(each).startsWith('slicc-clean:'));
+  return JSON.stringify([uid, ...new Set(kept)]);
+}

@@ -1,6 +1,6 @@
 import { protection } from './guard.js';
 import { switchedOff } from './switches.js';
-import { tagsOf as labels } from './tags.js';
+import { tagsOf as labels, session } from './tags.js';
 import { identifiedUid } from './users.js';
 
 export const NOT_URL = "that isn't a URL";
@@ -28,10 +28,6 @@ const STEP_MS = 50;
 export const refused = (message) => new DOMException(message, 'NotAllowedError');
 
 export const tagsOf = (stamp) => labels(stamp) ?? [];
-
-export function session(stamp) {
-  return JSON.stringify([stamp?.uid ?? null, stamp?.tag ?? null, stamp?.tags ?? []]);
-}
 
 export function typed(stamp) {
   const tags = tagsOf(stamp);
