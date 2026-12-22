@@ -156,6 +156,33 @@ both(
   }
 );
 
+both(
+  'the log says the lockfile was up to date once the install is done, as pnpm’s own text did, so a failed one starts with its counts',
+  async (runs) => {
+    const locked = lines((await play(runs.locked)).log);
+    const at = locked.indexOf('Lockfile is up to date, resolution step is skipped');
+    assert.ok(at > locked.indexOf('Packages: +2'), locked.join('\n'));
+    const missing = await play(runs.lockedMissing);
+    assert.match(
+      missing.log,
+      /^Progress: resolved 1, reused 0, downloaded 0, added 0\n(Error: )?ERR_PNPM_TARBALL_/
+    );
+    assert.doesNotMatch(missing.log, /up to date/);
+  }
+);
+
+both(
+  'pnpm add -g lists what it added, without a package count for its own folder',
+  async (runs) => {
+    const said = lines((await play(runs.global)).log);
+    assert.ok(said.includes('+ small-b 1.0.0'), said.join('\n'));
+    assert.deepEqual(
+      said.filter((line) => line.startsWith('Packages:')),
+      []
+    );
+  }
+);
+
 both('events split anywhere across chunks give the same log and error', async (runs) => {
   for (const [name, run] of Object.entries(runs)) {
     const expected = await play(run);

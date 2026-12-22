@@ -17,6 +17,7 @@ const LOCKFILE = {
   done: 'Lockfile passes supply-chain policies',
   failed: 'Lockfile failed supply-chain policy check',
 };
+const UNRESOLVED = 'Lockfile is up to date, resolution step is skipped';
 
 const tail = (text) => text.slice(-KEPT);
 const sum = (items, key) => items.reduce((total, item) => total + item[key], 0);
@@ -88,15 +89,21 @@ function lines(take) {
   return { read, end: () => rest && read('\n') };
 }
 
-export function follow() {
+export function follow(cwd) {
   const counts = { resolved: 0, reused: 0, downloaded: 0, added: 0 };
   const downloads = new Map();
   const stats = {};
-  let [log, failure] = ['', ''];
+  let [log, failure, held] = ['', '', ''];
   let [roots, deprecated] = [[], []];
   let [now, wrote, drawn] = [0, 0, 0];
 
   const quiet = () => now - wrote < QUIET;
+
+  const release = (...said) => {
+    const text = said.filter(Boolean).join('\n');
+    held = '';
+    return text;
+  };
 
   const told = {
     'pnpm:progress': ({ status }) => {
@@ -124,7 +131,8 @@ export function follow() {
       deprecated = [];
       return line;
     },
-    'pnpm:stats': ({ added, removed }) => {
+    'pnpm:stats': ({ prefix, added, removed }) => {
+      if (prefix !== cwd) return null;
       Object.assign(stats, added === undefined ? { removed } : { added });
       return Object.keys(stats).length === 2 ? changed(stats) : null;
     },
@@ -140,7 +148,7 @@ export function follow() {
     'pnpm:summary': () => {
       const said = summary(roots);
       roots = [];
-      return said;
+      return release(held, said);
     },
     'pnpm:request-retry': ({ method, url, error, attempt, maxRetries, timeout }) =>
       `[WARN] ${method} ${url} error (${error.message}) — ${attempt}\nWill retry in ${lasted(timeout)}. ${maxRetries - attempt} retries left.`,
@@ -150,16 +158,23 @@ export function follow() {
     },
     'pnpm:peer-dependency-issues': () =>
       '[WARN] Issues with peer dependencies found. Run "pnpm peers check" to list them.',
-    'pnpm:lockfile-verification': ({ status }) => LOCKFILE[status],
-    'pnpm:execution-time': ({ startedAt, endedAt }) => `Done in ${lasted(endedAt - startedAt)}`,
+    'pnpm:lockfile-verification': ({ status }) =>
+      status === 'started' ? LOCKFILE.started : release(LOCKFILE[status], held),
+    'pnpm:execution-time': ({ startedAt, endedAt }) =>
+      release(held, `Done in ${lasted(endedAt - startedAt)}`),
     'pnpm:skipped-optional-dependency': skipped,
     'pnpm:lifecycle': script,
   };
 
-  const other = ({ level, code, message }) => {
+  const other = ({ level, code, message, prefix = cwd }) => {
     if (!message || level === 'debug') return null;
     if (level === 'warn') return `[WARN] ${message}`;
-    if (level !== 'error') return message;
+    if (level !== 'error') {
+      if (prefix !== cwd) return null;
+      if (message !== UNRESOLVED) return message;
+      held = message;
+      return null;
+    }
     failure = tail(`${failure}${code ? `${code}  ` : ''}${message}\n`);
     return null;
   };

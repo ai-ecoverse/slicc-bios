@@ -323,5 +323,80 @@
       "",
       ""
     ]
+  },
+  "locked": {
+    "status": 0,
+    "stderr": [
+      "{\"time\":1797943449155,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:scope\",\"level\":\"debug\",\"selected\":1}",
+      "{\"time\":1797943449165,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:package-manifest\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"initial\":{\"name\":\"demo\",\"private\":true,\"dependencies\":{\"small-b\":\"1.0.0\"}}}",
+      "{\"time\":1797943449193,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:context\",\"level\":\"debug\",\"currentLockfileExists\":false,\"storeDir\":\"/usr/local/share/pnpm/store/v11-wasm\",\"virtualStoreDir\":\"/opt/demo/node_modules/.pnpm\"}",
+      "{\"time\":1797943449193,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stage\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"stage\":\"importing_started\"}",
+      "{\"time\":1797943449201,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm\",\"level\":\"info\",\"message\":\"Lockfile is up to date, resolution step is skipped\",\"prefix\":\"/opt/demo\"}",
+      "{\"time\":1797943449321,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"resolved\",\"packageId\":\"small-b@1.0.0\",\"requester\":\"/opt/demo\"}",
+      "{\"time\":1797943449322,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"resolved\",\"packageId\":\"small-a@1.0.0\",\"requester\":\"/opt/demo\"}",
+      "{\"time\":1797943449349,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:fetching-progress\",\"level\":\"debug\",\"status\":\"started\",\"attempt\":1,\"packageId\":\"small-b@1.0.0\",\"size\":20978}",
+      "{\"time\":1797943449359,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:fetching-progress\",\"level\":\"debug\",\"status\":\"started\",\"attempt\":1,\"packageId\":\"small-a@1.0.0\",\"size\":20316}",
+      "{\"time\":1797943449380,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"fetched\",\"packageId\":\"small-a@1.0.0\",\"requester\":\"/opt/demo\"}",
+      "{\"time\":1797943449485,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"fetched\",\"packageId\":\"small-b@1.0.0\",\"requester\":\"/opt/demo\"}",
+      "{\"time\":1797943449509,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:package-import-method\",\"level\":\"debug\",\"method\":\"copy\"}",
+      "{\"time\":1797943449517,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"imported\",\"method\":\"copy\",\"requester\":\"/opt/demo\",\"to\":\"/opt/demo/node_modules/small-a\"}",
+      "{\"time\":1797943449547,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"imported\",\"method\":\"copy\",\"requester\":\"/opt/demo\",\"to\":\"/opt/demo/node_modules/small-b\"}",
+      "{\"time\":1797943449552,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stats\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"added\":2}",
+      "{\"time\":1797943449552,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stats\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"removed\":0}",
+      "{\"time\":1797943449556,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:root\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"added\":{\"name\":\"small-b\",\"realName\":\"small-b\",\"version\":\"1.0.0\",\"dependencyType\":\"prod\"}}",
+      "{\"time\":1797943449557,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stage\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"stage\":\"importing_done\"}",
+      "{\"time\":1797943449558,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:ignored-scripts\",\"level\":\"debug\",\"packageNames\":[]}",
+      "{\"time\":1797943449620,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:summary\",\"level\":\"debug\",\"prefix\":\"/opt/demo\"}",
+      "{\"time\":1797943449626,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:execution-time\",\"level\":\"debug\",\"startedAt\":1797943448959,\"endedAt\":1797943449626}",
+      ""
+    ]
+  },
+  "lockedMissing": {
+    "status": 1,
+    "stderr": [
+      "{\"time\":1797943451260,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:scope\",\"level\":\"debug\",\"selected\":1}",
+      "{\"time\":1797943451269,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:package-manifest\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"initial\":{\"name\":\"demo\",\"private\":true,\"dependencies\":{\"small-a\":\"1.0.0\"}}}",
+      "{\"time\":1797943451285,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:context\",\"level\":\"debug\",\"currentLockfileExists\":false,\"storeDir\":\"/usr/local/share/pnpm/store/v11-wasm\",\"virtualStoreDir\":\"/opt/demo/node_modules/.pnpm\"}",
+      "{\"time\":1797943451285,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stage\",\"level\":\"debug\",\"prefix\":\"/opt/demo\",\"stage\":\"importing_started\"}",
+      "{\"time\":1797943451289,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm\",\"level\":\"info\",\"message\":\"Lockfile is up to date, resolution step is skipped\",\"prefix\":\"/opt/demo\"}",
+      "{\"time\":1797943451365,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"resolved\",\"packageId\":\"small-a@1.0.0\",\"requester\":\"/opt/demo\"}",
+      "{\"time\":1797943451390,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:fetching-progress\",\"level\":\"debug\",\"status\":\"started\",\"attempt\":1,\"packageId\":\"small-a@1.0.0\",\"size\":null}",
+      "Error: ERR_PNPM_TARBALL_HTTP_STATUS",
+      "",
+      "  × installing dependencies",
+      "  ╰─▶ Tarball server returned HTTP 404 for https://registry.npmjs.org/small-",
+      "      a/-/small-a-1.0.0.tgz",
+      "",
+      ""
+    ]
+  },
+  "global": {
+    "status": 0,
+    "stderr": [
+      "{\"time\":1797943451949,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:package-manifest\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"initial\":{}}",
+      "{\"time\":1797943451961,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:scope\",\"level\":\"debug\",\"selected\":1,\"workspacePrefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\"}",
+      "{\"time\":1797943451973,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:context\",\"level\":\"debug\",\"currentLockfileExists\":false,\"storeDir\":\"/usr/local/share/pnpm/store/v11-wasm\",\"virtualStoreDir\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0/node_modules/.pnpm\"}",
+      "{\"time\":1797943451974,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stage\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"stage\":\"importing_started\"}",
+      "{\"time\":1797943452368,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stage\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"stage\":\"resolution_started\"}",
+      "{\"time\":1797943452406,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:fetching-progress\",\"level\":\"debug\",\"status\":\"started\",\"attempt\":1,\"packageId\":\"small-b@1.0.0\",\"size\":20978}",
+      "{\"time\":1797943452436,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stage\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"stage\":\"resolution_done\"}",
+      "{\"time\":1797943452466,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:fetching-progress\",\"level\":\"debug\",\"status\":\"started\",\"attempt\":1,\"packageId\":\"small-a@1.0.0\",\"size\":20316}",
+      "{\"time\":1797943452506,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"fetched\",\"packageId\":\"small-a@1.0.0\",\"requester\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\"}",
+      "{\"time\":1797943452521,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"resolved\",\"packageId\":\"small-b@1.0.0\",\"requester\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\"}",
+      "{\"time\":1797943452521,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"resolved\",\"packageId\":\"small-a@1.0.0\",\"requester\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\"}",
+      "{\"time\":1797943452588,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"fetched\",\"packageId\":\"small-b@1.0.0\",\"requester\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\"}",
+      "{\"time\":1797943452612,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:package-import-method\",\"level\":\"debug\",\"method\":\"copy\"}",
+      "{\"time\":1797943452614,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"imported\",\"method\":\"copy\",\"requester\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"to\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0/node_modules/small-a\"}",
+      "{\"time\":1797943452630,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:progress\",\"level\":\"debug\",\"status\":\"imported\",\"method\":\"copy\",\"requester\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"to\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0/node_modules/small-b\"}",
+      "{\"time\":1797943452636,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stats\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"added\":2}",
+      "{\"time\":1797943452637,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stats\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"removed\":0}",
+      "{\"time\":1797943452642,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:root\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0/.\",\"added\":{\"name\":\"small-b\",\"realName\":\"small-b\",\"version\":\"1.0.0\",\"dependencyType\":\"prod\"}}",
+      "{\"time\":1797943452643,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:stage\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"stage\":\"importing_done\"}",
+      "{\"time\":1797943452644,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:ignored-scripts\",\"level\":\"debug\",\"packageNames\":[]}",
+      "{\"time\":1797943452761,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:summary\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\"}",
+      "{\"time\":1797943452783,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:package-manifest\",\"level\":\"debug\",\"prefix\":\"/usr/local/share/pnpm/global/v11/1-18f3940b27f6d9c0-0\",\"updated\":{\"dependencies\":{\"small-b\":\"1.0.0\"}}}",
+      "{\"time\":1797943452842,\"hostname\":\"slicc\",\"pid\":1,\"name\":\"pnpm:execution-time\",\"level\":\"debug\",\"startedAt\":1797943451827,\"endedAt\":1797943452842}",
+      ""
+    ]
   }
 }

@@ -422,7 +422,7 @@ function watchdog(limit, command) {
 }
 
 async function pnpmAlone(kernel, cwd, report, to, argv, writer, as = null, limit = 0) {
-  const events = follow();
+  const events = follow(cwd);
   report({ progress: null, log: '' });
   const line = [...(writer ? hygiene(argv) : argv), REPORTER];
   const command = limit ? ['timeout', '-k', '10', String(CEILING), ...line] : line;
