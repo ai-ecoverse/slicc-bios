@@ -25,6 +25,12 @@ const SPECTRUM = '@ai-ecoverse/slicc-spectrum';
 const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const CERTS = new URL('packages/certs.json', BIOS);
 const LOCK_ONLY = ['pnpm', 'install', '--lockfile-only'];
+const WITHHELD = {
+  versions: ['10.6.7', '10.6.8'],
+  ruling:
+    'a skill folder with more than 500 files or 8 MiB can be left out of the prompt; the next version fixes it',
+};
+const withheld = (version) => (WITHHELD.versions.includes(version) ? WITHHELD.ruling : null);
 
 export async function digest(value) {
   const bytes = new Uint8Array(
@@ -229,6 +235,8 @@ async function look(ctx) {
   const record = readBeta(ctx.storage);
   const doc = await latestOf(ctx);
   const latest = doc.version;
+  const reason = withheld(latest);
+  if (reason) return { npm: { state: 'not-offered', latest, reason }, offer: null };
   const running = record?.version ?? (await ctx.installed()) ?? deployed.pin;
   if (compare(latest, deployed.pin) <= 0 || compare(latest, running) <= 0)
     return { npm: { state: 'current', latest }, offer: null };
@@ -289,6 +297,13 @@ function recordOf(chosen, now) {
       at: now(),
     },
   };
+}
+
+function betaWarning(version) {
+  const reason = withheld(version);
+  return reason
+    ? `Beta ${version}: ${reason}. Choose Back to certified to return to SLICC’s own version.`
+    : null;
 }
 
 function betaNotice(record) {
@@ -399,8 +414,10 @@ export function createBetas({
   };
 
   const show = () => {
-    const record = readBeta(storage) ?? ctx.dropped;
+    const active = readBeta(storage);
+    const record = active ?? ctx.dropped;
     updates.setBeta(AGENT.id, {
+      warning: betaWarning(active?.version),
       beta: record ? { version: record.version, certified: record.certified } : null,
       npm: developerOn(storage) ? npm : null,
     });

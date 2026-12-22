@@ -109,6 +109,7 @@ export function createUpdates({
     if (!beta) return item;
     return {
       ...item,
+      ...(beta.warning ? { error: [item.error, beta.warning].filter(Boolean).join(' ') } : {}),
       beta: beta.beta ?? null,
       npm: beta.npm ?? null,
       actions: [...item.actions, ...extras(item, beta)],
