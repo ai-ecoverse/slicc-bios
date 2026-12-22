@@ -3,6 +3,7 @@ export const TREES = ['os', 'node_modules'];
 export const LOG = 'var/log/slicc/integrity.log';
 export const WINDOW = 10 * 60 * 1000;
 export const RECENT = 60 * 1000;
+export const WAITING = 64 * 1024;
 
 function done(request) {
   return new Promise((resolve, reject) => {
@@ -108,17 +109,53 @@ export function postNotice({ paths = [], trees = [] }) {
 
 export const WRITERS = 'slicc-storage-writers';
 
+async function add(dir, name, text) {
+  const handle = await dir.getFileHandle(name, { create: true });
+  const { size } = await handle.getFile();
+  const writable = await handle.createWritable({ keepExistingData: true });
+  await writable.seek(size);
+  await writable.write(text);
+  await writable.close();
+}
+
+async function waiting(dir, name) {
+  try {
+    return await (await (await dir.getFileHandle(name)).getFile()).text();
+  } catch (error) {
+    if (error?.name === 'NotFoundError') return '';
+    throw error;
+  }
+}
+
+function newest(lines, limit) {
+  let from = 0;
+  while (lines.length - from > limit) from = lines.indexOf('\n', from) + 1;
+  return lines.slice(from);
+}
+
+async function keep(dir, name, lines) {
+  const handle = await dir.getFileHandle(name, { create: true });
+  const writable = await handle.createWritable();
+  await writable.write(newest(lines, WAITING));
+  await writable.close();
+}
+
 export async function append(root, event, now = Date.now()) {
   const names = LOG.split('/');
   const name = names.pop();
   let dir = await root;
   for (const part of names) dir = await dir.getDirectoryHandle(part, { create: true });
-  const handle = await dir.getFileHandle(name, { create: true });
-  const { size } = await handle.getFile();
-  const writable = await handle.createWritable({ keepExistingData: true });
-  await writable.seek(size);
-  await writable.write(`${JSON.stringify({ time: new Date(now).toISOString(), ...event })}\n`);
-  await writable.close();
+  const later = `${name}.waiting`;
+  const before = await waiting(dir, later);
+  const lines = `${before}${JSON.stringify({ time: new Date(now).toISOString(), ...event })}\n`;
+  try {
+    await add(dir, name, lines);
+  } catch (error) {
+    if (error?.name !== 'NoModificationAllowedError') throw error;
+    await keep(dir, later, lines);
+    return;
+  }
+  if (before) await dir.removeEntry(later);
   postNotice({ paths: written(LOG) });
 }
 

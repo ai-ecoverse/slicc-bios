@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,16 +10,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { packTar, unpackTar } from 'modern-tar';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import * as seed from '../../src/seed/update.js';
-
-const INSTALLER = new URL('../../src/installer.js', import.meta.url);
-const TAR = /const TAR = '([^']+)'/.exec(readFileSync(INSTALLER, 'utf8'))[1];
-
-registerHooks({
-  resolve: (specifier, context, next) =>
-    specifier === TAR
-      ? { url: import.meta.resolve('modern-tar'), shortCircuit: true }
-      : next(specifier, context),
-});
+import { INSTALLER } from './installer-imports.mjs';
 
 export const KERNEL = '@ai-ecoverse/slicc-kernel';
 export const BASH = '@ai-ecoverse/wasm-bash';

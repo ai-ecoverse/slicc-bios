@@ -55,7 +55,7 @@
       "automerge": false
     },
     {
-      "description": "The kernel gets its own PR, the base set's and /opt/agent's pins together (pins.test wants them equal), not grouped with pnpm as the shared preset does.",
+      "description": "The kernel gets its own PR, the pins of the base set, /opt/agent and src/installer.js's jsDelivr URL together (pins.test wants them equal), not grouped with pnpm as the shared preset does.",
       "matchPackageNames": ["@ai-ecoverse/slicc-kernel"],
       "groupName": "slicc-kernel",
       "groupSlug": "slicc-kernel",
@@ -79,7 +79,7 @@
       "dependencyDashboardApproval": true
     },
     {
-      "description": "A pin inside seven's own sources (the jsDelivr URLs under src/, such as the tar library src/installer.js imports) ships with seven, and seven is published only on a release, so its bump is a fix: commit, not the chore: a custom-manager dependency gets by default.",
+      "description": "A pin inside seven's own sources (the jsDelivr URLs under src/, the tar library and the kernel's requestRelease that src/installer.js imports) ships with seven, and seven is published only on a release, so its bump is a fix: commit, not the chore: a custom-manager dependency gets by default.",
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["src/**"],
       "semanticCommitType": "fix"

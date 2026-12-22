@@ -131,3 +131,34 @@ export function sharing(task, locks = globalThis.navigator?.locks) {
   if (typeof locks?.request !== 'function') return task();
   return locks.request(WRITERS, { mode: 'shared' }, () => task());
 }
+
+export function asker(load, signal) {
+  let request;
+  const without = (error) => {
+    request = Promise.resolve(null);
+    console.warn(`replacing files without asking the open tabs: ${error.message}`);
+    return null;
+  };
+  const ready = () => {
+    request ??= Promise.resolve().then(load).catch(without);
+    return request;
+  };
+  const ask = async (path, reason, write) => {
+    signal?.throwIfAborted();
+    const requestRelease = await ready();
+    if (!requestRelease) return write();
+    let writing = false;
+    try {
+      return await requestRelease(path, { reason, signal }, () => {
+        writing = true;
+        return write();
+      });
+    } catch (error) {
+      if (writing || error?.name === 'AbortError') throw error;
+      without(error);
+      return write();
+    }
+  };
+  ask.ready = ready;
+  return ask;
+}

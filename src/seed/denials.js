@@ -1,4 +1,5 @@
 import { kernelSink, rooted } from './update.js';
+import { asker } from './writers.js';
 
 export const LOG = 'var/log/slicc/denials.log';
 export const CAP = 1024 * 1024;
@@ -12,6 +13,21 @@ async function folder(root) {
   return dir;
 }
 
+async function helper() {
+  return (await import('@ai-ecoverse/slicc-kernel')).requestRelease;
+}
+
+async function rotate(dir, handle, text) {
+  const kept = await (
+    await dir.getFileHandle(`${handle.name}.1`, { create: true })
+  ).createWritable();
+  await kept.write(await (await handle.getFile()).arrayBuffer());
+  await kept.close();
+  const fresh = await handle.createWritable();
+  await fresh.write(text);
+  await fresh.close();
+}
+
 async function append(root, text, cap) {
   if (await rooted(root)) return kernelSink().append(LOG, text, cap);
   const name = LOG.split('/').pop();
@@ -19,15 +35,8 @@ async function append(root, text, cap) {
   const handle = await dir.getFileHandle(name, { create: true });
   const file = await handle.getFile();
   const bytes = new TextEncoder().encode(text).byteLength;
-  if (file.size && file.size + bytes > cap) {
-    const kept = await (await dir.getFileHandle(`${name}.1`, { create: true })).createWritable();
-    await kept.write(await file.arrayBuffer());
-    await kept.close();
-    const fresh = await handle.createWritable();
-    await fresh.write(text);
-    await fresh.close();
-    return;
-  }
+  if (file.size && file.size + bytes > cap)
+    return asker(helper)(`/${LOG}`, 'replace', () => rotate(dir, handle, text));
   const writable = await handle.createWritable({ keepExistingData: true });
   await writable.seek(file.size);
   await writable.write(text);

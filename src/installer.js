@@ -1,4 +1,6 @@
 const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.7/dist/web/index.js';
+const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.207.0/dist/index.js';
+const ASKER = new URL('seed/writers.js', self.location.href).href;
 const INTEGRITY = new URL('sw/integrity.js', self.location.href).href;
 const IMPORT = 60000;
 const PROBE = 10000;
@@ -7,6 +9,8 @@ const LOCK_NOTE = 30000;
 const WRITERS = 'slicc-storage-writers';
 const WRITES = new Set(['install', 'packages', 'retire']);
 const SETTLE = 2000;
+const HELD = 'NoModificationAllowedError';
+const halted = new AbortController();
 const born = Date.now();
 const running = new Map();
 let serial = 0;
@@ -40,6 +44,31 @@ function tar() {
   });
   return decoder;
 }
+
+async function helper() {
+  const { requestRelease } = await bounded(
+    import(RELEASE),
+    PROBE,
+    `requestRelease from ${new URL(RELEASE).host}`
+  );
+  return requestRelease;
+}
+
+async function asking() {
+  const { asker } = await import(ASKER);
+  return asker(helper, halted.signal);
+}
+
+async function unheld(path, change) {
+  try {
+    return await change();
+  } catch (error) {
+    if (error?.name !== HELD) throw error;
+    const text = `A program has /${path} open, so SLICC can't change it yet. Close that program, then try again.`;
+    throw Object.assign(new Error(text, { cause: error }), { name: HELD });
+  }
+}
+
 let root = navigator.storage.getDirectory();
 let connections = 0;
 let handles = new Map();
@@ -95,16 +124,21 @@ async function read(path) {
 }
 
 async function save(path, data) {
-  const writable = await (await open(path, true)).createWritable();
-  await writable.write(data);
-  await writable.close();
+  await unheld(path, async () => {
+    const writable = await (await open(path, true)).createWritable();
+    await writable.write(data);
+    await writable.close();
+  });
   await wrote(path);
 }
 
 async function remove(path) {
   const names = path.split('/');
   const name = names.pop();
-  await (await directory(names)).removeEntry(name, { recursive: true }).catch(() => {});
+  const dir = await directory(names);
+  await unheld(path, () => dir.removeEntry(name, { recursive: true })).catch((error) => {
+    if (error?.name === HELD) throw error;
+  });
   forget(path);
   await wrote(path, true);
 }
@@ -118,21 +152,22 @@ async function settle(base, name) {
     at = `${at}/${part}`;
     const parent = dir;
     dir = await parent.getDirectoryHandle(part, { create: true }).catch(async () => {
-      await parent.removeEntry(part);
+      await unheld(at, () => parent.removeEntry(part));
       forget(at);
       await wrote(at, true);
       return parent.getDirectoryHandle(part, { create: true });
     });
   }
   await dir.getFileHandle(last, { create: true }).catch(async () => {
-    await dir.removeEntry(last, { recursive: true });
+    await unheld(`${at}/${last}`, () => dir.removeEntry(last, { recursive: true }));
     forget(`${at}/${last}`);
     await wrote(`${at}/${last}`, true);
   });
 }
 
 async function place(base, name, data) {
-  await save(`${base}/${name}`, data).catch(async () => {
+  await save(`${base}/${name}`, data).catch(async (error) => {
+    if (error?.name === HELD) throw error;
     await settle(base, name);
     await save(`${base}/${name}`, data);
   });
@@ -150,7 +185,7 @@ async function sweep(path, keep) {
       else if (handle.kind === 'directory' ? await walk(handle, full) : keep.has(`/${full}`))
         kept = true;
       else {
-        await dir.removeEntry(name, { recursive: true });
+        await unheld(full, () => dir.removeEntry(name, { recursive: true }));
         forget(full);
         await wrote(full, true);
       }
@@ -297,7 +332,7 @@ function entryPoints(manifest) {
   return ranks;
 }
 
-async function unpack(bytes, path, stamps = []) {
+async function unpack(bytes, path) {
   const { createTarDecoder } = await tar();
   const { sha256 } = await import(INTEGRITY);
   const gzip = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
@@ -312,14 +347,17 @@ async function unpack(bytes, path, stamps = []) {
   }
   const ranks = entryPoints(read.find(({ name }) => name === 'package.json')?.data);
   read.sort((a, b) => (ranks.get(a.name) ?? 0) - (ranks.get(b.name) ?? 0));
-  const files = new Map();
+  const entries = [];
   for (const { name, mode, data } of read) {
-    await place(path, name, data);
     const at = `/${path}/${name}`;
-    files.set(at, { path: at, size: data.byteLength, sha256: await sha256(data) });
-    stamps.push({ path: at, mode: (mode ?? 0o644) & 0o7777, uid: 0, gid: 0 });
+    entries.push({
+      name,
+      data,
+      file: { path: at, size: data.byteLength, sha256: await sha256(data) },
+      stamp: { path: at, mode: (mode ?? 0o644) & 0o7777, uid: 0, gid: 0 },
+    });
   }
-  return [...files.values()];
+  return entries;
 }
 
 function owner(path, packages) {
@@ -404,7 +442,8 @@ async function repair(entries, fresh) {
   return repaired;
 }
 
-async function add([path, entry], changed, stamps, fresh, replacing, waits, started, spared) {
+async function add([path, entry], run) {
+  const { changed, stamps, fresh, replacing, ask, waits, started, spared } = run;
   const { resolved, integrity: expected } = entry;
   if (await current(path, entry, changed).catch(() => false)) {
     await receipted(path, entry).catch((error) =>
@@ -414,17 +453,26 @@ async function add([path, entry], changed, stamps, fresh, replacing, waits, star
   }
   if (waits(path)) return 0;
   started(path);
-  const bytes = await download(resolved).catch(async (error) => {
-    if (await spared(path)) return null;
-    throw error;
-  });
+  const [bytes] = await Promise.all([
+    download(resolved).catch(async (error) => {
+      if (await spared(path)) return null;
+      throw error;
+    }),
+    ask.ready(),
+  ]);
   if (!bytes) return 0;
   await verify(bytes, expected, path);
-  const write = async () => {
-    const files = await unpack(bytes, path, stamps);
-    await sweep(path, new Set(files.map((file) => file.path)));
-    await (await integrity()).record(path, files, expected);
+  const entries = await unpack(bytes, path);
+  const files = new Map(entries.map(({ file }) => [file.path, file]));
+  const renew = async () => {
+    for (const { name, data, stamp } of entries) {
+      await place(path, name, data);
+      stamps.push(stamp);
+    }
+    await sweep(path, new Set(files.keys()));
+    await (await integrity()).record(path, [...files.values()], expected);
   };
+  const write = () => ask(`/${path}`, 'replace', renew);
   await (typeof replacing === 'function' ? replacing([`/${path}`], write) : write());
   await save(`var/lib/bios/${path}.json`, JSON.stringify({ resolved, integrity: expected }));
   fresh.add(path);
@@ -450,30 +498,31 @@ async function moved(from) {
   return waiting;
 }
 
-async function drop(path) {
-  await remove(path);
+async function drop(path, ask) {
+  await ask(`/${path}`, 'remove', () => remove(path));
   await remove(`var/lib/bios/${path}.json`);
   await (await integrity()).forget(path);
 }
 
-async function prune(locked, kept = new Set()) {
+async function prune(locked, kept, ask) {
   if (kept === null) return 0;
   const receipts = await list(await directory(['var', 'lib', 'bios']), '');
   const stale = receipts
     .map((receipt) => receipt.path.replace(/\.json$/, ''))
     .filter((path) => !locked.has(path) && !kept.has(path));
-  for (const path of stale) await drop(path);
+  for (const path of stale) await drop(path, ask);
   return stale.length;
 }
 
 async function retire({ names }) {
   const gone = [];
+  const ask = await asking();
   for (const name of names) {
     const path = `node_modules/${name}`;
     const there = await read(`${TOOLS}/${name}/package.json`).catch(() => null);
     const receipt = await read(`var/lib/bios/${path}.json`).catch(() => null);
     if (!there || !receipt) continue;
-    await drop(path);
+    await drop(path, ask);
     gone.push(name);
   }
   return { retired: gone };
@@ -538,7 +587,7 @@ async function bytesAt(path) {
 const named = (hashed) =>
   Object.fromEntries(hashed.map(({ path, sha256 }) => [path.split('/').pop(), sha256]));
 
-async function project(from, base) {
+async function project(from, base, ask) {
   if (!base) {
     const { hashed } = await copy(
       { from, to: '', files: ['package.json', 'pnpm-lock.yaml'] },
@@ -549,10 +598,10 @@ async function project(from, base) {
   }
   const files = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
   const { hashed } = await copy({ from, to: `${base}/`, files }, () => {});
-  return retireRoot(named(hashed));
+  return retireRoot(named(hashed), ask);
 }
 
-async function retireRoot(deployed) {
+async function retireRoot(deployed, ask) {
   const { sha256 } = await import(INTEGRITY);
   const kept = await bytesAt(RECEIPT);
   let receipt = {};
@@ -567,12 +616,14 @@ async function retireRoot(deployed) {
     if (!bytes) continue;
     const hash = await sha256(bytes);
     if (hash !== deployed[name] && hash !== receipt[name]) continue;
-    await remove(name);
+    await ask(`/${name}`, 'remove', () => remove(name));
     retired.push(`/${name}`);
   }
   if (kept) await remove(RECEIPT);
   return retired;
 }
+
+const UNTRIED = new Set([HELD, 'AbortError']);
 
 async function outcome(ledger, prefix, task) {
   const { append: appendLog, described } = await import(INTEGRITY);
@@ -580,8 +631,9 @@ async function outcome(ledger, prefix, task) {
   try {
     result = await task();
   } catch (error) {
-    for (const entry of await ledger.fail(prefix))
-      await appendLog(root, described(entry, 'failed'));
+    if (!UNTRIED.has(error?.name))
+      for (const entry of await ledger.fail(prefix))
+        await appendLog(root, described(entry, 'failed'));
     throw error;
   }
   const healed = await ledger.heal(prefix);
@@ -598,9 +650,10 @@ async function replay(from, progress, base, work, keep, spare) {
     const queue = Object.entries(lock.packages).filter(
       ([path, entry]) => path && entry.resolved && !entry.os && !entry.cpu && !entry.optional
     );
+    const ask = await asking();
     const removed = keep.size
       ? 0
-      : await prune(new Set(queue.map(([path]) => path)), await moved(from));
+      : await prune(new Set(queue.map(([path]) => path)), await moved(from), ask);
     const tampered = (await ledger.tampered()).filter((path) => path.startsWith('/node_modules/'));
     const names = queue.map(([path]) => path);
     const changed = new Set(tampered.map((path) => owner(path, names)).filter(Boolean));
@@ -630,11 +683,12 @@ async function replay(from, progress, base, work, keep, spare) {
       inflight.add(path);
       progress({ note: `downloading ${path}` });
     };
+    const run = { changed, stamps, fresh, replacing, ask, waits, started, spared };
     const worker = async () => {
       while (queue.length && !failure) {
         const entry = queue.shift();
         try {
-          const size = await add(entry, changed, stamps, fresh, replacing, waits, started, spared);
+          const size = await add(entry, run);
           done += 1;
           downloaded += size ? 1 : 0;
           bytes += size;
@@ -654,7 +708,7 @@ async function replay(from, progress, base, work, keep, spare) {
     if (await stamp(stamps)) await marked([...fresh]);
     const restamped = await repair(entries, new Set([...fresh, ...waiting]));
     const deployed = new URL('./', from);
-    const retired = await project(deployed, base);
+    const retired = await project(deployed, base, ask);
     await install({ from: deployed, to: 'var/lib/slicc/', files: ['pnpm-lock.yaml'] }, () => {});
     if (waiting.size) {
       const saved = await (await read(LOCKED)).text();
@@ -686,7 +740,7 @@ async function versionNote(path, data) {
   return `seed repair: version installed=${installed} expected=${versionOf(data)}`;
 }
 
-async function copy({ from, to, files, sources = {}, hostRepair }, progress, keep = new Set()) {
+async function copy({ from, to, files, sources = {}, hostRepair }, progress, put = save) {
   const { sha256 } = await import(INTEGRITY);
   let bytes = 0;
   const hashed = [];
@@ -695,7 +749,7 @@ async function copy({ from, to, files, sources = {}, hostRepair }, progress, kee
     const path = to + file;
     if (hostRepair && path === 'opt/slicc/os-release')
       progress({ repair: await versionNote(path, data) });
-    if (!keep.has(`/${path}`)) await save(path, data);
+    await put(path, data);
     hashed.push({ path: `/${path}`, size: data.byteLength, sha256: await sha256(data) });
     bytes += data.byteLength;
     progress({ file, bytes });
@@ -712,7 +766,13 @@ async function install({ from, to = '', files, sources, source = null, hostRepai
   const ledger = await integrity();
   return outcome(ledger, `/${to}`, async () => {
     const keep = new Set(await ledger.stopped(`/${to}`));
-    const { bytes, hashed } = await copy(input, progress, keep);
+    const changed = new Set(await ledger.tampered());
+    const ask = await asking();
+    const { bytes, hashed } = await copy(input, progress, async (path, data) => {
+      const at = `/${path}`;
+      if (changed.has(at)) await ask(at, 'replace', () => save(path, data));
+      else if (!keep.has(at)) await save(path, data);
+    });
     await stamp(
       hashed
         .filter(({ path }) => !keep.has(path))
@@ -760,6 +820,7 @@ function busy(except) {
 
 async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {}, _progress, work) {
   stopping = `the installer stopped: ${reason}`;
+  halted.abort();
   let left = 0;
   const others = [];
   for (const [key, { port, id, done, answered }] of running) {

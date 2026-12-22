@@ -306,3 +306,19 @@ test('a bump of a jsDelivr pin in seven’s sources is a fix: commit, so it rele
   );
   assert.equal(rules[0].matchPackageNames, undefined);
 });
+
+test('Renovate finds both modules the installer loads from jsDelivr, and moves its slicc-kernel in the PR that moves the base set’s and /opt/agent’s', async () => {
+  const found = await extracted(['src/installer.js']);
+  assert.deepEqual(
+    found.map(({ depName, datasource }) => [depName, datasource]),
+    [
+      ['modern-tar', 'npm'],
+      ['@ai-ecoverse/slicc-kernel', 'npm'],
+    ]
+  );
+  const rules = config.packageRules.filter((rule) => rule.groupSlug === 'slicc-kernel');
+  assert.deepEqual(
+    rules.map((rule) => [rule.matchPackageNames, rule.matchFileNames, rule.matchManagers]),
+    [[['@ai-ecoverse/slicc-kernel'], undefined, undefined]]
+  );
+});
