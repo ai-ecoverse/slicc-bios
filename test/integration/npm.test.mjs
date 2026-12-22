@@ -37,14 +37,14 @@ test('the gate refuses drift: a locked integrity that isn’t npm’s, a version
   const { npm } = gate([GIT]);
   const swapped = lockOf([key(GIT), integrityOf('something else')]);
   assert.deepEqual(await npm.gate(swapped, key(GIT)), {
-    why: "wasm-git 2.55.0-18 doesn't match npm's build",
+    why: "wasm-git 2.56.0-18 doesn't match npm's build",
     drift: true,
   });
   assert.deepEqual(await npm.gate(lockOf(key(GIT), '@ai-ecoverse/wasm-bash@5.3.0-99'), key(GIT)), {
     why: "npm doesn't have wasm-bash 5.3.0-99",
   });
   assert.deepEqual(await npm.gate(lockOf(key(BASH)), key(GIT)), {
-    why: "pnpm didn't install wasm-git 2.55.0-18",
+    why: "pnpm didn't install wasm-git 2.56.0-18",
   });
   const changed = lockOf([`${BASH.name}@${BASH.version}`, integrityOf('forged bash')]);
   assert.match((await npm.gate(new Map([...lockOf(key(GIT)), ...changed]), key(GIT))).why, /bash/);
@@ -208,7 +208,7 @@ test('an exception’s requires must be met by what the lock and the base set pi
     entries: [
       {
         package: GIT.name,
-        range: '>=2.55.0-18',
+        range: '>=2.56.0-18',
         verdict: 'requires',
         requires: { [BASH.name]: '>=5.3.0-20' },
         issue: 'https://github.com/ai-ecoverse/homescoop/issues/1',
@@ -217,7 +217,7 @@ test('an exception’s requires must be met by what the lock and the base set pi
   };
   const { npm } = gate([GIT], { live });
   assert.deepEqual(await npm.gate(lockOf(key(GIT), key(BASH)), key(GIT)), {
-    why: 'wasm-git 2.55.0-18 needs wasm-bash 5.3.0-20 or newer (https://github.com/ai-ecoverse/homescoop/issues/1)',
+    why: 'wasm-git 2.56.0-18 needs wasm-bash 5.3.0-20 or newer (https://github.com/ai-ecoverse/homescoop/issues/1)',
   });
   const picky = gate([{ ...GIT, engines: { 'slicc-kernel': '>=1.200.0' } }]);
   assert.deepEqual(await picky.npm.gate(lockOf(key(GIT)), key(GIT)), {

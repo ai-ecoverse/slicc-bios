@@ -14,6 +14,8 @@ export const XXD = '@ai-ecoverse/wasm-xxd';
 
 export const RSYNC = '@ai-ecoverse/wasm-rsync';
 
+export const GIT = '@ai-ecoverse/wasm-git';
+
 export const REGISTRY = 'https://registry.npmjs.org/';
 
 export const doc = async (name, version) =>
@@ -23,6 +25,7 @@ export function offer(latest) {
   const catalog = {
     [XXD]: { id: 'xxd', label: 'xxd', notes: ['Hex dumps of any file.'] },
     [RSYNC]: { id: 'rsync', label: 'rsync', requires: ['xxd'] },
+    [GIT]: { id: 'git', label: 'git' },
   };
   registry.reset();
   for (const [name, version] of Object.entries(latest)) registry.latest.set(name, version);

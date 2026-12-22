@@ -244,6 +244,14 @@
     },
     {
       "package": "@ai-ecoverse/wasm-git",
+      "range": "<2.55.1-0",
+      "verdict": "fail",
+      "security": "cloning a malicious repository can run its code (CVE-2026-111760). Update it before you clone anything you don't trust.",
+      "issue": "https://github.com/ai-ecoverse/homescoop/issues/2800",
+      "ruling": "CVE-2026-111760 (GHSA-vp2w-7xxj-jvxr, high): in git before 2.55.1, cloning a malicious repository can run its code, ordinary clones included; <2.55.1-0 takes every 2.55.0-N and leaves 2.55.1-1"
+    },
+    {
+      "package": "@ai-ecoverse/wasm-git",
       "versions": ["2.55.0-14", "2.55.0-15"],
       "verdict": "fail",
       "issue": "https://github.com/ai-ecoverse/homescoop/issues/858",

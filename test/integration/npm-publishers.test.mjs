@@ -55,13 +55,13 @@ test('a release that needs a newer kernel than the running one is withheld for t
   const lock = await readFile(new URL('../package-lock.json', OPTIONAL), 'utf8');
   const { version } = JSON.parse(lock).packages['node_modules/@ai-ecoverse/slicc-kernel'];
   const engines = { 'slicc-kernel': `>=${version}` };
-  const releases = [GIT, { ...GIT, version: '2.55.0-19', engines }];
+  const releases = [GIT, { ...GIT, version: '2.56.0-19', engines }];
   const offered = async (kernel) => {
     const { npm, byName } = await shipped(releases, { kernel });
     return (await npm.offer(byName.get(GIT.name), new Map())).version;
   };
-  assert.equal(await offered(version), '2.55.0-19');
-  assert.equal(await offered('1.129.0'), '2.55.0-18');
+  assert.equal(await offered(version), '2.56.0-19');
+  assert.equal(await offered('1.129.0'), '2.56.0-18');
 });
 
 test('with no optional pins, the catalog names the publishers of slicc-jsh, mcpcat, wasi-slicc and sliccy-browser, and seven offers each at npm’s latest when its provenance passes', async () => {
@@ -311,7 +311,7 @@ test('a lock entry with no registry integrity (a git or tarball dependency) is r
   const text = `lockfileVersion: '9.0'\n\npackages:\n\n  '${key(GIT)}':\n    resolution: {integrity: ${integrityOf(key(GIT))}}\n\n  'evil@https://example.com/evil.tgz':\n    resolution: {tarball: https://example.com/evil.tgz}\n\n  '@ai-ecoverse/wasm-x@git+https://github.com/x/y.git#abc':\n    resolution: {type: git, repo: x}\n\nsnapshots:\n\n  '${key(GIT)}': {}\n`;
   const lock = installedLock(text);
   assert.deepEqual([...lock.keys()].sort(), [
-    '@ai-ecoverse/wasm-git@2.55.0-18',
+    '@ai-ecoverse/wasm-git@2.56.0-18',
     '@ai-ecoverse/wasm-x@git+https://github.com/x/y.git#abc',
     'evil@https://example.com/evil.tgz',
   ]);
@@ -340,7 +340,7 @@ test('two entries whose latest claim the same command: the first in the catalog 
 
 test('a refusal reads as a reason a user gets: a release, or its exact dependency, that didn’t come from SLICC’s own build says so', async () => {
   const bash = { name: '@ai-ecoverse/wasm-bash', version: '5.3.0-30', provenance: false };
-  const git = { ...GIT, version: '2.55.0-30', dependencies: { [bash.name]: bash.version } };
+  const git = { ...GIT, version: '2.56.0-30', dependencies: { [bash.name]: bash.version } };
   const { npm } = gate([bash, git]);
   const found = await npm.lookAll([{ id: 'git', label: 'git', package: GIT.name }], new Map());
   assert.equal(
@@ -355,7 +355,7 @@ test('a refusal reads as a reason a user gets: a release, or its exact dependenc
     why: "it didn't come from SLICC's own build",
   });
   assert.equal(
-    refusal({ why: "it didn't come from SLICC's own build" }, 'git', '2.55.0-17'),
-    "Not offered: it didn't come from SLICC's own build. git 2.55.0-17 stays."
+    refusal({ why: "it didn't come from SLICC's own build" }, 'git', '2.56.0-17'),
+    "Not offered: it didn't come from SLICC's own build. git 2.56.0-17 stays."
   );
 });

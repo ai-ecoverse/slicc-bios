@@ -100,6 +100,7 @@ const ENTRY_KEYS = new Set([
   'requires',
   'issue',
   'ruling',
+  'security',
 ]);
 
 const short = (name) => name.replace(/^@ai-ecoverse\//, '');
@@ -187,6 +188,8 @@ function invalidEntry(entry) {
   if ('versions' in entry && !entry.versions?.every?.((v) => typeof v === 'string')) return true;
   if ('range' in entry && typeof entry.range !== 'string') return true;
   if (!['fail', 'requires'].includes(entry.verdict)) return true;
+  if ('security' in entry && (entry.verdict !== 'fail' || typeof entry.security !== 'string'))
+    return true;
   if (entry.verdict !== 'requires') return false;
   return typeof entry.requires !== 'object' || !Object.keys(entry.requires ?? {}).length;
 }
@@ -207,12 +210,15 @@ export async function loadExceptions(bundled, npm) {
   return [...own, ...(live ?? [])];
 }
 
+const covers = (entry, name, version) =>
+  entry.package === name &&
+  (entry.versions ? entry.versions.includes(version) : satisfies(version, entry.range));
+
 export function ruled(exceptions, name, version, pins) {
   for (const entry of exceptions) {
-    if (entry.package !== name) continue;
-    const hit = entry.versions ? entry.versions.includes(version) : satisfies(version, entry.range);
-    if (!hit) continue;
+    if (!covers(entry, name, version)) continue;
     const ref = entry.issue ? ` (${entry.issue})` : '';
+    if (entry.security) return `${short(name)} ${version} has a known security problem${ref}`;
     if (entry.verdict === 'fail') return `${short(name)} ${version} was withdrawn${ref}`;
     for (const [dep, range] of Object.entries(entry.requires)) {
       const have = [...pins].filter((key) => nameOf(key) === dep).map(versionOf);
@@ -474,7 +480,11 @@ export function createNpm({ base, shipped = base, sources, bundled, have, fetche
     return look(entry, await context(verdicts));
   }
 
-  return { lookAll, gate, judged, admitted, denied, offer };
+  const unsafe = (exceptionsOf(bundled) ?? []).filter(({ security }) => security);
+  const insecure = (name, version) =>
+    unsafe.find((entry) => covers(entry, name, version))?.security ?? null;
+
+  return { lookAll, gate, judged, admitted, denied, offer, insecure };
 }
 
 export async function readCache(root) {
@@ -902,6 +912,13 @@ function plain(action, label, error) {
   return `Couldn't ${verb} ${label}: pnpm stopped with an error, shown in the install log. Retry.`;
 }
 
+const failedRow = (entry, action, error, log) => ({
+  state: 'failed',
+  action,
+  error: plain(action, entry.label, error),
+  log: [log, error.log, error.message].filter(Boolean).join('\n'),
+});
+
 const OPTIONAL = ['notes', 'unpacked', 'registry', 'withheld', 'newer'];
 
 function fields(entry) {
@@ -933,12 +950,14 @@ function held(entry, version) {
   };
 }
 
-export function describe(listed, panel, running, installs = []) {
+export function describe(listed, panel, running, installs = [], insecure = []) {
   const theirs = panel === null && installs.length > 0;
   const version = theirs ? newest(installs) : panel;
   const entry = held(listed, version);
+  const behind = (offered, at) => !entry.retired && !!offered && compare(offered, at) > 0;
   const outdated =
-    version !== null && !entry.retired && !!entry.offered && compare(entry.offered, version) > 0;
+    (version !== null && behind(entry.offered, version)) ||
+    insecure.some((install) => behind(listed.offered, install.version));
   const base = {
     id: entry.id,
     package: entry.package,
@@ -1165,7 +1184,8 @@ function npmListing({ catalog, root, changed }) {
   merge();
 
   async function load() {
-    found = await readCache(root);
+    const cached = [...(await readCache(root))];
+    found = new Map(cached.filter(([name, info]) => !npm.insecure(name, info?.version)));
     merge();
     await writeListing(root, state.entries);
   }
@@ -1222,6 +1242,42 @@ function missingOf(entry, byId, installed, owned) {
       (needed) =>
         `Needs ${needed.label}, which isn't installed. Install ${needed.label} again to use it.`
     );
+}
+
+function securityLine(label, insecure, why) {
+  const copies = insecure.map(({ version, user }) => (user ? `${version} for ${user}` : version));
+  const verb = copies.length === 1 ? 'has' : 'have';
+  return `${label} ${copies.join(' and ')} ${verb} a known security problem: ${why}`;
+}
+
+function securityOf({ npm, installs, entries, notify, unnotify }) {
+  const said = new Map();
+  const insecure = (entry, list = installs(entry)) =>
+    list.filter(({ version }) => npm.insecure(entry.package, version));
+  const line = (entry) => {
+    const found = insecure(entry);
+    if (!found.length) return null;
+    return securityLine(entry.label, found, npm.insecure(entry.package, found[0].version));
+  };
+  const warn = () => {
+    for (const entry of entries()) {
+      const id = `security:${entry.package}`;
+      const body = line(entry);
+      if (body === (said.get(id) ?? null)) continue;
+      said.set(id, body);
+      if (body === null) unnotify(id);
+      else
+        notify({
+          id,
+          tone: 'warning',
+          title: `Update ${entry.label}`,
+          body,
+          actions: [{ id: 'show-updates', label: 'Open Install / Update' }],
+          session: true,
+        });
+    }
+  };
+  return { insecure, line, warn };
 }
 
 export async function install(entry, byId, panel, { remove, add, restore }) {
@@ -1348,7 +1404,7 @@ export async function runtimeStep(ctx, entry, action, version) {
 }
 
 export function createPackages({ catalog, root, kernel, ask, emit, global = GLOBAL, ...hooks }) {
-  const { onRuntimes = () => {}, notify = () => {} } = hooks;
+  const { onRuntimes = () => {}, notify = () => {}, unnotify = () => {} } = hooks;
   const { retired = [], npm } = catalog;
   const { state, ready, check } = npmListing({ catalog, root, changed: () => changed() });
   const live = new Map();
@@ -1358,14 +1414,19 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
 
   const missing = (entry) => missingOf(entry, state.byId, installed, owned);
   const moved = new Map();
+  const installs = (entry) => installsOf(entry, { installed, owned, global });
+  const all = () => [...state.entries, ...retired];
+  const security = securityOf({ npm, installs, entries: all, notify, unnotify });
   const item = (entry) => {
     const described = describe(
       entry,
       installed.get(entry.package) ?? null,
       shown(entry, live.get(entry.id), unknown.has(entry.package)),
-      installsOf(entry, { installed, owned, global })
+      installs(entry),
+      security.insecure(entry)
     );
-    const warnings = described.version === null ? [] : missing(entry);
+    const warnings =
+      described.version === null ? [] : [security.line(entry), ...missing(entry)].filter(Boolean);
     const log = described.log ?? moved.get(entry.id);
     return { ...described, ...(warnings.length ? { warnings } : {}), ...(log ? { log } : {}) };
   };
@@ -1374,7 +1435,10 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     ...state.entries.map(item),
     ...retired.filter((entry) => present(entry.package) || live.has(entry.id)).map(item),
   ];
-  const changed = () => emit(list());
+  const changed = () => {
+    security.warn();
+    emit(list());
+  };
 
   async function refresh() {
     await ready();
@@ -1387,31 +1451,25 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
   }
 
   const reporter = reporting(live, () => changed());
-
-  async function run(entry, action, argv) {
+  const begin = (entry, action) => {
     live.set(entry.id, { state: RUNNING[action], progress: null, log: '' });
     changed();
-    await pnpm(kernel, '/home', reporter(entry, action), entry.offered, argv, false);
+    return reporter(entry, action);
+  };
+
+  async function run(entry, action, argv) {
+    await pnpm(kernel, '/home', begin(entry, action), entry.offered, argv, false);
   }
 
   async function project(entry, action) {
-    live.set(entry.id, { state: RUNNING[action], progress: null, log: '' });
-    changed();
+    const report = begin(entry, action);
     if (action === 'remove') return removeProject(root, entry.id);
-    await installProject({
-      root,
-      kernel,
-      id: entry.id,
-      project: entry.project,
-      report: reporter(entry, action),
-      to: entry.offered,
-    });
+    const { id, project: files, offered: to } = entry;
+    await installProject({ root, kernel, id, project: files, report, to });
   }
 
   const runtime = (entry, action, version = entry.offered) => {
-    live.set(entry.id, { state: RUNNING[action], progress: null, log: '' });
-    changed();
-    const report = reporter(entry, action);
+    const report = begin(entry, action);
     const previous = installed.get(entry.package) ?? null;
     const ctx = { root, kernel, npm, report, previous, onRuntimes };
     return runtimeStep(ctx, entry, action, version);
@@ -1443,23 +1501,25 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
   async function perform(listed, action) {
     const entry = await freshFor(npm, listed, action, root);
     const own = { project, runtime }[entry.kind];
-    if (action === 'update' && !own && !installed.has(entry.package)) {
-      const start = () => {
-        live.set(entry.id, { state: RUNNING.update, progress: null, log: '' });
-        changed();
-        return reporter(entry, 'update');
-      };
-      const rescan = () => refresh().then(() => owned);
-      return swap(entry, () => updateFor({ kernel, entry, gate: npm.gate, owned, start, rescan }));
-    }
+    const start = () => begin(entry, 'update');
+    const rescan = () => refresh().then(() => owned);
+    const updateUsers = (theirs) =>
+      updateFor({ kernel, entry, gate: npm.gate, owned: theirs, start, rescan });
+    const at = installed.get(entry.package);
+    if (action === 'update' && !own && !at) return swap(entry, () => updateUsers(owned));
+    const theirs =
+      action === 'update' && !own ? security.insecure(entry, owned.get(entry.package) ?? []) : [];
     if (own && action === 'remove') return own(entry, action);
     if (action === 'remove') {
       await run(entry, action, ['pnpm', 'remove', '-g', entry.package]);
       return unlinkSkills({ kernel, entry });
     }
-    await requirements(entry, state.byId, installed, attempt);
-    if (own) return own(entry, action);
-    await swap(entry, () => add(entry, action));
+    if (!theirs.length || compare(entry.offered, at) > 0) {
+      await requirements(entry, state.byId, installed, attempt);
+      if (own) return own(entry, action);
+      await swap(entry, () => add(entry, action));
+    }
+    if (theirs.length) await updateUsers(new Map([[entry.package, theirs]]));
   }
 
   async function attempt(entry, action) {
@@ -1467,13 +1527,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
       await perform(entry, action);
       live.delete(entry.id);
     } catch (error) {
-      const log = [live.get(entry.id)?.log, error.log, error.message].filter(Boolean).join('\n');
-      live.set(entry.id, {
-        state: 'failed',
-        action,
-        error: plain(action, entry.label, error),
-        log,
-      });
+      live.set(entry.id, failedRow(entry, action, error, live.get(entry.id)?.log));
       throw error;
     }
   }

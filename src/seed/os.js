@@ -1016,6 +1016,7 @@ function offerPackages() {
         },
         onRuntimes: () => runtimes?.refresh(),
         notify: (notice) => notices.show(notice, () => app.show('updates')),
+        unnotify: (id) => notices.remove(id),
       });
       updates.handlePackages(async (id, action) => {
         if (!id.startsWith('tools:')) return packages.act(id, action);

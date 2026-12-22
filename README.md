@@ -66,6 +66,8 @@ Your terminals are root; agents aren't. When a cone runs `sudo`, the agent's jud
 
 git, the GitHub CLI, OpenSSH, Biome, Node.js, Python and its data tools, uv (Astral's, with `uvx`), Ruby, Perl, zip, xxd, ImageMagick, poppler, qpdf, libheif, SQLite, rsync, screen, the BIND tools, websocat, ntfy, GnuPG, mcpcat, `slicc`, `serve`, and the Linux, Windows and macOS runtimes.
 
+A release withdrawn for a security problem, such as git before 2.55.1 (CVE-2026-111760), is never offered. If one is installed, by you or by an agent with `pnpm add -g`, a notice in the chat says so, and so does its row. **Update** in that row replaces every unsafe copy; SLICC never does it without your click. A dismissed notice comes back the next time SLICC starts.
+
 `pnpm add -g` in the terminal still installs anything; SLICC just doesn't vouch for it. **Your own packages** for every agent (skills, prompt templates, roles, commands) go in `/opt/user`, which only root can change:
 
 ```sh
