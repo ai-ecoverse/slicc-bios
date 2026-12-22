@@ -39,8 +39,11 @@ let served = new Map();
 const tarballs = new Map();
 const { locks } = navigator;
 
-globalThis.fetch = async (input) => {
+const network = globalThis.fetch;
+
+globalThis.fetch = async (input, init) => {
   const url = String(input);
+  if (!url.startsWith(`${ORIGIN}/`)) return network(input, init);
   const body = tarballs.get(url) ?? served.get(url) ?? null;
   const response = new Response(body, { status: body === null ? 404 : 200 });
   Object.defineProperty(response, 'type', { value: 'cors' });
