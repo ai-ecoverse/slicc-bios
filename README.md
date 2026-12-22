@@ -19,7 +19,7 @@ SLICC 7 is also served next to SLICC 6 at <https://www.sliccy.ai/7/>. On that or
 | Panel | What it does |
 |---|---|
 | **Terminal** | `bash` sessions on the kernel, starting in `/home` as root. Open as many as you like with **+**. |
-| **Files** | The OPFS tree. Open files in tabs, **Edit** and **Save** (`Mod+S`). Mounted folders show here too. |
+| **Files** | The OPFS tree. Open files in tabs, **Edit** and **Save** (`Mod+S`). Mounted folders show here too. If a program has a file open for writing, your save replaces it and the program’s next write fails with *Stale file handle* (`ESTALE`). |
 | **Chat** | SLICC's agent, one chat per cone or scoop. |
 | **Agents** | Your cones and their scoops, with status. **New cone** in the header picker. |
 | **Memory**, **Changes**, **Freezer** | What the agent remembers; what agents changed in git repositories (**Accept** or **Revert**); past conversations (**Thaw**). |

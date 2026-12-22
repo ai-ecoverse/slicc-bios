@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { boot, ready, run, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { held } from './hold-files-fixture.mjs';
 
 const chrome = await launch({ tools: false, timeout: 120000 });
 after(() => chrome.close());
@@ -83,6 +84,7 @@ test('an install that puts back a package file while a program in SLICC has it o
   await run(page, `exec 3>>/${FILE} && printf CHANGED >&3 && echo open-$((40 + 2))`);
   await shows(page, 'open-42');
   assert.equal(await page.evaluate(read, FILE), `${installed}CHANGED`);
+  await held(page, `/${FILE}`);
 
   assert.equal(await page.evaluate(install), 1);
   assert.equal(await page.evaluate(read, FILE), installed);
