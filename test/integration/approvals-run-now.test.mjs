@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
 import {
   biosApprovalId,
   createApprovals,
+  hostApprovals,
   kernelGate,
   RUN_REASONS,
   runnable,
   SUDO_RUN_PROTOCOL,
 } from '../../src/seed/approvals.js';
+import { memory } from './access-subscribers-fixture.mjs';
 import {
   agentReq,
   CHAIN,
@@ -17,6 +20,8 @@ import {
   timedOut,
   turn,
 } from './approvals-run-now-fixture.mjs';
+import { eventually } from './bios.mjs';
+import { machine } from './guest-sudo-fixture.mjs';
 
 function replaying(marks) {
   const calls = [];
@@ -61,6 +66,42 @@ test('Run now refuses a request without a mark once the agent marks its runs, sa
   for (const mark of ['slicc-clean:7f0c', 'slicc-taint:guest-1'])
     await ranLate(approvals, agentReq({ id: `sudo-${mark}`, tags: [tag, mark] }));
   assert.equal(calls.length, 2);
+});
+
+test('Run now makes the folder for the output with the marks of the run that asked', async (t) => {
+  const box = await machine(t);
+  await box.kernel.writeFile(
+    '/node_modules/folders/package.json',
+    JSON.stringify({ slicc: { commands: { mkdir: { abi: 'js', module: 'mkdir.mjs' } } } })
+  );
+  await box.kernel.writeFile(
+    '/node_modules/folders/mkdir.mjs',
+    `export default async function (ctx) { await ctx.sudo(['hello']); return 0; }`
+  );
+  const asked = [];
+  const sudo = async (req) => {
+    asked.push(req);
+    return 'deny';
+  };
+  await box.page(memory(), null, { sudo });
+  const approvals = hostApprovals({
+    channel: lone(),
+    kernel: () => box.kernel,
+    attach: attachKernel,
+    deliver: async () => ({ delivered: true }),
+  });
+  approvals.own();
+  const cone = await box.agentOf('cone');
+  await cone.fs.mkdir('/home/cone/.slicc/sudo-runs', { recursive: true });
+  for (const mark of ['slicc-clean:7f0c', 'slicc-taint:guest-1']) {
+    await cone.run(['sudo', 'hello'], { cwd: '/', tag: mark });
+    const { id, record } = await timedOut(approvals, asked.pop());
+    await approvals.port.run(id);
+    const { user, tags } = asked.pop();
+    assert.deepEqual([user, tags], ['cone', [agentReq().tag, mark]]);
+    await eventually(() => assert.equal(record().run.state, 'done', record().run.error));
+    assert.equal(record().run.status, 0);
+  }
 });
 
 test('runnable is true only for a timed-out agent sudo with a replay the kernel can re-check', () => {

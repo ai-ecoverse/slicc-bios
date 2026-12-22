@@ -37,9 +37,7 @@ const policy = (owner, path, text) =>
     text
   );
 
-async function guestRules({ cone, guest, owner }) {
-  const OWN = `/etc/sudoers.d/${cone.id}`;
-  const TEAM = '/etc/sudoers.d/team';
+function noticed(owner) {
   const click = async (selector) => {
     await owner.until((found) => !!window.deep(found), selector);
     await owner.evaluate((found) => window.deep(found).click(), selector);
@@ -51,14 +49,21 @@ async function guestRules({ cone, guest, owner }) {
       button
     );
   };
-  const aside = `[data-notice="guest-rules-aside:${cone.id}"]`;
-  const shared = `[data-notice="guest-rules:${cone.id}"]`;
-  const rule = `${cone.id} ALL=(ALL) NOPASSWD: /usr/bin/true\n`;
   const titled = async (selector, title) =>
     assert.equal(
       await owner.evaluate((found) => window.deep(found, '.title').textContent, selector),
       title
     );
+  return { answer, click, titled };
+}
+
+async function guestRules({ cone, guest, owner }) {
+  const { answer, click, titled } = noticed(owner);
+  const OWN = `/etc/sudoers.d/${cone.id}`;
+  const TEAM = '/etc/sudoers.d/team';
+  const aside = `[data-notice="guest-rules-aside:${cone.id}"]`;
+  const shared = `[data-notice="guest-rules:${cone.id}"]`;
+  const rule = `${cone.id} ALL=(ALL) NOPASSWD: /usr/bin/true\n`;
 
   await closeAnswered(owner);
   await policy(owner, OWN, rule);
@@ -108,6 +113,34 @@ async function guestRules({ cone, guest, owner }) {
     return !chat.hidden && chat.model?.seat?.label === 'Anna';
   });
   assert.equal(await policy(owner, TEAM), null);
+}
+
+async function rulesAfter({ cone, owner }) {
+  const { answer, click, titled } = noticed(owner);
+  const after = `[data-notice="guest-rules-after:${cone.id}"]`;
+  const asRoot = (argv) =>
+    owner.evaluate(async (given) => {
+      const client = await globalThis.sliccKernelClient();
+      try {
+        return (await client.run(given, { cwd: '/' })).status;
+      } finally {
+        await client.close();
+      }
+    }, argv);
+  assert.equal(await asRoot(['crontab', '-u', cone.id, '-r']), 0);
+  await owner.within(90000, (found) => !!window.deep(found), after);
+  await titled(after, `${cone.name} has no guests any more`);
+  await click(`${after} [data-action=show]`);
+  await owner.until((found) => !!window.deep(found), `${after} [data-action="back:1"]`);
+  await shoot(owner, 'guests-rules-after', { show: 'chat', target: after });
+  await click(`${after} [data-action=all]`);
+  await owner.until(() => window.deep('slicc-confirm')?.heading === 'Put 2 rules back?');
+  await shoot(owner, 'guests-rules-return', {});
+  await answer('Put 2 rules back?', '[data-action]');
+  await owner.until((found) => !window.deep(found), after);
+  for (const path of [`/etc/sudoers.d/${cone.id}`, '/etc/sudoers.d/team'])
+    assert.match(await policy(owner, path), /NOPASSWD: \/usr\/bin\/true\n$/);
+  assert.deepEqual(owner.errors, []);
 }
 
 test('the owner invites a guest to a live cone; the guest chats through a seat link, can’t drive the cone or reach other streams, a follower sees the seat, and Revoke ends it at once', {
@@ -345,4 +378,5 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
 
   await revokeSeats({ closedIn, cone, follower, guest, hub, owner, probe, seatAt, t });
   await guestSudo({ cone, guest, owner });
+  await rulesAfter({ cone, owner });
 });

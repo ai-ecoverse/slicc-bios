@@ -106,9 +106,10 @@ export function messageOf(error) {
   return text.trim() || 'the kernel refused to run it';
 }
 
-export async function ensureDir(client, user, dir) {
+export async function ensureDir(client, user, dir, tag) {
+  const as = { user, ...(tag?.length ? { cwd: '/', tag } : {}) };
   if (typeof client?.run === 'function') {
-    const { status, stderr } = await client.run(['mkdir', '-p', dir], { user });
+    const { status, stderr } = await client.run(['mkdir', '-p', dir], as);
     if (status !== 0) throw new Error(stderr?.trim() || `can't create ${dir} as ${user}`);
     return;
   }

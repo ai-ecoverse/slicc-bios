@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
-import { ASIDE_NOTICE, SHARED_NOTICE } from '../../src/seed/rule-keeper.js';
+import { AFTER_NOTICE, ASIDE_NOTICE, SHARED_NOTICE } from '../../src/seed/rule-keeper.js';
 import { SEATS_KEY } from '../../src/seed/seats.js';
 import { ASIDE, ASKS, sudoRules } from '../../src/seed/sudo-rules.js';
 import { agentTag } from '../../src/seed/tags.js';
@@ -41,12 +41,13 @@ const show = async (page) => {
   await page.notices.act(page.notice(ASIDE_NOTICE).id, 'show');
   return page.notice(ASIDE_NOTICE);
 };
+const showAfter = (page) => page.notices.act(page.notice(AFTER_NOTICE).id, 'show');
 const free = async (box, page) => {
   await box.gone(ASKS);
   await settled(page);
 };
 
-test('an invited guest gets in at once: the cone’s own rules are set aside before the link exists, every sudo asks, and the last revoked seat brings them back', async (t) => {
+test('an invited guest gets in at once: the cone’s own rules are set aside before the link exists, every sudo asks, and the last revoked seat leaves them aside', async (t) => {
   const box = await machine(t);
   await put(box, TEAM, `${OTHER}${HELLO}`);
   const kept = memory(NOBODY);
@@ -83,12 +84,15 @@ test('an invited guest gets in at once: the cone’s own rules are set aside bef
   assert.equal((await show(page)).body, told);
   await hub.revoke(id);
   await free(box, page);
-  assert.equal(await box.text(OWN), recorded);
-  assert.equal(await box.text(TEAM), `${OTHER}${HELLO}`);
-  assert.deepEqual(await asideFiles(box), []);
+  assert.deepEqual([await box.text(OWN), await box.text(TEAM)], [null, OTHER]);
+  assert.deepEqual(await asideFiles(box), [
+    `${OWN}: ${recorded.trim()}`,
+    `${TEAM}: ${HELLO.trim()}`,
+  ]);
   assert.equal(page.notice(ASIDE_NOTICE), null);
   await checked(box);
-  assert.equal(await box.asks('cone'), 0);
+  assert.equal(await box.asks('cone'), 1);
+  assert.equal(box.asked[0].always, true);
 });
 
 test('at a start with a guest the rules are set aside; you can put one back knowingly, a reload remembers it, and the next guest sets it aside again', async (t) => {
@@ -137,7 +141,7 @@ test('no rule can be put back while a guest’s tool calls aren’t all reviewed
   assert.deepEqual(ids(page.notice(ASIDE_NOTICE)), ['show']);
 });
 
-test('for rules that others share the guest waits until you have set aside or kept each one; cancelling chooses nothing, and those set aside come back', async (t) => {
+test('for rules that others share the guest waits until you have set aside or kept each one; cancelling chooses nothing, and those set aside stay aside after the guest', async (t) => {
   const box = await machine(t);
   const base = '%sudo Cmnd *\n';
   const all = 'NOPASSWD ALL Cmnd /usr/bin/hello\n';
@@ -184,9 +188,8 @@ test('for rules that others share the guest waits until you have set aside or ke
   assert.equal(await again.join(id).chat(), 'open');
   await again.hub.revoke(id);
   await free(box, reloaded);
-  assert.equal(await box.text('/etc/sudoers'), `${base}${THRICE}`);
-  assert.equal(await box.text(TEAM), `${OTHER}${GROUP}`);
-  await checked(box);
+  assert.deepEqual([await box.text('/etc/sudoers'), await box.text(TEAM)], [base, OTHER]);
+  assert.equal(reloaded.notice(AFTER_NOTICE).body, '2 sudo rules are still set aside.');
 });
 
 test('a rule that turns up later is set aside while the guest stays connected; one that others share makes the guest wait again', async (t) => {
@@ -258,7 +261,9 @@ test('a scoop that the cone’s guests can start is covered: its rules, its own 
   await left.ended;
   later.timers.fire();
   await box.gone(ASKS);
-  assert.deepEqual((await box.text(TEAM)).split('\n').sort(), all.join('').split('\n').sort());
+  await settled(later);
+  assert.equal(await box.text(TEAM), all[2]);
+  assert.equal(later.notice(AFTER_NOTICE).body, '2 sudo rules are still set aside.');
 });
 
 test('an invitation from another tab shows both notices there, without their buttons', async (t) => {
@@ -282,7 +287,6 @@ test('an invitation from another tab shows both notices there, without their but
   for (const { body } of shown) assert.match(body, /in the tab that runs SLICC\.$/);
   await guests.revoke(id);
   await free(box, page);
-  assert.equal(await box.text(OWN), THRICE);
   const own = seatNotices(hub, { show: assert.fail, remove() {} });
   await own.mint(draft());
 });
@@ -309,8 +313,9 @@ test('after the seat has ended, a process or a crontab line the guest left keeps
   assert.equal(await box.asks('cone', ['thrice']), 3);
   await cone.run(['crontab', '-r'], { cwd: '/' });
   await free(box, reloaded);
-  assert.equal(await box.text(OWN), HELLO);
+  assert.equal(await box.text(OWN), null);
   assert.equal(reloaded.notice(ASIDE_NOTICE), null);
+  assert.ok(reloaded.notice(AFTER_NOTICE));
 });
 
 test('a process the guest left is noticed when it ends', async (t) => {
@@ -322,9 +327,11 @@ test('a process the guest left is noticed when it ends', async (t) => {
   assert.equal(await box.text(OWN), null);
   left.close();
   await left.ended;
+  assert.equal(page.notice(AFTER_NOTICE), null);
   page.timers.fire();
-  await box.gone(ASKS);
-  assert.equal(await box.text(OWN), HELLO);
+  await free(box, page);
+  assert.equal(await box.text(OWN), null);
+  assert.ok(page.notice(AFTER_NOTICE));
 });
 
 test('a guest’s sudo is never offered Always, even in a cone that has no guest', async (t) => {
@@ -355,6 +362,7 @@ test('until SLICC knows which cones have guests, every cone’s own rules are as
   await box.gone(ASKS);
   assert.equal(await box.text(TEAM), OTHER);
   assert.equal(await box.text(OWN), HELLO);
+  assert.deepEqual(page.notices.list(), []);
 });
 
 test('no guest gets in while SLICC can’t read or trust the rules it set aside, and it doesn’t write over them', async (t) => {
@@ -465,10 +473,17 @@ test('a crash at any write loses no rule: each one is active or aside, and the n
     assert.deepEqual([await box.text(TEAM), await box.text(OWN)], [OTHER, null]);
     assert.equal((await asideFiles(box)).length, 3);
     writes = 0;
-    await box.page(memory(NOBODY), 'always', { using });
+    const restoring = async (page) => {
+      const notice = page.notice(AFTER_NOTICE);
+      page.answers.push(true);
+      if (notice) await page.notices.act(notice.id, notice.actions.at(-1).id);
+    };
+    await restoring(await box.page(memory(NOBODY), 'always', { using })).catch(() => undefined);
     await whole();
     const back = writes < at;
-    await box.page(memory(NOBODY));
+    const last = await box.page(memory(NOBODY));
+    if (last.notice(AFTER_NOTICE)?.actions.length === 1) await showAfter(last);
+    await restoring(last);
     assert.deepEqual(
       [await box.text(TEAM), await box.text(OWN)],
       [`${OTHER}${HELLO}${THRICE}`, HELLO]
