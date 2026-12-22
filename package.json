@@ -63,7 +63,7 @@
     "@ai-ecoverse/slicc-kernel": "1.216.1",
     "@ai-ecoverse/slicc-serve-bridge": "1.5.4",
     "@ai-ecoverse/slicc-shared-web": "3.17.3",
-    "@ai-ecoverse/slicc-spectrum": "2.36.2",
+    "@ai-ecoverse/slicc-spectrum": "2.36.3",
     "@ai-ecoverse/slicc-vault": "1.35.2",
     "@ai-ecoverse/slicc-webcomponents": "1.1.1",
     "@biomejs/biome": "2.6.11",
