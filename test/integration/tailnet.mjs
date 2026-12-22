@@ -1,14 +1,14 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { connect, createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { fetchReleaseBytes } from './extension-download.mjs';
+import { downloaded, unpacked } from './download-cache.mjs';
 
 const run = promisify(execFile);
 
@@ -31,45 +31,32 @@ const RELEASES = {
 const HEADSCALE_VERSION = '0.29.4';
 const TAILSCALE_VERSION = '1.104.1';
 
-async function fetched(url, sha256, file) {
-  if (existsSync(file)) return file;
-  const body = await fetchReleaseBytes(url, {
-    init: { signal: AbortSignal.timeout(120000) },
-  });
-  const got = createHash('sha256').update(body).digest('hex');
-  if (got !== sha256) throw new Error(`${url}: sha256 ${got}, not the pinned ${sha256}`);
-  await writeFile(`${file}.part`, body, { mode: 0o755 });
-  await rename(`${file}.part`, file);
-  return file;
-}
-
-async function downloaded() {
+async function binaries() {
   const release = process.platform === 'linux' && RELEASES[process.arch];
   if (!release) return null;
   const dir = fileURLToPath(new URL('../../node_modules/.cache/tailnet/', import.meta.url));
   await mkdir(dir, { recursive: true });
-  const headscale = await fetched(
+  const headscale = await downloaded(
     `https://github.com/juanfont/headscale/releases/download/v${HEADSCALE_VERSION}/headscale_${HEADSCALE_VERSION}_linux_${release.arch}`,
     release.headscale,
     join(dir, `headscale-${HEADSCALE_VERSION}`)
   );
-  const tgz = await fetched(
+  const tgz = await downloaded(
     `https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_${release.arch}.tgz`,
     release.tailscale,
     join(dir, `tailscale-${TAILSCALE_VERSION}.tgz`)
   );
-  const unpacked = join(dir, `tailscale-${TAILSCALE_VERSION}`);
-  if (!existsSync(join(unpacked, 'tailscaled'))) {
-    await mkdir(unpacked, { recursive: true });
-    await run('tar', ['-xzf', tgz, '-C', unpacked, '--strip-components=1']);
-  }
-  return [headscale, join(unpacked, 'tailscaled'), join(unpacked, 'tailscale')];
+  const programs = ['tailscaled', 'tailscale'];
+  return [
+    headscale,
+    ...(await unpacked(tgz, join(dir, `tailscale-${TAILSCALE_VERSION}`), programs)),
+  ];
 }
 
 const [HEADSCALE, TAILSCALED, TAILSCALE] =
   process.env.HEADSCALE || !tailnetWanted
     ? [process.env.HEADSCALE, process.env.TAILSCALED, process.env.TAILSCALE]
-    : ((await downloaded()) ?? []);
+    : ((await binaries()) ?? []);
 
 export const tailnetAvailable = [HEADSCALE, TAILSCALED, TAILSCALE].every(
   (bin) => bin && existsSync(bin)
