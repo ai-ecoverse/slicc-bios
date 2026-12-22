@@ -38,16 +38,27 @@ function registry(now) {
   const seats = new Map();
   const opening = [];
   const fresh = new Set();
+  const hosted = new Set();
   let listed = new Set();
   let names = new Map();
   let sure = false;
   const coneNames = () => [...names].filter(([user]) => CONE.test(user));
   const live = () => [...seats.values()].filter(({ until }) => until === null || until > now());
+  const add = (id, seat) => {
+    seats.set(id, seat);
+    if (seat.cone) hosted.add(seat.cone);
+  };
   return {
     seats,
     opening,
     fresh,
     live,
+    add,
+    hosted: (left = []) =>
+      [...new Set([...hosted, ...left, ...live().flatMap(({ cone }) => cone ?? [])])].sort(),
+    marked(cones) {
+      for (const cone of cones) hosted.delete(cone);
+    },
     sure: () => sure,
     seen: () => JSON.stringify([sure, [...seats], coneNames()]),
     names: () => Object.fromEntries(coneNames()),
@@ -59,7 +70,8 @@ function registry(now) {
     load(record) {
       sure = record !== null;
       names = new Map(Object.entries(record?.names ?? {}));
-      for (const [id, seat] of Object.entries(record?.seats ?? {})) seats.set(id, recordOf(seat));
+      for (const [id, seat] of Object.entries(record?.seats ?? {})) add(id, recordOf(seat));
+      for (const cone of record?.hosted ?? []) if (coneOf(cone)) hosted.add(cone);
     },
     cones(left) {
       if (!sure) return null;
@@ -71,7 +83,7 @@ function registry(now) {
       for (const { id, agentId, expiresAt, gates, alwaysTools } of list) {
         mine.add(id);
         fresh.delete(id);
-        seats.set(id, {
+        add(id, {
           cone: coneOf(agentId) ?? seats.get(id)?.cone ?? null,
           until: untilOf(expiresAt),
           reviewed: reviewed(gates?.tools, alwaysTools),
@@ -161,7 +173,12 @@ export function createSeats({
     return keeper.waits(seats.get(id)?.cone ?? null);
   };
   const save = () => {
-    const record = { seats: Object.fromEntries(seats), names: reg.names(), ...keeper.record() };
+    const record = {
+      seats: Object.fromEntries(seats),
+      names: reg.names(),
+      hosted: reg.hosted(),
+      ...keeper.record(),
+    };
     const text = JSON.stringify(record);
     if (!reg.sure() || text === saved) return;
     saved = text;
@@ -189,7 +206,9 @@ export function createSeats({
       left = await rules.left();
       owners = await rules.owners();
       for (const seat of reg.live()) if (seat.cone && !seat.reviewed) keeper.unreviewed(seat.cone);
-      const states = await keeper.reconcile(reg.cones(left));
+      const hosted = reg.hosted(left);
+      const states = await keeper.reconcile(reg.cones(left), hosted);
+      reg.marked(hosted);
       broken = false;
       return states;
     } catch (error) {
@@ -222,7 +241,7 @@ export function createSeats({
       const state = (await settle(() => keeper.invite(cone))).get(cone);
       const minted = await guests.mint(draft);
       reg.fresh.add(minted.id);
-      seats.set(minted.id, seat);
+      reg.add(minted.id, seat);
       save();
       return state ? { ...minted, notices: keeper.elsewhere(cone, state) } : minted;
     } finally {
