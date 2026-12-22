@@ -255,6 +255,16 @@ const seedRelease = (install, from) =>
     console.warn(`os-release: ${error.message}`)
   );
 
+async function installSeed({ files, sources }) {
+  const from = new URL('seed/', import.meta.url).href;
+  const install = seedInstaller();
+  const seeded = await install({ from, to: 'os/', files, sources, source: 'os' });
+  repaired.push(...seeded.repaired);
+  stopped.push(...seeded.stopped);
+  await seedRelease(install, from);
+  return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
+}
+
 await step('seed', async () => {
   const files = [
     'activate.js',
@@ -348,6 +358,7 @@ await step('seed', async () => {
     'releases.js',
     'remote.js',
     'requests.js',
+    'rule-keeper.js',
     'runtime-net.js',
     'runtime-project.js',
     'runtimes.js',
@@ -356,6 +367,7 @@ await step('seed', async () => {
     'runtimes/slicc-runtime-net/net.mjs',
     'runtimes/slicc-runtime-net/package.json',
     'scrub-receipts.js',
+    'seats.js',
     'secrets.js',
     'semver.js',
     'serial.js',
@@ -370,6 +382,7 @@ await step('seed', async () => {
     'snapshot.js',
     'start.js',
     'storage.js',
+    'sudo-rules.js',
     'support.js',
     'switches.js',
     'switchboard-worker.js',
@@ -391,23 +404,14 @@ await step('seed', async () => {
     'vault.js',
     'writers.js',
   ];
-  const from = new URL('seed/', import.meta.url).href;
-  const install = seedInstaller();
-  const seeded = await install({
-    from,
-    to: 'os/',
+  return installSeed({
     files,
     sources: {
       'kernel-worker-policy.js': '../sw/kernel-worker-policy.js',
       'semver.js': '../sw/semver.js',
       'seven-rule.js': '../sw/seven-rule.js',
     },
-    source: 'os',
   });
-  repaired.push(...seeded.repaired);
-  stopped.push(...seeded.stopped);
-  await seedRelease(install, from);
-  return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
 });
 
 const root = new URL('/', import.meta.url);

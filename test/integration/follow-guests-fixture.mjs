@@ -620,6 +620,7 @@ export async function ownerSteers({ agentsBefore, cone, coneState, guest, owner,
       .model.approvals.list()
       .find((item) => item.kind === 'sudo')
   );
+  assert.equal(sudo.always, false, 'a cone with a guest offers Always for sudo');
   assert.deepEqual(
     await guest.evaluate(() => {
       const { approvals } = document.querySelector('slicc-chat').model;

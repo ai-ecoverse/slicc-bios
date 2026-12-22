@@ -165,6 +165,7 @@ export function present({
   login,
   disk,
   guests = null,
+  watch = () => {},
   wrap = (agent) => agent,
   frames = pageFrames,
 }) {
@@ -222,6 +223,7 @@ export function present({
         return null;
       }
       connection = joined;
+      if (owning) watch(joined);
       const { page: adapter, ...created } = loaded.createAgentModel(joined, options(model));
       page = adapter ?? null;
       model = {
