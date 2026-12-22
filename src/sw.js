@@ -119,6 +119,7 @@ const HEAL_GAP = 60000;
 const STATUS = '/__slicc/integrity';
 const CLIENTS = '/__slicc/clients';
 const healed = new Map();
+const repairing = new Map();
 
 function integrity() {
   ledger ??= openIntegrity();
@@ -165,16 +166,22 @@ async function updating() {
   return held.some(({ name }) => name === 'slicc-packages');
 }
 
-async function heal(scope, path) {
-  if (Date.now() - (healed.get(path) ?? 0) < HEAL_GAP) return;
-  healed.set(path, Date.now());
+async function heal(scope, path, importer) {
   const windows = await self.clients.matchAll({ type: 'window' });
+  if (Date.now() - (healed.get(path) ?? 0) < HEAL_GAP) return repairing.get(importer);
+  healed.set(path, Date.now());
   for (const client of windows) {
     const { pathname, hash } = new URL(client.url);
+    if (repairing.has(client.id)) continue;
     if (pathname === `${scope}os/` || pathname === `${scope}os/index.html`) {
-      client.navigate(`${REPAIR_URL}${hash}`).catch(() => {});
+      const navigation = client
+        .navigate(`${REPAIR_URL}${hash}`)
+        .catch(() => {})
+        .finally(() => repairing.delete(client.id));
+      repairing.set(client.id, navigation);
     }
   }
+  return repairing.get(importer);
 }
 
 async function census(request, asker) {
@@ -219,7 +226,7 @@ async function stop(path) {
   for (const client of windows) client.postMessage({ integrity: { stopped: path } });
 }
 
-async function refuse(error, request, scope) {
+async function refuse(error, request, scope, asker) {
   if (!(error instanceof Changed)) throw error;
   if (await updating()) return failed(503, `sw: SLICC is updating ${error.path}, try again`);
   if (error.recorded) {
@@ -238,7 +245,7 @@ async function refuse(error, request, scope) {
     }
   }
   if (request.mode === 'navigate') return Response.redirect(REPAIR_URL, 302);
-  await heal(scope, error.path);
+  await heal(scope, error.path, request.destination === 'script' ? asker : null);
   return failed(500, error.message);
 }
 
@@ -624,7 +631,7 @@ const passes = (asked) => passed.has(asked) || passedDirs.some((dir) => asked.st
 const toOs = async (asked, request) =>
   SHARED && asked === '/' && request.mode === 'navigate' && retired(self.cookieStore);
 
-async function absent({ served, path, at, request, scope, network }) {
+async function absent({ served, path, at, request, scope, network, asker }) {
   if (path.startsWith(RUNTIMES)) return failed(404, `sw: ${path} isn't installed`);
   const gone =
     served === 'live'
@@ -633,7 +640,7 @@ async function absent({ served, path, at, request, scope, network }) {
           (error) => error
         )
       : null;
-  return gone ? refuse(gone, request, scope) : network();
+  return gone ? refuse(gone, request, scope, asker) : network();
 }
 
 function plainFile(request, path, at, file, type) {
@@ -687,7 +694,7 @@ async function serve(request, controller, asker, resulting) {
   try {
     file = await read(path);
   } catch {
-    return absent({ served, path, at, request, scope, network });
+    return absent({ served, path, at, request, scope, network, asker });
   }
   const extension = file.name.split('.').pop();
   if (asCode) return notCode();
@@ -706,7 +713,7 @@ async function serve(request, controller, asker, resulting) {
         : '';
     return respond(text, type, 'opfs', 200, { 'server-timing': timing + receipt });
   } catch (error) {
-    return refuse(error, request, scope);
+    return refuse(error, request, scope, asker);
   }
 }
 
