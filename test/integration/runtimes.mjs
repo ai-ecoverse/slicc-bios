@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { packTar, unpackTar } from 'modern-tar';
 import { actPackage, boot } from './bios.mjs';
 import { debug, patchedKernel, sh } from './boxes.mjs';
+import { placed } from './download-cache.mjs';
 import { fakeRegistry, localRelease, REMOTES } from './fake-npm.mjs';
 
 export { actPackage, sh };
@@ -139,7 +141,7 @@ const CDN = new URL('../../node_modules/.cache/slicc-harness/cdn/', import.meta.
 const SLOW = 10 * 60 * 1000;
 
 export async function warmed(manifests, local, names = []) {
-  const { mkdir, writeFile, stat } = await import('node:fs/promises');
+  const { mkdir, stat } = await import('node:fs/promises');
   const { fetched } = await import(
     '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs'
   );
@@ -158,7 +160,7 @@ export async function warmed(manifests, local, names = []) {
     const file = new URL(`./${url.host}${url.pathname}`, CDN);
     if (await stat(file).catch(() => null)) continue;
     await mkdir(new URL('./', file), { recursive: true });
-    await writeFile(file, await fetched(url.href, { ms: SLOW }));
+    await placed(fileURLToPath(file), await fetched(url.href, { ms: SLOW }));
     done.push(`${name}@${doc.version}`);
   }
   return done;
