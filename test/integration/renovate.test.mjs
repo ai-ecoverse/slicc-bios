@@ -185,7 +185,7 @@ test('every py-* of the Python data tools is one PR, opened from the dependency 
   assert.equal(effective('@ai-ecoverse/wasm-bash', PINNED[0]).groupName, 'homescoop packages');
 });
 
-test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.1-11 and -12; wasm-bash moves freely now that kernel 1.135.2 has slicc-kernel#1146', () => {
+test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.1-11 and -12, wasm-bash without 5.3.0-26', () => {
   const holds = config.packageRules.filter(
     (rule) => 'allowedVersions' in rule || rule.enabled === false || 'ignoreVersions' in rule
   );
@@ -195,13 +195,23 @@ test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.
       /\b[\w-]+\/[\w-]+#\d+/,
       `${rule.matchPackageNames} names its issue`
     );
-  assert.equal(effective('@ai-ecoverse/wasm-bash', PINNED[0]).allowedVersions, undefined);
-  const pnpm = effective('@ai-ecoverse/wasi-pnpm', PINNED[0]).allowedVersions;
-  const [, pattern] = pnpm.match(/^!\/(.+)\/$/);
-  const refused = (version) => new RegExp(pattern).test(version);
+  const refused = (name, versions) => {
+    const [, pattern] = effective(name, PINNED[0]).allowedVersions.match(/^!\/(.+)\/$/);
+    return versions.map((version) => new RegExp(pattern).test(version));
+  };
   assert.deepEqual(
-    ['12.9.1-10', '12.9.1-11', '12.9.1-12', '12.9.1-13', '12.9.1-111'].map(refused),
+    refused('@ai-ecoverse/wasi-pnpm', [
+      '12.9.1-10',
+      '12.9.1-11',
+      '12.9.1-12',
+      '12.9.1-13',
+      '12.9.1-111',
+    ]),
     [false, true, true, false, false]
+  );
+  assert.deepEqual(
+    refused('@ai-ecoverse/wasm-bash', ['5.3.0-25', '5.3.0-26', '5.3.0-27', '5.3.0-260']),
+    [false, true, false, false]
   );
 });
 
