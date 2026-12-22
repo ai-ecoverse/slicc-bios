@@ -32,7 +32,7 @@ jobs:
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       glob: ${{ steps.lane.outputs.glob }}
-      shards: 1
+      shards: ${{ steps.lane.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -67,7 +67,7 @@ jobs:
       node-version: ">=26.13.0 <27"
       test: npm run test:lane -- 'test/integration/packages-peers.test.mjs'
       test-glob: test/integration/packages-peers.test.mjs
-      shards: ${{ github.event_name == 'merge_group' && needs.lane.outputs.glob && fromJSON(needs.lane.outputs.shards) || needs.lane.outputs.lane == 'full' && github.event.pull_request.user.login == 'renovate[bot]' && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-browsers-') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-1.') && !startsWith(github.head_ref, 'renovate/ai-ecoverse-slicc-extension-') && 4 || github.event_name == 'merge_group' && 40 || 30 }}
+      shards: 1
       test-concurrency: 3
       test-solo: test/integration/capture*.test.mjs
       timeout-minutes: 90
