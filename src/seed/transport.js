@@ -105,6 +105,19 @@ export function withoutUserAgent(transport) {
   };
 }
 
+const NPM = 'https://registry.npmjs.org';
+const CONDITIONAL = ['if-modified-since', 'if-none-match'];
+
+export function revalidating(send) {
+  return (input, init) => {
+    const headers = new Headers(init?.headers);
+    if (URL.parse(input)?.origin !== NPM || !CONDITIONAL.some((name) => headers.has(name)))
+      return send(input, init);
+    for (const name of CONDITIONAL) headers.delete(name);
+    return send(input, { ...init, headers, cache: 'no-cache' });
+  };
+}
+
 function redirectingTransport(options) {
   const transport = fetchTransport(options);
   return {
@@ -172,7 +185,7 @@ export async function pickTransport({ minimumRedirectVersion = EXTENSION_REDIREC
     };
   }
   const page = {
-    fetch: globalThis.fetch.bind(globalThis),
+    fetch: revalidating(globalThis.fetch.bind(globalThis)),
     hint: HINT,
     bodyIdleMs: BODY_IDLE_MS,
     forbiddenHeaders: 'refuse',
