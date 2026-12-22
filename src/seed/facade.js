@@ -1,4 +1,5 @@
 import { NTFY_OPS, ntfyRequest, UNREADY } from './ntfy.js';
+import { dreaming } from './tags.js';
 
 export const LINK_PORT = 7400;
 export const LINK_URL = `tcp://127.0.0.1:${LINK_PORT}`;
@@ -10,6 +11,7 @@ export const MAX_RECORD = 16 * 1024 * 1024;
 export const NOT_ENFORCED =
   "EACCES: this SLICC instance links to others only when its kernel users are 'enforce'";
 export const NOT_SUDO = 'EACCES: only root and members of sudo may reach another SLICC';
+export const NOT_DREAM = "EACCES: a knowledge-base dream can't reach another SLICC";
 const NOT_AGENT =
   'EOPNOTSUPP: the link facade opens only agent prompt, watch, abort and approvals streams and tray requests';
 export const FACADE_WAIT_MS = 50_000;
@@ -62,6 +64,7 @@ export function reason(error) {
 
 export function permitted(stamp, sudoGid) {
   if (stamp?.users !== 'enforce') return NOT_ENFORCED;
+  if (dreaming(stamp)) return NOT_DREAM;
   if (stamp.uid === 0) return null;
   const groups = Array.isArray(stamp.groups) ? stamp.groups : [];
   return Number.isInteger(sudoGid) && groups.includes(sudoGid) ? null : NOT_SUDO;

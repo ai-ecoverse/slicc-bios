@@ -11,6 +11,7 @@ import {
 } from './guard.js';
 import { isHeld, LINKED, MARK } from './held.js';
 import { PAINT_WAIT } from './limits.js';
+import { noDream } from './tags.js';
 
 const RUNTIMES = ['extension', 'devtools'];
 
@@ -796,6 +797,7 @@ export function browserHook(
   const visitors = (bridge, caller) =>
     guardProtected(bridge.connection(), own, new Map(), PREVIEW_ROUTE, undefined, caller);
   return async ({ runtime, caller, stamp, here = false } = {}) => {
+    noDream(stamp, 'drive a browser');
     const who = callerOf(caller, stamp);
     const bridge = runtime ? null : previews();
     if (!bridge) {

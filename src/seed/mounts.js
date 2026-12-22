@@ -1,6 +1,7 @@
 import { attachKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel';
 import { plainName } from './link.js';
 import { told } from './tabs.js';
+import { dreaming } from './tags.js';
 import { enforced, PROTECTED } from './update.js';
 import { keepMounts, underProtected } from './users.js';
 
@@ -190,6 +191,16 @@ export function hostfsHook({
     if (linked?.claims(source)) return linked.fsGrant(source, options);
     return Promise.reject(new Error(`no host folder ${source}`));
   };
+}
+
+async function inDream(kernel, fs, target) {
+  if (!kernel.users || kernel.users.mode === 'off') return false;
+  const dreams = (await kernel.users.list()).filter(({ name }) => dreaming({ user: name }));
+  if (!dreams.length) return false;
+  const parts = target.split('/').filter(Boolean);
+  const paths = parts.map((_, at) => `/${parts.slice(0, at + 1).join('/')}`);
+  const found = await Promise.all(paths.map((path) => fs.lstat(path)));
+  return found.some(({ uid }) => dreams.some((dream) => dream.uid === uid));
 }
 
 function kernelOptions({ secret, pick, pending, allow, hostfs }) {
@@ -596,6 +607,7 @@ export function createFolders({
     const hostfs = req.op === 'mount' && req.type === 'hostfs';
     const link = hostfs && !fromCrest(req) && linked?.claims(req.source);
     if (hostfs && !link) return false;
+    if (req.op === 'mount' && (await inDream(kernel, fs, req.target))) return false;
     void settle(kernel, await kernel.mounts(), update);
     return true;
   }

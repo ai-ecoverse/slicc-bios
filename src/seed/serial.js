@@ -2,6 +2,7 @@ import { BLE_SWITCH, bleLive } from './ble.js';
 import { HID_SWITCH, hidLive } from './hid.js';
 import { MIDI_SWITCH, midiLive } from './midi.js';
 import { plugged, programOf, requesterOf, who } from './requests.js';
+import { noDream } from './tags.js';
 import { closing, USB_SWITCH, usbLive } from './usb.js';
 
 export const SERIAL_SWITCH = { key: 'serial', label: 'Serial ports' };
@@ -98,7 +99,12 @@ export function serialPorts({ create, switches, clicks, live }) {
   return {
     kinds: devices.kinds,
     handlers: plugged(devices, serialPrompts(devices), undefined, guard),
-    devices: { open: (request) => devices.devices.open(request) },
+    devices: {
+      open: async (request) => {
+        noDream(request.stamp, 'open a device');
+        return devices.devices.open(request);
+      },
+    },
     nodes(kernel) {
       try {
         return devices.devices.nodes(kernel);

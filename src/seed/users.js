@@ -5,6 +5,10 @@ const MODES = ['off', 'report', 'enforce'];
 const KEY = 'slicc-os.users';
 const CONE = /^cone(-[1-9]\d*)?$/;
 const SCOOP = /^scoop-[a-z0-9][a-z0-9._-]*$/;
+const DREAM = /^dream-[0-9a-f]{10}$/;
+const READS = /^dream:[0-9a-f]{10}:reads$/;
+const DREAM_FIELDS = ['name', 'homeMode', 'umask'];
+const FILE_READS = ['readFile', 'stat', 'lstat', 'readdir', 'realpath', 'readlink', 'exists'];
 export const DEVICE_GROUPS = { dialout: 20, plugdev: 46, bluetooth: 110, audio: 29 };
 const DEVICES = Object.keys(DEVICE_GROUPS);
 export const PRODUCTION_USERS = 'enforce';
@@ -67,6 +71,68 @@ function spec({ name, home, groups: asked = [], umask, homeGroup, homeMode }) {
   };
 }
 
+function dreams(user, agentId) {
+  if (typeof agentId !== 'string') return false;
+  return DREAM.test(user)
+    ? agentId === user.replace('-', ':')
+    : CONE.test(user) && READS.test(agentId);
+}
+
+function dreamSpec(asked) {
+  const given = Object.entries(asked).filter(([, value]) => value !== undefined);
+  for (const [field] of given)
+    if (!DREAM_FIELDS.includes(field)) throw refused(`${field} for the dream ${asked.name}`);
+  return Object.fromEntries(given);
+}
+
+function coneIn(group, user) {
+  if (!CONE.test(user))
+    throw refused(`${user} in the group ${group}: only cones join a dream's group`);
+  return user;
+}
+
+const privileged = (group) =>
+  ['sudo', ...DEVICES].includes(group) || [CONE, SCOOP, DREAM].some((kind) => kind.test(group));
+
+async function demote(kernel, names) {
+  for (const { name: group, members } of await kernel.groups.list())
+    for (const user of members)
+      if (names.includes(user) && privileged(group)) await kernel.groups.removeMember(group, user);
+}
+
+function fileRead({ hello, id, op, method, args }) {
+  if (hello) return { hello };
+  if (op === 'detach') return { id, op };
+  return op === 'fs' && FILE_READS.includes(method) ? { id, op, method, args } : null;
+}
+
+function readsOnly(kernelPort, agentId) {
+  const { port1: near, port2: far } = new MessageChannel();
+  near.addEventListener('message', ({ data }) => {
+    const read = fileRead(data);
+    if (read) return kernelPort.postMessage(read);
+    const { message, code } = refused(`${agentId} anything but reading files`);
+    const { id, nid } = data;
+    near.postMessage(
+      nid === undefined ? { id, error: message, code } : { net: 'error', nid, message, code }
+    );
+  });
+  kernelPort.addEventListener('message', ({ data }) => near.postMessage(data));
+  near.addEventListener('close', () => kernelPort.close());
+  kernelPort.addEventListener('close', () => near.close());
+  near.start();
+  kernelPort.start();
+  return far;
+}
+
+async function connectDream(kernel, user, agentId) {
+  if (kernel.users?.mode !== 'enforce')
+    throw refused(`${agentId}: a dream needs kernel users to be 'enforce'`);
+  if (DREAM.test(user)) await demote(kernel, [user]);
+  const port = await kernel.connect({ user, tag: agentTag(agentId) });
+  return DREAM.test(user) ? port : readsOnly(port, agentId);
+}
+
 export function kernelSource(kernel, requests) {
   const bound = requests ? { requests } : {};
   const connect = (options) => {
@@ -75,7 +141,8 @@ export function kernelSource(kernel, requests) {
     const { user, agentId } = options;
     if (typeof user !== 'string')
       throw refused(`${agentId ?? 'an agent'} as a kernel user that isn't a name`);
-    if (agentFor(user) !== agentId) {
+    if (dreams(user, agentId)) return connectDream(kernel, user, agentId);
+    if (!agentFor(user) || agentFor(user) !== agentId) {
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     }
     return kernel.connect({ user, tag: agentTag(agentId), ...bound });
@@ -93,6 +160,11 @@ export function kernelSource(kernel, requests) {
     users: {
       mode: users.mode,
       add: async (asked) => {
+        if (DREAM.test(asked.name)) {
+          const dream = await users.add(dreamSpec(asked));
+          await demote(kernel, [asked.name]);
+          return dream;
+        }
         const added = await users.add(spec(asked));
         await shareMounts(asked.name);
         return added;
@@ -102,16 +174,27 @@ export function kernelSource(kernel, requests) {
     },
     groups: {
       list: () => kernel.groups.list(),
-      addMember: async (group, user) => kernel.groups.addMember(cone(group), agentUser(user)),
-      removeMember: async (group, user) => kernel.groups.removeMember(cone(group), agentUser(user)),
+      addMember: async (group, user) =>
+        DREAM.test(group)
+          ? kernel.groups.addMember(group, coneIn(group, user))
+          : kernel.groups.addMember(cone(group), agentUser(user)),
+      removeMember: async (group, user) =>
+        DREAM.test(group)
+          ? kernel.groups.removeMember(group, coneIn(group, user))
+          : kernel.groups.removeMember(cone(group), DREAM.test(user) ? user : agentUser(user)),
     },
   };
 }
 
 export async function deviceGroups(kernel) {
   if (!kernel.users || kernel.users.mode === 'off') return [];
+  const users = await kernel.users.list();
+  await demote(
+    kernel,
+    users.map((user) => user.name).filter((name) => DREAM.test(name))
+  );
   for (const [group, gid] of Object.entries(DEVICE_GROUPS)) await kernel.groups.add(group, { gid });
-  const agents = (await kernel.users.list()).filter((user) => agentFor(user.name));
+  const agents = users.filter((user) => agentFor(user.name));
   for (const user of agents) {
     for (const group of DEVICES) await kernel.groups.addMember(group, user.name);
     if (user.name === 'cone') continue;

@@ -21,7 +21,7 @@ const adjacency = {
   'lease-wire': 'lease-peer link',
   tray: 'bridge-cdp lease-peer link ntfy',
   link: 'exits link-placement link-udp link-ws redirects',
-  exits: 'link-udp placeholders redirects',
+  exits: 'link-udp placeholders redirects tags',
   guard:
     'C guard-cookies guard-engine guard-focus guard-inside guard-mixed guard-sign-in guard-startup guard-worlds held',
   'guard-documents': 'guard-scene',
@@ -36,7 +36,8 @@ const adjacency = {
   held: 'guard-engine',
   'seven-host': 'C handoff seven-rule',
   'seven-rule': 'export:S',
-  vault: 'causes kernel-oauth policy scrub-receipts secrets site',
+  causes: 'tags',
+  vault: 'causes kernel-oauth policy scrub-receipts secrets site tags',
   secrets: 'tags users',
   users: 'site tags',
 };

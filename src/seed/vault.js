@@ -1,9 +1,10 @@
 import { vaultCause } from './causes.js';
-import { kernelOAuthOp, oauthRelay } from './kernel-oauth.js';
+import { kernelOAuthOp, oauthError, oauthRelay } from './kernel-oauth.js';
 import { policyDependent } from './policy.js';
 import { ScrubWorkers } from './scrub-receipts.js';
 import { askRelay } from './secrets.js';
 import { production } from './site.js';
+import { dreaming } from './tags.js';
 
 export const VAULT = 'https://vault.sliccy.ai';
 export const PREVIEW = 'https://vault-preview.sliccy.ai';
@@ -19,6 +20,8 @@ export const FNOX_CONFIG = 'default_provider = "seven"\n\n[providers.seven]\ntyp
 export const NOT_CONNECTED = "SLICC's vault isn't connected";
 export const RECONNECTED = "SLICC's vault reconnected before it answered";
 export const TYPED_IN_FRAME = "values are typed in the vault's frame";
+export const NO_DREAM = "a knowledge-base dream can't use SLICC's vault";
+export const GRANT_MS = 30_000;
 export const NO_VALUE_REQUESTS = 'ask with op ask instead';
 export const HOLD_MS = 1000;
 const TYPE = 'slicc-vault';
@@ -475,6 +478,15 @@ function restrictedSealed(rest, policyReady, framed) {
   return null;
 }
 
+function dreamSealed({ op, names, shellGrants }) {
+  if (kernelOAuthOp(op)) return oauthError('EACCES');
+  if (op === 'materializeConsume') return { values: {}, placeholders: {} };
+  if (op !== 'materialize' || shellGrants !== true || names !== undefined)
+    return refusal('EACCES', NO_DREAM);
+  const ticket = crypto.randomUUID().replaceAll('-', '');
+  return { v: 1, ticket, expiresAt: Date.now() + GRANT_MS, real: {} };
+}
+
 export function sealedRelay({
   call,
   forward,
@@ -816,8 +828,9 @@ function ended(message, { asks, state, onCancelled }) {
 }
 
 function relayOf(view, state, { ask, ...options }) {
-  const relay = askRelay({ call: options.call, ...ask });
-  return sealedRelay({ ...options, away: () => away(view, state), ask: relay });
+  const asks = askRelay({ call: options.call, ...ask });
+  const relay = sealedRelay({ ...options, away: () => away(view, state), ask: asks });
+  return async (req, context) => (dreaming(req?.caller) ? dreamSealed(req) : relay(req, context));
 }
 
 function listing(state, timers) {
