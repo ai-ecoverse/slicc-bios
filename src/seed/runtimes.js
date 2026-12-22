@@ -1,3 +1,4 @@
+import { noDream } from './tags.js';
 import { text } from './update.js';
 
 export const FOLDER = 'opt/slicc/runtimes';
@@ -241,7 +242,10 @@ export function createRuntimes({
           throw new Error(
             `${info.name}: SLICC declares the ${name} facade only after a reload; reload SLICC`
           );
-        const handle = await (await kernel()).serveFacade(name, hook);
+        const handle = await (await kernel()).serveFacade(name, (stamp, about) => {
+          noDream(stamp, `use ${info.name}`);
+          return hook(stamp, about);
+        });
         own.served.add(handle);
         return handle;
       },

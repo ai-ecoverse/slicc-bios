@@ -1,6 +1,7 @@
 import { datagrams } from './link-udp.js';
 import { hasPlaceholder, SEALED } from './placeholders.js';
 import { checkRedirect, redirectMode } from './redirects.js';
+import { noDreamHttp } from './tags.js';
 
 export const KERNEL_NAMES = ['emscripten', 'slicc', 'wasmer.sh'];
 const LOOPBACK = new Set(['localhost', '::1']);
@@ -203,6 +204,7 @@ function honorsRedirect(traits, mode) {
 }
 
 async function routedFetch(request, stamp, context) {
+  noDreamHttp(stamp);
   const { base, credentialed, protectedUrl, httpCarrier, scrubbing } = context;
   if (hasPlaceholder(request))
     throw Object.assign(new TypeError('the request carries an unfilled placeholder'), {

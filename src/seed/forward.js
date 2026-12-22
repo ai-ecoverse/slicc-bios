@@ -1,6 +1,7 @@
 import { explained, FORWARD_CAUSES, scopedCause, scrubExplained, vaultCause } from './causes.js';
 import { hasPlaceholder } from './placeholders.js';
 import { checkRedirect } from './redirects.js';
+import { dreaming } from './tags.js';
 
 export const FORWARD_BODY_MAX = 64 * 1024 * 1024;
 export const FORWARD_CHUNK_MAX = 32 * 1024;
@@ -261,6 +262,7 @@ const routeCause = (why) =>
 function selectedFor(request, options) {
   if (request.v !== 1) throw refused('protocol-version');
   if (request.caller?.users !== 'enforce') throw refused('users-off');
+  if (dreaming(request.caller)) throw refused('dream');
   if (request.body !== undefined && request.bodyStream !== undefined) throw refused('body-framing');
   const epoch = options.vault.forwardEpoch();
   if (!Number.isSafeInteger(epoch) || epoch < 1)

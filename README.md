@@ -52,11 +52,13 @@ Chat needs a model account under **Settings → Accounts**: an AWS Bedrock API k
 
 Cones are agents you talk to, each its own user. A cone starts scoops with `agent --prompt …` (wait for the answer) or `agent --async …` (report back later), and `agent send` in a `crontab` schedules work. **Settings → MCP servers** adds MCP servers by name and `https:` URL. See [slicc-agent](https://github.com/ai-ecoverse/slicc-agent).
 
+**Knowledge-base dreams** file what a cone learned into a folder of notes, unattended, from text the cone collected. So each folder's dreams run as a kernel user of their own, `dream-<key>`, in no `sudo`, device or cone group. SLICC refuses that user's `sudo` requests without asking you (a `NOPASSWD` rule you wrote for every user still applies), its HTTP requests to the internet or a linked computer, and its connections to the browser port, the link port with the ntfy gateway, and the Linux, Windows and macOS runtimes. It also refuses it the vault, the clipboard, devices and mounting folders, and the dream can't write to mounted folders or the cone's home. To read what its cone can read, a dream opens files as the cone; SLICC lets it start no program and write nothing that way.
+
 The agent installs in the background into `/opt/agent`, so boot never waits for it; a new version offers **Restart agent**, which keeps your conversation.
 
 ### sudo and approvals
 
-Your terminals are root; agents aren't. When a cone runs `sudo`, the agent's judge decides or asks you in Approvals (**Deny and stop** also ends its turn); without a running agent, SLICC asks you itself. Scoops can't `sudo`. A person's approval lasts 5 minutes in that terminal, as in sudo(8). `slicc-denials` summarizes what the kernel refused.
+Your terminals are root; agents aren't. When a cone runs `sudo`, the agent's judge decides or asks you in Approvals (**Deny and stop** also ends its turn); without a running agent, SLICC asks you itself. Scoops and dreams can't `sudo`. A person's approval lasts 5 minutes in that terminal, as in sudo(8). `slicc-denials` summarizes what the kernel refused.
 
 ### Packages
 
@@ -222,7 +224,7 @@ SLICC keeps secrets in [the vault](https://github.com/ai-ecoverse/slicc-vault), 
 
 - **SLICC's own pages and the vault are out of reach** of every program that drives a browser, the agent and linked computers included. Any file a program writes is served sandboxed, with no access to SLICC's storage or keys.
 - **Secrets stay in the vault.** Values never reach the page, the agent, a log or a URL; programs see placeholders.
-- **Agents are separate users.** Installed code is read-only even for root, agents can't change each other's homes, and every `sudo` needs an approval. A scoop has no `sudo` at all.
+- **Agents are separate users.** Installed code is read-only even for root, agents can't change each other's homes, and every `sudo` needs an approval. A scoop has no `sudo` at all, and knowledge-base dreams run as users of their own.
 - **SLICC's code is checked whenever it's served** against the hashes recorded at install. A changed file isn't run; SLICC restores it from npm and tells you.
 - **Packages are pinned and verified:** lockfiles with integrity hashes, npm provenance from each repository's `main`, and no install scripts.
 - **Capture and devices need you.** Every camera, microphone, screen or device use passes a switch in Settings and the browser's own prompt, and shows a live chip with **Stop** or **Close**.
