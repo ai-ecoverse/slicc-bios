@@ -668,7 +668,7 @@ export async function installBrowsers(page) {
   return page.evaluate(
     (path) =>
       new Promise((resolve, reject) => {
-        const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+        const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
         port.onmessage = ({ data }) => {
           if ('progress' in data) return;
           port.close();

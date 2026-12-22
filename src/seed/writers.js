@@ -1,4 +1,5 @@
 export const WRITERS = 'slicc-storage-writers';
+export const INSTALLER_NAME = 'slicc-installer-2';
 
 export const WAITING = 'waiting for another SLICC tab to finish updating SLICC’s storage';
 export const UNSETTLED = 'slicc-bios.unsettled';

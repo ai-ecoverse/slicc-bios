@@ -19,7 +19,7 @@ async function read(path) {
 
 function install() {
   return new Promise((resolve, reject) => {
-    const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+    const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
     let last = 'nothing';
     const late = () => reject(new Error(`no answer from the installer in 120 s, only ${last}`));
     const timer = setTimeout(late, 120000);

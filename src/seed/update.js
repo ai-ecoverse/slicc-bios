@@ -1,7 +1,7 @@
 import { PNPM_IDLE } from './limits.js';
 import { satisfies } from './semver.js';
 import { BIOS } from './site.js';
-import { own } from './writers.js';
+import { INSTALLER_NAME, own } from './writers.js';
 
 const deployed = new URL('packages/', BIOS);
 const LOG = 8192;
@@ -381,7 +381,7 @@ const INSTALL = ['pnpm', 'install', '--frozen-lockfile', '--trust-lockfile'];
 export function installer(
   op,
   args,
-  connect = () => new SharedWorker(new URL('installer.js', BIOS), 'slicc-installer')
+  connect = () => new SharedWorker(new URL('installer.js', BIOS), INSTALLER_NAME)
 ) {
   const { port } = connect();
   return new Promise((resolve, reject) => {

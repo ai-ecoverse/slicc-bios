@@ -147,7 +147,7 @@ async function put(path, text) {
 
 function hold() {
   return new Promise((resolve, reject) => {
-    const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+    const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
     window.held = port;
     port.onmessage = ({ data }) => {
       if ('progress' in data) return;

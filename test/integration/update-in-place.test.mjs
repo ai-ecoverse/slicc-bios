@@ -132,7 +132,7 @@ test('the BIOS installer replaces a package in place while seven runs: the shell
   const result = await other.evaluate(
     () =>
       new Promise((resolve) => {
-        const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+        const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
         port.onmessage = ({ data }) => {
           if ('progress' in data) return;
           resolve(data);
@@ -177,7 +177,7 @@ test('the BIOS installer replaces a command in place while seven runs: an exec t
   await other.evaluate(
     (name) =>
       new Promise((resolve) => {
-        const { port } = new SharedWorker('/installer.js', 'slicc-installer');
+        const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
         window.installer = { port, held: null, result: null };
         new BroadcastChannel(name).onmessage = ({ data }) => {
           window.installer.held = data;
