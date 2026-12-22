@@ -250,6 +250,11 @@ function seedInstaller() {
     });
 }
 
+const seedRelease = (install, from) =>
+  install({ from, to: 'opt/slicc/', files: ['os-release'] }).catch((error) =>
+    console.warn(`os-release: ${error.message}`)
+  );
+
 await step('seed', async () => {
   const files = [
     'activate.js',
@@ -329,6 +334,7 @@ await step('seed', async () => {
     'os.js',
     'packages.js',
     'kernel-oauth.js',
+    'kernel-worker-policy.js',
     'pair.js',
     'placeholders.js',
     'pnpm-events.js',
@@ -391,14 +397,16 @@ await step('seed', async () => {
     from,
     to: 'os/',
     files,
-    sources: { 'semver.js': '../sw/semver.js', 'seven-rule.js': '../sw/seven-rule.js' },
+    sources: {
+      'kernel-worker-policy.js': '../sw/kernel-worker-policy.js',
+      'semver.js': '../sw/semver.js',
+      'seven-rule.js': '../sw/seven-rule.js',
+    },
     source: 'os',
   });
   repaired.push(...seeded.repaired);
   stopped.push(...seeded.stopped);
-  await install({ from, to: 'opt/slicc/', files: ['os-release'] }).catch((error) =>
-    console.warn(`os-release: ${error.message}`)
-  );
+  await seedRelease(install, from);
   return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
 });
 

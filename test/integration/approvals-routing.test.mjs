@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { attachKernel, createNodeKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { createApprovals, routeSudo } from '../../src/seed/approvals.js';
+import { agentTag } from '../../src/seed/tags.js';
+import { eventually } from './bios.mjs';
 
 const request = (fields = {}) => ({
   id: 'sudo-1',
@@ -311,4 +314,51 @@ test('kernel 1.177 sudo -v: the fallback dialog shows it as starting a timestamp
   await assert.rejects(approvals.port.decide(item.id, 'always'), /Always isn't offered/);
   await approvals.port.decide(item.id, 'once');
   assert.deepEqual(await settled, { answer: 'once', timestamp: true });
+});
+
+test('the fallback dialog says when a cone’s sudo comes from a guest’s run, wherever the guest’s tag is in the list', async (t) => {
+  const approvals = createApprovals({ channel: lone() });
+  approvals.own();
+  const kernel = await createNodeKernel({ users: 'enforce', approve: approvals.approve });
+  t.after(() => kernel.terminate());
+  await kernel.users.add({ name: 'cone', groups: ['sudo'] });
+  const commands = { hello: { abi: 'js', module: 'hello.mjs' } };
+  await kernel.writeFile(
+    '/node_modules/probe/package.json',
+    JSON.stringify({ slicc: { commands } })
+  );
+  await kernel.writeFile(
+    '/node_modules/probe/hello.mjs',
+    'export default async function () { return 0; }'
+  );
+  const cone = await attachKernel(
+    await kernel.connect({ user: 'cone', tag: agentTag('cone:cone') })
+  );
+  const own = { kind: 'agent', name: 'cone', agentId: 'cone:cone' };
+  for (const [tag, requester] of [
+    [undefined, own],
+    ['slicc-taint:guest-1', { ...own, where: 'a guest’s run' }],
+    [['job:7', 'slicc-taint:guest-1'], { ...own, where: 'a guest’s run' }],
+  ]) {
+    const ran = cone.run(['sudo', 'hello'], { cwd: '/', ...(tag ? { tag } : {}) });
+    const [item] = await eventually(() => {
+      const list = approvals.port.list();
+      assert.equal(list.length, 1, `${list.length} requests wait`);
+      return list;
+    });
+    assert.deepEqual(item.requester, requester);
+    await approvals.port.decide(item.id, 'once');
+    assert.equal((await ran).status, 0);
+  }
+});
+
+test('the fallback refuses a guest’s sudo when the cone’s connection can’t be identified', async () => {
+  const approvals = createApprovals({ channel: lone() });
+  approvals.own();
+  const answer = approvals.approve(request({ tag: 'slicc-taint:guest-1', tags: undefined }));
+  assert.deepEqual(approvals.port.list(), []);
+  assert.deepEqual(await answer, {
+    answer: 'deny',
+    message: "sudo: SLICC can't identify this agent process",
+  });
 });
