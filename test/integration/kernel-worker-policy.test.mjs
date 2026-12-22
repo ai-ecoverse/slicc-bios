@@ -2,6 +2,8 @@ import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { KERNEL_WORKER_POLICY } from '../../src/seed/kernel-worker-policy.js';
+import { seedPlan } from './seed.mjs';
 import { files, hash, ledger, reset, SCRIPT, start } from './seven-host-worker-fixture.mjs';
 
 const MOUNTS = [SCRIPT, 'https://www.sliccy.ai/7/sw.js'];
@@ -68,6 +70,14 @@ test('the kernel package starts its workers from the scripts this file checks', 
     'kernel-worker.js',
     'process-worker.js',
   ]);
+});
+
+test('the BIOS installs the policy the service worker sends as a module pages can import', async () => {
+  const name = 'kernel-worker-policy.js';
+  const plan = await seedPlan();
+  assert.ok(plan.files.includes(name), `/os/${name} is in the BIOS seed inventory`);
+  assert.equal(plan.sources[name], `../sw/${name}`);
+  assert.equal(`${FRAMING}, ${KERNEL_WORKER_POLICY}`, POLICY);
 });
 
 for (const script of MOUNTS) {

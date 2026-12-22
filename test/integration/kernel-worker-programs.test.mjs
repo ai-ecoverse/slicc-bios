@@ -52,6 +52,9 @@ export default () => ({ handlers, capabilities: { readonly: true } });
 
 test('a JS program, a WASI program and a package’s file system driver each start and end normally in seven', async (t) => {
   const page = await chrome.page(t);
+  await page.init(() => {
+    globalThis.sliccKernelDebug = true;
+  });
   await boot(page);
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
   await page.evaluate(

@@ -7,6 +7,7 @@ import { ASSETS, EXPORTER, retired } from './sw/six.js';
 import { nodeStub } from './sw/stubs.js';
 import { transform } from './sw/transform.js';
 
+import { KERNEL_WORKER_POLICY } from './sw/kernel-worker-policy.js';
 import { BROWSERS, freshPin, releaseLock } from './sw/lock.js';
 import { NEEDS_CONNECTION, RESTORE, usable } from './sw/offline.js';
 import { ranged } from './sw/range.js';
@@ -68,8 +69,6 @@ const PANEL_FRAME = {
 };
 const framing = (at) => (at === PANEL_PAGE ? PANEL_FRAME : {});
 const KERNEL_WORKER = /\/@ai-ecoverse\/+slicc-kernel\/+dist\/+[\w-]+-worker\.js$/;
-const KERNEL_WORKER_POLICY =
-  "script-src 'self' 'unsafe-eval' blob: data:; connect-src 'self' blob: data:; font-src 'none'";
 const SCOPE = new URL(self.registration.scope).pathname;
 const BIOS = `/${new URL('./', self.location).pathname.slice(SCOPE.length)}`;
 const BIOS_URL = new URL('./', self.location).href;
