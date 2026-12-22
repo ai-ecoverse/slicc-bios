@@ -1,4 +1,5 @@
 export const RETRIED = 'slicc-os.uncontrolled';
+export const RESTORE = 'restore';
 
 export function biosOf(
   controller = globalThis.navigator?.serviceWorker?.controller,
@@ -185,7 +186,7 @@ export async function start({
     return guard.module.notSeven(doc, at.origin);
   }
   const trip = tripped(worker, storage, guard.cause);
-  if (trip === 'restore') return go(`${await target()}${at.hash}`);
+  if (trip === 'restore') return go(`${await target()}?${RESTORE}${at.hash}`);
   if (!guard.module) {
     await Promise.resolve()
       .then(handoff)
@@ -227,7 +228,7 @@ export async function start({
     if (trip === 'os') forgetTrip(storage);
   } catch (error) {
     if (trip === 'fresh' && osTripped(storage, entry, error))
-      return go(`${await target()}${asked}`);
+      return go(`${await target()}?${RESTORE}${asked}`);
     hand.forgetHandOffs();
     console.error(error);
     fail(undefined, undefined, explain(error, await check(), worker()));

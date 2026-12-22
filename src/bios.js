@@ -394,7 +394,7 @@ await step('seed', async () => {
     from,
     to: 'os/',
     files,
-    sources: { 'seven-rule.js': '../sw/seven-rule.js' },
+    sources: { 'semver.js': '../sw/semver.js', 'seven-rule.js': '../sw/seven-rule.js' },
     source: 'os',
   });
   repaired.push(...changed);
