@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentUp, boot, connectAccount, prompt, watch } from './bios.mjs';
-import { chrome, eventually, helpers, KEY, toolResults, UPDATE } from './chat-fixture.mjs';
+import { agentUp, boot, connectAccount, eventually, prompt, watch } from './bios.mjs';
+import {
+  eventually as chatEventually,
+  chrome,
+  helpers,
+  KEY,
+  toolResults,
+  UPDATE,
+} from './chat-fixture.mjs';
 import { FILE, held, read, says, writing } from './hold-files-fixture.mjs';
 import {
   BASH_PINS,
@@ -31,7 +38,7 @@ async function agentRuns(page, word) {
   await page.evaluate(() => window.deep(window.chatView().shadowRoot, 'textarea').focus());
   await page.insert(`RUN: echo ${word}-$((40 + 2)) | cat`);
   await page.enter();
-  await eventually(() => toolResults.length > before, 120000);
+  await chatEventually(() => toolResults.length > before, 120000);
   const result = toolResults[before];
   assert.match(result.text, new RegExp(`^${word}-42$`, 'm'), JSON.stringify(result));
   await page.until(() => {
@@ -43,7 +50,14 @@ async function agentRuns(page, word) {
 async function writesOn(page, word, content) {
   await held(page, FILE);
   await says(page, `echo ${word} >&3 && cat ~/held.txt &&`, word);
-  assert.equal(await read(page, FILE), content);
+  await eventually(async () => {
+    const seen = await read(page, FILE);
+    assert.equal(
+      seen,
+      content,
+      `${FILE}: expected ${JSON.stringify(content)}, last read ${JSON.stringify(seen)}`
+    );
+  });
 }
 
 test('while the agent runs and the kernel holds a file a shell has open for writing, the running tab and then a second tab’s BIOS each replace a package in place: both updates complete, the shell writes on to its file, and the agent runs its next command', {

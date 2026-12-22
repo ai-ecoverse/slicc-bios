@@ -481,7 +481,7 @@ export async function eventually(check) {
   const deadline = Date.now() + 5000;
   for (;;) {
     try {
-      return check();
+      return await check();
     } catch (error) {
       if (Date.now() > deadline) throw error;
       await new Promise((resolve) => setTimeout(resolve, 25));
