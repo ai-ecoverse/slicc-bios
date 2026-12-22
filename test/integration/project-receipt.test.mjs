@@ -301,7 +301,7 @@ test('installing the data tools next to an outdated Python runs pnpm add -g for 
   await packages.act('pydata', 'install');
   const steps = ran.filter((line) => / pnpm (add|install) /.test(line));
   assert.deepEqual(steps, [
-    `/home pnpm add -g ${PYTHON}@${OFFERED} --reporter=ndjson`,
+    `/home pnpm add -g ${PYTHON}@${OFFERED} --config.auto-install-peers=false --config.strict-peer-dependencies=false --config.minimum-release-age-exclude=@ai-ecoverse/* --reporter=ndjson`,
     '/opt/slicc/pydata pnpm install --frozen-lockfile --trust-lockfile --reporter=ndjson',
   ]);
   assert.deepEqual(
