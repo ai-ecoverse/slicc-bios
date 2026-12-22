@@ -147,7 +147,7 @@
     "notes": [
       "GnuPG 2.5 can't decrypt messages encrypted to a secp256k1 key. If you have such a key, decrypt what you still need with 2.4 before you update.",
       "GnuPG 2.5 can't import some RSA secret keys made by other programs (\"Bad secret key\"). Import such a key with 2.4 and sign or decrypt with it once; then it works in 2.5.",
-      "To go back from 2.5, run pnpm add -g @ai-ecoverse/wasix-gnupg@2.4.9-18 in the terminal. It uses the same ~/.gnupg."
+      "To go back from 2.5, run pnpm add -g @ai-ecoverse/wasix-gnupg@2.4.9-18 in the terminal, then gpgconf --kill gpg-agent. It uses the same ~/.gnupg, but you have to enter your passphrases again."
     ]
   },
   "@ai-ecoverse/mcpcat": {
