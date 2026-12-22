@@ -87,7 +87,8 @@ export async function machine(t) {
   for (const [name, source] of Object.entries(PROGRAMS))
     await kernel.writeFile(`/node_modules/probe/${name}.mjs`, source);
   const root = await attachKernel(await kernel.connect());
-  const run = (argv, user = 'root') => kernel.run(argv, { cwd: '/', user });
+  const as = (user) => (user === 'root' ? {} : { tag: agentTag(`cone:${user}`) });
+  const run = (argv, user = 'root') => kernel.run(argv, { cwd: '/', user, ...as(user) });
   const rules = sudoRules({ kernel: () => kernel, attach: attachKernel });
   const asked = [];
   let pages = 0;

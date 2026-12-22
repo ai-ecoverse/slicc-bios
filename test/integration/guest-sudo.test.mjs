@@ -125,7 +125,8 @@ test('a sudo timestamp that is open when a guest is invited lets no further comm
     let shown = '';
     const ready = (times) =>
       eventually(() => assert.equal(shown.split('ready').length - 1, times, shown));
-    const terminal = await box.root.openTerminal(['between'], { cwd: '/', user: 'cone' });
+    const cone = await box.agentOf('cone');
+    const terminal = await cone.openTerminal(['between'], { cwd: '/' });
     terminal.onData = (bytes) => {
       shown += new TextDecoder().decode(bytes);
     };
