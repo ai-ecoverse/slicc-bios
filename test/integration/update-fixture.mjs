@@ -1,44 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { after } from 'node:test';
 import { PENDING as PENDING_IN } from '../../src/seed/layer.js';
 import { OWNER_LOCK } from '../../src/seed/tabs.js';
 import { boot } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { BASH_PINS, bash, deployed, OLDER_BASH, SHIPPED } from './older-packages.mjs';
 
 export const chrome = await launch({ timeout: 120000 });
 
 after(() => chrome.close());
 
-export const bash = 'node_modules/@ai-ecoverse/wasm-bash';
+export { bash, OLDER_BASH, SHIPPED };
 
-const locked = JSON.parse(
-  await readFile(new URL('../../src/packages/package-lock.json', import.meta.url), 'utf8')
-).packages[bash];
-
-export const SHIPPED = locked.version;
-
-export const OLDER_BASH = '5.3.0-13';
-
-const shipped = locked.integrity;
-
-const older =
-  'sha512-pusddMmR2Y7k1fSDtF8vCNzPcpe4LCPEvwPhsxhnx9V7NmMcdudBvPE1nKLzetnqNQtXLjVaMNvKPxzrLO9KGw==';
-
-const files = ['package.json', 'package-lock.json', 'pnpm-lock.yaml'];
-
-async function downgrade(pins) {
-  const all = [[SHIPPED, OLDER_BASH], [shipped, older], ...pins];
-  for (const file of files) {
-    const text = await readFile(new URL(`../../src/packages/${file}`, import.meta.url), 'utf8');
-    const pinned = all.reduce((data, [from, to]) => data.replaceAll(from, to), text);
-    chrome.overrides.set(`/packages/${file}`, pinned);
-  }
-}
-
-export function deploy() {
-  for (const file of files) chrome.overrides.delete(`/packages/${file}`);
-}
+export const deploy = () => deployed(chrome.overrides);
 
 export async function read(page, path) {
   return page.evaluate(async (path) => {
@@ -68,7 +42,7 @@ export async function row(page, id) {
 export const OLDER = ['slicc:/home# ', 'slicc:/home$ '];
 
 export async function bootOlder(page, pins = []) {
-  await downgrade(pins);
+  deployed(chrome.overrides, [...BASH_PINS, ...pins]);
   await boot(page, OLDER);
   assert.equal(await version(page), OLDER_BASH);
   assert.equal((await row(page, 'bios')).state, 'current');
