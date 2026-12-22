@@ -52,8 +52,8 @@ async function approve(page) {
   return approval;
 }
 
-test('on a fresh profile /mnt is root’s 0755 and stays so after a cone’s sudo mkdir -p at umask 077, and a Files panel mount is the cone’s: it reads and writes it, nobody is refused, root writes, and the ejected mount point stays the cone’s', async (t) => {
-  const page = await opened(t);
+test('on a fresh profile /mnt is root’s 0755 and stays so after a cone’s sudo mkdir -p at umask 077, and a Files panel mount is the cone’s: it and a scoop read and write it, nobody is refused both, root writes, and the ejected mount point stays the cone’s', async (t) => {
+  const page = await opened(t, { debug: true });
   await boot(page);
   assert.equal(await page.evaluate(() => document.documentElement.dataset.users), 'enforce');
 
@@ -79,15 +79,22 @@ test('on a fresh profile /mnt is root’s 0755 and stays so after a cone’s sud
     "grep ' /mnt/picked ' /proc/mounts; stat -c 'point %a %u %g' /mnt/picked; sudo -u cone sh -c 'echo from-cone > /mnt/picked/cone.txt && ls /mnt/picked'; echo cone=$?; sudo -u nobody sh -c 'echo x > /mnt/picked/nobody.txt'; echo nobody=$?; test -e /mnt/picked/nobody.txt || echo no-nobody-file; echo from-root > /mnt/picked/root.txt; echo root=$?",
     'used'
   );
-  assert.match(used, /umask=002/);
+  assert.match(used, /umask=007/);
   assert.doesNotMatch(used, /umask=000/);
   assert.match(used, /cone=0/);
   assert.match(used, /cone\.txt/);
-  assert.match(used, /point 775 1000 1000/);
+  assert.match(used, /point 770 1000 1000/);
   assert.match(used, /Permission denied/);
   assert.doesNotMatch(used, /nobody=0/);
   assert.match(used, /no-nobody-file/);
   assert.match(used, /root=0/);
+  await page.evaluate(() => globalThis.sliccAgentSource().users.add({ name: 'scoop-share' }));
+  const read = await said(
+    page,
+    "sudo -u nobody cat /mnt/picked/cone.txt 2>&1 | grep -c 'Permission denied' | sed 's/^/refused=/'; sudo -u scoop-share sh -c 'cat /mnt/picked/cone.txt && echo from-scoop > /mnt/picked/cone.txt'; echo scoop=$?; cat /mnt/picked/cone.txt",
+    'read'
+  );
+  assert.match(read, /refused=1 from-cone scoop=0 from-scoop/);
   const layout = await said(page, "stat -c 'at %n %a %U %G' /mnt /mnt/x", 'layout');
   assert.match(layout, /at \/mnt 755 root root/);
   assert.match(layout, /at \/mnt\/x 700 root root/);
