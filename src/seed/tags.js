@@ -18,6 +18,18 @@ export function tagsOf(stamp) {
   });
 }
 
+const GUEST = 'slicc-taint:';
+const RUN = 'slicc-clean:';
+
+const carries = ({ tag, tags }, prefixes) =>
+  [tag, ...(tags ?? [])].some(
+    (each) => typeof each === 'string' && prefixes.some((prefix) => each.startsWith(prefix))
+  );
+
+export const fromGuest = (stamp) => carries(stamp, [GUEST]);
+
+export const marked = (stamp) => carries(stamp, [GUEST, RUN]);
+
 export function terminalTag(where) {
   return JSON.stringify({ kind: 'user', where: `terminal:${where}` });
 }
@@ -39,6 +51,6 @@ export function followerDevice(tag) {
 
 export function session(stamp) {
   const { uid = null, tag, tags = [] } = stamp ?? {};
-  const kept = [tag, ...(tags ?? [])].filter((each) => !String(each).startsWith('slicc-clean:'));
+  const kept = [tag, ...(tags ?? [])].filter((each) => !String(each).startsWith(RUN));
   return JSON.stringify([uid, ...new Set(kept)]);
 }

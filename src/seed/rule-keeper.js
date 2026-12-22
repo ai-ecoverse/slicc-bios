@@ -20,10 +20,12 @@ function teller(notices) {
   return {
     tell(notice, rules, act) {
       round.add(notice.id);
-      const text = JSON.stringify([notice, rules.map(keyOf)]);
-      if (told.get(notice.id) === text) return;
-      forget(notice.id);
-      told.set(notice.id, text);
+      const about = JSON.stringify([notice.actions, rules.map(keyOf)]);
+      const text = JSON.stringify(notice);
+      const before = told.get(notice.id);
+      if (before?.about === about && before.text === text) return;
+      if (before?.about !== about) notices.remove(notice.id);
+      told.set(notice.id, { about, text });
       notices.show(notice, act);
     },
     done() {
@@ -33,7 +35,7 @@ function teller(notices) {
   };
 }
 
-export function createKeeper({ rules, notices, ask, again }) {
+export function createKeeper({ rules, notices, ask, again, nameOf }) {
   let kept = new Map();
   let loose = new Set();
   let shared = new Map();
@@ -45,7 +47,7 @@ export function createKeeper({ rules, notices, ask, again }) {
   const stays = (cone) => (rule) => !(keepable(cone) && kept.get(cone)?.includes(keyOf(rule)));
   const picked = (found, action) => found[Number(action.split(':')[1])];
   const activate = async (cone, rule, prompt) => {
-    if (await ask(prompt(rule, cone)))
+    if (await ask(prompt(rule, nameOf(cone))))
       await again(() => kept.set(cone, [...(kept.get(cone) ?? []), keyOf(rule)]));
   };
   const back = (cone, found) => (action) =>
@@ -75,7 +77,7 @@ export function createKeeper({ rules, notices, ask, again }) {
   }
 
   const facts = (cone, elsewhere) => ({
-    cone,
+    name: nameOf(cone),
     elsewhere,
     keepable: keepable(cone),
     open: !elsewhere && open.has(cone),

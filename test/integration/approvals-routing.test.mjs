@@ -337,8 +337,8 @@ test('the fallback dialog says when a cone’s sudo comes from a guest’s run, 
   const own = { kind: 'agent', name: 'cone', agentId: 'cone:cone' };
   for (const [tag, requester] of [
     [undefined, own],
-    ['slicc-taint:guest-1', { ...own, where: 'a guest’s run' }],
-    [['job:7', 'slicc-taint:guest-1'], { ...own, where: 'a guest’s run' }],
+    ['slicc-taint:guest-1', { ...own, name: 'A guest run on cone' }],
+    [['job:7', 'slicc-taint:guest-1'], { ...own, name: 'A guest run on cone' }],
   ]) {
     const ran = cone.run(['sudo', 'hello'], { cwd: '/', ...(tag ? { tag } : {}) });
     const [item] = await eventually(() => {
