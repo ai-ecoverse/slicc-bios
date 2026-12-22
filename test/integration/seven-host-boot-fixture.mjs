@@ -117,6 +117,7 @@ const BIOS_PAGE = new Set([
 const INSTALLER = new Set([
   '/installer.js',
   '/sw/integrity.js',
+  '/sw/kernel-worker-policy.js',
   '/sw/semver.js',
   '/sw/seven-rule.js',
   ...files('packages/'),

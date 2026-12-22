@@ -255,6 +255,16 @@ const seedRelease = (install, from) =>
     console.warn(`os-release: ${error.message}`)
   );
 
+async function installSeed({ files, sources }) {
+  const from = new URL('seed/', import.meta.url).href;
+  const install = seedInstaller();
+  const seeded = await install({ from, to: 'os/', files, sources, source: 'os' });
+  repaired.push(...seeded.repaired);
+  stopped.push(...seeded.stopped);
+  await seedRelease(install, from);
+  return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
+}
+
 await step('seed', async () => {
   const files = [
     'activate.js',
@@ -334,6 +344,7 @@ await step('seed', async () => {
     'os.js',
     'packages.js',
     'kernel-oauth.js',
+    'kernel-worker-policy.js',
     'pair.js',
     'placeholders.js',
     'pnpm-events.js',
@@ -393,19 +404,14 @@ await step('seed', async () => {
     'vault.js',
     'writers.js',
   ];
-  const from = new URL('seed/', import.meta.url).href;
-  const install = seedInstaller();
-  const seeded = await install({
-    from,
-    to: 'os/',
+  return installSeed({
     files,
-    sources: { 'semver.js': '../sw/semver.js', 'seven-rule.js': '../sw/seven-rule.js' },
-    source: 'os',
+    sources: {
+      'kernel-worker-policy.js': '../sw/kernel-worker-policy.js',
+      'semver.js': '../sw/semver.js',
+      'seven-rule.js': '../sw/seven-rule.js',
+    },
   });
-  repaired.push(...seeded.repaired);
-  stopped.push(...seeded.stopped);
-  await seedRelease(install, from);
-  return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
 });
 
 const root = new URL('/', import.meta.url);
