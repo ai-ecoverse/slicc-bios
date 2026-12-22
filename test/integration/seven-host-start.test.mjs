@@ -132,7 +132,7 @@ for (const [cause, host] of [
     const options = { storage: () => trip, go: (url) => visits.push(url) };
     const href = 'https://lease-pilot.sliccy.ai/os/#keep=1';
     const first = await boot(href, { ...options, host });
-    assert.deepEqual(visits, ['https://bios.test/#keep=1']);
+    assert.deepEqual(visits, ['https://bios.test/?restore#keep=1']);
     assert.deepEqual(first.calls, ['host', 'target']);
     assert.equal(trip.getItem('slicc-os.uncontrolled'), `host:${before}`);
     digest = after;
@@ -245,13 +245,13 @@ for (const [entry, label, modules, failed, logged] of [
     const options = { storage: () => trip, go: (url) => visits.push(url), ...modules };
     const href = 'https://seven.sliccy.ai/os/#handoff=h1';
     const first = await boot(href, options);
-    assert.deepEqual(visits, ['https://bios.test/#handoff=h1']);
+    assert.deepEqual(visits, ['https://bios.test/?restore#handoff=h1']);
     assert.equal(first.calls.includes('forgetHandOffs'), false);
     assert.equal(first.calls.at(-1), 'target');
     assert.equal(trip.getItem('slicc-os.uncontrolled'), `os:${entry}`);
     assert.deepEqual(warned, [`seed repair: ./${entry} cause=os-import-rejected ${logged}`]);
     const second = await boot(href, options);
-    assert.deepEqual(visits, ['https://bios.test/#handoff=h1']);
+    assert.deepEqual(visits, ['https://bios.test/?restore#handoff=h1']);
     assert.deepEqual(second.calls.slice(-3), ['forgetHandOffs', 'check', 'fail']);
     assert.deepEqual(second.shown.text, [`p: SLICC stopped while starting: ${failed}`]);
     assert.equal(warned.length, 1);
@@ -278,7 +278,7 @@ test('start(): a follower that fails to import keeps its follow link for the res
   });
   assert.deepEqual(calls.slice(-3), ['seat', 'clearHandOff', 'target']);
   assert.deepEqual(visits, [
-    'https://bios.test/#follow=https%3A%2F%2Fwww.sliccy.ai%2Fjoin%2Fj1&keep=1',
+    'https://bios.test/?restore#follow=https%3A%2F%2Fwww.sliccy.ai%2Fjoin%2Fj1&keep=1',
   ]);
 });
 

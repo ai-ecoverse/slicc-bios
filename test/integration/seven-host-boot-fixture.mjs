@@ -114,6 +114,7 @@ const BIOS_PAGE = new Set([
 const INSTALLER = new Set([
   '/installer.js',
   '/sw/integrity.js',
+  '/sw/semver.js',
   '/sw/seven-rule.js',
   ...files('packages/'),
   ...files('seed/').concat(RELEASE[0]),
