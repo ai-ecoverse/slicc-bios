@@ -11,7 +11,7 @@ import {
 } from './guard.js';
 import { isHeld, LINKED, MARK } from './held.js';
 import { PAINT_WAIT } from './limits.js';
-import { identified } from './users.js';
+import { demand } from './rights.js';
 
 const RUNTIMES = ['extension', 'devtools'];
 
@@ -797,7 +797,7 @@ export function browserHook(
   const visitors = (bridge, caller) =>
     guardProtected(bridge.connection(), own, new Map(), PREVIEW_ROUTE, undefined, caller);
   return async ({ runtime, caller, stamp, here = false } = {}) => {
-    if (stamp !== undefined || caller?.kind !== 'device' || !caller.id) identified(stamp);
+    if (stamp !== undefined || caller?.kind !== 'device' || !caller.id) demand(stamp, 'browser');
     const who = callerOf(caller, stamp);
     const bridge = runtime ? null : previews();
     if (!bridge) {

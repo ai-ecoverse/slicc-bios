@@ -1,7 +1,7 @@
 import { protection } from './guard.js';
+import { DENIALS, demandUid } from './rights.js';
 import { switchedOff } from './switches.js';
 import { tagsOf as labels, session } from './tags.js';
-import { identifiedUid } from './users.js';
 
 export const NOT_URL = "that isn't a URL";
 export const SCHEME = 'SLICC opens only http and https URLs';
@@ -201,7 +201,7 @@ export function pageRequests({
       const answer = Object.hasOwn(listed, request.kind) ? handlers[request.kind] : null;
       if (!answer)
         throw new DOMException(`SLICC doesn't answer ${request.kind}`, 'NotSupportedError');
-      await identifiedUid(request.stamp);
+      await demandUid(request.stamp, 'requests', { request: request.kind });
       return answer(request, { gesture });
     },
   };
@@ -309,6 +309,7 @@ export function personal(hook, guard, extras) {
 
 export const STOPPED = 'stopped in SLICC';
 export const UNIDENTIFIED = "SLICC can't identify the process that asks to capture";
+const NO_CAPTURE = { ...DENIALS, unidentified: UNIDENTIFIED };
 export const CAPTURE_DENIED = 'the request to capture was denied';
 export const UNANSWERED = "the agent couldn't answer the request to capture";
 export const DECIDING = 'waiting for the agent to answer the request to capture';
@@ -572,7 +573,7 @@ export function captures({
   };
   const asking = async (request, capture, prompt, gesture) => {
     const { stamp, signal } = request;
-    if (capture.whats.length) await identifiedUid(stamp, UNIDENTIFIED);
+    if (capture.whats.length) await demandUid(stamp, 'capture', { said: NO_CAPTURE });
     const answer = capture.asks ? await asked(request, capture) : null;
     if (signal?.aborted) throw signal.reason;
     if (answer === null) {

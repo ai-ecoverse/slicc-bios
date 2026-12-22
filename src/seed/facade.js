@@ -1,5 +1,5 @@
 import { NTFY_OPS, ntfyRequest, UNREADY } from './ntfy.js';
-import { UNIDENTIFIED, unidentified } from './users.js';
+import { whyNot } from './rights.js';
 
 export const LINK_PORT = 7400;
 export const LINK_URL = `tcp://127.0.0.1:${LINK_PORT}`;
@@ -63,7 +63,8 @@ export function reason(error) {
 
 export function permitted(stamp, sudoGid) {
   if (stamp?.users !== 'enforce') return NOT_ENFORCED;
-  if (unidentified(stamp)) return `EACCES: ${UNIDENTIFIED}`;
+  const why = whyNot(stamp, 'facades');
+  if (why) return `EACCES: ${why}`;
   if (stamp.uid === 0) return null;
   const groups = Array.isArray(stamp.groups) ? stamp.groups : [];
   return Number.isInteger(sudoGid) && groups.includes(sudoGid) ? null : NOT_SUDO;

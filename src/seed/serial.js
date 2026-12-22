@@ -2,8 +2,8 @@ import { BLE_SWITCH, bleLive } from './ble.js';
 import { HID_SWITCH, hidLive } from './hid.js';
 import { MIDI_SWITCH, midiLive } from './midi.js';
 import { plugged, programOf, requesterOf, who } from './requests.js';
+import { demandUid } from './rights.js';
 import { closing, USB_SWITCH, usbLive } from './usb.js';
-import { identifiedUid } from './users.js';
 
 export const SERIAL_SWITCH = { key: 'serial', label: 'Serial ports' };
 export const SERIAL_LABEL = 'Serial port open';
@@ -101,7 +101,7 @@ export function serialPorts({ create, switches, clicks, live }) {
     handlers: plugged(devices, serialPrompts(devices), undefined, guard),
     devices: {
       async open(request) {
-        await identifiedUid(request.stamp);
+        await demandUid(request.stamp, 'devices');
         return devices.devices.open(request);
       },
     },

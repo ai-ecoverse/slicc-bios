@@ -20,9 +20,10 @@ import {
   validPgid,
   withoutArgv,
 } from './approvals-run.js';
+import { whyNot } from './rights.js';
 import { told } from './tabs.js';
 import { fromGuest, runTags } from './tags.js';
-import { connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
+import { connectionLabel } from './users.js';
 
 export {
   DEFAULT_MAX_AGE,
@@ -62,7 +63,10 @@ export function requester(stamp) {
   return { kind: 'user', name: user };
 }
 
-const unidentifiedSudo = () => ({ answer: 'deny', message: `sudo: ${UNIDENTIFIED}` });
+function noSudo(req) {
+  const why = whyNot(req, 'sudo');
+  return why && { answer: 'deny', message: `sudo: ${why}` };
+}
 
 export const BIOS_APPROVAL = 'bios:';
 
@@ -868,7 +872,8 @@ export function createApprovals({
       await adoptAll(ctx);
     },
     async approve(req, { signal } = {}) {
-      if (unidentified(req)) return unidentifiedSudo();
+      const denied = noSudo(req);
+      if (denied) return denied;
       return wait(approval(req, nameOf), signal, replayOf(req)).then((decision) => {
         if (decision !== 'once') return 'deny';
         return req.timestamp === true ? { answer: 'once', timestamp: true } : 'once';
@@ -900,7 +905,8 @@ export function routeSudo({
   debug = globalThis,
 }) {
   return async (req, options = {}) => {
-    if (unidentified(req)) return unidentifiedSudo();
+    const denied = noSudo(req);
+    if (denied) return denied;
     const stand = debug.sliccKernelDebug === true ? debug.sliccSudoAgent : undefined;
     const owner = stand ?? agent();
     const takes = fromGuest(req) ? namesGuests : judges;

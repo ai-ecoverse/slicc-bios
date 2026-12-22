@@ -358,6 +358,7 @@ await step('seed', async () => {
     'releases.js',
     'remote.js',
     'requests.js',
+    'rights.js',
     'rule-keeper.js',
     'runtime-net.js',
     'runtime-project.js',

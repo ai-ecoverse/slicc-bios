@@ -1,10 +1,10 @@
 import { vaultCause } from './causes.js';
 import { kernelOAuthOp, oauthError, oauthRelay } from './kernel-oauth.js';
 import { policyDependent } from './policy.js';
+import { whyNot } from './rights.js';
 import { ScrubWorkers } from './scrub-receipts.js';
 import { askRelay } from './secrets.js';
 import { production } from './site.js';
-import { UNIDENTIFIED, unidentified } from './users.js';
 
 export const VAULT = 'https://vault.sliccy.ai';
 export const PREVIEW = 'https://vault-preview.sliccy.ai';
@@ -478,8 +478,9 @@ function restrictedSealed(rest, policyReady, framed) {
 
 function identifiedRelay(relay) {
   return async (req, context) => {
-    if (!unidentified(req?.caller)) return relay(req, context);
-    return kernelOAuthOp(req?.op) ? oauthError('EACCES') : refusal('EACCES', UNIDENTIFIED);
+    const why = whyNot(req?.caller, 'vault');
+    if (!why) return relay(req, context);
+    return kernelOAuthOp(req?.op) ? oauthError('EACCES') : refusal('EACCES', why);
   };
 }
 

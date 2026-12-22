@@ -1,4 +1,4 @@
-import { UNIDENTIFIED } from './users.js';
+import { DENIALS } from './rights.js';
 
 const ERRNO = new Set([
   'EINVAL',
@@ -66,7 +66,7 @@ export const FORWARD_CAUSES = {
   ...VAULT_CAUSES,
   'protocol-version':
     "the kernel asked in a forwarding protocol this SLICC doesn't speak; update SLICC",
-  unidentified: UNIDENTIFIED,
+  ...DENIALS,
   'body-framing': 'the kernel framed the request body inconsistently',
   'vault-reply': "SLICC's vault answered in a form this SLICC doesn't take; reload SLICC",
   'vault-error': "SLICC's vault rejected the forwarding call",

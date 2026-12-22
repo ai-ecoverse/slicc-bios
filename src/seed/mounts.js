@@ -1,5 +1,6 @@
 import { attachKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel';
 import { plainName } from './link.js';
+import { whyNot } from './rights.js';
 import { told } from './tabs.js';
 import { enforced, PROTECTED } from './update.js';
 import { keepMounts, underProtected } from './users.js';
@@ -594,6 +595,7 @@ export function createFolders({
   }
 
   async function allow(req) {
+    if (req.caller && whyNot(req.caller, 'mounts')) return false;
     const hostfs = req.op === 'mount' && req.type === 'hostfs';
     const link = hostfs && !fromCrest(req) && linked?.claims(req.source);
     if (hostfs && !link) return false;

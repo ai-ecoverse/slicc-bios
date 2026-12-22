@@ -29,7 +29,7 @@ export function upgraded(url) {
 const tagsOf = (stamp) => stamp.tags ?? (stamp.tag ? [stamp.tag] : []);
 
 export function guestTransport(transport, guest) {
-  const fetch = (request, owner, stamp) =>
+  const fetch = (request, owner, stamp, caller) =>
     guest(owner, stamp)
       ? transport.fetch(
           {
@@ -38,9 +38,10 @@ export function guestTransport(transport, guest) {
             headers: [...(request.headers ?? [])].filter(([name]) => !advisory(name)),
           },
           owner,
-          stamp
+          stamp,
+          caller
         )
-      : transport.fetch(request, owner, stamp);
+      : transport.fetch(request, owner, stamp, caller);
   return new Proxy(transport, {
     get(target, key) {
       if (key === 'fetch') return fetch;

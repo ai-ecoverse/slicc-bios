@@ -56,7 +56,7 @@ The agent installs in the background into `/opt/agent`, so boot never waits for 
 
 ### sudo and approvals
 
-Your terminals are root; agents aren't. SLICC refuses to act for an agent process whose connection it can't identify. When a cone runs `sudo`, the agent's judge decides or asks you in Approvals (**Deny and stop** also ends its turn); without a running agent, SLICC asks you itself. Scoops can't `sudo`. A person's approval lasts 5 minutes in that terminal, as in sudo(8). `slicc-denials` summarizes what the kernel refused.
+Your terminals are root; agents aren't. SLICC refuses to act for an agent process whose connection it can't identify. User names that start with `dream-` or `guest-` are reserved: SLICC gives their programs no `sudo`, no secrets, no network and nothing else. When a cone runs `sudo`, the agent's judge decides or asks you in Approvals (**Deny and stop** also ends its turn); without a running agent, SLICC asks you itself. Scoops can't `sudo`. A person's approval lasts 5 minutes in that terminal, as in sudo(8). `slicc-denials` summarizes what the kernel refused.
 
 **Always** writes a rule to `/etc/sudoers.d/`; a cone with guests asks every time instead.
 
