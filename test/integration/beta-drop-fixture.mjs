@@ -20,7 +20,8 @@ const DROPS = /^beta:(replaced|caught-up|removed):/;
 
 const FETCH = globalThis.fetch;
 
-const integrity = (version) => `sha512-${Buffer.from(`slicc-agent ${version}`).toString('base64')}`;
+export const integrity = (version) =>
+  `sha512-${Buffer.from(`slicc-agent ${version}`).toString('base64')}`;
 
 export const lockOf = (version) =>
   `lockfileVersion: '9.0'\n\npackages:\n\n  '${NAME}@${version}':\n    resolution: {integrity: ${integrity(version)}}\n`;
@@ -168,7 +169,8 @@ export async function seven(t, before) {
   updates.handle('retry', () => world.offer());
   world.betas = createBetas({
     storage,
-    root: directory(files),
+    root: before?.root ?? directory(files),
+    certs: before?.certs,
     kernel: async () => before?.kernel ?? null,
     fetcher: before?.fetcher,
     updates,
