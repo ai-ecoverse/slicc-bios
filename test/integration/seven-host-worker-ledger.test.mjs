@@ -168,6 +168,61 @@ test('an exclusive writer bars SW ledger open, tamper transactions and the match
   }
 });
 
+test('a refused UI import waits for its own repair navigation, not another tab’s', {
+  timeout: 10000,
+}, async (t) => {
+  await reset();
+  const running = await start();
+  const path = '/os/os.js';
+  const log = '/var/log/slicc/integrity.log';
+  files.set(path, 'changed');
+  files.set(log, '');
+  await ledger.record('repair-probe', [{ path, size: 1, sha256: hash('x') }]);
+  await ledger.bump('os');
+  const visits = [];
+  const tabs = ['importer', 'other'].map((id) => {
+    const { promise, resolve, reject } = Promise.withResolvers();
+    return {
+      id,
+      url: new URL(`/os/#${id}`, SCRIPT).href,
+      resolve,
+      reject,
+      navigate(to) {
+        visits.push(to);
+        return promise;
+      },
+    };
+  });
+  self.clients.matchAll = async () => tabs;
+  t.after(async () => {
+    for (const tab of tabs) tab.resolve();
+    delete self.clients.matchAll;
+    files.delete(path);
+    files.delete(log);
+    await ledger.forget('repair-probe');
+  });
+  const request = new Request(new URL(path, SCRIPT));
+  Object.defineProperty(request, 'destination', { value: 'script' });
+  const replies = [];
+  const imported = running
+    .fetchFile(path, { clientId: 'importer', request })
+    .then((reply) => replies.push(reply));
+  await eventually(() =>
+    assert.deepEqual(
+      visits,
+      tabs.map(({ id }) => new URL(`/?restore#${id}`, SCRIPT).href)
+    )
+  );
+  const refusal = await running.request(path, { clientId: 'importer' });
+  assert.equal(refusal.status, 500);
+  assert.deepEqual(replies, []);
+  tabs[0].reject(new DOMException('navigation cancelled', 'AbortError'));
+  await imported;
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].status, 500);
+  assert.equal(await replies[0].text(), `sw: ${path} was changed after SLICC installed it\n`);
+});
+
 test('a missing file that already needed repair records stopped and appends its log', async () => {
   await reset();
   const running = await start();
