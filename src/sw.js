@@ -8,6 +8,7 @@ import { nodeStub } from './sw/stubs.js';
 import { transform } from './sw/transform.js';
 
 import { BROWSERS, freshPin, releaseLock } from './sw/lock.js';
+import { NEEDS_CONNECTION, RESTORE, usable } from './sw/offline.js';
 import { ranged } from './sw/range.js';
 import { AGENT, agentRefused, MCP_CALLBACK } from './sw/seven-agent.js';
 import { onSite, validPolicy } from './sw/seven-rule.js';
@@ -70,6 +71,8 @@ const SCOPE = new URL(self.registration.scope).pathname;
 const BIOS = `/${new URL('./', self.location).pathname.slice(SCOPE.length)}`;
 const BIOS_URL = new URL('./', self.location).href;
 const SHARED = BIOS !== '/';
+const BIOS_PAGES = new Set([BIOS, `${BIOS}index.html`, ...(SHARED ? [BIOS.slice(0, -1)] : [])]);
+const REPAIR_URL = `${BIOS_URL}?${RESTORE}`;
 const own = new Set(
   ['', 'index.html', 'bios.js', 'bios.css', 'installer.js', 'sw.js', 'manifest.json'].map(
     (name) => `${BIOS}${name}`
@@ -167,7 +170,7 @@ async function heal(scope, path) {
   for (const client of windows) {
     const { pathname, hash } = new URL(client.url);
     if (pathname === `${scope}os/` || pathname === `${scope}os/index.html`) {
-      client.navigate(`${BIOS_URL}${hash}`).catch(() => {});
+      client.navigate(`${REPAIR_URL}${hash}`).catch(() => {});
     }
   }
 }
@@ -232,7 +235,7 @@ async function refuse(error, request, scope) {
       return failed(500, `sw: ${error.path} keeps changing, so SLICC stopped restoring it`);
     }
   }
-  if (request.mode === 'navigate') return Response.redirect(BIOS_URL, 302);
+  if (request.mode === 'navigate') return Response.redirect(REPAIR_URL, 302);
   await heal(scope, error.path);
   return failed(500, error.message);
 }
@@ -481,6 +484,15 @@ function answer(request, work, from = '') {
   return Promise.race([served, late]).finally(() => clearTimeout(timer));
 }
 
+async function offline({ searchParams }) {
+  const starts =
+    !searchParams.has(RESTORE) &&
+    (await withWriter(async () => usable({ ledger: await integrity(), read })).catch(() => false));
+  return starts
+    ? Response.redirect(new URL('os/', self.registration.scope).href, 302)
+    : respond(NEEDS_CONNECTION, types.html, 'sw', 503, OFFLINE);
+}
+
 async function kernel(request, controller, port, clientId) {
   const response = await loopback(request, port, {
     clients: self.clients,
@@ -624,9 +636,10 @@ async function serve(request, controller, asker, resulting) {
   const base = scope.replace(/\/$/, '');
   const network = async () => {
     const response = await fetch(request, { signal: controller.signal }).catch((error) => {
+      if (request.mode === 'navigate' && BIOS_PAGES.has(asked)) return null;
       throw new Unfetched(error.message);
     });
-    return watched(response, request, controller, client);
+    return response ? watched(response, request, controller, client) : offline(url);
   };
   const refusal = await agentRefused(asked, self.location, readPolicy);
   if (refusal) return failed(refusal.status, refusal.text);

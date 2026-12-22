@@ -336,7 +336,7 @@ test("on a shared origin, sign-in goes through six's relay, the tray hub through
   );
   assert.equal(
     trip,
-    `${origin}/7/#x`,
+    `${origin}/7/?restore#x`,
     'a page that lost its worker goes back through seven’s BIOS, not six'
   );
   assert.deepEqual(page.errors, []);
