@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { after } from 'node:test';
 import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
@@ -103,13 +104,19 @@ async function answer(body) {
 
 export const chrome = await launch({ intercept: [], agent: true, timeout: 60000 });
 
+const BUILT = 'https://registry.npmjs.org/@ai-ecoverse/slicc-agent/-/slicc-agent-10.99.0.tgz';
+const built = await readFile(new URL('./fixtures/agent-probe/agent.tgz', import.meta.url));
+
 const llm = await fakeLlm(chrome.cdp, {
-  hosts: [BEDROCK],
-  answer: async (_request, body) => ({
-    status: 200,
-    headers: [['content-type', 'application/vnd.amazon.eventstream']],
-    body: await answer(body),
-  }),
+  hosts: [BEDROCK, BUILT],
+  answer: async (request, body) =>
+    request.url === BUILT
+      ? { status: 200, headers: [['content-type', 'application/octet-stream']], body: built }
+      : {
+          status: 200,
+          headers: [['content-type', 'application/vnd.amazon.eventstream']],
+          body: await answer(body),
+        },
 });
 
 after(async () => {
