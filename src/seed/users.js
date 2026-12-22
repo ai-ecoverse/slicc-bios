@@ -51,23 +51,9 @@ export function connectionLabel(stamp, user) {
   return tagsOf(stamp)?.find((tag) => fits(tag, user));
 }
 
-export function unidentified(stamp, needsLabel = false) {
-  const user = stamp?.user;
-  const tags = tagsOf(stamp);
-  if (typeof user !== 'string' || !user || !tags) return true;
-  return (needsLabel || agentFor(user) !== null) && !tags.some((tag) => fits(tag, user));
-}
-
-export function identified(stamp) {
-  if (unidentified(stamp)) throw new DOMException(UNIDENTIFIED, 'NotAllowedError');
-}
-
-export async function identifiedUid(stamp, captureMessage) {
-  const uid = stamp?.uid;
-  const user =
-    uid === 0 ? 'root' : (await directory?.list())?.find((entry) => entry.uid === uid)?.name;
-  if (unidentified({ ...stamp, user }, !!captureMessage && uid !== 0))
-    throw new DOMException(captureMessage ?? UNIDENTIFIED, 'NotAllowedError');
+export async function userOf(uid) {
+  if (uid === 0) return 'root';
+  return (await directory?.list())?.find((entry) => entry.uid === uid)?.name;
 }
 
 function refused(text) {

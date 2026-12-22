@@ -1,5 +1,6 @@
+import { whyNot } from './rights.js';
 import { followerDevice, fromGuest, session, tagsOf } from './tags.js';
-import { agentFor, connectionLabel, UNIDENTIFIED, unidentified } from './users.js';
+import { agentFor, connectionLabel } from './users.js';
 
 export const REST_MS = 10_000;
 export const DISMISSED_ASK = 'another request was just dismissed';
@@ -34,7 +35,6 @@ function guestAsker(own, label) {
 }
 
 export function askedBy(caller, device = () => undefined) {
-  if (unidentified(caller)) return null;
   const { user } = caller;
   const own = agentFor(user);
   const tags = tagsOf(caller);
@@ -99,8 +99,9 @@ export function askRelay({ call, device = () => undefined, shows = () => true, r
     };
     signal?.addEventListener?.('abort', leave, { once: true });
     try {
+      const why = whyNot(caller, 'vault');
+      if (why) return refusal('EACCES', why);
       const requester = askedBy(caller, device);
-      if (!requester) return refusal('EACCES', UNIDENTIFIED);
       const { reply } = await call(
         'sealed',
         { req: askOf(req, requester), stamp: caller },

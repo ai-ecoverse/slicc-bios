@@ -8,13 +8,22 @@ export function labelsOf(stamp) {
   return Array.isArray(tags) && (tag === undefined || tag === tags[0]) ? tags : null;
 }
 
+function parsed(tag) {
+  try {
+    return JSON.parse(tag);
+  } catch {
+    return null;
+  }
+}
+
 export function tagsOf(stamp) {
-  return labelsOf(stamp)?.map((tag) => {
-    try {
-      return JSON.parse(tag);
-    } catch {
-      return null;
-    }
+  return labelsOf(stamp)?.map(parsed);
+}
+
+export function agentsIn(stamp) {
+  return [stamp?.tag, stamp?.tags].flat().flatMap((tag) => {
+    const { kind, agentId } = parsed(tag) ?? {};
+    return kind === 'agent' && typeof agentId === 'string' ? [agentId] : [];
   });
 }
 

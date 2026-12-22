@@ -1,6 +1,7 @@
 import { datagrams } from './link-udp.js';
 import { hasPlaceholder, SEALED } from './placeholders.js';
 import { checkRedirect, redirectMode } from './redirects.js';
+import { whyNot } from './rights.js';
 
 export const KERNEL_NAMES = ['emscripten', 'slicc', 'wasmer.sh'];
 const LOOPBACK = new Set(['localhost', '::1']);
@@ -202,6 +203,13 @@ function honorsRedirect(traits, mode) {
   );
 }
 
+const forbidden = (why) => Object.assign(new Error(why), { code: 'EACCES', status: 403 });
+
+function permit(caller, right, refuse) {
+  const why = caller && whyNot(caller, right);
+  if (why) throw refuse(why);
+}
+
 async function routedFetch(request, stamp, context) {
   const { base, credentialed, protectedUrl, httpCarrier, scrubbing } = context;
   if (hasPlaceholder(request))
@@ -348,8 +356,9 @@ export function createExitRouter({
             ...(about ? { exit: about } : {}),
           };
         },
-        fetch: (request, owner, stamp) =>
-          routedFetch(request, stamp, {
+        async fetch(request, owner, stamp, caller) {
+          permit(caller ?? stamp, 'http', forbidden);
+          return routedFetch(request, stamp, {
             base,
             credentialed,
             protectedUrl,
@@ -358,8 +367,10 @@ export function createExitRouter({
             own,
             exits,
             onChange: router.onChange,
-          }),
-        async websocket(request) {
+          });
+        },
+        async websocket(request, owner, caller) {
+          permit(caller, 'websocket', forbidden);
           if (sealed(request))
             throw Object.assign(new Error(NO_SEALED_WEBSOCKET), { code: 'EACCES', status: 502 });
           const exit = httpCarrier(new URL(request.url).hostname);
@@ -388,7 +399,8 @@ export function createExitRouter({
         remember(forwarded, name);
         return exit.resolve(name, family, signal);
       },
-      async dial({ host, port, signal }) {
+      async dial({ host, port, signal }, caller) {
+        permit(caller, 'dial', unreachable);
         if (reserved(host)) throw unreachable(`no exit carries ${host}`);
         const exit = carrier(host);
         if (!exit) throw unreachable(`no exit carries ${host}`);
@@ -405,7 +417,8 @@ export function createExitRouter({
           close: () => conn.close(),
         };
       },
-      async udp({ family, signal }) {
+      async udp({ family, signal }, caller) {
+        permit(caller, 'udp', unreachable);
         signal?.throwIfAborted();
         return routedUdp({ family, signal }, (host) => (reserved(host) ? null : carrier(host)));
       },
