@@ -23,6 +23,7 @@ const bucket = 'slicc-bios';
 const root = fileURLToPath(new URL('../src/', import.meta.url));
 const reserved = new Set(['seven', 'www', 'lease-pilot']);
 const GATE = 'seed/lease-build.js';
+const ANNOUNCES = /^(?:bios\.js|sw\.js|packages\/.+)$/;
 const SHIPPED = Buffer.from('export const LEASE_PRODUCT_VERSION = 1;\n');
 const OPEN = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -182,15 +183,22 @@ export async function r2(token, fetcher = fetch) {
   return async (method, key, body) => {
     const url = `${S3}/${key.split('/').map(encodeURIComponent).join('/')}`;
     const signed = await client.sign(url, { method, body });
-    const reply = await fetcher(signed);
+    const reply = await fetcher(signed).catch((error) => {
+      throw new Transient(`${method} ${key}: ${error.message}`);
+    });
     if (method === 'GET' && reply.status === 404) return null;
     const failed = `${method} ${key}: ${reply.status}`;
-    if (method === 'GET' && (reply.status === 429 || reply.status >= 500)) {
+    if (reply.status === 429 || reply.status >= 500) {
       throw new Transient(failed, waitOf(reply.headers.get('retry-after')));
     }
     if (!reply.ok) throw new Error(failed);
     return reply;
   };
+}
+
+function stage(file) {
+  if (file === OS_RELEASE) return 2;
+  return ANNOUNCES.test(file) ? 1 : 0;
 }
 
 export async function publishSeven({
@@ -199,7 +207,8 @@ export async function publishSeven({
   parallel = 8,
   root: dir = root,
   sleep = delay,
-  release = osRelease,
+  version = env.RELEASE_VERSION,
+  release = () => osRelease({ version }),
 } = {}) {
   const width = lanes(parallel);
   const upload = released(checked(dir), release());
@@ -209,23 +218,52 @@ export async function publishSeven({
   const { branch: owner = 'main', files: before = [] } = manifest ? await manifest.json() : {};
   if (owner !== 'main') throw new Error(`seven.sliccy.ai serves ${owner}, not main`);
   listed(before, 'seven.json');
-  const queue = [...upload];
-  const put = async () => {
-    for (let entry = queue.shift(); entry; entry = queue.shift()) {
-      await object('PUT', `seven/${entry.file}`, verified(entry));
+  const puts = upload.map((entry) => ({
+    method: 'PUT',
+    key: `seven/${entry.file}`,
+    body: () => verified(entry),
+    at: stage(entry.file),
+  }));
+  const gone = before.filter((file) => !current.includes(file));
+  const stages = [
+    ...[0, 1, 2].map((at) => puts.filter((put) => put.at === at)),
+    gone.map((file) => ({ method: 'DELETE', key: `seven/${file}` })),
+    [
+      {
+        method: 'PUT',
+        key: 'seven.json',
+        body: () => JSON.stringify({ branch: 'main', files: current }),
+      },
+    ],
+  ];
+  const failed = [];
+  for (const [at, requests] of stages.entries()) {
+    const queue = [...requests];
+    const send = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const { method, key, body } = next;
+        await retried(() => object(method, key, body?.()), sleep, UPLOAD_DELAYS).catch((error) =>
+          failed.push(error.message)
+        );
+      }
+    };
+    await Promise.all(Array.from({ length: width }, send));
+    if (failed.length > 0) {
+      const held = stages
+        .slice(at + 1)
+        .flatMap((later) => later.map(({ method, key }) => `${method} ${key}`));
+      throw new Error(
+        `seven is only partly published. Failed: ${failed.join(', ')}.${held.length > 0 ? ` Not tried: ${held.join(', ')}.` : ''}`
+      );
     }
-  };
-  await Promise.all(Array.from({ length: width }, put));
-  for (const file of before.filter((file) => !current.includes(file))) {
-    await object('DELETE', `seven/${file}`);
   }
-  await object('PUT', 'seven.json', JSON.stringify({ branch: 'main', files: current }));
   return 'https://seven.sliccy.ai/';
 }
 
 export const ROUTE = 'https://seven.sliccy.ai/api/publish';
 export const AUDIENCE = 'https://sliccy.ai';
 export const RETRY_DELAYS = Object.freeze([1_000, 3_000]);
+const UPLOAD_DELAYS = Object.freeze([1_000, 3_000, 5_000, 10_000]);
 const PATIENCE = 30_000;
 
 class Transient extends Error {
@@ -240,14 +278,14 @@ function waitOf(retryAfter) {
   return Math.min(Number(retryAfter) * 1_000, PATIENCE);
 }
 
-async function retried(attempt, sleep) {
+async function retried(attempt, sleep, delays = RETRY_DELAYS) {
   for (let tried = 1; ; tried += 1) {
     try {
       return await attempt();
     } catch (error) {
       if (!(error instanceof Transient)) throw error;
-      if (tried > RETRY_DELAYS.length) throw new Error(`${error.message} after ${tried} attempts`);
-      await sleep(Math.max(RETRY_DELAYS[tried - 1], error.wait));
+      if (tried > delays.length) throw new Error(`${error.message} after ${tried} attempts`);
+      await sleep(Math.max(delays[tried - 1], error.wait));
     }
   }
 }
