@@ -149,11 +149,19 @@ async function stopped(page, { what, command, written, after, notes, link, first
     const listed = await sh(page, 'cd /home/cone && memory dreams', 'cone');
     throw new Error(`${error.message}; memory dreams: ${listed}`);
   });
+  const from = Date.now();
   await restart(page, { link, root, first });
+  const up = Date.now();
+  const mounts = await sh(
+    page,
+    'while read -r at; do case $at in *laptop*) echo "$at" ;; esac; done < /proc/mounts'
+  );
   const { state, note } = await ended(page, root);
+  const took = `restarted in ${up - from} ms, ended ${Date.now() - up} ms later`;
   const now = await filesIn(dir);
   const got = await outcome(page, { before, after, now, note });
   console.log(`stopped at ${size} bytes of ${written}, the ${first} back first: ${state}, ${got}`);
+  console.log(`${took}; ${mounts.trim()}; memory dreams: ${note}`);
   assert.ok(ALLOWED.includes(got), got);
   await dreamsOn(page, { root, dir });
 }
