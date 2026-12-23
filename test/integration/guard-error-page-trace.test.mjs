@@ -1,7 +1,43 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import set from '@ai-ecoverse/slicc-browsers/guard-vectors.json' with { type: 'json' };
-import { errorPageTrace, tracesErrorPage } from './guard-error-page-trace.mjs';
+import { archiveErrorPage, errorPageTrace, tracesErrorPage } from './guard-error-page-trace.mjs';
+
+test('the linked fragment keeps only its failed diagnostics across immediate retries and workflow attempts, outside the flake verdict', (t) => {
+  const temp = mkdtempSync(join(tmpdir(), 'guard-trace-'));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const row = { id: 'C8.protected-error-page.fragment', target: 'seven', variant: 'prompt' };
+  const save = (attempt, retry, withheld, method) =>
+    archiveErrorPage(
+      'link',
+      {
+        ...row,
+        observations: { guarded: { preEnabledEventsWithheld: withheld } },
+      },
+      { events: [{ method }] },
+      { RUNNER_TEMP: temp, GITHUB_RUN_ATTEMPT: attempt, SLICC_TEST_RETRY: retry }
+    );
+  save('1', '', false, 'DOM.documentUpdated');
+  save('1', '1', false, 'Runtime.executionContextsCleared');
+  save('2', '', false, 'Log.entryAdded');
+  save('2', '1', true, 'Page.frameNavigated');
+  const dir = join(temp, 'slicc-flaky', 'failed');
+  const kept = readdirSync(dir)
+    .sort()
+    .map((name) => {
+      const { failed, attempt, trace } = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      assert.deepEqual(failed, []);
+      return [name, attempt, trace.events[0].method];
+    });
+  assert.deepEqual(kept, [
+    ['c8-fragment-1-initial.json', 1, 'DOM.documentUpdated'],
+    ['c8-fragment-1-retry.json', 1, 'Runtime.executionContextsCleared'],
+    ['c8-fragment-2-initial.json', 2, 'Log.entryAdded'],
+  ]);
+});
 
 test('all error-page vectors, including both sticky and non-sticky fragments, select the trace', () => {
   assert.deepEqual(
