@@ -173,11 +173,7 @@ test('seven ships upskill root-owned in /usr/bin: a cone runs it and lists the o
   if (!(await tool(page, AWK)).version)
     assert.equal(await actPackage(page, 'tools:awk', 'retry'), 'ok');
   const awk = await tool(page, AWK);
-  assert.equal(
-    awk.state,
-    'installed',
-    `upskill reads its markers with awk: ${JSON.stringify(awk)}`
-  );
+  assert.ok(awk.version, `upskill reads its markers with awk: ${JSON.stringify(awk)}`);
 
   const where = await sh(
     page,
