@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { boot, eventually, run, screen, shows } from './bios.mjs';
-import { browser, chrome, define, elsewhere, opfsFile } from './browser-port-fixture.mjs';
+import {
+  browser,
+  chrome,
+  cli,
+  define,
+  elsewhere,
+  opfsFile,
+  paintInFront,
+  shell,
+} from './browser-port-fixture.mjs';
 import { countColor, decodePng } from './png.mjs';
 
 const automation = (page) =>
@@ -174,11 +183,20 @@ test('a browser that attests holdsDocuments paints past a listed frame, takes in
     controlTree.includes(control.href),
     `unguarded, the browser's frame tree shows the marker document committed: ${JSON.stringify(controlTree)}`
   );
-  await run(
+  const went = await shell(
     page,
-    `playwright-cli --runtime devtools open about:blank && playwright-cli --runtime devtools goto ${outer.href} && playwright-cli --runtime devtools screenshot --filename=/tmp/framed.png; echo painted-$?`
+    'framed-open',
+    `${cli} open about:blank && ${cli} goto ${outer.href} && ${cli} tab-list`,
+    60000
   );
-  await stage('painted-0');
+  assert.equal(went.code, 0, went.out);
+  const index = /^(\d+): .*framed-outer\.html/m.exec(went.out)?.[1];
+  assert.ok(index, went.out);
+  const shot = `${cli} screenshot --filename=/tmp/framed.png`;
+  const first = await shell(page, 'framed-shot', shot, 18000);
+  t.diagnostic(`ordinary screenshot behind seven: exit ${first.code}: ${first.out}`);
+  if (first.code !== 0)
+    await paintInFront(page, { index, shot, refused: first.out, file: '/tmp/framed.png' });
   const framedPixels = colors(await opfsFile(page, '/tmp/framed.png'));
   assert.ok(
     framedPixels.ordinary > MIN_PIXELS && framedPixels.marker === 0,
