@@ -15,6 +15,8 @@ export const LABEL = 'Anna';
 
 const REFUSED = 'This guest link isn’t valid any more.';
 
+export const EARLIER = { asked: 'Plan the surprise party', answer: 'The cake comes at noon.' };
+
 const EVENTS = [['content-type', 'application/vnd.amazon.eventstream']];
 
 const stream = (blocks, stopReason) =>
@@ -114,12 +116,17 @@ const llm = await fakeLlm(owners.cdp, {
     if (turn.tools && says('Look around')) {
       holding = true;
       await held;
-      return { status: 200, headers: EVENTS, body: runs('guest-look', 'ls /') };
+      return {
+        status: 200,
+        headers: EVENTS,
+        body: runs('guest-look', 'ls / && echo seen-$((40 + 2))'),
+      };
     }
     if (turn.tools && says('Use sudo'))
       return { status: 200, headers: EVENTS, body: runs('guest-sudo', 'sudo ls -la /etc') };
     if (says('Not a steer'))
       return { status: 200, headers: EVENTS, body: spoken('Got the follow-up from Anna.') };
+    if (says(EARLIER.asked)) return { status: 200, headers: EVENTS, body: spoken(EARLIER.answer) };
     if (says('Hello from Anna'))
       return { status: 200, headers: EVENTS, body: spoken('Nice to meet you, Anna.') };
     return { status: 200, headers: EVENTS, body: spoken('Hello from the owner.') };
@@ -179,6 +186,26 @@ export const guestSaid = (page) =>
     const { agent } = document.querySelector('slicc-chat').model ?? {};
     return agent ? JSON.stringify(agent.messages(agent.active())) : '';
   });
+
+export async function guestSeesFromInvitation(guest) {
+  await guest.until(() => {
+    const { shadowRoot } = document.querySelector('slicc-chat');
+    const line = shadowRoot.querySelector('.notice[data-id="earlier"]')?.textContent;
+    return line?.includes('The conversation began earlier.') && !shadowRoot.querySelector('.older');
+  });
+  const page = await guest.evaluate(() => {
+    const text = (root) =>
+      [...root.querySelectorAll('*')]
+        .map((element) => (element.shadowRoot ? text(element.shadowRoot) : ''))
+        .join(' ') + root.textContent;
+    return text(document.querySelector('slicc-chat').shadowRoot);
+  });
+  assert.match(page, /Welcome, Anna/);
+  const seen = { model: await guestSaid(guest), page };
+  for (const [where, text] of Object.entries(seen))
+    for (const earlier of Object.values(EARLIER))
+      assert.ok(!text.includes(earlier), `the guest’s ${where} has “${earlier}”`);
+}
 
 export async function shootGuest(page, name) {
   const capture = async (file, clip) => {

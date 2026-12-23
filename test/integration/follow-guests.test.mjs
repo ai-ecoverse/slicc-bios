@@ -6,9 +6,10 @@ import {
   asked,
   closeAnswered,
   deep,
+  EARLIER,
   guestFollows,
   guestProbes,
-  guestSaid,
+  guestSeesFromInvitation,
   guestSudo,
   guests,
   KEY,
@@ -142,7 +143,19 @@ async function rulesAfter({ cone, owner }) {
   assert.deepEqual(owner.errors, []);
 }
 
-test('the owner invites a guest to a live cone; the guest chats through a seat link, can’t drive the cone or reach other streams, a follower sees the seat, and Revoke ends it at once', {
+async function ownerSays(owner, text, answer) {
+  await owner.evaluate((words) => {
+    const { agent } = document.querySelector('slicc-app').model;
+    void agent.send(agent.active(), words);
+  }, text);
+  await owner.until((words) => {
+    const { agent } = document.querySelector('slicc-app').model;
+    const id = agent.active();
+    return !agent.busy(id) && JSON.stringify(agent.messages(id)).includes(words);
+  }, answer);
+}
+
+test('the owner invites a guest to a live cone; the guest sees the chat from the invitation on and chats through a seat link, can’t drive the cone or reach other streams, a follower sees the seat, and Revoke ends it at once', {
   timeout: 40 * 60 * 1000,
 }, async (t) => {
   const hub = await startHub();
@@ -171,14 +184,7 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
     () => document.querySelector('slicc-app').model.network.status().links?.sync === 'ready'
   );
 
-  await owner.evaluate(() => {
-    const { agent } = document.querySelector('slicc-app').model;
-    void agent.send(agent.active(), 'Welcome, Anna');
-  });
-  await owner.until(() => {
-    const { agent } = document.querySelector('slicc-app').model;
-    return JSON.stringify(agent.messages(agent.active())).includes('Hello from the owner.');
-  });
+  await ownerSays(owner, EARLIER.asked, EARLIER.answer);
   const cone = await owner.evaluate(() => {
     const { agent } = document.querySelector('slicc-app').model;
     return { id: agent.active(), name: agent.list().find((a) => a.id === agent.active()).name };
@@ -239,6 +245,7 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
     !(await owner.evaluate(() => JSON.stringify({ ...localStorage }))).includes('/join/g1'),
     'the owner keeps no seat link'
   );
+  await ownerSays(owner, 'Welcome, Anna', 'Hello from the owner.');
 
   await guest.goto(`/${seatAt.hash}`);
   await guest.until(() => location.pathname === '/os/join.html' && !location.hash);
@@ -272,7 +279,11 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
         ?.textContent === 'From the host'
     );
   });
-  assert.match(await guestSaid(guest), /Hello from the owner\./);
+  await guest.until(() => {
+    const { agent } = document.querySelector('slicc-chat').model;
+    return JSON.stringify(agent.messages(agent.active())).includes('Hello from the owner.');
+  });
+  await guestSeesFromInvitation(guest);
   assert.deepEqual(
     await guest.evaluate(() => {
       const { model } = document.querySelector('slicc-chat');
@@ -370,6 +381,11 @@ test('the owner invites a guest to a live cone; the guest chats through a seat l
 
   const { probe, coneState, agentsBefore } = await guestProbes({ guest, hubSeat, owner });
   await ownerSteers({ agentsBefore, cone, coneState, guest, owner, probe });
+  await guest.until(() => {
+    const { agent } = document.querySelector('slicc-chat').model;
+    return JSON.stringify(agent.messages(agent.active())).includes('seen-42');
+  });
+  await guestSeesFromInvitation(guest);
 
   await guestRules({ cone, guest, owner });
 
