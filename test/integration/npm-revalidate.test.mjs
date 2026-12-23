@@ -5,8 +5,8 @@ import { pickTransport } from '../../src/seed/transport.js';
 
 const NPM = 'https://registry.npmjs.org/@ai-ecoverse%2fwasm-xxd';
 const FIXED = [
-  'https://registry.npmjs.org/@ai-ecoverse/wasm-xxd/-/wasm-xxd-9.2.1192-1.tgz',
-  'https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fwasm-xxd@9.2.1192-1',
+  'https://registry.npmjs.org/@example/tool/-/tool-1.2.3.tgz',
+  'https://registry.npmjs.org/-/npm/v1/attestations/@example%2ftool@1.2.3',
 ];
 const ELSEWHERE = [
   'https://registry.npmjs.org.example.test/x',
