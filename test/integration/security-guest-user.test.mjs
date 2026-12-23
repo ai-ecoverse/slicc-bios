@@ -17,51 +17,82 @@ import {
   WORK,
 } from './security-guest-user-fixture.mjs';
 
-const NO_INTERNET = "Programs a guest starts can't go online in SLICC.";
+const RETRIES = 'pnpm_config_fetch_retries';
+const KERNELS = [
+  {
+    kernel: 'a kernel that connects without a network',
+    without: [],
+    http: /ENETUNREACH|^fetch failed$/,
+  },
+  {
+    kernel: 'an earlier kernel',
+    without: ['connect-network-false'],
+    http: /^Programs a guest starts can't go online in SLICC\.$/,
+  },
+];
 const ALL_RULE = 'NOPASSWD ALL Cmnd *\n';
 
-test('a guest’s programs run as a kernel user of their own, without sudo, crontabs and the network, and may ask for captures', async (t) => {
-  const { kernel, source, client, run, seat, seen } = await guestKernel(t);
-  await kernel.writeFile('/etc/sudoers.d/owner', ALL_RULE);
-  await seat();
-  const { uid, home, groups } = await source.users.add(SPEC);
-  assert.equal(home, `/home/${GUEST}`);
-  assert.deepEqual([groups.includes(27), await groupsOf(kernel, GUEST)], [false, ['users']]);
-  const guest = await client(WORK);
-  assert.equal((await run(guest, ['who'])).stdout, GUEST);
-  const { mode, uid: owner } = await guest.fs.stat(home);
-  assert.deepEqual([mode & 0o7777, owner], [0o700, uid]);
-  const cone = await client({ user: 'cone', agentId: 'cone:cone' });
-  await assert.rejects(cone.fs.readdir(home), { code: 'EACCES' });
-  assert.equal((await run(cone, ['sudo', '-n', 'who'])).stdout, 'root');
+for (const { kernel: name, without, http } of KERNELS) {
+  test(`a guest’s programs run as a kernel user of their own, without sudo, crontabs and the network, and may ask for captures, with ${name}`, async (t) => {
+    const { kernel, source, client, run, seat, seen } = await guestKernel(t, { without });
+    await kernel.writeFile('/etc/sudoers.d/owner', ALL_RULE);
+    await seat();
+    const { uid, home, groups } = await source.users.add(SPEC);
+    assert.equal(home, `/home/${GUEST}`);
+    assert.deepEqual([groups.includes(27), await groupsOf(kernel, GUEST)], [false, ['users']]);
+    const guest = await client(WORK);
+    assert.equal((await run(guest, ['who'])).stdout, GUEST);
+    const { mode, uid: owner } = await guest.fs.stat(home);
+    assert.deepEqual([mode & 0o7777, owner], [0o700, uid]);
+    const cone = await client({ user: 'cone', agentId: 'cone:cone' });
+    await assert.rejects(cone.fs.readdir(home), { code: 'EACCES' });
+    assert.equal((await run(cone, ['sudo', '-n', 'who'])).stdout, 'root');
 
-  const said = JSON.parse((await run(guest, ['reach', ...KINDS])).stdout);
-  assert.equal(said.http, NO_INTERNET);
-  assert.equal(said['capture.screen'], 'answered');
-  assert.match(said['open.url'], /EACCES/);
-  const sudo = await run(guest, ['sudo', '-n', 'who']);
-  assert.deepEqual([sudo.status, sudo.stdout], [1, '']);
-  const crontab = await run(guest, ['crontab', '-'], { stdin: '* * * * * who\n' });
-  assert.notEqual(crontab.status, 0);
-  assert.deepEqual([seen.sudo, seen.used], [[], []]);
-});
+    const said = JSON.parse((await run(guest, ['reach', ...KINDS])).stdout);
+    assert.match(said.http, http);
+    assert.equal(said['capture.screen'], 'answered');
+    assert.match(said['open.url'], /EACCES/);
+    const sudo = await run(guest, ['sudo', '-n', 'who']);
+    assert.deepEqual([sudo.status, sudo.stdout], [1, '']);
+    const crontab = await run(guest, ['crontab', '-'], { stdin: '* * * * * who\n' });
+    assert.notEqual(crontab.status, 0);
+    assert.deepEqual([seen.sudo, seen.used], [[], []]);
+  });
 
-test('a program a guest leaves running keeps the guest’s rights after the connection closes', async (t) => {
-  const { kernel, source, client, rootClient, run, seat, seen } = await guestKernel(t);
-  await kernel.writeFile('/etc/sudoers.d/owner', ALL_RULE);
-  await seat();
-  const { home } = await source.users.add(SPEC);
-  const guest = await client(WORK);
-  assert.equal((await run(guest, ['leave'])).status, 0);
-  await eventually(async () => assert.equal(await rootClient.fs.exists(`${home}/waiting`), true));
-  await guest.close();
-  await rootClient.fs.writeFile(`${home}/go`, '');
-  await eventually(async () => assert.equal(await rootClient.fs.exists(`${home}/said`), true));
-  const said = JSON.parse(await rootClient.fs.readText(`${home}/said`));
-  assert.equal(said.http, NO_INTERNET);
-  assert.match(said.sudo, /not allowed/);
-  assert.deepEqual([seen.sudo, seen.used], [[], []]);
-});
+  test(`a program a guest leaves running keeps the guest’s rights after the connection closes, with ${name}`, async (t) => {
+    const { kernel, source, client, rootClient, run, seat, seen } = await guestKernel(t, {
+      without,
+    });
+    await kernel.writeFile('/etc/sudoers.d/owner', ALL_RULE);
+    await seat();
+    const { home } = await source.users.add(SPEC);
+    const guest = await client(WORK);
+    assert.equal((await run(guest, ['leave'])).status, 0);
+    await eventually(async () => assert.equal(await rootClient.fs.exists(`${home}/waiting`), true));
+    await guest.close();
+    await rootClient.fs.writeFile(`${home}/go`, '');
+    await eventually(async () => assert.equal(await rootClient.fs.exists(`${home}/said`), true));
+    const said = JSON.parse(await rootClient.fs.readText(`${home}/said`));
+    assert.match(said.http, http);
+    assert.match(said.sudo, /not allowed/);
+    assert.deepEqual([seen.sudo, seen.used], [[], []]);
+  });
+}
+
+for (const { kernel: name, without } of KERNELS)
+  test(`pnpm doesn’t repeat a guest’s requests on a connection without a network, unless the guest says so, with ${name}`, async (t) => {
+    const { source, client, run, seat } = await guestKernel(t, { without });
+    const preset = without.length ? 'unset' : '0';
+    await seat();
+    await source.users.add(SPEC);
+    const variable = async (who, options) =>
+      (await run(who, ['variable', RETRIES], options)).stdout;
+    const guest = await client(WORK);
+    assert.equal(await variable(guest), preset);
+    assert.equal(await variable(guest, { env: { OTHER: '1' } }), preset);
+    assert.equal(await variable(guest, { env: { [RETRIES]: '2' } }), '2');
+    assert.equal(await variable(await client({ user: 'cone', agentId: 'cone:cone' })), 'unset');
+  });
 
 test('a guest’s connection takes the calls its tools make and refuses every other one', async (t) => {
   const { source, client, run, seat, seen } = await guestKernel(t);

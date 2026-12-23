@@ -8,6 +8,8 @@ export const RESERVED = /^(dream|guest)-/;
 export const SEATS = '/var/lib/slicc/agent/guests';
 const ACCOUNT = { homeMode: 0o700, umask: 0o077 };
 const WORK = { sudo: false };
+const OFFLINE = 'connect-network-false';
+const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
 const READING = { readonly: true, spawn: false, sudo: false };
 const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
 
@@ -66,7 +68,12 @@ function answerTo({ id, nid }, { message, code }) {
   return nid === undefined ? { id, error: message, code } : { net: 'error', nid, message, code };
 }
 
-function filtered(kernelPort, agentId, calls, check) {
+const offlineSpawn = (call) =>
+  call?.op === 'spawn'
+    ? { ...call, options: { ...call.options, env: { ...NO_RETRIES, ...call.options?.env } } }
+    : call;
+
+function filtered(kernelPort, agentId, calls, { check, offline } = {}) {
   const { port1: near, port2: far } = new MessageChannel();
   const refuse = (data, error) => near.postMessage(answerTo(data, error));
   const close = () => {
@@ -75,7 +82,8 @@ function filtered(kernelPort, agentId, calls, check) {
   };
   let leaving = null;
   near.addEventListener('message', ({ data }) => {
-    const call = passed(data, calls);
+    const asked = passed(data, calls);
+    const call = offline ? offlineSpawn(asked) : asked;
     if (call?.op === 'detach') leaving = call.id;
     if (!call) {
       if (data?.id === undefined && data?.nid === undefined) return;
@@ -177,9 +185,9 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     ready(agentId);
     if ((await seated(key)) !== user) throw refused(`${agentId} the files of ${user}`);
     const port = await kernel.connect({ user, tag: agentTag(agentId), ...READING });
-    return filtered(port, agentId, CALLS.reads, async (path) =>
-      readable(kernel, await files(), path)
-    );
+    return filtered(port, agentId, CALLS.reads, {
+      check: async (path) => readable(kernel, await files(), path),
+    });
   }
 
   async function work(user, agentId, options) {
@@ -190,13 +198,15 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     await demoteGuests(kernel, privileged, [user]);
     const open = await openFolder(kernel, await files(), user);
     if (open) throw failure('ENOTSUP', open);
+    const offline = supports(OFFLINE);
     const port = await kernel.connect({
       user,
       tag: agentTag(agentId),
       ...WORK,
+      ...(offline ? { network: false } : {}),
       ...(requests ? { requests } : {}),
     });
-    return filtered(port, agentId, CALLS.work);
+    return filtered(port, agentId, CALLS.work, { offline });
   }
 
   return {
