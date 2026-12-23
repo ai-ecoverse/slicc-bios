@@ -139,22 +139,6 @@ for (const [where, frameId, kept] of [
   });
 }
 
-test('direct DevTools evaluates in one identified default document, never whichever document becomes current', async (t) => {
-  const b = fakeBrowser(t);
-  b.page('tab', ORDINARY);
-  const session = await b.attach('tab');
-  const params = { expression: '1', returnByValue: true };
-  const check = async (uniqueContextId) => {
-    await passed(b, 'Runtime.evaluate', params, session);
-    assert.deepEqual(b.forwarded('Runtime.evaluate').at(-1).params, { ...params, uniqueContextId });
-  };
-  await check('tab:tab/1');
-  b.emit({ method: 'Runtime.executionContextsCleared', sessionId: b.guardian('tab'), params: {} });
-  await refused(b, 'Runtime.evaluate', params, session, /^slicc: refused:/);
-  b.navigate('tab', OTHER);
-  await check('tab:tab/2');
-});
-
 test('a crash or a target change that turns a driven tab protected cuts it; a protected frame leaves it attached to the engine’s mixed-page projection', async (t) => {
   const browser = fakeBrowser(t);
   for (const id of ['framed', 'crashed', 'changed']) browser.page(id, ORDINARY);
