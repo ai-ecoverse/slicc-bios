@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { commandsOf } from '../../src/seed/packages.js';
 import { boot, toolsSettled } from './bios.mjs';
 import { shoot } from './shots.mjs';
 import {
@@ -143,6 +144,18 @@ test('a fresh profile gets every tool after boot, from npm, into /opt/slicc/tool
     `test -e ${TOOLS}/${JQ}/package.json && test ! -e /node_modules/${JQ} && test -e /node_modules/@ai-ecoverse/wasm-bash/package.json && echo split`
   );
   assert.equal(where.out, 'split');
+  const shipped = {};
+  for (const name of Object.keys(listed))
+    shipped[name] = commandsOf(
+      JSON.parse((await sh(page, `cat ${TOOLS}/${name}/package.json`)).out)
+    ).sort();
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(listed).map(([name, entry]) => [name, [...(entry.commands ?? [])].sort()])
+    ),
+    shipped,
+    'tools.json lists each package’s commands'
+  );
   await shoot(page, 'tools-installed', { show: 'updates', target: '[data-id="tools:grep"]' });
   assert.deepEqual(page.errors, []);
 });

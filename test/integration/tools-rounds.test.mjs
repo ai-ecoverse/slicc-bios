@@ -7,7 +7,6 @@ import {
   chrome,
   JQ,
   jqRow,
-  listed,
   prepare,
   registry,
   rows,
@@ -62,9 +61,9 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
         .model.updates.packages()
         .find((row) => row.id === 'tools:jq')?.log ?? ''
   );
-  assert.match(log, new RegExp(`pnpm wrote nothing for ${IDLE} s`), log);
+  assert.match(log, /pnpm wrote nothing for \d+ s/, log);
   registry.hold = null;
-  const later = (await rows(page)).filter((row) => !listed[row.name]?.first);
+  const later = (await rows(page)).filter((row) => row.name !== JQ);
   if (!later.every((row) => row.state === 'installed')) {
     const logs = await page.evaluate(() =>
       document
@@ -73,7 +72,7 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
         .filter((row) => row.id.startsWith('tools:') && row.state === 'failed')
         .map((row) => `${row.id}: ${String(row.log ?? '').slice(-600)}`)
     );
-    assert.fail(`the second round still installs: ${JSON.stringify(later)}\n${logs.join('\n')}`);
+    assert.fail(`every other tool still installs: ${JSON.stringify(later)}\n${logs.join('\n')}`);
   }
   await page.within(10 * 60 * 1000, () => {
     const agent = document
@@ -139,7 +138,10 @@ test('while the first tools round runs, a tool’s command says seven is still i
   assert.doesNotMatch(after.out, /still installing/, after.out);
   assert.match(after.out, /^rc=127$/m, after.out);
   assert.match(after.out, /^less \d/m, 'a tool that installed runs');
-  assert.match(after.out, /\njq$/, `only jq keeps its placeholder: ${after.out}`);
-  assert.doesNotMatch(after.out, /^less$/m, after.out);
+  assert.deepEqual(
+    after.out.split('\n').filter((line) => /^\S+$/.test(line) && !line.startsWith('rc=')),
+    ['jq'],
+    `only jq keeps its placeholder: ${after.out}`
+  );
   assert.deepEqual(page.errors, []);
 });

@@ -28,9 +28,13 @@ const LATEST = `${REGISTRY}${AWK}/latest`;
 const attestation = ({ version }) =>
   `${REGISTRY}-/npm/v1/attestations/${AWK.replace('/', '%2f')}@${version}`;
 
-function fakePnpm(files) {
+function fakePnpm(files, broken) {
+  const runs = [];
+  const at = (name) => `${HOME}/node_modules/${name}/package.json`;
   const wanted = () => Object.entries(JSON.parse(files[`${HOME}/package.json`]).dependencies);
-  return (argv) => {
+  const run = async (argv, { onStdout } = {}) => {
+    const done = { status: 0, stdout: '', stderr: '' };
+    if (!argv.includes('pnpm')) return done;
     if (argv.includes('--lockfile-only')) {
       const rows = wanted().map(
         ([name, version]) =>
@@ -38,19 +42,46 @@ function fakePnpm(files) {
       );
       files[`${HOME}/pnpm-lock.yaml`] =
         `lockfileVersion: '9.0'\n\npackages:\n\n${rows.join('\n')}\nsnapshots:\n`;
-    } else
-      for (const [name, version] of wanted())
-        files[`${HOME}/node_modules/${name}/package.json`] = JSON.stringify({ name, version });
+      return done;
+    }
+    const missing = wanted().filter(([name]) => !files[at(name)]);
+    runs.push(missing.map(([name]) => name));
+    const [stuck] = missing.filter(([name]) => broken.has(name));
+    if (stuck) {
+      const url = `${REGISTRY}${stuck[0]}/-/${stuck[0].split('/')[1]}-${stuck[1]}.tgz`;
+      const event = {
+        name: 'pnpm:request-retry',
+        level: 'debug',
+        attempt: 1,
+        maxRetries: 2,
+        timeout: 10000,
+        method: 'GET',
+        url,
+        error: { message: '404' },
+      };
+      onStdout?.(`${JSON.stringify(event)}\n`);
+      return { ...done, status: 1 };
+    }
+    for (const [name, version] of wanted()) files[at(name)] = JSON.stringify({ name, version });
+    return done;
   };
+  return { run, runs };
 }
 
 function world(
   t,
   releases,
-  { failing = new Set(), answers = new Map(), entries = ENTRIES, files = {}, retire } = {}
+  {
+    failing = new Set(),
+    answers = new Map(),
+    entries = ENTRIES,
+    files = {},
+    broken = new Set(),
+    ...options
+  } = {}
 ) {
   const { npm, asked } = gate(releases, { failing, answers, sleep: async () => {} });
-  const pnpm = fakePnpm(files);
+  const pnpm = fakePnpm(files, broken);
   const queue = { tail: Promise.resolve() };
   const locks = {
     request(_, run) {
@@ -66,16 +97,11 @@ function world(
   let rows = [];
   const tools = createTools({
     root: memory(files),
-    kernel: {
-      run: async (argv) => {
-        if (argv.includes('pnpm')) pnpm(argv);
-        return { status: 0, stdout: '', stderr: '' };
-      },
-    },
+    kernel: { run: pnpm.run },
     npm,
     entries,
-    retire,
     patience: 20,
+    ...options,
     locks,
     emit: (list) => {
       rows = list;
@@ -109,6 +135,7 @@ function world(
     failing,
     asked,
     warned,
+    runs: pnpm.runs,
     naps,
     tools,
     napping,
@@ -228,4 +255,70 @@ test('a tool the base set used to have moves to its own folder although the inst
   assert.equal(at.version(AWK), NEW.version);
   assert.equal(at.files[old], undefined);
   assert.deepEqual(at.warned, ["tools: the installer didn't answer retire"]);
+});
+
+const FIRST = ['grep', 'jq', 'sed'].map((id) => ({
+  id,
+  label: id,
+  package: `@ai-ecoverse/wasm-${id}`,
+  first: true,
+  commands: [id],
+  requires: [],
+}));
+const [GREP, JQ, SED] = FIRST.map((entry) => entry.package);
+const FIRSTS = [GREP, JQ, SED].map((name) => ({ name, version: '1.0.0-1' }));
+
+test('one tarball that npm can’t deliver keeps only its own tool away: the first batch’s tools are installed one by one before the agent’s wait ends, the one pnpm named last', async (t) => {
+  const held = Promise.withResolvers();
+  const at = world(t, FIRSTS, {
+    entries: FIRST,
+    broken: new Set([JQ]),
+    hold: held.promise,
+  });
+  const run = at.tools.settle();
+  assert.equal(await at.tools.settled(), 'settled');
+  assert.deepEqual(at.runs, [[GREP, JQ, SED], [GREP], [SED], [JQ]]);
+  assert.deepEqual(
+    [at.version(GREP), at.version(SED), at.version(JQ)],
+    ['1.0.0-1', '1.0.0-1', undefined]
+  );
+  assert.match(at.row('jq').log, /wasm-jq-1\.0\.0-1\.tgz error \(404\)/);
+  assert.match(at.placeholder('jq'), /couldn't get it yet/);
+  assert.equal(at.placeholder('grep'), undefined);
+  held.resolve();
+  await run;
+});
+
+test('a first batch that fails after the agent’s wait is over is installed one by one at the next look', async (t) => {
+  const broken = new Set([JQ]);
+  const at = world(t, FIRSTS, { entries: FIRST, broken, cap: 0 });
+  await at.tools.settle();
+  assert.deepEqual(at.runs, [[GREP, JQ, SED]]);
+  await at.napping(1);
+  await at.again();
+  assert.deepEqual(at.runs.slice(1), [[GREP], [SED], [JQ]]);
+  broken.clear();
+  at.naps.at(-1).wake();
+  await new Promise((resolve) => setImmediate(resolve));
+  await at.drained();
+  assert.deepEqual(at.runs.slice(4), [[JQ]]);
+  assert.equal(at.row('jq').state, 'installed');
+});
+
+test('when pnpm fails for two tools in a row, the rest wait for the next look and keep their reason', async (t) => {
+  const at = world(t, FIRSTS, { entries: FIRST, broken: new Set([JQ, GREP, SED]) });
+  await at.tools.settle();
+  assert.deepEqual(at.runs, [[GREP, JQ, SED], [JQ], [SED]]);
+  assert.deepEqual(
+    FIRST.map(({ id }) => [at.row(id).state, /pnpm stopped with an error/.test(at.row(id).error)]),
+    FIRST.map(() => ['failed', true])
+  );
+  assert.equal(
+    await at.tools.act('tools:sed', 'retry').catch((error) => error.message),
+    at.row('sed').error
+  );
+  assert.deepEqual(at.runs[3], [SED], 'the tool the user retries goes first');
+  at.files[`${HOME}/node_modules/${GREP}/package.json`] = JSON.stringify({ version: '1.0.0-1' });
+  await at.tools.refresh();
+  assert.equal(at.row('grep').version, '1.0.0-1');
 });
