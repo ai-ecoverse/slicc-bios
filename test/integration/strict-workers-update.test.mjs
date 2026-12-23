@@ -15,6 +15,7 @@ const older = current.replace(CHOICE, 'KERNEL_WORKER_POLICY');
 const PAGE = '/seed/strict-workers.js';
 const EARLIER = 'the earlier version asks for none';
 const olderPage = `export const strictWorkers = () => {};
+export const strictNote = () => ({ until: (program) => program });
 export async function chosenWorkers() {
   const said = { policy: 'as before', reason: ${JSON.stringify(EARLIER)}, asked: 0, waited: 0 };
   return { options: {}, said };
@@ -38,8 +39,10 @@ const FAILURES = [
   },
 ];
 
-async function opened(t) {
+async function opened(t, overrides) {
   const page = await chrome.page(t);
+  for (const [path, text] of Object.entries(overrides)) chrome.overrides.set(path, text);
+  t.after(() => chrome.overrides.clear());
   await noteWorkers(page);
   return page;
 }
@@ -63,10 +66,7 @@ async function reload(page) {
 }
 
 test('the earlier version starts its programs before, during and after the update that brings the stricter policy', async (t) => {
-  chrome.overrides.set('/sw.js', older);
-  chrome.overrides.set(PAGE, olderPage);
-  t.after(() => chrome.overrides.clear());
-  const page = await opened(t);
+  const page = await opened(t, { '/sw.js': older, [PAGE]: olderPage });
   await boot(page, undefined, { tools: false });
   await startsPrograms(page, 'the earlier version', EARLIER);
 
@@ -86,9 +86,7 @@ test('the earlier version starts its programs before, during and after the updat
 });
 
 test('a page with an earlier service worker starts its programs as before, and asks for the stricter policy once the new one is there', async (t) => {
-  chrome.overrides.set('/sw.js', older);
-  t.after(() => chrome.overrides.clear());
-  const page = await opened(t);
+  const page = await opened(t, { '/sw.js': older });
   await boot(page, undefined, { tools: false });
   await startsPrograms(page, 'the earlier service worker', ANOTHER);
   assert.deepEqual(await reaches(page), { program: '0 loads', driver: '0 loads' });
@@ -102,9 +100,7 @@ test('a page with an earlier service worker starts its programs as before, and a
 
 for (const { what, answer } of FAILURES)
   test(`after a strict start in which ${what}, the next start brings the programs back, and a later one is strict again`, async (t) => {
-    chrome.overrides.set('/sw.js', failing(answer));
-    t.after(() => chrome.overrides.clear());
-    const page = await opened(t);
+    const page = await opened(t, { '/sw.js': failing(answer) });
     await page.goto('/');
     const starts = await page.until(() => {
       const { length } = globalThis.workerPolicies();
