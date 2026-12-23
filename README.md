@@ -52,8 +52,6 @@ Chat needs a model account under **Settings → Accounts**: an AWS Bedrock API k
 
 Cones are agents you talk to, each its own user. A cone starts scoops with `agent --prompt …` (wait for the answer) or `agent --async …` (report back later), and `agent send` in a `crontab` schedules work. **Settings → MCP servers** adds MCP servers by name and `https:` URL. See [slicc-agent](https://github.com/ai-ecoverse/slicc-agent).
 
-**Dreams:** when a cone has been quiet for 8 hours, the agent files what it learned into a folder of notes on its own: the wiki the cone set up, or the folders you list in `dream.bundles`. Each folder's dreams run as a kernel user of their own, `dream-<id>`, with no `sudo`, no secrets, no network and no mounted folders, and they never ask you for anything. For notes in a cone's home or on your computer, a dream works on a copy, which the agent writes back when it's done; it reads the cone's other files one at a time and can't change them. Dreams need Chromium.
-
 The agent installs in the background into `/opt/agent`, so boot never waits for it; a new version offers **Restart agent**, which keeps your conversation. Developer mode doesn’t offer deprecated agent versions. Install / Update shows npm’s reason. If you already have it, **Back to certified** returns to SLICC’s own version.
 
 ### sudo and approvals
