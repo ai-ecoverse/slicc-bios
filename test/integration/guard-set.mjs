@@ -257,8 +257,20 @@ async function unguardedClient(browser, wait) {
     if (!call) return push(message);
     pending.delete(message.id);
     clearTimeout(call.timer);
-    if (message.error) call.reject(cdpError(message.error));
-    else call.resolve(message.result);
+    if (message.error) {
+      console.log(
+        'PROBE-ERROR',
+        JSON.stringify({
+          at: Date.now(),
+          sent: call.sent,
+          method: call.method,
+          session: message.sessionId,
+          expression: String(call.params?.expression ?? '').slice(-120),
+          error: message.error,
+        })
+      );
+      call.reject(cdpError(message.error));
+    } else call.resolve(message.result);
   };
   socket.onmessage = ({ data }) => {
     const text = String(data);
@@ -330,7 +342,7 @@ async function unguardedClient(browser, wait) {
           pending.delete(id);
           reject(new Error(`${method} got no answer from Chrome`));
         }, COMMAND_MS);
-        pending.set(id, { resolve, reject, timer });
+        pending.set(id, { resolve, reject, timer, method, params, sent: Date.now() });
         socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
       }),
     connected: () => socket.readyState === WebSocket.OPEN,
@@ -1400,6 +1412,13 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             );
           },
           debug: (data) => {
+            if (data.side === 'control' && data.out && !data.out.ok)
+              console.log(
+                'PROBE-STEP',
+                rowScope.getStore()?.id,
+                Date.now(),
+                JSON.stringify({ step: data.step, error: data.out.error?.message })
+              );
             observeWorkerHost(workerHosts, data);
             const { id: current, transportEvents } = rowScope.getStore() ?? {};
             if (
@@ -1505,6 +1524,28 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         );
         const rest = selection.vectors.filter((v) => !history.includes(v) && !touched.includes(v));
         const rows = [];
+        if (process.env.GUARD_PROBE) {
+          const ids = process.env.GUARD_PROBE.split(',');
+          const vectors = selection.vectors.filter(({ id }) => ids.includes(id));
+          if (!vectors.length) continue;
+          const until = Date.now() + 9 * 60 * 1000;
+          let rounds = 0;
+          const tally = {};
+          while (Date.now() < until) {
+            rounds += 1;
+            const { results: found } = await execute(
+              { ...selection, vectors },
+              { ...options, parallel: width, capabilities: declared }
+            );
+            for (const row of found) {
+              const key = `${row.id}@${row.target} ${row.control}`;
+              tally[key] = (tally[key] ?? 0) + 1;
+              if (row.control !== 'pass') console.log('PROBE-ROW', Date.now(), JSON.stringify(row));
+            }
+          }
+          console.log('PROBE-TALLY', path, target, rounds, JSON.stringify(tally));
+          continue;
+        }
         for (const [vectors, capabilities] of [
           [rest, declared],
           [history, { ...declared, clientStartupScripts: true }],
