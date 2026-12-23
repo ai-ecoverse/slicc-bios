@@ -42,6 +42,7 @@ async function asGuest({ user, agentId, seat, kernelModule }) {
   said.sudo = await run('sudo -n true');
   said.offline = window.probeKernel.supports('connect-network-false');
   said.web = await run('curl -sS -w " %{http_code}" https://example.com/');
+  said.stores = await window.probeKernel.users.quota(user);
   const start = performance.now();
   said.pnpm = await run('pnpm add is-odd');
   said.pnpmSeconds = (performance.now() - start) / 1000;
@@ -86,6 +87,7 @@ test('in the page, a guest’s programs run as their own kernel user without sud
   assert.deepEqual([said.who.stdout, said.who.stderr], [`${GUEST}\n700\n600\n`, '']);
   assert.notEqual(said.sudo.status, 0);
   assert.equal(said.offline, true);
+  assert.ok(said.stores?.limit > 0 && said.stores.used > 0, JSON.stringify(said.stores));
   assert.deepEqual([said.web.status, said.web.stdout], [7, ' 000']);
   assert.match(said.web.stderr, /Failed to connect to example\.com:443/);
   assert.notEqual(said.pnpm.status, 0);

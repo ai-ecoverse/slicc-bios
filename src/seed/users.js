@@ -89,8 +89,8 @@ function spec({ name, home, groups: asked = [], umask, homeGroup, homeMode }) {
   };
 }
 
-export function kernelSource(kernel, requests, attach) {
-  const guests = guestUsers({ kernel, requests, attach, privileged });
+export function kernelSource(kernel, requests, attach, storage = {}) {
+  const guests = guestUsers({ kernel, requests, attach, privileged, ...storage });
   const { supports } = guests;
   const bound = requests ? { requests } : {};
   const connect = (options) => {
@@ -126,6 +126,7 @@ export function kernelSource(kernel, requests, attach) {
       },
       remove: async (name, options) => users.remove(agentUser(name), options),
       list: () => users.list(),
+      ...(guests.quota && { quota: guests.quota }),
     },
     groups: {
       list: () => kernel.groups.list(),
