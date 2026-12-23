@@ -173,6 +173,8 @@ With the optional `slicc` package, a cone can prompt the agent on another SLICC 
 
 **Use Tailscale** in the Network panel joins a tailnet (an auth key is never stored). Tailnet names and addresses work from every program, an exit node carries all traffic, and nothing on the tailnet can connect in. A request with a placeholder isn't sent through the tailnet: reach that host directly instead.
 
+If you run your own Headscale server, it needs Headscale 0.29.8 or newer: with an older one, this browser joins but can't reach devices on a Tailscale older than 1.106, exit nodes included. Nothing changes with Tailscale's own service.
+
 ### Servers inside SLICC
 
 A server you start in the kernel (vite, `python -m http.server`) is reachable from SLICC's pages as **`http://<port>.kernel.localhost/`**. Inside the kernel, `localhost` is the kernel. WebSockets and cookies don't pass this way, so Vite's live reload needs a manual reload.

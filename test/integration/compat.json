@@ -71,6 +71,14 @@
       "introduced": "2026-12-11",
       "expires": "2027-01-11",
       "guards": "Update of installed Python data tools to the shipped project on the same Python, which every data-tools release offers to users of the one before"
+    },
+    {
+      "file": "test/integration/tailscale-update.test.mjs",
+      "pinned": "wasm-tailscale 1.104.7-1",
+      "uses": ["fixtures/tailscale-1.104.7-1"],
+      "introduced": "2026-12-23",
+      "expires": "2027-01-23",
+      "guards": "a browser signed in to a tailnet stays signed in when Tailscale updates, which every wasm-tailscale release offers to users of the one before"
     }
   ],
   "baselines": [
