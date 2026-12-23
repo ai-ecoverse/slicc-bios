@@ -111,15 +111,12 @@ if (argv[1] === fileURLToPath(import.meta.url)) {
     const write = console[level];
     console[level] = (...said) => write(clean(said.map(String).join(' ')));
   }
-  const { ADDRESS: address, COMMIT: commit, RUN: kind } = env;
-  const {
-    summary: text,
-    ok,
-    keyTrouble,
-  } = await run({ address, commit, kind, key }).catch((error) => {
-    console.error(error.stack);
+  process.on('uncaughtException', (error) => {
+    console.error(error.stack ?? error);
     exit(1);
   });
+  const { ADDRESS: address, COMMIT: commit, RUN: kind } = env;
+  const { summary: text, ok, keyTrouble } = await run({ address, commit, kind, key });
   tell(text);
   for (const reason of keyTrouble) console.log(`::error::${reason}`);
   exit(ok ? 0 : 1);
