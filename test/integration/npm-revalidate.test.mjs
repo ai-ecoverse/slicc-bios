@@ -4,6 +4,10 @@ import { indexedDB } from 'fake-indexeddb';
 import { pickTransport } from '../../src/seed/transport.js';
 
 const NPM = 'https://registry.npmjs.org/@ai-ecoverse%2fwasm-xxd';
+const FIXED = [
+  'https://registry.npmjs.org/@ai-ecoverse/wasm-xxd/-/wasm-xxd-9.2.1192-1.tgz',
+  'https://registry.npmjs.org/-/npm/v1/attestations/@ai-ecoverse%2fwasm-xxd@9.2.1192-1',
+];
 const ELSEWHERE = [
   'https://registry.npmjs.org.example.test/x',
   'http://registry.npmjs.org/x',
@@ -35,14 +39,17 @@ function setup(t) {
   return { record, ask };
 }
 
-test('the page’s own fetch asks npm without if-modified-since and if-none-match, whose preflight npm refuses, and lets the browser revalidate instead', async (t) => {
+test('the page’s own fetch asks npm without if-modified-since and if-none-match, whose preflight npm refuses, and lets the browser revalidate metadata every time, but not tarballs or attestations, which never change', async (t) => {
   const { record, ask } = setup(t);
   globalThis.fetch = record;
   const { kind, transport, credentialed } = await pickTransport();
   assert.equal(kind, 'page');
   for (const one of [transport, credentialed]) {
     assert.deepEqual(await ask(one, NPM), [KEPT, 'no-cache']);
-    assert.deepEqual(await ask(one, NPM, GIVEN.slice(0, 1)), [KEPT, undefined]);
+    assert.deepEqual(await ask(one, NPM, GIVEN.slice(0, 1)), [KEPT, 'no-cache']);
+    for (const url of FIXED)
+      assert.deepEqual(await ask(one, url, GIVEN.slice(0, 1)), [KEPT, undefined], url);
+    assert.deepEqual(await ask(one, FIXED[0]), [KEPT, 'no-cache']);
     for (const url of ELSEWHERE) assert.deepEqual(await ask(one, url), [ALL, undefined], url);
   }
 });
