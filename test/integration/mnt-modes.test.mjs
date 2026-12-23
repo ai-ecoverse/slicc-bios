@@ -52,7 +52,7 @@ async function approve(page) {
   return approval;
 }
 
-test('on a fresh profile /mnt is root’s 0755 and stays so after a cone’s sudo mkdir -p at umask 077, and a Files panel mount is the cone’s: it and a scoop read and write it, nobody is refused both, root writes, and the ejected mount point stays the cone’s', async (t) => {
+test('on a fresh profile /mnt is root:cone 0750 and stays so after a cone’s sudo mkdir -p at umask 077, and a Files panel mount is the cone’s: it and a scoop read and write it, nobody is refused both, root writes, and the ejected mount point stays the cone’s', async (t) => {
   const page = await opened(t, { debug: true });
   await boot(page);
   assert.equal(await page.evaluate(() => document.documentElement.dataset.users), 'enforce');
@@ -96,7 +96,7 @@ test('on a fresh profile /mnt is root’s 0755 and stays so after a cone’s sud
   );
   assert.match(read, /refused=1 from-cone scoop=0 from-scoop/);
   const layout = await said(page, "stat -c 'at %n %a %U %G' /mnt /mnt/x", 'layout');
-  assert.match(layout, /at \/mnt 755 root root/);
+  assert.match(layout, /at \/mnt 750 root cone/);
   assert.match(layout, /at \/mnt\/x 700 root root/);
 
   await page.until(
@@ -155,23 +155,74 @@ test('a personal cone and scoop the agent adds join group cone, and deviceGroups
   assert.deepEqual(page.errors, []);
 });
 
-test('a root /mnt others cannot search is set to 0755 once at the next boot, and an admin’s later chmod stays', async (t) => {
+test('an existing /mnt of root’s becomes root:cone 0750 once at the next boot, one an admin closed or opened since stays, and a new one is closed', async (t) => {
   const page = await opened(t);
   await boot(page);
-  await said(page, 'mkdir -p /mnt; chmod 700 /mnt; rm -f /var/lib/slicc/mnt-mode', 'broken');
-  await page.reload();
-  await ready(page);
-  const repaired = await said(
-    page,
-    "stat -c 'repaired %a %U' /mnt; test -s /var/lib/slicc/mnt-mode && echo marked",
-    'repaired'
-  );
-  assert.match(repaired, /repaired 755 root/);
-  assert.match(repaired, /marked/);
+  const laid = '/var/lib/slicc/mnt-agents';
+  const earlier = `rm -f ${laid}; date > /var/lib/slicc/mnt-mode; chown root:root /mnt`;
+  const rebooted = async (before, mark) => {
+    await said(page, before, mark);
+    await page.reload();
+    await ready(page);
+    const after = `stat -c 'at %a %U %G' /mnt; test -s ${laid} && echo laid`;
+    return said(page, after, `${mark}-after`);
+  };
+  const existing = await rebooted(`${earlier}; chmod 755 /mnt`, 'existing');
+  assert.match(existing, /at 750 root cone laid/);
+  assert.match(await rebooted('chmod 755 /mnt', 'admin'), /at 755 root cone laid/);
+  assert.match(await rebooted(`${earlier}; chmod 700 /mnt`, 'shut'), /at 700 root root laid/);
+  assert.match(await rebooted('rmdir /mnt/* /mnt; echo gone', 'gone'), /at 750 root cone/);
+  assert.deepEqual(page.errors, []);
+});
 
-  await said(page, 'chmod 700 /mnt', 'admin');
-  await page.reload();
-  await ready(page);
-  assert.match(await said(page, "stat -c 'kept %a %U' /mnt", 'kept'), /kept 700 root/);
+const GUEST = 'guest-0123456789';
+
+test('a folder under /mnt is open to agents only, and SLICC says where to mount one that every user could open', async (t) => {
+  const page = await opened(t, { debug: true });
+  await boot(page);
+  await page.evaluate(
+    (name) => globalThis.sliccAgentSource().users.add({ name, homeMode: 0o700, umask: 0o077 }),
+    GUEST
+  );
+  const mounted = await said(
+    page,
+    'mkdir -p /tmp/picked /mnt/x /srv/x; echo hello > /tmp/picked/a.txt; mount -t fsa none /mnt/x; echo x=$?; mount -t fsa none /srv/x 2> /dev/null; echo srv=$?; mount -t fsa -o umask=007 none /srv/x; echo shut=$?',
+    'mounted'
+  );
+  assert.match(mounted, /x=0 srv=[1-9]\d* shut=0/);
+  await page.until(() =>
+    document
+      .querySelector('slicc-app')
+      .model.notices.list()
+      .some(
+        ({ body }) =>
+          body ===
+          'Every user could open the folder at /srv/x. Mount it under /mnt, which only agents can open.'
+      )
+  );
+  await page.until(() =>
+    document.querySelector('slicc-app').model.files.needsFolder().includes('/mnt/x')
+  );
+  assert.equal(
+    await page.evaluate(() =>
+      document.querySelector('slicc-app').model.files.mountFolder('/mnt/x')
+    ),
+    '/mnt/x'
+  );
+  await said(
+    page,
+    "rm -f /tmp/sits; sudo -u cone bash -c 'cd /mnt/x; exec 9< a.txt; echo $$ > /tmp/sits; sleep 600' & until [ -s /tmp/sits ]; do sleep 0.1; done",
+    'sits'
+  );
+  const reach = (user, mark) =>
+    said(
+      page,
+      `p=/proc/$(cat /tmp/sits); for at in /mnt/x/a.txt $p/root/mnt/x/a.txt $p/cwd/a.txt $p/fd/9; do sudo -u ${user} cat $at > /tmp/got 2> /dev/null; r=$?; echo got-$(cat /tmp/got)-$r; done; sudo -u ${user} ls /mnt/x > /dev/null 2>&1; echo list=$?`,
+      mark
+    );
+  const cone = await reach('cone', 'agents');
+  assert.match(cone, /got-hello-0 got-hello-0 .*list=0/);
+  const guest = await reach(GUEST, 'guests');
+  assert.match(guest, /(got--1 ){4}list=[1-9]/);
   assert.deepEqual(page.errors, []);
 });

@@ -1,9 +1,10 @@
 import { attachKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel';
 import { plainName } from './link.js';
+import { mountGate, takesNoOther } from './mount-access.js';
 import { whyNot } from './rights.js';
 import { told } from './tabs.js';
 import { enforced, PROTECTED } from './update.js';
-import { keepMounts, underProtected } from './users.js';
+import { joinCone, keepMounts, underProtected } from './users.js';
 
 export const KEY = 'slicc-os.mounts';
 export const CREST_KEY = 'slicc-os.crest-folders';
@@ -25,12 +26,17 @@ const same = (a, b) => a.target === b.target && a.source === b.source;
 const ROOT = { uid: 0, gid: 0 };
 const UMASK = '007';
 const OLD_UMASKS = new Set([undefined, '000', '002']);
-export const MNT_REPAIRED = '/var/lib/slicc/mnt-mode';
+const MNT_REPAIRED = '/var/lib/slicc/mnt-mode';
+export const MNT_AGENTS = '/var/lib/slicc/mnt-agents';
 const LAYOUT = [
   'umask 022',
-  '[ -e /mnt ] || [ -L /mnt ] || mkdir -m 0755 /mnt || exit',
-  '{ [ -e "$1" ] || [ -L "$1" ]; } && exit 0',
-  'if [ -d /mnt ] && [ ! -L /mnt ] && [ "$(stat -c %u /mnt)" = 0 ]; then case "$(stat -c %a /mnt)" in *[1357]) ;; *) chmod 0755 /mnt || exit ;; esac; fi',
+  'agents() { chgrp cone /mnt && chmod 0750 /mnt; }',
+  'there() { [ -e "$1" ] || [ -L "$1" ]; }',
+  'there /mnt || { mkdir -m 0750 /mnt && agents; } || exit',
+  'there "$1" && exit 0',
+  'if [ -d /mnt ] && [ ! -L /mnt ] && [ "$(stat -c %u /mnt)" = 0 ]; then',
+  '  case "$(stat -c %a /mnt)" in *0) there "$2" ;; *) false ;; esac || agents || exit',
+  'fi',
   'mkdir -p "${1%/*}" && date -u +%Y-%m-%dT%H:%M:%SZ > "$1"',
 ].join('\n');
 const POINT = [
@@ -48,7 +54,8 @@ async function script(kernel, text, args) {
 
 export async function layoutMnt(kernel) {
   if (!kernel.users || kernel.users.mode === 'off') return;
-  await script(kernel, LAYOUT, [MNT_REPAIRED]);
+  await joinCone(kernel);
+  await script(kernel, LAYOUT, [MNT_AGENTS, MNT_REPAIRED]);
 }
 
 export function mountPoint(kernel, target, user = ROOT) {
@@ -84,8 +91,10 @@ export function shared(options = {}, user = ROOT) {
   return { ...owned(rest, user), umask: UMASK };
 }
 
-export function mountOpts(type, options = {}, user = ROOT) {
-  return type === 'fsa' ? shared(options, user) : owned(withoutMask(options), user);
+export function mountOpts(type, options = {}, user = ROOT, noOther = false) {
+  if (type === 'fsa') return shared(options, user);
+  const { noother: _, ...rest } = withoutMask(options);
+  return { ...owned(rest, user), ...(noOther ? { noother: '' } : {}) };
 }
 
 export async function offTheRecord(storage = navigator.storage, memory = performance.memory) {
@@ -150,11 +159,14 @@ export function mountName(name, taken) {
   return target;
 }
 
-async function settle(kernel, before, update) {
+async function settle(kernel, before, update, { op, target }) {
   const was = JSON.stringify(before);
+  const done = (next) =>
+    JSON.stringify(next) !== was &&
+    (op !== 'mount' || next.some((entry) => entry.target === target));
   for (const end = Date.now() + SETTLE_MS; Date.now() < end; await pause(STEP_MS)) {
     const next = await kernel.mounts();
-    if (JSON.stringify(next) !== was) return update(next);
+    if (done(next)) return update(next);
   }
 }
 
@@ -261,7 +273,7 @@ const info = (storage) => (entry) => {
   return type === 'hostfs' ? { target, source, type } : { target, type };
 };
 
-function linkedActions(state, update, owner) {
+function linkedActions(state, update, { owner, place }) {
   const at = (source) =>
     folders(state().table).find((entry) => entry.type === 'hostfs' && entry.source === source)
       ?.target;
@@ -275,11 +287,11 @@ function linkedActions(state, update, owner) {
       const target = `/mnt/${source}`;
       const user = owner();
       if (!(await fs.exists(target))) await mountPoint(kernel, target, user);
-      await kernel.mount({
+      await place({
         type: 'hostfs',
         source,
         target,
-        options: mountOpts('hostfs', {}, user),
+        options: mountOpts('hostfs', {}, user, takesNoOther(kernel)),
       });
       await update(await kernel.mounts());
       return target;
@@ -314,13 +326,14 @@ async function restoreMounts({ entries, kernel, fs, owner, update, protects, cre
     try {
       const user = owner();
       if (!(await fs.exists(target))) await mountPoint(kernel, target, user);
-      if (fromCrest({ type, source })) await crest({ source, target, options, user });
+      if (fromCrest({ type, source }))
+        await crest({ source, target, options, user, attach: (spec) => kernel.mount(spec) });
       else
         await kernel.mount({
           type,
           source,
           target,
-          options: mountOpts(type, options, user),
+          options: mountOpts(type, options, user, takesNoOther(kernel)),
         });
     } catch (error) {
       console.warn(`${target} was not mounted again: ${error.message}`);
@@ -404,7 +417,7 @@ function folderUpdates({ timers, page, mounts, scan, publish }) {
   return { refresh, watch };
 }
 
-function crestMounts({ storage, scope, owner, update, state }) {
+function crestMounts({ storage, scope, owner, update, state, place }) {
   const gone = new Map();
   const connecting = new Set();
   let deferred = null;
@@ -440,13 +453,13 @@ function crestMounts({ storage, scope, owner, update, state }) {
     if (!connecting.has(source)) void drop(source, error).catch(() => {});
   }
 
-  async function mount({ source, target, options = {}, user }) {
+  async function mount({ source, target, options = {}, user, attach = place }) {
     const { kernel } = state();
     gone.delete(source);
     connecting.add(source);
     try {
-      const opts = mountOpts('hostfs', options, user);
-      await kernel.mount({ type: 'hostfs', source, target, options: opts });
+      const opts = mountOpts('hostfs', options, user, takesNoOther(kernel));
+      await attach({ type: 'hostfs', source, target, options: opts });
     } finally {
       connecting.delete(source);
     }
@@ -498,6 +511,41 @@ function crestMounts({ storage, scope, owner, update, state }) {
   return { released, lost, mount, pick, restore, listen };
 }
 
+function mountPolicy({ state, linked, gate, update }) {
+  return async (req) => {
+    if (req.caller && whyNot(req.caller, 'mounts')) return false;
+    const hostfs = req.op === 'mount' && req.type === 'hostfs';
+    const link = hostfs && !fromCrest(req) && linked?.claims(req.source);
+    if (hostfs && !link) return false;
+    const arrived = await gate.admit(req);
+    if (!arrived) return false;
+    const kernel = state();
+    void settle(kernel, await kernel.mounts(), update, req).finally(arrived);
+    return true;
+  };
+}
+
+function restorer({ state, list, gate, crest, owner, ...rest }) {
+  const restoring = (entries) =>
+    restoreMounts({ entries, ...state(), owner, ...rest, crest: crest.mount }).finally(() =>
+      gate.arrived(entries)
+    );
+  return {
+    restoring,
+    restore() {
+      const entries = list();
+      const noOther = takesNoOther(state().kernel);
+      gate.expect(entries, ({ type, source, target, options }) => ({
+        type,
+        source,
+        target,
+        options: mountOpts(type, options, owner(), noOther),
+      }));
+      return crest.restore(entries, restoring);
+    },
+  };
+}
+
 export function createFolders({
   storage,
   secret: initial = false,
@@ -513,6 +561,7 @@ export function createFolders({
   protects = (target) => enforced() && underProtected(target, PROTECTED),
   scope = globalThis,
   serve = serveHostfsPort,
+  refused = () => {},
 }) {
   let secret = initial;
   mark(secret);
@@ -525,6 +574,7 @@ export function createFolders({
   let table = [];
   let entries = [];
   const removed = [];
+  const gate = mountGate(() => ({ kernel, fs }), refused);
 
   const emit = (type, detail) => {
     for (const listener of [...(listeners.get(type) ?? [])]) told('folders', listener, detail);
@@ -594,14 +644,7 @@ export function createFolders({
     return target;
   }
 
-  async function allow(req) {
-    if (req.caller && whyNot(req.caller, 'mounts')) return false;
-    const hostfs = req.op === 'mount' && req.type === 'hostfs';
-    const link = hostfs && !fromCrest(req) && linked?.claims(req.source);
-    if (hostfs && !link) return false;
-    void settle(kernel, await kernel.mounts(), update);
-    return true;
-  }
+  const allow = mountPolicy({ state: () => kernel, linked, gate, update });
 
   const crest = crestMounts({
     storage,
@@ -609,9 +652,17 @@ export function createFolders({
     owner,
     update,
     state: () => ({ kernel, fs, table }),
+    place: gate.place,
   });
-  const restoring = (entries) =>
-    restoreMounts({ entries, kernel, fs, owner, update, protects, crest: crest.mount });
+  const { restore, restoring } = restorer({
+    state: () => ({ kernel, fs }),
+    list: () => remembered(storage, secret),
+    gate,
+    crest,
+    owner,
+    update,
+    protects,
+  });
   const hostfs = hostfsHook({ linked, scope, serve, lost: crest.lost });
 
   const port = {
@@ -651,7 +702,7 @@ export function createFolders({
       if (!(await fs.exists(target))) await mountPoint(kernel, target, user);
       inserting.add(target);
       try {
-        await kernel.mount({
+        await gate.place({
           type: 'fsa',
           source: 'none',
           target,
@@ -683,7 +734,7 @@ export function createFolders({
       crest.listen(restoring);
       return { ...model, files: port };
     },
-    ...linkedActions(() => ({ fs, kernel, table }), update, owner),
-    restore: () => crest.restore(remembered(storage, secret), restoring),
+    ...linkedActions(() => ({ fs, kernel, table }), update, { owner, place: gate.place }),
+    restore,
   };
 }

@@ -168,7 +168,15 @@ test('the real slicc CLI lists its folders on its device row, and Mount and Ejec
       "{ sudo -u cone cat /mnt/ref-node/proj/hello.txt && stat -c '%a %U' /mnt /mnt/ref-node; }",
       'row-cone'
     ),
-    { code: '0', out: 'from the row\n755 root\n755 root' }
+    { code: '0', out: 'from the row\n750 root\n755 root' }
+  );
+  assert.deepEqual(
+    await shell(
+      page,
+      'sudo -u nobody cat /mnt/ref-node/proj/hello.txt 2>&1 | grep -c "Permission denied"',
+      'row-nobody'
+    ),
+    { code: '0', out: '1' }
   );
   await page.until(
     () =>

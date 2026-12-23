@@ -1,3 +1,4 @@
+import { foldersOf, openFolder, openLine } from './mount-access.js';
 import { agentTag } from './tags.js';
 
 const USER = /^guest-([0-9a-f]{10})$/;
@@ -102,11 +103,6 @@ async function seatOf(fs, key, now) {
   return v === 1 && live && CONE.test(cone) ? cone : null;
 }
 
-function foldersOf(path) {
-  const parts = path.split('/').slice(1, -1);
-  return ['/', ...parts.map((_, at) => `/${parts.slice(0, at + 1).join('/')}`)];
-}
-
 const closed = (path) =>
   failure('EACCES', `${path}: SLICC reads no file in this folder for a guest`);
 
@@ -183,6 +179,8 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     ready(agentId);
     await seated(USER.exec(user)[1]);
     await demoteGuests(kernel, privileged, [user]);
+    const open = await openFolder(kernel, await files(), user);
+    if (open) throw failure('ENOTSUP', openLine(open));
     const port = await kernel.connect({
       user,
       tag: agentTag(agentId),

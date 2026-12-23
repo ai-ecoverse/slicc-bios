@@ -337,6 +337,7 @@ await step('seed', async () => {
     'live.js',
     'loopback.js',
     'midi.js',
+    'mount-access.js',
     'mounts.js',
     'network.js',
     'notices.js',

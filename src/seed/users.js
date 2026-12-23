@@ -153,6 +153,11 @@ export async function deviceGroups(kernel) {
   return agents.map((user) => user.name);
 }
 
+export async function joinCone(kernel) {
+  for (const { name } of await kernel.users.list())
+    if (name !== 'cone' && agentFor(name)) await kernel.groups.addMember('cone', name);
+}
+
 export async function addCone(kernel, name = 'cone') {
   if (!kernel.users || kernel.users.mode === 'off') return null;
   return kernel.users.add({ name, groups: ['sudo'], homeMode: 0o710, umask: 0o077 });
