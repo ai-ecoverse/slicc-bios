@@ -1,4 +1,4 @@
-const GUEST = /^guest-/;
+const GUEST = /^(dream|guest)-/;
 const OTHERS = 0o7;
 const AGENTS_ONLY = 'mounts-agents-only';
 const expected = new WeakMap();

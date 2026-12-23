@@ -1,4 +1,5 @@
-import { asksForGuest, demoteGuests, guestAgent, guestUsers, RESERVED, refused } from './guests.js';
+import { asksForDream, dreamAgent, dreamUsers, isDream } from './dreams.js';
+import { asksForGuest, demote, guestAgent, guestUsers, RESERVED, refused } from './guests.js';
 import { production } from './site.js';
 import { agentTag, tagsOf } from './tags.js';
 
@@ -92,6 +93,7 @@ function spec({ name, home, groups: asked = [], umask, homeGroup, homeMode }) {
 export function kernelSource(kernel, requests, attach) {
   const guests = guestUsers({ kernel, requests, attach, privileged });
   const { supports } = guests;
+  const dreams = dreamUsers({ kernel, privileged, ...guests });
   const bound = requests ? { requests } : {};
   const connect = (options) => {
     if (options === undefined || options === null || !('user' in options))
@@ -100,6 +102,7 @@ export function kernelSource(kernel, requests, attach) {
     if (typeof user !== 'string')
       throw refused(`${agentId ?? 'an agent'} as a kernel user that isn't a name`);
     if (asksForGuest(options)) return guests.connect(options);
+    if (asksForDream(options)) return dreams.connect(options);
     if (agentFor(user) !== agentId) {
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     }
@@ -119,7 +122,7 @@ export function kernelSource(kernel, requests, attach) {
     users: {
       mode: users.mode,
       add: async (asked) => {
-        if (RESERVED.test(asked.name)) return guests.add(asked);
+        if (RESERVED.test(asked.name)) return (isDream(asked.name) ? dreams : guests).add(asked);
         const added = await users.add(spec(asked));
         await shareMounts(asked.name);
         return added;
@@ -130,7 +133,10 @@ export function kernelSource(kernel, requests, attach) {
     groups: {
       list: () => kernel.groups.list(),
       addMember: async (group, user) => kernel.groups.addMember(cone(group), agentUser(user)),
-      removeMember: async (group, user) => kernel.groups.removeMember(cone(group), agentUser(user)),
+      removeMember: async (group, user) =>
+        dreamAgent(user) || dreamAgent(group)
+          ? kernel.groups.removeMember(group, user)
+          : kernel.groups.removeMember(cone(group), agentUser(user)),
     },
   };
 }
@@ -140,8 +146,10 @@ export async function deviceGroups(kernel) {
   if (!kernel.users || kernel.users.mode === 'off') return [];
   for (const [group, gid] of Object.entries(DEVICE_GROUPS)) await kernel.groups.add(group, { gid });
   const users = await kernel.users.list();
-  const guests = users.map(({ name }) => name).filter(guestAgent);
-  await demoteGuests(kernel, privileged, guests);
+  const guests = users
+    .map(({ name }) => name)
+    .filter((name) => guestAgent(name) || dreamAgent(name));
+  await demote(kernel, privileged, guests);
   const agents = users.filter((user) => agentFor(user.name));
   for (const user of agents) {
     for (const group of DEVICES) await kernel.groups.addMember(group, user.name);

@@ -172,7 +172,6 @@ test('SLICC refuses with EPERM any other way to add or connect a guest, and neve
     'a short key': () => source.users.add({ ...SPEC, name: 'guest-012345678' }),
     'an upper-case key': () => source.users.add({ ...SPEC, name: 'guest-0123456ABC' }),
     'a longer name': () => source.users.add({ ...SPEC, name: `${GUEST}-x` }),
-    'a dream': () => source.users.add({ ...SPEC, name: 'dream-0123456789' }),
     removal: () => source.users.remove(GUEST),
     'joining the cone': () => source.groups.addMember('cone', GUEST),
     'leaving the cone': () => source.groups.removeMember('cone', GUEST),
@@ -190,8 +189,6 @@ test('SLICC refuses with EPERM any other way to add or connect a guest, and neve
     'root as the reader': () => source.connect({ ...READING, user: 'root' }),
     'a scoop as the reader': () => source.connect({ ...READING, user: 'scoop-a' }),
     'a reader without a key': () => source.connect({ ...READING, agentId: 'guest:reads' }),
-    'a dream that connects': () =>
-      source.connect({ user: 'dream-0123456789', agentId: 'dream:0123456789' }),
   };
   for (const [what, call] of Object.entries(refusals))
     await assert.rejects(async () => call(), { code: 'EPERM', message: /^bios refuses / }, what);
@@ -301,7 +298,7 @@ test('a guest’s user is in no agent’s group, no device group and not in sudo
   await kernel.users.add({ name: OTHER });
   await kernel.users.add(SPEC);
   await kernel.groups.add('friends', { gid: 700 });
-  await kernel.groups.removeMember('sudo', GUEST);
+  for (const name of [GUEST, 'dream-0123456789']) await kernel.groups.removeMember('sudo', name);
   const before = await kernel.groups.list();
   const groups = ['cone', 'sudo', 'dialout', 'plugdev', 'bluetooth', 'audio', 'scoop-a', OTHER];
   const steps = {

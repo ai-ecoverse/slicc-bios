@@ -3,14 +3,14 @@ import { agentTag } from './tags.js';
 
 const USER = /^guest-([0-9a-f]{10})$/;
 const READS = /^guest:([0-9a-f]{10}):reads$/;
-const CONE = /^cone(-[1-9]\d*)?$/;
+export const CONE = /^cone(-[1-9]\d*)?$/;
 export const RESERVED = /^(dream|guest)-/;
 export const SEATS = '/var/lib/slicc/agent/guests';
 const ACCOUNT = { homeMode: 0o700, umask: 0o077 };
-const WORK = { sudo: false };
-const OFFLINE = 'connect-network-false';
+export const WORK = { sudo: false };
+export const OFFLINE = 'connect-network-false';
 const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
-const READING = { readonly: true, spawn: false, sudo: false };
+export const READING = { readonly: true, spawn: false, sudo: false };
 const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
 
 const FIELDS = {
@@ -23,7 +23,7 @@ const FIELDS = {
   detach: ['kill'],
 };
 const PATHS = ['readFile', 'stat', 'lstat', 'realpath'];
-const CALLS = {
+export const CALLS = {
   work: {
     ops: Object.keys(FIELDS),
     files: [...PATHS, 'writeFile', 'mkdir', 'readdir', 'rm', 'rename', 'exists'],
@@ -31,7 +31,7 @@ const CALLS = {
   reads: { ops: ['fs', 'detach'], files: PATHS },
 };
 
-const failure = (code, message) => Object.assign(new Error(message), { code });
+export const failure = (code, message) => Object.assign(new Error(message), { code });
 
 export const refused = (text) => failure('EPERM', `bios refuses ${text}`);
 
@@ -40,12 +40,12 @@ export function guestAgent(user) {
   return key ? `guest:${key}` : null;
 }
 
-export const asksForGuest = ({ user, agentId }) => RESERVED.test(user) || /^guest:/.test(agentId);
+export const asksForGuest = ({ user, agentId }) => /^guest-/.test(user) || /^guest:/.test(agentId);
 
-const given = (options) =>
+export const given = (options) =>
   Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
 
-function same(options, wanted) {
+export function same(options, wanted) {
   const keys = Object.keys(options);
   return (
     keys.length === Object.keys(wanted).length && keys.every((key) => options[key] === wanted[key])
@@ -73,7 +73,7 @@ const offlineSpawn = (call) =>
     ? { ...call, options: { ...call.options, env: { ...NO_RETRIES, ...call.options?.env } } }
     : call;
 
-function filtered(kernelPort, agentId, calls, { check, offline } = {}) {
+export function filtered(kernelPort, agentId, calls, { check, offline } = {}) {
   const { port1: near, port2: far } = new MessageChannel();
   const refuse = (data, error) => near.postMessage(answerTo(data, error));
   const close = () => {
@@ -120,8 +120,7 @@ async function seatOf(fs, key, now) {
   return v === 1 && live && CONE.test(cone) ? cone : null;
 }
 
-const closed = (path) =>
-  failure('EACCES', `${path}: SLICC reads no file in this folder for a guest`);
+const closed = (path) => failure('EACCES', `${path}: a guest or a dream could change this folder`);
 
 async function readable(kernel, fs, path) {
   if (typeof path !== 'string' || (await fs.realpath(path)) !== path)
@@ -129,7 +128,7 @@ async function readable(kernel, fs, path) {
   const mounts = (await kernel.mounts()).filter(({ type }) => type !== 'tmpfs');
   if (mounts.some(({ target }) => path === target || path.startsWith(`${target}/`)))
     throw failure('ENOTSUP', `${path}: a mounted folder`);
-  const guests = (await kernel.users.list()).filter(({ name }) => /^guest-/.test(name));
+  const guests = (await kernel.users.list()).filter(({ name }) => RESERVED.test(name));
   const uids = guests.map(({ uid }) => uid);
   const gids = guests.flatMap(({ gid, groups }) => [gid, ...groups]);
   for (const folder of foldersOf(path)) {
@@ -140,7 +139,7 @@ async function readable(kernel, fs, path) {
   if (!(await fs.lstat(path)).isFile) throw failure('EACCES', `${path}: not a regular file`);
 }
 
-export async function demoteGuests(kernel, privileged, names) {
+export async function demote(kernel, privileged, names) {
   if (!names.length) return;
   for (const { name: group, members } of await kernel.groups.list())
     for (const user of members)
@@ -164,12 +163,13 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     void client.closed.then(forget);
     return client.fs;
   };
-  const ready = (who) => {
+  const ready = (who, more = []) => {
     if (kernel.users?.mode !== 'enforce')
-      throw refused(`${who}: a guest needs kernel users to be 'enforce'`);
-    const missing = NEEDED.filter((name) => !supports(name));
+      throw refused(`${who}, because kernel users aren't 'enforce'`);
+    const missing = [...NEEDED, ...more].filter((name) => !supports(name));
     if (missing.length) throw failure('ENOSYS', `${who}: this kernel has no ${missing.join(', ')}`);
   };
+  const open = async (path) => readable(kernel, await files(), path);
   const seated = async (key) => {
     const cone = await files()
       .then((fs) => seatOf(fs, key, now()))
@@ -186,7 +186,7 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     if ((await seated(key)) !== user) throw refused(`${agentId} the files of ${user}`);
     const port = await kernel.connect({ user, tag: agentTag(agentId), ...READING });
     return filtered(port, agentId, CALLS.reads, {
-      check: async (path) => readable(kernel, await files(), path),
+      check: open,
     });
   }
 
@@ -195,9 +195,9 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     ready(agentId);
     await seated(USER.exec(user)[1]);
-    await demoteGuests(kernel, privileged, [user]);
-    const open = await openFolder(kernel, await files(), user);
-    if (open) throw failure('ENOTSUP', open);
+    await demote(kernel, privileged, [user]);
+    const folder = await openFolder(kernel, await files(), user);
+    if (folder) throw failure('ENOTSUP', folder);
     const offline = supports(OFFLINE);
     const port = await kernel.connect({
       user,
@@ -211,14 +211,17 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
 
   return {
     supports,
+    ready,
+    files,
+    readable: open,
     connect: async ({ user, agentId, ...options }) =>
-      (RESERVED.test(user) ? work : read)(user, agentId, given(options)),
+      (guestAgent(user) ? work : read)(user, agentId, given(options)),
     async add({ name, ...fields }) {
       if (!guestAgent(name) || !same(given(fields), ACCOUNT))
         throw refused(`the kernel user ${name}: a guest is guest-<10 hex digits>, home 0700`);
       ready(name);
       await kernel.users.add({ name, ...ACCOUNT });
-      await demoteGuests(kernel, privileged, [name]);
+      await demote(kernel, privileged, [name]);
       return (await kernel.users.list()).find((user) => user.name === name);
     },
   };
