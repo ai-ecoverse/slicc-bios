@@ -2,13 +2,20 @@ import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { KERNEL_WORKER_POLICY } from '../../src/seed/kernel-worker-policy.js';
+import * as kernelModule from '@ai-ecoverse/slicc-kernel';
+import {
+  KERNEL_WORKER_POLICY,
+  STRICT,
+  STRICT_WORKER_POLICY,
+} from '../../src/seed/kernel-worker-policy.js';
+import { chosenWorkers, strictWorkers } from '../../src/seed/strict-workers.js';
 import { seedPlan } from './seed.mjs';
 import { files, hash, ledger, reset, SCRIPT, start } from './seven-host-worker-fixture.mjs';
 
 const MOUNTS = [SCRIPT, 'https://www.sliccy.ai/7/sw.js'];
 const FRAMING = "frame-ancestors 'self'";
 const POLICY = `${FRAMING}, script-src 'self' 'unsafe-eval' blob: data:; connect-src 'self' blob: data:; font-src 'none'`;
+const STRICTER = `${FRAMING}, default-src 'none'; script-src 'unsafe-eval' blob: data:; worker-src blob:; connect-src blob: data:`;
 const PACKAGE = '@ai-ecoverse/slicc-kernel/dist/';
 const DIST = new URL(`../../node_modules/${PACKAGE}`, import.meta.url);
 const STARTED = /new URL\("\.\/([^"]+)", import\.meta\.url\)/g;
@@ -65,6 +72,14 @@ async function asked(running, script, path, destination = '') {
   };
 }
 
+test('the stricter policy is the one the pinned kernel asks for', () => {
+  assert.equal(
+    kernelModule.WORKER_POLICY,
+    STRICT_WORKER_POLICY,
+    'copy WORKER_POLICY from the kernel to STRICT_WORKER_POLICY in src/sw/kernel-worker-policy.js'
+  );
+});
+
 test('the kernel package starts its workers from the scripts this file checks', () => {
   assert.deepEqual(WORKERS.toSorted(), [
     'driver-worker.js',
@@ -79,6 +94,8 @@ test('the BIOS installs the policy the service worker sends as a module pages ca
   assert.ok(plan.files.includes(name), `/os/${name} is in the BIOS seed inventory`);
   assert.equal(plan.sources[name], `../sw/${name}`);
   assert.equal(`${FRAMING}, ${KERNEL_WORKER_POLICY}`, POLICY);
+  assert.equal(`${FRAMING}, ${STRICT_WORKER_POLICY}`, STRICTER);
+  assert.ok(plan.files.includes('strict-workers.js'));
 });
 
 for (const script of MOUNTS) {
@@ -99,6 +116,81 @@ for (const script of MOUNTS) {
         embedder: 'require-corp',
       });
     }
+    for (const path of paths) {
+      const url = `${path}${STRICT}`;
+      assert.deepEqual(await asked(running, script, url), {
+        url,
+        status: 200,
+        body: SOURCE,
+        from: 'opfs',
+        policy: STRICTER,
+        embedder: 'require-corp',
+      });
+    }
+  });
+
+  test(`a page asks for the stricter policy, and declares it once the service worker sends it, on ${host}${pathname}`, async (t) => {
+    const folder = `/node_modules/${PACKAGE}`;
+    await install(
+      t,
+      WORKERS.map((name) => `${folder}${name}`)
+    );
+    const running = await start(script);
+    const base = new URL('/os/strict-workers.js', script).href;
+    const asking = [];
+    const ask = async (url) => {
+      asking.push(url);
+      return running.fetchFile(new URL(url).pathname, { request: new Request(url) });
+    };
+    const page = { base, ask, chromium: true };
+    const worker = new URL(`${folder}kernel-worker.js${STRICT}`, script).href;
+    const choose = async (kernel, options) => {
+      const lines = [];
+      const { options: given, said } = await chosenWorkers(
+        strictWorkers(kernel, { ...page, ...options }),
+        (line) => lines.push(line)
+      );
+      const { policy, reason, asked: took, waited } = said;
+      assert.ok(took >= 0 && waited >= 0);
+      assert.deepEqual(lines, [
+        `kernel workers: content policy ${policy}, ${reason} (asked in ${took} ms, the start waited ${waited} ms)`,
+      ]);
+      return { given, policy, reason };
+    };
+    assert.deepEqual(await choose(kernelModule), {
+      given: {
+        worker,
+        workerPolicy: {
+          kernel: STRICT_WORKER_POLICY,
+          process: STRICT_WORKER_POLICY,
+          driver: STRICT_WORKER_POLICY,
+        },
+      },
+      policy: 'strict',
+      reason: 'the service worker sends it and the kernel asks for it',
+    });
+    assert.deepEqual(asking, [worker]);
+    const answer =
+      (policy, status = 200) =>
+      async () =>
+        new Response('', { status, headers: policy ? { 'content-security-policy': policy } : {} });
+    const another = 'the kernel asks for another one';
+    const older = 'the service worker sends another one';
+    for (const [reason, kernel, options] of [
+      [another, {}],
+      [another, { WORKER_POLICY: `${STRICT_WORKER_POLICY} 'self'` }],
+      ['this browser isn’t Chromium', kernelModule, { chromium: false }],
+      [older, kernelModule, { ask: answer(POLICY) }],
+      [older, kernelModule, { ask: answer(`${STRICTER} 'self'`) }],
+      [older, kernelModule, { ask: answer(null) }],
+      ['the service worker answered 500', kernelModule, { ask: answer(STRICTER, 500) }],
+      [
+        'the service worker didn’t answer: Failed to fetch',
+        kernelModule,
+        { ask: () => Promise.reject(new TypeError('Failed to fetch')) },
+      ],
+    ])
+      assert.deepEqual(await choose(kernel, options), { given: {}, policy: 'as before', reason });
   });
 
   test(`the kernel's worker scripts carry their content policy from the network on ${host}${pathname}`, async (t) => {

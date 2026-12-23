@@ -128,6 +128,7 @@ import { notSeven, notSevenText, refusesBoot, sevenHost } from './seven-host.js'
 import { BIOS, home, sharesOrigin } from './site.js';
 import { importSix, retirePreview, said } from './six.js';
 import { installPrompts, keepStorage, onSend } from './storage.js';
+import { chosenWorkers, strictWorkers } from './strict-workers.js';
 import { sudoRules } from './sudo-rules.js';
 import { createSupport, offersSupport, supportBase } from './support.js';
 import { createSwitches } from './switches.js';
@@ -1098,6 +1099,12 @@ const opening = storageCutover({
   go: () => location.replace(BIOS),
 });
 
+async function startKernel(choosing, options) {
+  const workers = await chosenWorkers(choosing);
+  if (globalThis.sliccKernelDebug === true) globalThis.sliccWorkerPolicy = workers.said;
+  return opening(createKernel, { ...options, ...workers.options });
+}
+
 function ownerLink(denials) {
   return linkFacade({
     check: async (stamp) => permitted(stamp, await sudoGidOf(kernel).catch(() => undefined)),
@@ -1118,6 +1125,7 @@ function mountRefused(target, body) {
 }
 
 async function own() {
+  const workers = strictWorkers(kernelModule);
   folders = createFolders({
     storage: localStorage,
     secret: await offTheRecord(),
@@ -1131,12 +1139,11 @@ async function own() {
   watchSignIns({ hosts, asked: () => poke() });
   if (globalThis.sliccKernelDebug === true) globalThis.sliccBrowserHook = control.hook;
   const denials = denialLog({ root, users: () => kernel?.users, mode });
-  const link = ownerLink(denials);
   const relay = createRelay({ client: () => kernelConnect(kernel, attachKernel)() });
   const declared = runtimeFacades(await installedRuntimes(root).catch(() => []), [LINK_PORT]);
   const version = (await versions(root, [KERNEL]))[KERNEL];
   void kernelRuns(version);
-  kernel = await opening(createKernel, {
+  kernel = await startKernel(workers, {
     root,
     holdFiles: true,
     users: 'off',
@@ -1159,7 +1166,7 @@ async function own() {
         RUNTIME_STUBS,
       ],
     },
-    facades: { link: { port: LINK_PORT, hook: link }, ...declared },
+    facades: { link: { port: LINK_PORT, hook: ownerLink(denials) }, ...declared },
     ...sealedOption(version, vault, {
       forwardVersion: kernelModule.SEALED_FETCH_VERSION,
       fetch: forwarder,
