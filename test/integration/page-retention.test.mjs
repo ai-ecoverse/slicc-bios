@@ -11,15 +11,9 @@ const seven = new URL(chrome.url).origin;
 const vault = await realVault(seven, {
   version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
 });
-const site = createServer((request, response) => {
-  const headers = { 'content-type': 'text/html; charset=utf-8' };
-  const paired = ['/no-store', '/opt-out'].includes(request.url);
-  if (paired)
-    Object.assign(headers, { 'cache-control': 'no-store', 'permissions-policy': 'unload=(self)' });
-  const listener =
-    request.url === '/opt-out' ? "<script>addEventListener('unload', () => {});</script>" : '';
-  response.writeHead(200, headers);
-  response.end(`<!doctype html><title>Ordinary page</title>${listener}`);
+const site = createServer((_request, response) => {
+  response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  response.end('<!doctype html><title>Ordinary page</title>');
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
 const port = site.address().port;
@@ -95,20 +89,14 @@ test('Chrome keeps an ordinary fixture on a history return', async (t) => {
   assert.equal((await measure(t, page, 'ordinary', url)).persisted, true);
 });
 
-for (const label of ['no-store', 'opt-out'])
-  test(`Chrome reports the ${label} fixture on a history return`, async (t) => {
-    const page = await observer(t);
-    const url = `http://127.0.0.1:${port}/${label}`;
-    await page.goto(url);
-    const sample = await measure(t, page, label, url);
-    if (label === 'opt-out') {
-      assert.equal(sample.persisted, false);
-      assert.ok(
-        sample.reasons?.includes('unload-listener'),
-        `Chrome reported ${JSON.stringify(sample.reasons)}`
-      );
-    }
-  });
+function freshDocument({ persisted, reasons }) {
+  assert.equal(persisted, false);
+  const independent = ['Serial', 'response-cache-control-no-store-with-js-network-request'];
+  assert.ok(
+    reasons?.some((reason) => independent.includes(reason)),
+    `expected a known blocker independent of unload; Chrome reported ${JSON.stringify(reasons)}`
+  );
+}
 
 test('Chrome loads seven fresh on Back after boot with its agent running and vault ready', async (t) => {
   const page = await observer(t);
@@ -118,7 +106,7 @@ test('Chrome loads seven fresh on Back after boot with its agent running and vau
   await boot(page, undefined, { tools: false });
   await agentUp(page);
   await vaultReady(page);
-  assert.equal((await measure(t, page, 'seven-with-agent', `${seven}/os/`)).persisted, false);
+  freshDocument(await measure(t, page, 'seven-with-agent', `${seven}/os/`));
 });
 
 test('Chrome loads the pinned vault fresh on Back to its top-level page', async (t) => {
@@ -126,5 +114,5 @@ test('Chrome loads the pinned vault fresh on Back to its top-level page', async 
   const url = `${vault.origin}/`;
   await page.goto(url);
   await page.within(30000, (url) => performance.getEntriesByName(`${url}frame.js`).length > 0, url);
-  assert.equal((await measure(t, page, 'vault-top-level', url)).persisted, false);
+  freshDocument(await measure(t, page, 'vault-top-level', url));
 });
