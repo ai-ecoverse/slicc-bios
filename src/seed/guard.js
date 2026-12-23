@@ -396,7 +396,7 @@ class Guard {
   }
 
   async command(message) {
-    const { id, method, params, sessionId } = message;
+    const { method, params } = message;
     if (method === 'Target.createTarget') params.background ??= true;
     if (method === 'Page.createIsolatedWorld')
       for (const key of ['grantUniveralAccess', 'contentSecurityPolicy']) delete params[key];
@@ -418,14 +418,14 @@ class Guard {
         ? this.deliver({ id: message.id, ...scoped(message.sessionId), result })
         : this.refuse(message, refusal || SCRIPTS);
     }
-    const refusal =
-      (await planCommand(this, message, session)) ?? this.startup.bindEvaluation(message, session);
+    const refusal = await planCommand(this, message, session);
     if (this.closed) return;
     if (!refusal) {
       this.mixed.drive(session, method);
       this.startup.dispatch(session, message);
       message.stamp = this.guardians.get(session?.targetId)?.revision;
       if (method === 'Target.createTarget') this.creating += 1;
+      const { id, sessionId } = message;
       if (backgroundShot(this, message)) return;
       return this.connection.send(
         JSON.stringify({ id, method, params: message.params, ...scoped(sessionId) }),
