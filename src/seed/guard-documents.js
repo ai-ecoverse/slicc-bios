@@ -134,6 +134,31 @@ export class Documents {
       : this.live.get(host)?.get(ctx.id) === doc;
   }
 
+  bindEvaluation({ method, params }, s) {
+    if (
+      this.g.route !== 'devtools' ||
+      method !== 'Runtime.evaluate' ||
+      !['page', 'iframe'].includes(s?.type) ||
+      params.contextId !== undefined ||
+      params.uniqueContextId !== undefined
+    )
+      return;
+    const host = this.g.guardians.get(s.targetId);
+    const root = host && this.g.mixed.decide(host, s.targetId).frames[0]?.id;
+    const defaults = [...(this.live.get(host)?.values() ?? [])].filter(
+      ({ frame, ctx }) =>
+        ctx.auxData.isDefault && frame.id === root && host.frames.get(root) === frame
+    );
+    const doc = defaults.length === 1 && defaults[0];
+    if (
+      !doc ||
+      this.g.cut.has(s.targetId) ||
+      this.g.is.frame({ ...doc.frame, contextOrigin: doc.ctx.origin }, true)
+    )
+      return this.g.mixed.refusal('world.unavailable');
+    params.uniqueContextId = doc.ctx.uniqueId;
+  }
+
   linkedRealm(s, doc, root) {
     return (
       s.published?.get(doc.ctx.id) === doc.ctx.uniqueId &&
