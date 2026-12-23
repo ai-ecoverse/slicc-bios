@@ -6,6 +6,7 @@ import {
   actPackage,
   catalogOf,
   pack,
+  releasesOf,
   row,
   runtimeRegistry,
   runtimesStatus,
@@ -17,6 +18,7 @@ after(() => chrome.close());
 
 const LINUX = '@ai-ecoverse/slicc-linux';
 const ENGINE = '@ai-ecoverse/wasm-unkernel';
+const DEBIAN = '@ai-ecoverse/slicc-debian';
 const RULE = {
   magic: '7f454c460201010000000000000000000200b700',
   mask: 'ffffffffffffff000000000000000000feffffff',
@@ -43,14 +45,20 @@ export default async function main(ctx) {
 `;
 const PAGE = `
 export async function activate(host) {
-  const engine = await (await fetch(host.files('${ENGINE}', 'engine.txt'))).text();
+  const read = async (pkg, file) => {
+    const response = await fetch(host.files(pkg, file), { cache: 'no-store' });
+    return response.ok ? response.text() : undefined;
+  };
   await host.serveFacade('linux', () => {
     let got = '';
     const conn = { onmessage: null, onclose: null, close() {} };
-    conn.send = (bytes) => {
+    conn.send = async (bytes) => {
       got += new TextDecoder().decode(bytes);
       if (!got.endsWith('\\n')) return;
-      conn.onmessage(new TextEncoder().encode(JSON.stringify({ engine, argv: JSON.parse(got) })));
+      const engine = await read('${ENGINE}', 'engine.txt');
+      const image = await read('${DEBIAN}', 'rootfs/image.txt');
+      const said = { engine, image, argv: JSON.parse(got) };
+      conn.onmessage(new TextEncoder().encode(JSON.stringify(said)));
       conn.onclose();
     };
     return conn;
@@ -59,45 +67,59 @@ export async function activate(host) {
 }
 `;
 
-const linux = await pack({
-  'package.json': JSON.stringify({
-    name: LINUX,
-    version: '0.1.0',
-    type: 'module',
-    dependencies: { [ENGINE]: '0.0.1-1' },
-    slicc: {
-      commands: {
-        linux: { abi: 'js', module: 'dist/linux.mjs' },
-        'linux-binfmt': { abi: 'js', module: 'dist/linux.mjs', args: ['--binfmt'] },
+const linuxAt = (version, engine) =>
+  pack({
+    'package.json': JSON.stringify({
+      name: LINUX,
+      version,
+      type: 'module',
+      dependencies: { [ENGINE]: engine },
+      slicc: {
+        commands: {
+          linux: { abi: 'js', module: 'dist/linux.mjs' },
+          'linux-binfmt': { abi: 'js', module: 'dist/linux.mjs', args: ['--binfmt'] },
+        },
+        binfmt: { 'elf-aarch64': RULE },
+        runtime: {
+          id: 'linux',
+          label: 'Linux',
+          page: './dist/page.js',
+          facade: { name: 'linux', port: 7401 },
+        },
       },
-      binfmt: { 'elf-aarch64': RULE },
-      runtime: {
-        id: 'linux',
-        label: 'Linux',
-        page: './dist/page.js',
-        facade: { name: 'linux', port: 7401 },
-      },
-    },
-  }),
-  'dist/linux.mjs': LAUNCHER,
-  'dist/page.js': PAGE,
-});
-const engine = await pack({
-  'package.json': JSON.stringify({
-    name: ENGINE,
-    version: '0.0.1-1',
-    slicc: { unkernel: { abi: 4 } },
-  }),
-  'engine.txt': 'the fake engine',
-});
+    }),
+    'dist/linux.mjs': LAUNCHER,
+    'dist/page.js': PAGE,
+  });
+const engineAt = (version, unkernel, text) =>
+  pack({
+    'package.json': JSON.stringify({ name: ENGINE, version, slicc: { unkernel } }),
+    'engine.txt': text,
+  });
+const debianAt = (version, built, text) =>
+  pack({
+    'package.json': JSON.stringify({
+      name: DEBIAN,
+      version,
+      slicc: { rootfs: { distro: 'debian', image: 'rootfs/image.txt', ...built } },
+    }),
+    'rootfs/image.txt': text,
+  });
+const OLD = { abi: 4, base: 'base-old' };
+const NEW = { abi: 7, base: 'base-new' };
 const DARWIN = '@ai-ecoverse/slicc-darwin';
 const placeholder = await pack({
   'package.json': JSON.stringify({ name: DARWIN, version: '0.0.0' }),
 });
-await runtimeRegistry(chrome, [linux, engine, placeholder]);
+const { releases } = await runtimeRegistry(chrome, [
+  await linuxAt('0.1.0', '0.0.1-1'),
+  await engineAt('0.0.1-1', OLD, 'the fake engine'),
+  await debianAt('0.0.1-1', OLD, 'the old image'),
+  placeholder,
+]);
 
-async function ready(t) {
-  await catalogOf(chrome, [LINUX, DARWIN]);
+async function ready(t, names = [LINUX, DARWIN]) {
+  await catalogOf(chrome, names);
   const page = await seven(chrome, t);
   await place(page, '/home/hello', PROGRAMS['hello-aarch64'].bytes);
   await sh(page, 'chmod 755 /home/hello');
@@ -215,4 +237,35 @@ test("npm's 0.0.0 placeholder is never offered, and never moved in from pnpm add
     'ls -d /usr/local/share/pnpm/global/v11/*/node_modules/@ai-ecoverse/slicc-darwin 2>/dev/null | wc -l'
   );
   assert.equal(global.stdout.trim(), '0');
+});
+
+test('Update on Linux takes the installed root image along, and a program from the new image runs without a reload', async (t) => {
+  const page = await ready(t, [LINUX, DEBIAN]);
+  assert.equal(await actPackage(page, 'debian', 'install'), 'ok');
+  const before = await sh(page, 'linux ./hello');
+  assert.equal(before.status, 0, before.stderr);
+  assert.deepEqual(JSON.parse(before.stdout), {
+    engine: 'the fake engine',
+    image: 'the old image',
+    argv: ['./hello'],
+  });
+  const next = await releasesOf([
+    await linuxAt('0.2.0', '0.0.2-1'),
+    await engineAt('0.0.2-1', NEW, 'the new engine'),
+    await debianAt('0.0.2-1', NEW, 'the new image'),
+  ]);
+  const old = releases.splice(0, releases.length, ...next);
+  t.after(() => releases.splice(0, releases.length, ...old));
+  assert.equal(await actPackage(page, 'linux', 'refresh'), 'ok');
+  assert.deepEqual((await row(page, 'linux')).actions, ['update', 'remove']);
+  assert.equal(await actPackage(page, 'linux', 'update'), 'ok');
+  assert.equal((await row(page, 'linux')).version, '0.2.0');
+  assert.equal((await row(page, 'debian')).version, '0.0.2-1');
+  const after = await sh(page, 'linux ./hello');
+  assert.equal(after.status, 0, after.stderr);
+  assert.deepEqual(JSON.parse(after.stdout), {
+    engine: 'the new engine',
+    image: 'the new image',
+    argv: ['./hello'],
+  });
 });

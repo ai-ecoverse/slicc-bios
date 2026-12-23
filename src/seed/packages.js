@@ -11,7 +11,7 @@ import {
   removeProject,
 } from './projects.js';
 import { changeRuntimes, runtimeVersion } from './runtime-project.js';
-import { FOLDER as RUNTIMES } from './runtimes.js';
+import { FOLDER as RUNTIMES, installed as runtimesIn } from './runtimes.js';
 import { compare, satisfies } from './semver.js';
 import { BIOS } from './site.js';
 import { linkSkills, unlinkSkills } from './skills.js';
@@ -102,6 +102,7 @@ const INTEGRITY = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
 const ABBREVIATED = 'application/vnd.npm.install-v1+json';
 const MAIN = ['refs/heads/main'];
 export const WALK = 5;
+export const UNFIT = 20;
 export const PLACEHOLDER = '0.0.0';
 const ENTRY_KEYS = new Set([
   'package',
@@ -328,6 +329,71 @@ async function exactDeps(doc, ctx) {
   return found.find(Boolean) ?? null;
 }
 
+const LINUX = '@ai-ecoverse/slicc-linux';
+const UNKERNEL = '@ai-ecoverse/wasm-unkernel';
+const stamp = (built) => (built?.abi != null && built.base ? `${built.abi} ${built.base}` : null);
+const NONE = { images: [] };
+const apart = (image, kernel) => Boolean(image && kernel) && image !== kernel;
+
+export async function linuxOf(root) {
+  const found = await runtimesIn(root).catch(() => [{ name: LINUX }]);
+  const at = (name) => found.find((one) => one.name === name);
+  return {
+    kernel: at(LINUX) ? stamp(at(UNKERNEL)?.unkernel) : undefined,
+    images: found
+      .filter(({ name, rootfs }) => rootfs && OURS.test(name))
+      .map(({ name, version, rootfs }) => ({ name, version, built: stamp(rootfs) })),
+  };
+}
+
+export function misfits({ kernel, images }) {
+  const found = images.filter(({ built }) => apart(built, kernel)).map(({ name }) => name);
+  return new Set(found.length ? [LINUX, ...found] : []);
+}
+
+async function pinnedKernel(linux, npm) {
+  const pin = linux?.dependencies?.[UNKERNEL];
+  if (!EXACT.test(pin ?? '')) return null;
+  return stamp((await npm.version(UNKERNEL, pin))?.slicc?.unkernel);
+}
+
+async function offeredKernel(ctx) {
+  const linux = await look({ package: LINUX }, ctx);
+  if (!linux.version || linux.withheld) return null;
+  return pinnedKernel(await ctx.npm.version(LINUX, linux.version), ctx.npm);
+}
+
+async function imagesFor(linux, ctx) {
+  const kernel = await pinnedKernel(linux, ctx.npm);
+  const images = {};
+  if (!kernel) return { images };
+  for (const { name, version, built } of ctx.linux.images) {
+    const stays = !apart(built, kernel);
+    const found = await look({ package: name }, { ...ctx, linux: { kernel, images: [] } });
+    const offered = found.withheld ? null : found.version;
+    if (offered && (!stays || compare(offered, version) > 0)) images[name] = offered;
+    else if (!stays) return no(`no ${short(name)} release fits it yet`);
+  }
+  return { images };
+}
+
+async function unfit(entry, doc, ctx) {
+  if (entry.package === LINUX) {
+    const { why } = await imagesFor(doc, ctx);
+    return why ? no(why) : null;
+  }
+  const image = stamp(doc.slicc?.rootfs);
+  if (!image) return null;
+  const missing = ctx.linux.kernel === undefined;
+  const kernel = missing ? await offeredKernel(ctx).catch(() => null) : ctx.linux.kernel;
+  if (!apart(image, kernel)) return null;
+  if (Number.parseInt(image, 10) <= Number.parseInt(kernel, 10))
+    return no("it's built for a different Linux kernel");
+  return no(
+    `it needs a newer Linux${missing ? ", which isn't offered yet" : ': update Linux first'}`
+  );
+}
+
 async function chosen(entry, npm) {
   if (!entry.range) return npm.latest(entry.package);
   const all = await npm.packument(entry.package);
@@ -359,16 +425,23 @@ async function older(entry, latest, ctx) {
   const all = await ctx.npm.packument(entry.package);
   const candidates = Object.entries(all?.versions ?? {})
     .filter(([version, doc]) => EXACT.test(version) && !doc?.deprecated)
-    .filter(([version]) => compare(version, latest) < 0)
+    .filter(([version]) => compare(version, latest) < 0 && version.split('-')[0] !== PLACEHOLDER)
     .filter(([version]) => !entry.range || within(version, entry.range))
     .filter(([, doc]) => !fits(doc ?? {}, ctx.have))
     .map(([version]) => version)
     .sort(compare)
-    .reverse()
-    .slice(0, WALK);
+    .reverse();
+  let left = WALK;
+  let unfitting = UNFIT;
   for (const version of candidates) {
+    if (!left || !unfitting) break;
     const doc = await ctx.npm.version(entry.package, version).catch(() => null);
     const valid = doc?.name === entry.package && INTEGRITY.test(doc?.dist?.integrity ?? '');
+    if (valid && (await unfit(entry, doc, ctx))) {
+      unfitting -= 1;
+      continue;
+    }
+    left -= 1;
     if (valid && !(await refusedFor(entry, doc, ctx))) return doc;
   }
   return null;
@@ -390,11 +463,15 @@ export async function look(entry, ctx) {
   if (found?.none) return { version: null, withheld: found.none };
   const doc = checked(entry.package, found);
   if (doc.version === PLACEHOLDER) return { version: null, withheld: `npm has only a placeholder` };
-  const refused = await refusedFor(entry, doc, ctx);
-  if (!refused) return infoOf(entry, doc);
+  const info = async (one) => ({
+    ...infoOf(entry, one),
+    ...(entry.package === LINUX ? { images: (await imagesFor(one, ctx)).images } : {}),
+  });
+  const refused = (await refusedFor(entry, doc, ctx)) ?? (await unfit(entry, doc, ctx));
+  if (!refused) return info(doc);
   const fallback = await older(entry, doc.version, ctx).catch(() => null);
   const newer = { version: doc.version, reason: refused.why };
-  if (fallback) return { ...infoOf(entry, fallback), newer };
+  if (fallback) return { ...(await info(fallback)), newer };
   return { ...infoOf(entry, doc), withheld: refused.why };
 }
 
@@ -413,14 +490,14 @@ export function collided(entries, infos) {
 }
 
 export function createNpm({ base, shipped = base, sources, bundled, have, fetcher, sleep }) {
-  const context = async (verdicts = null) => {
+  const context = async (verdicts = null, linux = NONE) => {
     const npm = registry(fetcher, sleep ? { sleep } : {});
     const exceptions = await loadExceptions(bundled, npm);
-    return { npm, base, shipped, sources, have, verdicts, exceptions };
+    return { npm, base, shipped, sources, have, verdicts, exceptions, linux };
   };
 
-  async function lookAll(entries, verdicts) {
-    const ctx = await context(verdicts);
+  async function lookAll(entries, verdicts, linux) {
+    const ctx = await context(verdicts, linux);
     const looked = await Promise.allSettled(entries.map((entry) => look(entry, ctx)));
     return collided(
       entries,
@@ -487,8 +564,8 @@ export function createNpm({ base, shipped = base, sources, bundled, have, fetche
     return ok;
   }
 
-  async function offer(entry, verdicts = null) {
-    return look(entry, await context(verdicts));
+  async function offer(entry, verdicts = null, linux = undefined) {
+    return look(entry, await context(verdicts, linux));
   }
 
   const unsafe = (exceptionsOf(bundled) ?? []).filter(({ security }) => security);
@@ -585,6 +662,7 @@ export function withNpm(entry, info, registry = 'checking') {
     ...(info.size ? { size: info.size, unpacked: true } : {}),
     ...(info.withheld ? { withheld: info.withheld } : {}),
     ...(info.newer ? { newer: info.newer } : {}),
+    ...(info.images ? { images: info.images } : {}),
   };
 }
 
@@ -962,12 +1040,14 @@ function held(entry, version) {
   };
 }
 
-export function describe(listed, panel, running, installs = [], insecure = []) {
+export function describe(listed, panel, running, installs = [], insecure = [], misfit = false) {
   const theirs = panel === null && installs.length > 0;
   const version = theirs ? newest(installs) : panel;
-  const entry = held(listed, version);
+  const swap = misfit && !!listed.offered && listed.offered !== version;
+  const entry = swap ? listed : held(listed, version);
   const behind = (offered, at) => !entry.retired && !!offered && compare(offered, at) > 0;
   const outdated =
+    swap ||
     (version !== null && behind(entry.offered, version)) ||
     insecure.some((install) => behind(listed.offered, install.version));
   const base = {
@@ -1034,7 +1114,7 @@ async function panelVersions({ root, kernel, entries, retired, found }) {
     if (version) installed.set(entry.package, version);
     else installed.delete(entry.package);
   }
-  return { installed, unknown };
+  return { installed, unknown, linux: await linuxOf(root) };
 }
 
 export function installsOf(entry, { installed, owned, global }) {
@@ -1115,9 +1195,9 @@ async function judged(npm, mine, key) {
   return null;
 }
 
-export async function offeredNow(npm, entry) {
+export async function offeredNow(npm, entry, linux) {
   const { withheld, newer, latest, registry, ...listed } = entry;
-  const info = await npm.offer(listed).catch(() => null);
+  const info = await npm.offer(listed, null, linux).catch(() => null);
   const live = withNpm(listed, info, 'unreachable');
   if (!live.offered) throw unoffered(live);
   return live;
@@ -1149,7 +1229,7 @@ async function freshFor(npm, listed, action, root) {
   if (listed.kind === 'project') await readReceipt(root, listed);
   if (listed.kind === 'project' || action === 'remove') return listed;
   if (!listed.offered) throw unoffered(listed);
-  return offeredNow(npm, listed);
+  return offeredNow(npm, listed, await linuxOf(root));
 }
 
 function unoffered(entry) {
@@ -1182,7 +1262,7 @@ function npmListing({ catalog, root, changed }) {
   let checked = 0;
   let checking = null;
   let again = null;
-  const state = { entries: listed, byId: new Map() };
+  const state = { entries: listed, byId: new Map(), linux: null };
   const merge = () => {
     state.entries = listed.map((entry) => withNpm(entry, found.get(entry.package), reached));
     state.byId = new Map([...retired, ...state.entries].map((entry) => [entry.id, entry]));
@@ -1201,7 +1281,9 @@ function npmListing({ catalog, root, changed }) {
     merge();
     changed();
     const wanted = listed.filter((entry) => entry.kind !== 'project');
-    const looked = await npm.lookAll(wanted, verdicts).catch(() => new Map());
+    const linux = await linuxOf(root);
+    state.linux = JSON.stringify(linux);
+    const looked = await npm.lookAll(wanted, verdicts, linux).catch(() => new Map());
     const next = new Map(found);
     for (const [name, info] of looked) if (info) next.set(name, info);
     found = next;
@@ -1237,7 +1319,11 @@ function npmListing({ catalog, root, changed }) {
     return first;
   };
 
-  return { state, ready, check };
+  const follow = (linux) => {
+    if (state.linux !== JSON.stringify(linux)) void check({ force: true }).catch(() => undefined);
+  };
+
+  return { state, ready, check, follow };
 }
 
 function missingOf(entry, byId, installed, owned) {
@@ -1396,13 +1482,15 @@ export async function adoptRuntimes({ root, global, kernel, entries, have, runti
   return said;
 }
 
-export async function runtimeStep(ctx, entry, action, version) {
+export async function runtimeStep(ctx, entry, action, exact) {
+  const version = exact ?? entry.offered;
+  const images = exact || action === 'remove' ? {} : entry.images;
   const key = `${entry.package}@${version}`;
   const refused = await changeRuntimes({
     root: ctx.root,
     kernel: ctx.kernel,
     report: ctx.report,
-    set: { [entry.package]: action === 'remove' ? null : version },
+    set: { ...images, [entry.package]: action === 'remove' ? null : version },
     gate: action === 'remove' ? null : async (lock) => ctx.npm.gate(installedLock(lock), key),
   });
   await ctx.onRuntimes();
@@ -1412,9 +1500,9 @@ export async function runtimeStep(ctx, entry, action, version) {
 export function createPackages({ catalog, root, kernel, ask, emit, global = GLOBAL, ...hooks }) {
   const { onRuntimes = () => {}, notify = () => {}, unnotify = () => {} } = hooks;
   const { retired = [], npm } = catalog;
-  const { state, ready, check } = npmListing({ catalog, root, changed: () => changed() });
+  const { state, ready, check, follow } = npmListing({ catalog, root, changed: () => changed() });
   const live = new Map();
-  let [installed, owned, unknown] = [new Map(), new Map(), new Set()];
+  let [installed, owned, unknown, linux] = [new Map(), new Map(), new Set(), NONE];
   const users = Boolean(kernel?.users) && kernel.users.mode !== 'off';
   const present = (name) => installed.has(name) || owned.has(name) || unknown.has(name);
 
@@ -1429,7 +1517,8 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
       installed.get(entry.package) ?? null,
       shown(entry, live.get(entry.id), unknown.has(entry.package)),
       installs(entry),
-      security.insecure(entry)
+      security.insecure(entry),
+      misfits(linux).has(entry.package)
     );
     const warnings =
       described.version === null ? [] : [security.line(entry), ...missing(entry)].filter(Boolean);
@@ -1450,8 +1539,9 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     await ready();
     const found = await globals(root, global);
     owned = byUser(users ? await userGlobals(root) : []);
-    const { entries } = state;
-    ({ installed, unknown } = await panelVersions({ root, kernel, entries, retired, found }));
+    const from = { root, kernel, entries: state.entries, retired, found };
+    ({ installed, unknown, linux } = await panelVersions(from));
+    follow(linux);
     changed();
     return found;
   }
@@ -1474,10 +1564,9 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     await installProject({ root, kernel, id, project: files, report, to });
   }
 
-  const runtime = (entry, action, version = entry.offered) => {
-    const report = begin(entry, action);
+  const runtime = (entry, action, version) => {
     const previous = installed.get(entry.package) ?? null;
-    const ctx = { root, kernel, npm, report, previous, onRuntimes };
+    const ctx = { root, kernel, npm, report: begin(entry, action), previous, onRuntimes };
     return runtimeStep(ctx, entry, action, version);
   };
 
