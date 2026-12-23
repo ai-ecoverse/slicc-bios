@@ -86,7 +86,7 @@ async function updates(t, build, maxAge, ids) {
 test('without the extension and without SLICC’s own filter, the unpublished build updates to an exact new version once the browser’s copy of npm’s metadata has expired, and sends no preflight', {
   timeout: 20 * 60 * 1000,
 }, async (t) => {
-  assert.deepEqual(await updates(t, CANDIDATE, 0, ['xxd', 'dig']), {
+  assert.deepEqual(await updates(t, CANDIDATE, 1, ['xxd', 'dig']), {
     found: { xxd: [true, NOW[XXD]], dig: [true, NOW[DIG]] },
     preflights: 0,
   });
@@ -95,7 +95,7 @@ test('without the extension and without SLICC’s own filter, the unpublished bu
 test('the published build fails the same update, after refused preflights', {
   timeout: 20 * 60 * 1000,
 }, async (t) => {
-  const { found, preflights } = await updates(t, PUBLISHED, 0, ['xxd']);
+  const { found, preflights } = await updates(t, PUBLISHED, 1, ['xxd']);
   assert.deepEqual(found, { xxd: [false, BEFORE[XXD]] });
   assert.ok(preflights > 0, 'pnpm asked for a preflight');
 });
