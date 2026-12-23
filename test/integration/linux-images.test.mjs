@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPackages, HOMESCOOP } from '../../src/seed/packages.js';
 import { eventually } from './bios.mjs';
+import { memory } from './memory-root.mjs';
 import { gate, integrityOf } from './npm-fixture.mjs';
 
 const LINUX = '@ai-ecoverse/slicc-linux';
@@ -35,57 +36,6 @@ const L7 = linux('1.1.0', K7.version);
 const D4 = debian('0.2.0-1', BUILDS.old);
 const D7 = debian('0.3.0-1', BUILDS.new);
 const EVERY = [K4, K7, L4, L7, PLACEHOLDER, D4, D7];
-
-function memory(files) {
-  const under = (prefix) => {
-    const found = new Map();
-    for (const path of Object.keys(files)) {
-      if (!path.startsWith(prefix)) continue;
-      const [name, ...rest] = path.slice(prefix.length).split('/');
-      found.set(name, rest.length ? 'directory' : 'file');
-    }
-    return found;
-  };
-  const dir = (prefix) => {
-    const handles = () =>
-      [...under(prefix)].map(([name, kind]) =>
-        kind === 'directory' ? { ...dir(`${prefix}${name}/`), name } : { kind, name }
-      );
-    return {
-      kind: 'directory',
-      async getDirectoryHandle(name, { create } = {}) {
-        if (!create && under(prefix).get(name) !== 'directory')
-          throw new DOMException(name, 'NotFoundError');
-        return dir(`${prefix}${name}/`);
-      },
-      async getFileHandle(name, { create } = {}) {
-        const path = `${prefix}${name}`;
-        if (!(path in files) && !create) throw new DOMException(name, 'NotFoundError');
-        return {
-          getFile: async () => ({ text: async () => files[path] }),
-          createWritable: async () => ({
-            write: async (data) => {
-              files[path] = String(data);
-            },
-            close: async () => {},
-          }),
-        };
-      },
-      async removeEntry(name) {
-        for (const path of Object.keys(files))
-          if (path === `${prefix}${name}` || path.startsWith(`${prefix}${name}/`))
-            delete files[path];
-      },
-      async *values() {
-        yield* handles();
-      },
-      async *entries() {
-        for (const handle of handles()) yield [handle.name, handle];
-      },
-    };
-  };
-  return dir('');
-}
 
 function fakePnpm(files, releases) {
   const state = { installs: [], breaks: false, broken: null };

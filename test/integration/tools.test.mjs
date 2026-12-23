@@ -201,7 +201,7 @@ test('an old profile whose first replay can’t read tools.json keeps its base-s
   assert.deepEqual(page.errors, []);
 });
 
-test('a first-batch tool that fails drops its placeholder when its batch ends: while the second batch still installs, jq is plainly not found and less still says seven is installing it (#1086)', {
+test('a first-batch tool that fails changes its placeholder when its batch ends: while the second batch still installs, jq says SLICC couldn’t get it yet and less still says SLICC is installing it (#1086)', {
   timeout: 25 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
@@ -223,13 +223,13 @@ test('a first-batch tool that fails drops its placeholder when its batch ends: w
       window.toolsSeen
     );
   });
-  const during = await sh(
-    page,
-    'jq --version; echo "rc=$?"; command -v jq || echo "no-jq"; less --version; echo "rc=$?"'
+  const during = await sh(page, 'jq --version; echo "rc=$?"; less --version; echo "rc=$?"');
+  assert.match(
+    during.out,
+    /^jq: SLICC couldn't get it yet; Install \/ Update shows why$/m,
+    `${during.out}\n${seen}`
   );
-  assert.match(during.out, /jq: command not found/, `${during.out}\n${seen}`);
   assert.doesNotMatch(during.out, /jq: SLICC is still installing/, during.out);
-  assert.match(during.out, /^no-jq$/m, during.out);
   assert.match(
     during.out,
     /^less: SLICC is still installing it; Install \/ Update shows its progress$/m,

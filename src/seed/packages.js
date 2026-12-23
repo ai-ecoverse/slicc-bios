@@ -421,6 +421,11 @@ async function refusedFor(entry, doc, ctx) {
   return (await judge(key, doc.dist.integrity, pinned)) ?? (await exactDeps(doc, pinned));
 }
 
+const unchecked = (key, error) => ({
+  why: `couldn't check ${key} on npm (${error.message.split('\n')[0]})`,
+  error,
+});
+
 async function older(entry, latest, ctx) {
   const all = await ctx.npm.packument(entry.package);
   const candidates = Object.entries(all?.versions ?? {})
@@ -467,11 +472,15 @@ export async function look(entry, ctx) {
     ...infoOf(entry, one),
     ...(entry.package === LINUX ? { images: (await imagesFor(one, ctx)).images } : {}),
   });
-  const refused = (await refusedFor(entry, doc, ctx)) ?? (await unfit(entry, doc, ctx));
+  const refused =
+    (await refusedFor(entry, doc, ctx).catch((error) =>
+      unchecked(`${short(entry.package)} ${doc.version}`, error)
+    )) ?? (await unfit(entry, doc, ctx));
   if (!refused) return info(doc);
   const fallback = await older(entry, doc.version, ctx).catch(() => null);
   const newer = { version: doc.version, reason: refused.why };
   if (fallback) return { ...(await info(fallback)), newer };
+  if (refused.error) throw refused.error;
   return { ...infoOf(entry, doc), withheld: refused.why };
 }
 
