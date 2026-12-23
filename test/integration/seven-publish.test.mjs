@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { AwsClient } from 'aws4fetch';
 import { API, publishSeven, S3 } from '../../edge/publish.mjs';
 import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 import {
@@ -23,80 +20,18 @@ import {
   UNSHIPPED,
   unnamed,
 } from './publish-tree.mjs';
-
-const src = fileURLToPath(new URL('../../src/', import.meta.url));
-const onDisk = (await readdir(src, { recursive: true, withFileTypes: true }))
-  .filter((entry) => entry.isFile())
-  .map((entry) => relative(src, `${entry.parentPath}/${entry.name}`));
-const tree = [...onDisk, OS_RELEASE].sort();
-
-const TOKEN = 'dummy-deploy-token-value';
-const ID = 'dummy-token-id';
-const SECRET = createHash('sha256').update(TOKEN).digest('hex');
-
-function cloudflare({
-  manifest = { branch: 'main', files: ['old/gone.js', tree[0]] },
-  verify = 'active',
-  failPut,
-  busy = [],
-} = {}) {
-  const bucket = new Map([['seven/old/gone.js', 'old']]);
-  if (manifest) bucket.set('seven.json', JSON.stringify(manifest));
-  const requests = [];
-  const resign = new AwsClient({
-    accessKeyId: ID,
-    secretAccessKey: SECRET,
-    service: 's3',
-    region: 'auto',
-  });
-  const fetcher = async (input, init = {}) => {
-    const request = new Request(input, init);
-    const body = request.method === 'PUT' ? Buffer.from(await request.arrayBuffer()) : undefined;
-    requests.push({
-      url: request.url,
-      method: request.method,
-      headers: Object.fromEntries(request.headers),
-      body,
-    });
-    if (request.url === API) {
-      if (request.headers.get('authorization') !== `Bearer ${TOKEN}`)
-        return Response.json({ success: false }, { status: 401 });
-      return Response.json({ success: true, result: { id: ID, status: verify } });
-    }
-    assert.ok(request.url.startsWith(`${S3}/`), request.url);
-    const datetime = request.headers.get('x-amz-date');
-    const expected = await resign.sign(request.url, {
-      method: request.method,
-      body,
-      aws: { datetime },
-    });
-    assert.equal(
-      request.headers.get('authorization'),
-      expected.headers.get('authorization'),
-      `${request.method} ${request.url} is signed with the token's id and sha256`
-    );
-    const key = decodeURIComponent(request.url.slice(S3.length + 1));
-    if (request.method === 'GET' && key === 'seven.json' && busy.length > 0) {
-      return new Response('<html>busy</html>', busy.shift());
-    }
-    if (request.method === 'GET')
-      return bucket.has(key) ? new Response(bucket.get(key)) : new Response('', { status: 404 });
-    if (request.method === 'DELETE') {
-      bucket.delete(key);
-      return new Response(null, { status: 204 });
-    }
-    if (failPut?.(key)) return new Response('', { status: 500 });
-    bucket.set(key, body.toString('latin1'));
-    return new Response('', { status: 200 });
-  };
-  const sleep = async (ms) => {
-    requests.push({ method: 'SLEEP', url: ms });
-  };
-  return { bucket, requests, fetcher, sleep };
-}
+import {
+  cloudflare,
+  ID,
+  key,
+  log,
+  SECRET,
+  TOKEN,
+  tree,
+  VERSION,
+} from './seven-publish-fixture.mjs';
 
 const read = `GET ${S3}/seven.json`;
-const log = (r2) => r2.requests.map(({ method, url }) => `${method} ${url}`);
 
 test('a release publishes src/ to seven over R2’s S3 API, signed with the token’s id and sha256, deletes what the last release had and this one doesn’t, and never sends the token or the secret to R2', async () => {
   const r2 = cloudflare();
@@ -148,26 +83,34 @@ test('seven isn’t published when its manifest names another branch, the token 
     await assert.rejects(publishSeven({ token, fetcher: r2.fetcher }), error);
     assert.equal(r2.requests.filter((request) => request.url !== API).length, 0);
   }
-  const broken = cloudflare({ failPut: (key) => key === `seven/${tree.at(-1)}` });
+  const last = `seven/${tree.at(-1)}`;
+  const broken = cloudflare({
+    answer: (_method, key) => key === last && new Response('', { status: 403 }),
+  });
   await assert.rejects(
-    publishSeven({ token: TOKEN, fetcher: broken.fetcher, parallel: 1 }),
-    /PUT seven\/.+: 500/
+    publishSeven({ token: TOKEN, fetcher: broken.fetcher, sleep: broken.sleep }),
+    /PUT seven\/.+: 403/
   );
   assert.deepEqual(JSON.parse(broken.bucket.get('seven.json')).files, ['old/gone.js', tree[0]]);
   assert.ok(broken.bucket.has('seven/old/gone.js'));
 });
 
-const key = (path) => `${S3}/${path.split('/').map(encodeURIComponent).join('/')}`;
+const stage = (file) => {
+  if (file === OS_RELEASE) return 2;
+  return file === 'bios.js' || file === 'sw.js' || file.startsWith('packages/') ? 1 : 0;
+};
 
-test('a release of this commit’s src/ sends the token check, the manifest read, every file of src/ in order with its bytes on disk, the deletion and the new manifest, and nothing else', async () => {
+test('a release of this commit’s src/ sends the token check, the manifest read, every file of src/ with its bytes on disk, the ones that point to others last, the deletion and the new manifest, and nothing else', async () => {
   const r2 = cloudflare();
   await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1, release: () => RELEASE });
   const files = await Promise.all(
-    tree.map(async (file) => ({
-      method: 'PUT',
-      url: key(`seven/${file}`),
-      body: await shipped(file),
-    }))
+    [...tree]
+      .sort((a, b) => stage(a) - stage(b))
+      .map(async (file) => ({
+        method: 'PUT',
+        url: key(`seven/${file}`),
+        body: await shipped(file),
+      }))
   );
   assert.deepEqual(
     r2.requests.map(({ method, url, body }) => ({ method, url, body })),
@@ -185,15 +128,14 @@ test('a release of this commit’s src/ sends the token check, the manifest read
   );
 });
 
-test('a release publishes seed/os-release made from package.json’s version, the commit and the day it’s published', async () => {
+test('a release publishes seed/os-release made from the release’s version, the commit and the day it’s published', async () => {
   const r2 = cloudflare();
-  const before = osRelease();
+  const before = osRelease({ version: VERSION });
   await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1 });
-  const after = osRelease();
+  const after = osRelease({ version: VERSION });
   const sent = r2.bucket.get(`seven/${OS_RELEASE}`);
   assert.ok([before, after].includes(sent), sent);
-  const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url)));
-  assert.match(sent, new RegExp(`^VERSION_ID=${version.replaceAll('.', '\\.')}$`, 'm'));
+  assert.match(sent, /^VERSION_ID=1\.2\.3$/m);
   assert.match(sent, /^NAME=SLICC$/m);
 });
 
