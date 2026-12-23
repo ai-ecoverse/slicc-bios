@@ -29,6 +29,7 @@ function tools(hold, cap) {
     locks,
     cap,
     hold,
+    again: [],
     emit: (list) => rounds.push(list.map((row) => row.id)),
   });
   return { made, rounds };

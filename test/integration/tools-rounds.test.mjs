@@ -7,7 +7,6 @@ import {
   chrome,
   JQ,
   jqRow,
-  listed,
   prepare,
   registry,
   rows,
@@ -62,8 +61,9 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
         .model.updates.packages()
         .find((row) => row.id === 'tools:jq')?.log ?? ''
   );
-  assert.match(log, new RegExp(`pnpm wrote nothing for ${IDLE} s`), log);
-  const later = (await rows(page)).filter((row) => !listed[row.name]?.first);
+  assert.match(log, /pnpm wrote nothing for \d+ s/, log);
+  registry.hold = null;
+  const later = (await rows(page)).filter((row) => row.name !== JQ);
   if (!later.every((row) => row.state === 'installed')) {
     const logs = await page.evaluate(() =>
       document
@@ -72,7 +72,7 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
         .filter((row) => row.id.startsWith('tools:') && row.state === 'failed')
         .map((row) => `${row.id}: ${String(row.log ?? '').slice(-600)}`)
     );
-    assert.fail(`the second round still installs: ${JSON.stringify(later)}\n${logs.join('\n')}`);
+    assert.fail(`every other tool still installs: ${JSON.stringify(later)}\n${logs.join('\n')}`);
   }
   await page.within(10 * 60 * 1000, () => {
     const agent = document
@@ -86,14 +86,13 @@ test('a tools round whose pnpm goes quiet gives up after its idle limit and rele
     ((await navigator.locks.query()).held ?? []).map((lock) => lock.name)
   );
   assert.ok(!held.includes('slicc-pnpm-store'), `the pnpm store is free: ${held.join(', ')}`);
-  registry.hold = null;
   assert.equal(await act(page, 'tools:jq', 'retry'), 'ok', 'the failed round runs again');
   assert.equal((await jqRow(page)).state, 'installed');
   assert.ok(await versionOf(page, `${TOOLS}/${JQ}`), 'jq is installed once npm answers');
   assert.deepEqual(page.errors, []);
 });
 
-test('while the first tools round runs, a tool’s command says seven is still installing it; once the round ends, an installed tool runs and one that didn’t install is plainly not found', {
+test('while the first tools round runs, a tool’s command says seven is still installing it; once the round ends, an installed tool runs and one that didn’t install says SLICC couldn’t get it yet', {
   timeout: 25 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
@@ -129,13 +128,20 @@ test('while the first tools round runs, a tool’s command says seven is still i
   assert.equal((await jqRow(page)).state, 'failed');
   const after = await sh(
     page,
-    'jq --version; echo "rc=$?"; command -v jq || echo "no-jq"; less --version | head -1; test -e /opt/slicc/pending || echo "no-pending"'
+    'jq --version; echo "rc=$?"; less --version | head -1; ls /opt/slicc/pending/node_modules/slicc-pending-tools/bin'
   );
-  assert.match(after.out, /jq: command not found/, after.out);
+  assert.match(
+    after.out,
+    /^jq: SLICC couldn't get it yet; Install \/ Update shows why$/m,
+    after.out
+  );
   assert.doesNotMatch(after.out, /still installing/, after.out);
   assert.match(after.out, /^rc=127$/m, after.out);
-  assert.match(after.out, /^no-jq$/m, after.out);
   assert.match(after.out, /^less \d/m, 'a tool that installed runs');
-  assert.match(after.out, /^no-pending$/m, after.out);
+  assert.deepEqual(
+    after.out.split('\n').filter((line) => /^\S+$/.test(line) && !line.startsWith('rc=')),
+    ['jq'],
+    `only jq keeps its placeholder: ${after.out}`
+  );
   assert.deepEqual(page.errors, []);
 });

@@ -10,6 +10,7 @@ export const PENDING_MODULES = `/${PENDING}/node_modules`;
 const SHIMS = `${PENDING}/node_modules/slicc-pending-tools`;
 const SHIMMED = /^[A-Za-z0-9][\w.+-]*$/;
 export const CAP = 2 * 60 * 1000;
+export const AGAIN = [30, 60, 120, 180, 210].map((seconds) => seconds * 1000);
 export const idleLimit = () => PNPM_IDLE;
 export const RETIRE = 30 * 1000;
 export const NOTE = 'SLICC installs it after boot, at the newest version that passes its checks.';
@@ -55,6 +56,7 @@ export async function loadTools(from = deployed, scope = globalThis) {
     label: entry.label,
     package: name,
     first: entry.first === true,
+    commands: entry.commands ?? [],
     requires: [],
   }));
 }
@@ -89,8 +91,11 @@ export async function missing(root, entries) {
   });
 }
 
-export function shim(name) {
-  return `#!/bin/sh\necho '${name}: SLICC is still installing it; Install / Update shows its progress' >&2\nexit 127\n`;
+const INSTALLING = 'SLICC is still installing it; Install / Update shows its progress';
+const MISSING = "SLICC couldn't get it yet; Install / Update shows why";
+
+export function shim(name, why = INSTALLING) {
+  return `#!/bin/sh\necho "${name}: ${why}" >&2\nexit 127\n`;
 }
 
 export function target(offer, { tools, old }) {
@@ -229,34 +234,39 @@ async function installTools({ root, kernel, npm }, wanted, batch) {
   }
 }
 
-function commandsOf(offered) {
-  const names = offered.flatMap((offer) =>
-    offer && !offer.withheld ? (offer.commands ?? []) : []
-  );
-  return [...new Set(names)].filter((name) => SHIMMED.test(name));
-}
+function createPlaceholders({ root, kernel, lookup }) {
+  let shown = new Map();
 
-async function placeholders({ root, kernel }, names) {
-  if (!names.length) return;
-  for (const name of names) await write(root, `${SHIMS}/bin/${name}`, shim(name));
-  await executable(kernel, `/${SHIMS}/bin`);
-  await listed(root, names);
-}
+  const said = (missing, tried) =>
+    new Map(
+      missing.flatMap((entry) =>
+        lookup
+          .commands(entry)
+          .map((name) => [name, tried.has(entry.package) ? MISSING : INSTALLING])
+      )
+    );
 
-async function listed(root, names) {
-  const bin = Object.fromEntries(names.map((name) => [name, `bin/${name}`]));
-  const manifest = { name: 'slicc-pending-tools', version: '0.0.0', private: true, bin };
-  await write(root, `${SHIMS}/package.json`, `${JSON.stringify(manifest, null, 2)}\n`);
-}
+  async function clear() {
+    shown = new Map();
+    await remove(root, PENDING);
+  }
 
-export async function narrowed(root, shimmed) {
-  const names = commandsOf(shimmed.map((one) => one.offer));
-  const kept = commandsOf(shimmed.filter((one) => !one.first).map((one) => one.offer));
-  const dropped = names.filter((name) => !kept.includes(name));
-  if (!dropped.length) return;
-  if (!kept.length) return remove(root, PENDING);
-  await listed(root, kept);
-  for (const name of dropped) await remove(root, `${SHIMS}/bin/${name}`);
+  async function show(missing, tried) {
+    const wanted = said(missing, tried);
+    if (!wanted.size) return shown.size ? clear() : undefined;
+    const changed = [...wanted].filter(([name, why]) => shown.get(name) !== why);
+    const dropped = [...shown.keys()].filter((name) => !wanted.has(name));
+    if (!changed.length && !dropped.length) return;
+    for (const [name, why] of changed) await write(root, `${SHIMS}/bin/${name}`, shim(name, why));
+    if (changed.length) await executable(kernel, `/${SHIMS}/bin`);
+    const bin = Object.fromEntries([...wanted.keys()].map((name) => [name, `bin/${name}`]));
+    const manifest = { name: 'slicc-pending-tools', version: '0.0.0', private: true, bin };
+    await write(root, `${SHIMS}/package.json`, `${JSON.stringify(manifest, null, 2)}\n`);
+    for (const name of dropped) await remove(root, `${SHIMS}/bin/${name}`);
+    shown = new Map(wanted);
+  }
+
+  return { clear, show };
 }
 
 const warn = (error) => {
@@ -268,6 +278,8 @@ export async function linkZones(kernel) {
   const { status, stderr } = await kernel.run(argv, { cwd: '/' });
   if (status) throw new Error(`time zones: ${stderr.trim() || `exited with ${status}`}`);
 }
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const failure = (entry, error) => ({
   state: 'failed',
@@ -291,36 +303,116 @@ function capped(pending, ms) {
   return Promise.race([pending.then(() => 'settled'), late]).finally(() => clearTimeout(timer));
 }
 
-export function createTools({
+async function answered(retiring, patience) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the installer didn't answer retire")), patience);
+  });
+  await Promise.race([retiring, late])
+    .catch(warn)
+    .finally(() => clearTimeout(timer));
+}
+
+function createLookup(npm) {
+  const verdicts = new Map();
+  const offers = new Map();
+  const primed = new Map();
+  const troubles = new Map();
+
+  async function ask(entry) {
+    try {
+      const offer = await npm.offer(entry, verdicts);
+      troubles.delete(entry.package);
+      return offer;
+    } catch (error) {
+      troubles.set(entry.package, error.message.split('\n')[0]);
+      return null;
+    }
+  }
+
+  const all = (batch, one, into) =>
+    Promise.all(batch.map(one)).then((found) => {
+      for (const [i, entry] of batch.entries()) into.set(entry.package, found[i]);
+    });
+
+  return {
+    prime: (batch) => all(batch, ask, primed),
+    look: (batch) =>
+      all(
+        batch,
+        (entry) => {
+          if (!primed.has(entry.package)) return ask(entry);
+          const offer = primed.get(entry.package);
+          primed.delete(entry.package);
+          return offer;
+        },
+        offers
+      ),
+    offer: (entry) => offers.get(entry.package),
+    offers(entry) {
+      const offer = offers.get(entry.package);
+      return Boolean(offer?.version && !offer.withheld);
+    },
+    commands(entry) {
+      const offer = offers.get(entry.package) ?? primed.get(entry.package);
+      const names = offer?.commands?.length ? offer.commands : (entry.commands ?? []);
+      return names.filter((name) => SHIMMED.test(name));
+    },
+    why(entry) {
+      const offer = offers.get(entry.package);
+      if (offer?.withheld) return refusal({ why: offer.withheld }, entry.label, null);
+      const trouble = troubles.get(entry.package);
+      return `Couldn't reach npm for ${entry.label}'s version${trouble ? ` (${trouble})` : ''}. Retry.`;
+    },
+  };
+}
+
+function explain(missing, { states, lookup }) {
+  for (const entry of missing.filter((one) => !lookup.offers(one)))
+    states.set(entry.package, { state: 'failed', error: lookup.why(entry) });
+  for (const entry of missing.filter((one) => states.has(one.package))) {
+    const { error, log } = states.get(entry.package);
+    const last = log?.trim().split('\n').at(-1);
+    console.warn(`tools: ${entry.label} isn't installed: ${error}${last ? ` ${last}` : ''}`);
+  }
+}
+
+function blamedLast(batch, states) {
+  const rank = ({ package: name }) => {
+    if (!states.has(name)) return 0;
+    return states.get(name).log?.includes(`/${name}/-/`) ? 2 : 1;
+  };
+  return [...batch].sort((a, b) => rank(a) - rank(b));
+}
+
+async function lookAgain({ again, sleep, locks, left, round }) {
+  for (const wait of again) {
+    if (!(await left()).length) return;
+    await sleep(wait);
+    await locks
+      .request('slicc-tools', async () => {
+        const batch = await left();
+        if (batch.length) await round(batch);
+      })
+      .catch(warn);
+  }
+}
+
+function createRounds({
   root,
   kernel,
   npm,
   entries,
-  emit = () => {},
-  retire = (names) => installer('retire', { names }),
-  patience = RETIRE,
-  locks = navigator.locks,
-  cap = CAP,
-  hold = Promise.resolve(),
+  retire,
+  patience,
+  states,
+  lookup,
+  have,
+  changed,
 }) {
-  const offers = new Map();
-  const states = new Map();
-  const verdicts = new Map();
-  const primed = new Map();
-  let found = new Map();
-  let running = null;
-  let essentials = null;
-
-  const rows = () =>
-    entries.map((entry) => {
-      const have = found.get(entry.package) ?? {};
-      return row(entry, {
-        version: have.tools ?? have.old ?? null,
-        offer: offers.has(entry.package) ? offers.get(entry.package) : undefined,
-        ...(states.get(entry.package) ?? { state: 'installed' }),
-      });
-    });
-  const changed = () => emit(rows());
+  const tried = new Set();
+  const broken = new Set();
+  const placeholders = createPlaceholders({ root, kernel, lookup });
   const mark = (list, state) => {
     for (const entry of list) states.set(entry.package, state);
     changed();
@@ -328,41 +420,29 @@ export function createTools({
 
   const install = (wanted, batch) => installTools({ root, kernel, npm }, wanted, batch);
 
-  async function looked(batch) {
-    return Promise.all(
-      batch.map((entry) => {
-        if (!primed.has(entry.package)) return npm.offer(entry, verdicts).catch(() => null);
-        const offer = primed.get(entry.package);
-        primed.delete(entry.package);
-        return offer;
-      })
-    );
-  }
+  const absent = (entry) => {
+    const at = have.found.get(entry.package);
+    return !at?.tools && !at?.old;
+  };
 
-  async function shims() {
-    await remove(root, PENDING);
-    found = await present(root, entries);
-    const waiting = entries.filter((entry) => {
-      const have = found.get(entry.package);
-      return !have?.tools && !have?.old;
-    });
-    const offered = await looked(waiting);
-    for (const [i, entry] of waiting.entries()) primed.set(entry.package, offered[i]);
-    await placeholders({ root, kernel }, commandsOf(offered));
-    return waiting.map((entry, i) => ({ first: entry.first, offer: offered[i] }));
+  const placehold = () => placeholders.show(entries.filter(absent), tried);
+
+  async function prime() {
+    await placeholders.clear();
+    have.found = await present(root, entries);
+    const waiting = entries.filter(absent);
+    await lookup.prime(waiting);
+    await placehold();
   }
 
   async function plan(batch) {
-    found = await present(root, entries);
-    const offered = await looked(batch);
-    for (const [i, entry] of batch.entries()) offers.set(entry.package, offered[i]);
     const current = parse(await text(root, `${FOLDER}/package.json`))?.dependencies ?? {};
     const wanted = { ...current };
     const moving = [];
     for (const entry of batch) {
-      const have = found.get(entry.package);
-      const to = target(offers.get(entry.package), have);
-      if (!to || to === have.tools) continue;
+      const at = have.found.get(entry.package);
+      const to = target(lookup.offer(entry), at);
+      if (!to || to === at.tools) continue;
       wanted[entry.package] = to;
       moving.push(entry);
     }
@@ -385,11 +465,11 @@ export function createTools({
   }
 
   async function settleRows(moving, refused) {
-    found = await present(root, entries);
+    have.found = await present(root, entries);
     for (const entry of moving) {
       const why = refused.get(entry.package);
-      const have = found.get(entry.package);
-      const previous = have.tools ?? have.old;
+      const at = have.found.get(entry.package);
+      const previous = at.tools ?? at.old;
       states.set(
         entry.package,
         why
@@ -398,34 +478,114 @@ export function createTools({
       );
     }
     const done = moving
-      .filter((entry) => !refused.has(entry.package) && found.get(entry.package).old)
+      .filter((entry) => !refused.has(entry.package) && have.found.get(entry.package).old)
       .map((entry) => entry.package);
     if (!done.length) return;
     for (const name of done) await remove(root, `node_modules/${name}`);
-    let timer;
-    const late = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("the installer didn't answer retire")), patience);
-    });
-    await Promise.race([retire(done), late])
-      .catch((error) => console.warn(`tools: ${error.message}`))
-      .finally(() => clearTimeout(timer));
-    found = await present(root, entries);
+    await answered(retire(done), patience);
+    have.found = await present(root, entries);
   }
 
-  async function round(batch) {
+  async function move(batch) {
     const planned = await plan(batch);
-    if (!planned.moving.length) return mark(batch, { state: 'installed' });
-    mark(planned.moving, { state: 'installing' });
+    const { moving } = planned;
+    if (!moving.length) {
+      for (const entry of batch) states.set(entry.package, { state: 'installed' });
+      return [];
+    }
+    mark(moving, { state: 'installing' });
     try {
       const refused = await attempt(planned);
       await readable(kernel, `/${FOLDER}`);
-      await settleRows(planned.moving, refused);
+      await settleRows(moving, refused);
+      for (const entry of moving) broken.delete(entry.package);
     } catch (error) {
-      for (const entry of planned.moving) states.set(entry.package, failure(entry, error));
-      found = await present(root, entries);
+      for (const entry of moving) {
+        states.set(entry.package, failure(entry, error));
+        broken.add(entry.package);
+      }
+      have.found = await present(root, entries);
     }
-    await linkZones(kernel).catch(warn);
-    changed();
+    return moving;
+  }
+
+  async function round(batch, until = 0) {
+    try {
+      have.found = await present(root, entries);
+      await lookup.look(batch);
+      const stuck = (entry) => broken.has(entry.package) && absent(entry);
+      const alone = batch.filter(stuck);
+      const together = batch.filter((entry) => !stuck(entry));
+      const moving = together.length ? await move(together) : [];
+      const again = moving.length > 1 ? moving.filter(stuck) : [];
+      const queue = blamedLast([...alone, ...again], states);
+      const late = (entry) => again.includes(entry) && Date.now() >= until;
+      let failures = 0;
+      while (queue.length && failures < 2 && !late(queue[0])) {
+        const entry = queue.shift();
+        moving.push(...(await move([entry])));
+        failures = stuck(entry) ? failures + 1 : 0;
+      }
+      if (moving.length) await linkZones(kernel).catch(warn);
+      explain(batch.filter(absent), { states, lookup });
+      changed();
+      return failures < 2 ? queue : [];
+    } finally {
+      for (const entry of batch) tried.add(entry.package);
+      await placehold().catch(warn);
+    }
+  }
+
+  return { absent, prime, round };
+}
+
+export function createTools({
+  root,
+  kernel,
+  npm,
+  entries,
+  emit = () => {},
+  retire = (names) => installer('retire', { names }),
+  patience = RETIRE,
+  locks = navigator.locks,
+  cap = CAP,
+  hold = Promise.resolve(),
+  again = AGAIN,
+  sleep = pause,
+}) {
+  const lookup = createLookup(npm);
+  const states = new Map();
+  const have = { found: new Map() };
+  let running = null;
+  let essentials = null;
+
+  const rows = () =>
+    entries.map((entry) => {
+      const at = have.found.get(entry.package) ?? {};
+      return row(entry, {
+        version: at.tools ?? at.old ?? null,
+        offer: lookup.offer(entry),
+        ...(states.get(entry.package) ?? { state: 'installed' }),
+      });
+    });
+  const changed = () => emit(rows());
+
+  const { absent, prime, round } = createRounds({
+    root,
+    kernel,
+    npm,
+    entries,
+    retire,
+    patience,
+    states,
+    lookup,
+    have,
+    changed,
+  });
+
+  async function left() {
+    have.found = await present(root, entries);
+    return entries.filter(absent);
   }
 
   function settle() {
@@ -434,23 +594,26 @@ export function createTools({
     const half = signal();
     running = locks
       .request('slicc-tools', async () => {
+        const until = opening ? Date.now() + cap : 0;
         if (opening) await linkZones(kernel).catch(warn);
-        const shimmed = opening && (await shims().catch(warn));
-        try {
-          await round(entries.filter((entry) => entry.first));
-          if (shimmed) await narrowed(root, shimmed).catch(warn);
-          half.done();
-          if (opening) await capped(hold, cap);
-          await round(entries.filter((entry) => !entry.first));
-        } finally {
-          if (opening) await remove(root, PENDING).catch(() => {});
-        }
+        if (opening) await prime().catch(warn);
+        const late = await round(
+          entries.filter((entry) => entry.first),
+          until
+        );
+        half.done();
+        if (opening) await capped(hold, cap);
+        await round(entries.filter((entry) => !entry.first || late.includes(entry)));
       })
       .finally(() => {
         half.done();
         running = null;
       });
-    if (opening) essentials = half.promise;
+    if (opening) {
+      essentials = half.promise;
+      const next = () => lookAgain({ again, sleep, locks, left, round });
+      void running.then(next, next).catch(warn);
+    }
     return running;
   }
 
@@ -471,7 +634,7 @@ export function createTools({
   }
 
   async function refresh() {
-    found = await present(root, entries);
+    have.found = await present(root, entries);
     changed();
   }
 
