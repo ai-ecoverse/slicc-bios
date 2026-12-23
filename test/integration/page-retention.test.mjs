@@ -110,7 +110,7 @@ for (const label of ['no-store', 'opt-out'])
     }
   });
 
-test('Chrome reports whether it kept seven after boot with its agent running and vault ready', async (t) => {
+test('Chrome loads seven fresh on Back after boot with its agent running and vault ready', async (t) => {
   const page = await observer(t);
   await page.init(
     `() => { if (location.origin === ${JSON.stringify(seven)}) localStorage.setItem(${JSON.stringify(VAULT_KEY)}, ${JSON.stringify(vault.origin)}); }`
@@ -118,13 +118,13 @@ test('Chrome reports whether it kept seven after boot with its agent running and
   await boot(page, undefined, { tools: false });
   await agentUp(page);
   await vaultReady(page);
-  await measure(t, page, 'seven-with-agent', `${seven}/os/`);
+  assert.equal((await measure(t, page, 'seven-with-agent', `${seven}/os/`)).persisted, false);
 });
 
-test('Chrome reports whether it kept the pinned vault as a top-level page', async (t) => {
+test('Chrome loads the pinned vault fresh on Back to its top-level page', async (t) => {
   const page = await observer(t);
   const url = `${vault.origin}/`;
   await page.goto(url);
   await page.within(30000, (url) => performance.getEntriesByName(`${url}frame.js`).length > 0, url);
-  await measure(t, page, 'vault-top-level', url);
+  assert.equal((await measure(t, page, 'vault-top-level', url)).persisted, false);
 });
