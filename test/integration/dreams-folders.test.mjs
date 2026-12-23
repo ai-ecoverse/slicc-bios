@@ -15,20 +15,24 @@ const BIG = 'x'.repeat(16 * 1024 * 1024);
 const CASELESS = `set -e
 run() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 PATH=$PATH:/usr/sbin:/sbin
-truncate -s 64M "$1/image" && mkdir "$1/fat"
-mkfs.vfat "$1/image"
-run mount -o "loop,utf8,uid=$(id -u),gid=$(id -g)" "$1/image" "$1/fat"`;
+truncate -s 128M "$1/image" && mkdir "$1/disk"
+mkfs.ext4 -q -O casefold -E encoding=utf8 "$1/image"
+run mount -o loop "$1/image" "$1/disk"
+run chown "$(id -u):$(id -g)" "$1/disk"
+mkdir "$1/disk/caseless" && chattr +F "$1/disk/caseless"
+: > "$1/disk/caseless/probe" && test -e "$1/disk/caseless/PROBE" && rm "$1/disk/caseless/probe"`;
+
+const HOST = 'uname -r; id; sudo -n true; ls -d /dev/loop*; PATH=$PATH:/sbin command -v mkfs.ext4';
 
 function caseless(t, dir) {
   const { status, stdout, stderr } = spawnSync('sh', ['-c', CASELESS, 'sh', dir], {
     encoding: 'utf8',
   });
-  if (status) {
-    console.log(`no folder that ignores upper and lower case: ${stdout}${stderr}`.trim());
-    return null;
-  }
-  t.after(() => spawnSync('sh', ['-c', 'umount "$1" || sudo -n umount "$1"', 'sh', `${dir}/fat`]));
-  return join(dir, 'fat');
+  t.after(() => spawnSync('sh', ['-c', 'umount "$1" || sudo -n umount "$1"', 'sh', `${dir}/disk`]));
+  if (!status) return join(dir, 'disk/caseless');
+  const host = spawnSync('sh', ['-c', `(${HOST}) 2>&1`], { encoding: 'utf8' }).stdout;
+  console.log(`no folder that ignores upper and lower case: ${stdout}${stderr}${host}`);
+  return null;
 }
 
 async function filesIn(dir) {
@@ -51,8 +55,8 @@ async function laptop(t, page) {
   const dir = await mkdtemp(join(tmpdir(), 'dream-notes-'));
   await mkdir(join(dir, 'notes'));
   const folders = { notes: join(dir, 'notes') };
-  const fat = caseless(t, dir);
-  if (fat) folders.fat = fat;
+  const mounted = caseless(t, dir);
+  if (mounted) folders.caseless = mounted;
   let cli = null;
   await page.expose('sliccLinkSend', (message) => cli?.stdin.write(`${JSON.stringify(message)}\n`));
   t.after(() => cli?.kill());

@@ -101,7 +101,8 @@ const helpers = () => {
   window.sh = async (command, user) => {
     const client = await globalThis.sliccKernelClient();
     try {
-      const options = { cwd: '/', ...(user ? { user } : {}) };
+      const tag = JSON.stringify({ kind: 'user', where: 'terminal:1' });
+      const options = { cwd: '/', tag, ...(user ? { user } : {}) };
       const { status, stdout, stderr } = await client.run(['bash', '-c', command], options);
       return { status, stdout, stderr };
     } finally {
