@@ -96,7 +96,7 @@ Install a runtime from Optional packages and SLICC runs that system's binaries f
 - `mount -t fsa none /mnt/x` from any shell mounts an empty drive; **Insert folder…** in Files fills it. `umount /mnt/x` ejects it.
 - `mount -t hostfs <device>/<name> /mnt/h` mounts a folder a linked computer shares.
 
-Personal cones can write mounted folders; other users can't. Folders have no file modes or symlinks.
+Mounted folders are open to agents only: `/mnt` belongs to root and the group `cone`, which every cone and scoop is in. Users you added yourself can't enter it. Mount folders under `/mnt`; elsewhere SLICC can refuse a folder that every user could open. Personal cones can write mounted folders. Folders have no file modes or symlinks.
 
 Files refreshes mounted folders when the kernel reports a change. To catch edits made outside SLICC, it also checks after 10 seconds, doubling the wait up to two minutes while the listing stays unchanged. Returning to the tab triggers a check if the last one finished at least 10 seconds ago.
 

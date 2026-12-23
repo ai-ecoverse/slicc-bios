@@ -1,8 +1,8 @@
-export function memoryFolder(files = {}) {
+export function memoryFolder(files = {}, { file = 0o644, folder = 0o755 } = {}) {
   const fail = (code, message) => Object.assign(new Error(`${code}: ${message}`), { code });
   const names = (path) => path.split('/').filter(Boolean);
-  const FILE = 0o100644;
-  const DIR = 0o40755;
+  const FILE = 0o100000 | file;
+  const DIR = 0o40000 | folder;
   const directory = () => ({ kind: 'directory', entries: new Map(), mtime: 1 });
   const root = directory();
   const at = (path) => {

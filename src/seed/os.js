@@ -1110,12 +1110,20 @@ function ownerLink(denials) {
   });
 }
 
+function mountRefused(target, body) {
+  const id = `mount-open:${target}`;
+  const title = 'SLICC didn’t mount a folder';
+  notices.remove(id);
+  notices.show({ id, tone: 'warning', title, body, actions: [], session: true }, () => {});
+}
+
 async function own() {
   folders = createFolders({
     storage: localStorage,
     secret: await offTheRecord(),
     linked: links,
     owner: () => coneIds ?? { uid: 0, gid: 0 },
+    refused: mountRefused,
   });
   approvals.own();
   const hosts = () => browserHosts();

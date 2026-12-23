@@ -41,7 +41,7 @@ const adjacency = {
   rights: 'guests tags users',
   secrets: 'rights tags users',
   users: 'guests site tags',
-  guests: 'tags',
+  guests: 'mount-access tags',
 };
 const edge = (a, via, b) => a + ' → ' + b + ' (' + via + ')';
 const expected = [];
