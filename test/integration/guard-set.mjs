@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -189,6 +189,8 @@ const linkFixture = (t, seven, exclusive = false) =>
   linkedSubject(t, seven, exclusive, browserAt, (browser) => unguardedClient(browser, COMMAND_MS));
 
 const COMMAND_MS = 20000;
+
+const probeText = (value) => JSON.stringify(value ?? null).slice(0, 260);
 
 function cdpError(error) {
   const failure = new Error(error.message);
@@ -382,6 +384,7 @@ export async function guardHost(
     if (record?.clientEvents) message.clientIndex = record.clientEvents.length;
     record?.transportEvents.push(message);
   });
+  await seven.expose('guardLost', (seen) => console.log('PROBE-LOST', slot, JSON.stringify(seen)));
   await seven.expose('guardRaw', ([row, text]) => {
     if (!exposure.listed && listedWrong(text)) {
       exposure.listed = true;
@@ -710,6 +713,26 @@ export async function guardHost(
         close() {
           return raw.close();
         },
+        captureGuard(guard) {
+          for (const name of ['lose', 'cutTarget', 'refuse']) {
+            const real = guard[name].bind(guard);
+            guard[name] = (what, how) => {
+              const target = typeof what === 'string' ? what : undefined;
+              void window.guardLost(
+                JSON.stringify({
+                  at: Date.now(),
+                  name,
+                  target,
+                  how,
+                  method: what?.method,
+                  frames: [...(guard.guardians.get(target)?.frames.values() ?? [])],
+                  stack: new Error(name).stack.slice(0, 900),
+                })
+              );
+              return real(what, how);
+            };
+          }
+        },
         publicCommand(message) {
           commands.push({ ...message, at: Date.now() });
           try {
@@ -945,7 +968,12 @@ export async function guardHost(
     const history = path === 'link' && /^E7\.binding-protected(?:\.page-nav)?$/.test(vector?.id);
     count += 1;
     const row = count;
-    const { events, push, waitEvent } = eventsOf();
+    const { events, push: pushed, waitEvent } = eventsOf();
+    const timeline = [];
+    const push = (message) => {
+      timeline.push([Date.now(), message.method, message.sessionId, probeText(message.params)]);
+      pushed(message);
+    };
     const messages = [];
     const transportEvents = [];
     const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
@@ -964,6 +992,7 @@ export async function guardHost(
     };
     let ledger = [];
     const client = {
+      timeline,
       get forwarded() {
         return ledger;
       },
@@ -1033,11 +1062,13 @@ export async function guardHost(
         };
       },
       send: async (method, params = {}, sessionId) => {
+        timeline.push([Date.now(), `> ${method}`, sessionId, probeText(params)]);
         const answer = await seven.evaluate(
           ([row, method, params, sessionId, wait]) =>
             window.guards.send(row, method, params, sessionId ?? undefined, wait),
           [row, method, params, sessionId ?? null, COMMAND_MS]
         );
+        timeline.push([Date.now(), `< ${method}`, sessionId, probeText(answer)]);
         ledger = await seven
           .evaluate((row) => window.guards.forwarded(row), row)
           .catch(() => ledger);
@@ -1528,21 +1559,46 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           const ids = process.env.GUARD_PROBE.split(',');
           const vectors = selection.vectors.filter(({ id }) => ids.includes(id));
           if (!vectors.length) continue;
-          const until = Date.now() + 9 * 60 * 1000;
-          let rounds = 0;
+          const until = Date.now() + 12 * 60 * 1000;
+          const burners = Array.from({ length: Number(process.env.GUARD_BURN) }, () =>
+            spawn(process.execPath, ['-e', 'for (;;);'], { stdio: 'ignore' })
+          );
           const tally = {};
-          while (Date.now() < until) {
-            rounds += 1;
-            const { results: found } = await execute(
-              { ...selection, vectors },
-              { ...options, parallel: width, capabilities: declared }
-            );
-            for (const row of found) {
-              const key = `${row.id}@${row.target} ${row.control}`;
-              tally[key] = (tally[key] ?? 0) + 1;
-              if (row.control !== 'pass') console.log('PROBE-ROW', Date.now(), JSON.stringify(row));
-            }
-          }
+          let failures = 0;
+          await Promise.all(
+            hosts.map(async (host, slot) => {
+              while (Date.now() < until && failures < 6) {
+                const made = [];
+                const { results: found } = await execute(
+                  { ...selection, vectors },
+                  {
+                    ...options,
+                    parallel: 1,
+                    capabilities: declared,
+                    browserInstance: (configuration) =>
+                      host.browserInstance({ ...configuration, slot }),
+                    clientFactory: async (configuration) => {
+                      const built = await options.clientFactory({ ...configuration, slot });
+                      made.push(built.client);
+                      return built;
+                    },
+                  }
+                );
+                for (const row of found) {
+                  const key = `${row.id} ${row.control}`;
+                  tally[key] = (tally[key] ?? 0) + 1;
+                  if (row.control === 'pass') continue;
+                  failures += 1;
+                  console.log('PROBE-ROW', slot, Date.now(), JSON.stringify(row).slice(0, 4000));
+                  for (const client of made)
+                    for (const line of client.timeline ?? [])
+                      console.log('PROBE-LINE', slot, row.id, ...line);
+                }
+              }
+            })
+          );
+          for (const burner of burners) burner.kill('SIGKILL');
+          const rounds = failures;
           console.log('PROBE-TALLY', path, target, rounds, JSON.stringify(tally));
           continue;
         }
