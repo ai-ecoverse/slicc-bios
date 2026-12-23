@@ -22,7 +22,10 @@ export const IDNA_ZONE = ['https', 'http'].flatMap((scheme) =>
 export const flush = () => new Promise((resolve) => setImmediate(resolve));
 const originOf = (url) => URL.parse(url)?.origin ?? 'null';
 
-export function fakeBrowser(t, { own = OWN, route, protect = guardProtected } = {}) {
+export function fakeBrowser(
+  t,
+  { own = OWN, route, protect = guardProtected, autoContext = true } = {}
+) {
   const targets = new Map();
   const sessions = new Map();
   const sent = [];
@@ -83,7 +86,24 @@ export function fakeBrowser(t, { own = OWN, route, protect = guardProtected } = 
     return nodes.get(frames.find((frame) => !nodes.has(frame.parentId)).id);
   }
 
+  function replay(sessionId, frame) {
+    if (!autoContext) return;
+    const context = {
+      id: 1,
+      uniqueId: `${frame.id}:${frame.loaderId}`,
+      name: '',
+      origin: frame.securityOrigin ?? originOf(frame.url),
+      auxData: { frameId: frame.id, isDefault: true, type: 'default' },
+    };
+    emit({ method: 'Runtime.executionContextCreated', sessionId, params: { context } });
+  }
+
   const defaults = {
+    'Runtime.enable': (_, sessionId) => {
+      const frame = infoOf(sessionId)?.frames?.[0];
+      if (frame && sessions.get(sessionId)?.by === 'guard') replay(sessionId, frame);
+      return {};
+    },
     'Target.getTargets': () => ({ targetInfos: [...targets.values()].map(({ info }) => info) }),
     'Target.getTargetInfo': ({ targetId }, sessionId) => ({
       targetInfo: infoOf(sessionId, targetId)?.info ?? { targetId: 'browser', type: 'browser' },
@@ -168,12 +188,14 @@ export function fakeBrowser(t, { own = OWN, route, protect = guardProtected } = 
     const navigated = { id: targetId, url, securityOrigin: originOf(url), loaderId, ...frame };
     target.frames = [navigated, ...target.frames.filter((f) => f.parentId && f.id !== targetId)];
     target.history.push(url);
-    for (const [sessionId] of sessionsOf(targetId, by))
+    for (const [sessionId] of sessionsOf(targetId, by)) {
       emit({
         method: 'Page.frameNavigated',
         sessionId,
         params: { frame: navigated, type: 'Navigation' },
       });
+      replay(sessionId, navigated);
+    }
   }
 
   return {
