@@ -7,6 +7,7 @@ import { INSTALLER_NAME } from '../../src/seed/writers.js';
 import { ready, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { certificate } from './real-extension.mjs';
+import { noteWorkers, startsPrograms } from './strict-workers-fixture.mjs';
 
 const MOUNTS = [
   { origin: 'https://seven.sliccy.ai', bios: '/' },
@@ -127,8 +128,10 @@ for (const { origin, bios } of MOUNTS) {
       seen.push(location.href.slice(location.origin.length));
       sessionStorage.setItem('${NOTES}', JSON.stringify(seen));
     }`);
+    await noteWorkers(page);
     await page.goto(`${origin}${bios}`);
     await ready(page, undefined, { tools: false });
+    await startsPrograms(page, `${origin}${bios} the first start`);
     await page.within(5 * 60 * 1000, () =>
       document.querySelector('slicc-app')?.model.updates.ready()
     );
@@ -138,6 +141,7 @@ for (const { origin, bios } of MOUNTS) {
       await open(page, `${origin}${bios}#slicc-pair=offline&keep=1`);
       await ready(page, undefined, { tools: false });
       assert.deepEqual(await opened(page), ['/os/#slicc-pair=offline&keep=1']);
+      await startsPrograms(page, `${origin}${bios} opened without any network`);
     });
 
     await t.test('Reload starts it again', async () => {
@@ -148,6 +152,7 @@ for (const { origin, bios } of MOUNTS) {
       await page.until(() => !window.stale && location.pathname === '/os/');
       await ready(page, undefined, { tools: false });
       assert.equal((await opened(page)).at(-1), '/os/');
+      await startsPrograms(page, `${origin}${bios} reloaded without any network`);
     });
 
     await t.test('a guest link reaches its page', async () => {

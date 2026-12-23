@@ -38,6 +38,11 @@ export function dmiOf(text) {
   };
 }
 
+export async function releaseOf(root, text) {
+  const found = await text(root, OS_RELEASE);
+  return osFields(found ?? '').VERSION_ID ?? null;
+}
+
 export async function firmware(root, text) {
   const found = await text(root, OS_RELEASE);
   if (found === null) return {};

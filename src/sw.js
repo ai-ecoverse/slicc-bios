@@ -7,7 +7,7 @@ import { ASSETS, EXPORTER, retired } from './sw/six.js';
 import { nodeStub } from './sw/stubs.js';
 import { transform } from './sw/transform.js';
 
-import { KERNEL_WORKER_POLICY } from './sw/kernel-worker-policy.js';
+import { KERNEL_WORKER_POLICY, STRICT, STRICT_WORKER_POLICY } from './sw/kernel-worker-policy.js';
 import { BROWSERS, freshPin, releaseLock } from './sw/lock.js';
 import { NEEDS_CONNECTION, RESTORE, usable } from './sw/offline.js';
 import { ranged } from './sw/range.js';
@@ -359,10 +359,10 @@ function unkeptDocument(response, request) {
 }
 
 function policed(response, request) {
-  if (!KERNEL_WORKER.test(new URL(request.url).pathname)) return response;
-  return amended(response, (headers) =>
-    headers.append('content-security-policy', KERNEL_WORKER_POLICY)
-  );
+  const { pathname, search } = new URL(request.url);
+  if (!KERNEL_WORKER.test(pathname)) return response;
+  const policy = search === STRICT ? STRICT_WORKER_POLICY : KERNEL_WORKER_POLICY;
+  return amended(response, (headers) => headers.append('content-security-policy', policy));
 }
 
 const PATIENCE = 30000;

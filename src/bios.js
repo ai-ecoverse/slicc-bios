@@ -386,6 +386,7 @@ await step('seed', async () => {
     'snapshot.js',
     'start.js',
     'storage.js',
+    'strict-workers.js',
     'sudo-rules.js',
     'support.js',
     'switches.js',
