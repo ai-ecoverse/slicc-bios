@@ -107,8 +107,11 @@ const helpers = () => {
     postMessage(message, transfer) {
       if (!this.agent || !message?.kernel || !sessionStorage.getItem('hold-agent'))
         return super.postMessage(message, transfer);
-      sessionStorage.removeItem('hold-agent');
-      window.startAgent = () => super.postMessage(message, transfer);
+      window.heldAgents = (window.heldAgents ?? 0) + 1;
+      window.startAgent = () => {
+        sessionStorage.removeItem('hold-agent');
+        super.postMessage(message, transfer);
+      };
     }
   };
   window.sh = async (command, user) => {

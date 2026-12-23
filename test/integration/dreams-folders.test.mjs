@@ -106,18 +106,24 @@ const CHANGES = [
 ];
 
 async function restart(page, { link, root, first }) {
-  if (first === 'folder')
+  const hold = first === 'folder';
+  if (hold)
     await page.evaluate(() => sessionStorage.setItem('hold-agent', 'until the folder is back'));
   await page.reload();
-  await ready(page);
-  if (first === 'folder') await page.until(() => typeof window.startAgent === 'function');
+  await ready(page, undefined, { tools: !hold });
+  if (hold) await page.until(() => typeof window.startAgent === 'function');
   else await agentUp(page);
   await link();
   await page.until(
     async (note) => (await window.sh(`cat '${note}'`)).status === 0,
     `${root}/note.md`
   );
-  if (first === 'folder') await page.evaluate(() => window.startAgent());
+  if (!hold) return;
+  const held = await page.evaluate(() => {
+    window.startAgent();
+    return window.heldAgents;
+  });
+  assert.equal(held, 1, 'SLICC started the agent again while the test held it');
   await agentUp(page);
 }
 
