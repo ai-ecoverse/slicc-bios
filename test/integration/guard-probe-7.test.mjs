@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 
 process.env.GUARD_PROBE = 'C5.continue-request';
-process.env.GUARD_BURN = '8';
+process.env.GUARD_BURN = '0';
+process.env.GUARD_DELAY = '1650-1800';
 const { shared } = await import('./guard-set.mjs');
 
 shared(

@@ -1557,7 +1557,8 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const rows = [];
         if (process.env.GUARD_PROBE) {
           const ids = process.env.GUARD_PROBE.split(',');
-          const vectors = selection.vectors.filter(({ id }) => ids.includes(id));
+          const vectors =
+            ids[0] === 'all' ? rest : selection.vectors.filter(({ id }) => ids.includes(id));
           if (!vectors.length) continue;
           const until = Date.now() + 12 * 60 * 1000;
           const burners = Array.from({ length: Number(process.env.GUARD_BURN) }, () =>
@@ -1565,8 +1566,33 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           );
           const tally = {};
           let failures = 0;
+          while (ids[0] === 'all' && Date.now() < until && failures < 6) {
+            const made = new Map();
+            const { results: found } = await execute(
+              { ...selection, vectors },
+              {
+                ...options,
+                parallel: width,
+                capabilities: declared,
+                clientFactory: async (configuration) => {
+                  const built = await options.clientFactory(configuration);
+                  made.set(configuration.vector?.id, built.client);
+                  return built;
+                },
+              }
+            );
+            for (const row of found) {
+              const key = `${row.id} ${row.control}/${row.guarded}`;
+              tally[key] = (tally[key] ?? 0) + 1;
+              if (row.control !== 'fail') continue;
+              failures += 1;
+              console.log('PROBE-ROW', 'all', Date.now(), JSON.stringify(row).slice(0, 4000));
+              for (const line of made.get(row.id)?.timeline ?? [])
+                console.log('PROBE-LINE', 'all', row.id, ...line);
+            }
+          }
           await Promise.all(
-            hosts.map(async (host, slot) => {
+            (ids[0] === 'all' ? [] : hosts).map(async (host, slot) => {
               while (Date.now() < until && failures < 6) {
                 const made = [];
                 const { results: found } = await execute(
@@ -1580,6 +1606,19 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                     clientFactory: async (configuration) => {
                       const built = await options.clientFactory({ ...configuration, slot });
                       made.push(built.client);
+                      const send = built.client.send;
+                      const [low, high] = (process.env.GUARD_DELAY ?? '').split('-').map(Number);
+                      if (high)
+                        built.client.send = async (method, params, sessionId) => {
+                          if (
+                            method === 'Fetch.continueRequest' &&
+                            /rewritten/.test(params?.url ?? '')
+                          )
+                            await new Promise((resolve) =>
+                              setTimeout(resolve, low + Math.random() * (high - low))
+                            );
+                          return send(method, params, sessionId);
+                        };
                       return built;
                     },
                   }

@@ -65,9 +65,9 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: node --test --test-concurrency=3 --test-timeout=1700000 --test-global-setup=test/integration/global.mjs 'test/integration/{guard,upskill}-probe-*.test.mjs'
-      test-glob: test/integration/{guard,upskill}-probe-*.test.mjs
-      shards: 12
+      test: node --test --test-concurrency=3 --test-timeout=1700000 --test-global-setup=test/integration/global.mjs 'test/integration/guard-probe-*.test.mjs'
+      test-glob: test/integration/guard-probe-*.test.mjs
+      shards: 10
       test-concurrency: 3
       test-solo: test/integration/capture*.test.mjs
       timeout-minutes: 90
