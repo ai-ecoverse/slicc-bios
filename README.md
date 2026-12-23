@@ -89,6 +89,8 @@ ntfy sub github 'agent send cone --lick=webhook --source github "$NTFY_RAW"'
 
 Install a runtime from Optional packages and SLICC runs that system's binaries from its shell, picked by the file's first bytes. Without one, running such a file says what it is and which rows to install. Runtimes are large and partly GPL or LGPL code, so they're downloaded only when you ask. See [slicc-runtime](https://github.com/ai-ecoverse/slicc-runtime).
 
+A root image (Alpine or Debian) runs only on the Linux kernel it was built for, so its row offers the newest image that fits your installed Linux and says when a newer one needs a Linux update first. **Update** on Linux updates your installed images in the same step; until npm has an image that fits the new kernel, SLICC keeps your Linux as it is and its row says so. If an installed image and Linux don't fit each other, **Update** in either row picks a release that does, even an older one.
+
 ### Folders
 
 - **Mount a folder…** in Files picks a local folder and mounts it at `/mnt/<name>`. SLICC remembers it where the browser allows; otherwise it asks again after a reload.

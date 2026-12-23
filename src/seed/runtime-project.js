@@ -51,6 +51,7 @@ export async function changeRuntimes({ root, kernel, report, set, gate }) {
     else deps[name] = version;
   }
   const run = (argv) => pnpm(kernel, `/${FOLDER}`, report, null, argv, true, LIMIT);
+  let installing = false;
   try {
     await write(root, MANIFEST, manifest(deps));
     if ((await text(root, `${FOLDER}/pnpm-workspace.yaml`)) !== WORKSPACE)
@@ -61,11 +62,13 @@ export async function changeRuntimes({ root, kernel, report, set, gate }) {
       await back();
       return refused;
     }
+    installing = true;
     await run(INSTALL);
     await readable(kernel, `/${FOLDER}`);
     return null;
   } catch (error) {
     await back();
+    if (installing && before[1] !== null) await run(INSTALL).catch(() => undefined);
     throw error;
   }
 }
