@@ -55,6 +55,7 @@ const PROGRAMS = {
 export async function computer(t, { storage = memoryStorage(), modes, noOther = false } = {}) {
   const shares = new Map();
   const refused = [];
+  const said = [];
   const linked = {
     claims: (source) => source.startsWith('laptop/'),
     async fsGrant(source, { readonly }) {
@@ -72,7 +73,10 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
     linked,
     scope: new EventTarget(),
     owner: () => ids,
-    refused: (target) => refused.push(target),
+    refused(target, line) {
+      refused.push(target);
+      said.push(line);
+    },
     pick: async () => ({ name: 'picked' }),
     mark() {},
     attach: attachKernel,
@@ -85,7 +89,7 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
   const kernel = {
     ...real,
     insert: async () => {},
-    supports: (name) => (noOther && name === 'mount-noother') || real.supports(name),
+    supports: (name) => (name === 'mount-noother' ? noOther : real.supports(name)),
   };
   for (const name of ['cone', 'cone-2', 'scoop-a', 'ada']) await kernel.users.add({ name });
   await deviceGroups(kernel);
@@ -140,6 +144,7 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
       options: mountOpts('hostfs', {}, ids, noOther),
     });
   return {
+    real,
     kernel,
     folders,
     panel,
@@ -147,6 +152,7 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
     source,
     ids,
     refused,
+    said,
     run,
     files,
     look,

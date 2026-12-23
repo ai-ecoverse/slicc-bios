@@ -1,4 +1,4 @@
-import { foldersOf, openFolder, openLine } from './mount-access.js';
+import { foldersOf, openFolder, supportOf } from './mount-access.js';
 import { agentTag } from './tags.js';
 
 const USER = /^guest-([0-9a-f]{10})$/;
@@ -69,8 +69,14 @@ function answerTo({ id, nid }, { message, code }) {
 function filtered(kernelPort, agentId, calls, check) {
   const { port1: near, port2: far } = new MessageChannel();
   const refuse = (data, error) => near.postMessage(answerTo(data, error));
+  const close = () => {
+    near.close();
+    kernelPort.close();
+  };
+  let leaving = null;
   near.addEventListener('message', ({ data }) => {
     const call = passed(data, calls);
+    if (call?.op === 'detach') leaving = call.id;
     if (!call) {
       if (data?.id === undefined && data?.nid === undefined) return;
       const named = data.op === 'fs' ? data.method : (data.op ?? data.net);
@@ -82,9 +88,12 @@ function filtered(kernelPort, agentId, calls, check) {
       );
     else kernelPort.postMessage(call);
   });
-  kernelPort.addEventListener('message', ({ data }) => near.postMessage(data));
-  near.addEventListener('close', () => kernelPort.close());
-  kernelPort.addEventListener('close', () => near.close());
+  kernelPort.addEventListener('message', ({ data }) => {
+    near.postMessage(data);
+    if (data?.bye !== undefined || (leaving !== null && data?.id === leaving)) close();
+  });
+  near.addEventListener('close', close);
+  kernelPort.addEventListener('close', close);
   near.start();
   kernelPort.start();
   return far;
@@ -132,7 +141,7 @@ export async function demoteGuests(kernel, privileged, names) {
 }
 
 export function guestUsers({ kernel, requests, attach, privileged, now = Date.now }) {
-  const supports = (name) => kernel.supports?.(name) === true;
+  const supports = supportOf(kernel);
   let root = null;
   const files = async () => {
     root ??= kernel.connect({ ...READING, tag: agentTag('root') }).then(attach);
@@ -180,7 +189,7 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     await seated(USER.exec(user)[1]);
     await demoteGuests(kernel, privileged, [user]);
     const open = await openFolder(kernel, await files(), user);
-    if (open) throw failure('ENOTSUP', openLine(open));
+    if (open) throw failure('ENOTSUP', open);
     const port = await kernel.connect({
       user,
       tag: agentTag(agentId),

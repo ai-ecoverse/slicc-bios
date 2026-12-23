@@ -1,6 +1,6 @@
 import { attachKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel';
 import { plainName } from './link.js';
-import { mountGate, takesNoOther } from './mount-access.js';
+import { laidOut, mountGate, takesNoOther } from './mount-access.js';
 import { whyNot } from './rights.js';
 import { told } from './tabs.js';
 import { enforced, PROTECTED } from './update.js';
@@ -33,11 +33,11 @@ const LAYOUT = [
   'agents() { chgrp cone /mnt && chmod 0750 /mnt; }',
   'there() { [ -e "$1" ] || [ -L "$1" ]; }',
   'there /mnt || { mkdir -m 0750 /mnt && agents; } || exit',
-  'there "$1" && exit 0',
+  'if there "$1"; then stat -c "$3" /mnt; exit; fi',
   'if [ -d /mnt ] && [ ! -L /mnt ] && [ "$(stat -c %u /mnt)" = 0 ]; then',
   '  case "$(stat -c %a /mnt)" in *0) there "$2" ;; *) false ;; esac || agents || exit',
   'fi',
-  'mkdir -p "${1%/*}" && date -u +%Y-%m-%dT%H:%M:%SZ > "$1"',
+  'mkdir -p "${1%/*}" && date -u +%Y-%m-%dT%H:%M:%SZ > "$1" && stat -c "$3" /mnt',
 ].join('\n');
 const POINT = [
   'umask 022',
@@ -48,14 +48,17 @@ const POINT = [
 ].join('\n');
 
 async function script(kernel, text, args) {
-  const { status, stderr } = await kernel.run(['bash', '-c', text, 'bios', ...args], { cwd: '/' });
+  const { status, stdout, stderr } = await kernel.run(['bash', '-c', text, 'bios', ...args], {
+    cwd: '/',
+  });
   if (status) throw new Error(stderr.trim() || `${args[0]}: exited with ${status}`);
+  return stdout;
 }
 
 export async function layoutMnt(kernel) {
   if (!kernel.users || kernel.users.mode === 'off') return;
   await joinCone(kernel);
-  await script(kernel, LAYOUT, [MNT_AGENTS, MNT_REPAIRED]);
+  laidOut(kernel, await script(kernel, LAYOUT, [MNT_AGENTS, MNT_REPAIRED, '%F|%u|%G|%a']));
 }
 
 export function mountPoint(kernel, target, user = ROOT) {

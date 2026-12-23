@@ -1,12 +1,35 @@
 const GUEST = /^guest-/;
 const OTHERS = 0o7;
+const AGENTS_ONLY = 'mounts-agents-only';
 const expected = new WeakMap();
+const agentsOnly = new WeakSet();
 
-export const takesNoOther = (kernel) => kernel.supports?.('mount-noother') === true;
+export const supportOf = (kernel) => (name) =>
+  name === AGENTS_ONLY ? agentsOnly.has(kernel) : kernel.supports?.(name) === true;
+
+export const takesNoOther = (kernel) => supportOf(kernel)('mount-noother');
+
+export function laidOut(kernel, said) {
+  const [kind, uid, group, mode] = said.trim().split('|');
+  const bits = Number.parseInt(mode, 8);
+  const closed = (bits & OTHERS) === 0 && (group === 'cone' || (bits & 0o070) === 0);
+  if (kernel.users.mode === 'enforce' && kind === 'directory' && uid === '0' && closed)
+    agentsOnly.add(kernel);
+}
 
 export function foldersOf(path) {
   const parts = path.split('/').slice(1, -1);
   return ['/', ...parts.map((_, at) => `/${parts.slice(0, at + 1).join('/')}`)];
+}
+
+async function resolved(fs, path) {
+  const [, above, name] = /^(.*)\/+([^/]+)\/*$/.exec(path) ?? [];
+  if (name === undefined) return '/';
+  try {
+    return await fs.realpath(path);
+  } catch {
+    return `${(await resolved(fs, above)).replace(/\/$/, '')}/${name}`;
+  }
 }
 
 function expecting(kernel, spec) {
@@ -27,7 +50,7 @@ function closed(kernel, { type, options = {} }, { uids, gids }) {
 
 async function reachable(kernel, fs, folder, { mounts, uids, gids }) {
   if (closed(kernel, folder, { uids, gids })) return false;
-  for (const path of foldersOf(folder.target)) {
+  for (const path of foldersOf(await resolved(fs, folder.target))) {
     const outer = mounts.find(({ target }) => path === target || path.startsWith(`${target}/`));
     if (outer && closed(kernel, outer, { uids, gids })) return false;
     const stat = outer ? null : await fs.lstat(path).catch(() => null);
@@ -51,8 +74,9 @@ export async function openFolder(kernel, fs, user) {
   const found = await seen(kernel, (name) => name === user);
   for (const folder of [...coming, ...found.mounts])
     if (folder.type !== 'tmpfs' && (await reachable(kernel, fs, folder, found)))
-      return folder.target;
-  return null;
+      return openLine(kernel, await resolved(fs, folder.target));
+  const mnt = await fs.exists('/mnt');
+  return mnt && (await reachable(kernel, fs, { target: '/mnt/folder' }, found)) ? MNT_LINE : null;
 }
 
 async function wouldOpen(kernel, fs, folder) {
@@ -61,10 +85,15 @@ async function wouldOpen(kernel, fs, folder) {
   return found.uids.length > 0 && reachable(kernel, fs, folder, found);
 }
 
-export const openLine = (target) =>
-  target.startsWith('/mnt/')
-    ? `Every user could open the folder at ${target}, because /mnt is open to them. Run chgrp cone /mnt && chmod 750 /mnt first.`
-    : `Every user could open the folder at ${target}. Mount it under /mnt, which only agents can open.`;
+const CLOSE = 'chgrp cone /mnt && chmod 750 /mnt';
+const MNT_LINE = `Every user can open /mnt. Run ${CLOSE} first.`;
+
+function openLine(kernel, target) {
+  const or = takesNoOther(kernel) ? ', or add -o noother' : '';
+  return target.startsWith('/mnt/')
+    ? `Every user could open the folder at ${target}, because /mnt is open to them. Run ${CLOSE} first${or}.`
+    : `Every user could open the folder at ${target}. Mount it under /mnt, which only agents can open${or}.`;
+}
 
 export function mountGate(state, refused) {
   const restoring = new Map();
@@ -75,15 +104,17 @@ export function mountGate(state, refused) {
       const arrived = expecting(kernel, req);
       if (!(await wouldOpen(kernel, fs, req))) return arrived;
       arrived();
-      refused(req.target);
+      refused(req.target, openLine(kernel, req.target));
       return null;
     },
     async place(spec) {
       const { kernel, fs } = state();
-      if (await wouldOpen(kernel, fs, spec)) throw new Error(openLine(spec.target));
+      const target = await resolved(fs, spec.target);
+      if (await wouldOpen(kernel, fs, { ...spec, target }))
+        throw new Error(openLine(kernel, target));
       const arrived = expecting(kernel, spec);
       try {
-        await kernel.mount(spec);
+        await kernel.mount({ ...spec, target });
       } finally {
         arrived();
       }

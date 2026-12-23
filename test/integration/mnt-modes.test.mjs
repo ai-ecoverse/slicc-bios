@@ -156,7 +156,7 @@ test('a personal cone and scoop the agent adds join group cone, and deviceGroups
 });
 
 test('an existing /mnt of root’s becomes root:cone 0750 once at the next boot, one an admin closed or opened since stays, and a new one is closed', async (t) => {
-  const page = await opened(t);
+  const page = await opened(t, { debug: true });
   await boot(page);
   const laid = '/var/lib/slicc/mnt-agents';
   const earlier = `rm -f ${laid}; date > /var/lib/slicc/mnt-mode; chown root:root /mnt`;
@@ -165,13 +165,30 @@ test('an existing /mnt of root’s becomes root:cone 0750 once at the next boot,
     await page.reload();
     await ready(page);
     const after = `stat -c 'at %a %U %G' /mnt; test -s ${laid} && echo laid`;
-    return said(page, after, `${mark}-after`);
+    const layout = await said(page, after, `${mark}-after`);
+    const agentsOnly = await page.evaluate(() =>
+      globalThis.sliccAgentSource().supports('mounts-agents-only')
+    );
+    return `${layout} agents-only=${agentsOnly}`;
   };
   const existing = await rebooted(`${earlier}; chmod 755 /mnt`, 'existing');
-  assert.match(existing, /at 750 root cone laid/);
-  assert.match(await rebooted('chmod 755 /mnt', 'admin'), /at 755 root cone laid/);
-  assert.match(await rebooted(`${earlier}; chmod 700 /mnt`, 'shut'), /at 700 root root laid/);
-  assert.match(await rebooted('rmdir /mnt/* /mnt; echo gone', 'gone'), /at 750 root cone/);
+  assert.match(existing, /at 750 root cone laid.*agents-only=true/);
+  assert.match(
+    await rebooted('chmod 755 /mnt', 'admin'),
+    /at 755 root cone laid.*agents-only=false/
+  );
+  assert.match(
+    await rebooted(`${earlier}; chmod 700 /mnt`, 'shut'),
+    /at 700 root root laid.*agents-only=true/
+  );
+  assert.match(
+    await rebooted('rmdir /mnt/* /mnt; echo gone', 'gone'),
+    /at 750 root cone.*agents-only=true/
+  );
+  assert.match(
+    await rebooted('mkdir -p /srv; mv /mnt /srv/; ln -s /srv/mnt /mnt', 'linked'),
+    /at 777 root root.*agents-only=false/
+  );
   assert.deepEqual(page.errors, []);
 });
 
@@ -186,23 +203,24 @@ test('a folder under /mnt is open to agents only, and SLICC says where to mount 
   );
   const mounted = await said(
     page,
-    'mkdir -p /tmp/picked /mnt/x /srv/x; echo hello > /tmp/picked/a.txt; mount -t fsa none /mnt/x; echo x=$?; mount -t fsa none /srv/x 2> /dev/null; echo srv=$?; mount -t fsa -o umask=007 none /srv/x; echo shut=$?',
+    'mkdir -p /tmp/picked /mnt/x /srv/x; echo hello > /tmp/picked/a.txt; mount -t fsa none /mnt/x; echo x=$?; mount -t fsa none /srv/x 2> /dev/null; echo srv=$?; ln -s /srv/x /mnt/way; for at in /mnt/../srv/x /mnt/way /srv/x/ x; do (cd /srv && mount -t fsa none $at 2> /dev/null); echo to-$?; done; mount -t fsa -o umask=007 none /mnt/way; echo shut=$?',
     'mounted'
   );
-  assert.match(mounted, /x=0 srv=[1-9]\d* shut=0/);
+  assert.match(mounted, /x=0 srv=[1-9]\d* (to-[1-9]\d* ){4}shut=0/);
   await page.until(() =>
     document
       .querySelector('slicc-app')
       .model.notices.list()
-      .some(
-        ({ body }) =>
-          body ===
-          'Every user could open the folder at /srv/x. Mount it under /mnt, which only agents can open.'
+      .some(({ body }) =>
+        body.startsWith(
+          'Every user could open the folder at /srv/x. Mount it under /mnt, which only agents can open'
+        )
       )
   );
-  await page.until(() =>
-    document.querySelector('slicc-app').model.files.needsFolder().includes('/mnt/x')
-  );
+  await page.until(() => {
+    const { files } = document.querySelector('slicc-app').model;
+    return files.needsFolder().includes('/mnt/x') && files.mounts().includes('/srv/x');
+  });
   assert.equal(
     await page.evaluate(() =>
       document.querySelector('slicc-app').model.files.mountFolder('/mnt/x')
@@ -221,7 +239,11 @@ test('a folder under /mnt is open to agents only, and SLICC says where to mount 
       mark
     );
   const cone = await reach('cone', 'agents');
-  assert.match(cone, /got-hello-0 got-hello-0 .*list=0/);
+  assert.match(
+    cone,
+    /got-hello-0 got-hello-0 got--1 got--1 list=0/,
+    'a cone follows /proc/<pid>/root here, but bash follows cwd and fd of another program for nobody'
+  );
   const guest = await reach(GUEST, 'guests');
   assert.match(guest, /(got--1 ){4}list=[1-9]/);
   assert.deepEqual(page.errors, []);

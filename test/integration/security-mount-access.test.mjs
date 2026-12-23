@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { KEY } from '../../src/seed/mounts.js';
+import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
+import { KEY, layoutMnt } from '../../src/seed/mounts.js';
+import { kernelSource } from '../../src/seed/users.js';
 import { eventually } from './bios.mjs';
 import { memoryStorage } from './crest-folders-fixture.mjs';
-import { computer, GUEST, SPEC, USERS } from './security-mount-access-fixture.mjs';
+import { computer, GUEST, SPEC, USERS, WORK } from './security-mount-access-fixture.mjs';
 
 const CLOSED = { read: 'EACCES', list: 'EACCES', cd: 'EACCES', write: 'EACCES', change: 'EACCES' };
 const under = (target) => ({
@@ -102,8 +104,12 @@ test('a connection for a guest’s programs opens while only agents can open the
     else await assert.rejects(guest(), under(spec.target), what);
     await kernel.umount(spec.target);
   }
-  await kernel.mount(CASES['under /mnt'][0]);
   await files(['chmod', '/mnt', 0o755]);
+  await assert.rejects(guest(), {
+    code: 'ENOTSUP',
+    message: 'Every user can open /mnt. Run chgrp cone /mnt && chmod 750 /mnt first.',
+  });
+  await kernel.mount(CASES['under /mnt'][0]);
   await assert.rejects(guest(), {
     code: 'ENOTSUP',
     message:
@@ -177,7 +183,7 @@ test('folders come back after a reload where they were, and count from the start
 
 test('where the kernel has noother, SLICC sets it on every linked folder it mounts or brings back', async (t) => {
   const elsewhere = { ...HOSTFS, source: 'laptop/other', target: '/srv/docs', options: {} };
-  const { kernel, folders, source, files, guest } = await computer(t, {
+  const { kernel, folders, source, said, guest } = await computer(t, {
     storage: remembered(elsewhere),
     noOther: true,
   });
@@ -192,9 +198,115 @@ test('where the kernel has noother, SLICC sets it on every linked folder it moun
   await (await guest()).close();
   await kernel.umount('/srv/docs');
   await kernel.mount({ ...elsewhere, options: { noother: '1', gid: String(USERS) } });
-  await assert.rejects(guest(), under('/srv/docs'));
+  await assert.rejects(guest(), {
+    code: 'ENOTSUP',
+    message: /only agents can open, or add -o noother\.$/,
+  });
   await kernel.umount('/srv/docs');
-  await files(['chmod', '/mnt', 0o755]);
   await kernel.mount({ ...elsewhere, target: '/mnt/laptop/docs/deep', options: {} });
   await (await guest()).close();
+  const asked = { op: 'mount', pid: 7, ...elsewhere, options: {} };
+  assert.equal(await folders.options.processMounts(asked), false);
+  assert.deepEqual(said, [
+    'Every user could open the folder at /srv/docs. Mount it under /mnt, which only agents can open, or add -o noother.',
+  ]);
+  assert.equal(await folders.options.processMounts({ ...asked, options: { noother: '' } }), true);
+});
+
+test('a linked folder outside /mnt is open to agents only once the kernel has noother', async (t) => {
+  const { real, kernel, source, look, user, guest, through, share } = await computer(t, {
+    modes: { file: 0o666, folder: 0o777 },
+    noOther: true,
+  });
+  if (!real.supports('mount-noother')) return t.skip('this kernel has no noother');
+  await source.users.add(SPEC);
+  await share('/srv/docs');
+  assert.equal((await kernel.mounts()).at(-1).options.noother, '');
+  assert.deepEqual(await look(through(await guest()), '/srv/docs'), CLOSED);
+  assert.deepEqual(await look(user('ada'), '/srv/docs'), CLOSED);
+  const { list: _list, ...cone } = await look(user('cone'), '/srv/docs');
+  assert.deepEqual(cone, { read: 'linked', cd: '0', write: 'written', change: 'written' });
+});
+
+test('SLICC decides by the folder a path leads to, for its own mounts, a program’s and those it brings back', async (t) => {
+  const saved = { ...HOSTFS, target: '/mnt/laptop/docs' };
+  const { folders, source, files, refused, guest } = await computer(t, {
+    storage: remembered(saved),
+  });
+  await files(['rm', '/mnt/laptop'], ['symlink', '/srv', '/mnt/laptop']);
+  await source.users.add(SPEC);
+  await assert.rejects(folders.mountLinked('laptop/docs'), { message: under('/srv/docs').message });
+  for (const target of [saved.target, '/mnt/../srv/docs', '/srv/docs/', '/mnt/laptop/new'])
+    assert.equal(
+      await folders.options.processMounts({ op: 'mount', pid: 7, ...HOSTFS, target }),
+      false,
+      target
+    );
+  assert.equal(refused.length, 4);
+  const restored = folders.restore();
+  await assert.rejects(guest(), under('/srv/docs'));
+  await restored;
+  await assert.rejects(guest(), under('/srv/docs'));
+});
+
+test('SLICC says that only agents can open /mnt when it found or made it so at its start', async (t) => {
+  const { kernel } = await computer(t);
+  const asks = async (answer, users = kernel.users) => {
+    const started = { ...kernel, users, run: async () => ({ status: 0, stderr: '', ...answer }) };
+    const { supports } = kernelSource(started);
+    assert.equal(supports('mounts-agents-only'), false);
+    await layoutMnt(started).catch(() => {});
+    assert.equal(supports('connect-readonly'), true);
+    return supports('mounts-agents-only');
+  };
+  for (const [stdout, expected] of [
+    ['directory|0|cone|750\n', true],
+    ['directory|0|root|700\n', true],
+    ['directory|0|root|755\n', false],
+    ['directory|0|users|750\n', false],
+    ['directory|65534|cone|750\n', false],
+    ['symbolic link|0|root|777\n', false],
+    ['', false],
+  ])
+    assert.equal(await asks({ stdout }), expected, stdout);
+  assert.equal(await asks({ status: 1, stdout: '' }), false);
+  const report = { mode: 'report', list: () => kernel.users.list() };
+  assert.equal(await asks({ stdout: 'directory|0|cone|750\n' }, report), false);
+});
+
+test('a guest’s connection closes when the kernel says goodbye and when the agent leaves', async (t) => {
+  const { kernel, source: real } = await computer(t);
+  await real.users.add(SPEC);
+  const opened = async () => {
+    const { port1, port2 } = new MessageChannel();
+    const connect = async (options) => (options.user === GUEST ? port2 : kernel.connect(options));
+    const source = kernelSource({ ...kernel, connect }, undefined, attachKernel);
+    const ends = { kernel: port1, agent: await source.connect(WORK) };
+    const got = { kernel: [], agent: [] };
+    const closed = [];
+    for (const [name, port] of Object.entries(ends)) {
+      port.addEventListener('message', ({ data }) => got[name].push(data));
+      port.addEventListener('close', () => closed.push(name));
+      port.start();
+    }
+    return { ends, got, closed };
+  };
+  const both = (closed) =>
+    eventually(() => assert.deepEqual(closed.toSorted(), ['agent', 'kernel']));
+
+  const ended = await opened();
+  ended.ends.kernel.postMessage({ bye: 'the kernel stopped' });
+  await both(ended.closed);
+  assert.deepEqual(ended.got.agent, [{ bye: 'the kernel stopped' }]);
+
+  const left = await opened();
+  left.ends.agent.postMessage({ id: 1, op: 'ps' });
+  left.ends.agent.postMessage({ id: 2, op: 'detach', kill: true });
+  await eventually(() => assert.equal(left.got.kernel.length, 2));
+  left.ends.kernel.postMessage({ id: 1, result: [] });
+  await eventually(() => assert.equal(left.got.agent.length, 1));
+  assert.deepEqual(left.closed, []);
+  left.ends.kernel.postMessage({ id: 2, result: true });
+  await both(left.closed);
+  assert.deepEqual(left.got.agent.at(-1), { id: 2, result: true });
 });

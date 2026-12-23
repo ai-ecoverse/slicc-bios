@@ -54,7 +54,6 @@ import { installLeaseCommand, leaseRequests } from './lease-job.js';
 import { createLinks, installLocal, labelStore, trustHostKey } from './link.js';
 import { createLive } from './live.js';
 import { serveLoopback } from './loopback.js';
-import { openLine } from './mount-access.js';
 import { createFolders, KEY, layoutMnt, offTheRecord } from './mounts.js';
 import { createNetwork } from './network.js';
 import {
@@ -1111,14 +1110,11 @@ function ownerLink(denials) {
   });
 }
 
-function mountRefused(target) {
+function mountRefused(target, body) {
   const id = `mount-open:${target}`;
   const title = 'SLICC didn’t mount a folder';
   notices.remove(id);
-  notices.show(
-    { id, tone: 'warning', title, body: openLine(target), actions: [], session: true },
-    () => {}
-  );
+  notices.show({ id, tone: 'warning', title, body, actions: [], session: true }, () => {});
 }
 
 async function own() {
