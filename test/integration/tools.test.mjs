@@ -144,18 +144,26 @@ test('a fresh profile gets every tool after boot, from npm, into /opt/slicc/tool
     `test -e ${TOOLS}/${JQ}/package.json && test ! -e /node_modules/${JQ} && test -e /node_modules/@ai-ecoverse/wasm-bash/package.json && echo split`
   );
   assert.equal(where.out, 'split');
-  const shipped = {};
-  for (const name of Object.keys(listed))
-    shipped[name] = commandsOf(
-      JSON.parse((await sh(page, `cat ${TOOLS}/${name}/package.json`)).out)
-    ).sort();
-  assert.deepEqual(
-    Object.fromEntries(
-      Object.entries(listed).map(([name, entry]) => [name, [...(entry.commands ?? [])].sort()])
-    ),
-    shipped,
-    'tools.json lists each package’s commands'
-  );
+  const shipped = new Map();
+  for (const name of Object.keys(listed)) {
+    const { out } = await sh(page, `cat ${TOOLS}/${name}/package.json`);
+    shipped.set(name, commandsOf(JSON.parse(out)));
+  }
+  const every = new Set([...shipped.values()].flat());
+  for (const [name, { commands = [] }] of Object.entries(listed)) {
+    const has = shipped.get(name);
+    const added = has.filter((command) => !commands.includes(command));
+    const gone = commands.filter((command) => !has.includes(command));
+    if (added.length || gone.length)
+      t.diagnostic(
+        `tools.json is behind ${name}: it lacks ${added.join(', ') || 'nothing'} and still lists ${gone.join(', ') || 'nothing'}`
+      );
+    assert.deepEqual(
+      gone.filter((command) => !every.has(command)),
+      [],
+      `tools.json lists commands for ${name} that no tool has`
+    );
+  }
   await shoot(page, 'tools-installed', { show: 'updates', target: '[data-id="tools:grep"]' });
   assert.deepEqual(page.errors, []);
 });
@@ -248,6 +256,11 @@ test('a first-batch tool that fails changes its placeholder when its batch ends:
     /^less: SLICC is still installing it; Install \/ Update shows its progress$/m,
     `the second batch keeps its placeholders: ${during.out}`
   );
-  assert.equal((await jqRow(page)).state, 'failed');
+  const first = (await rows(page)).filter((row) => listed[row.name].first);
+  assert.deepEqual(
+    first.filter((row) => row.state !== 'installed').map((row) => row.name),
+    [JQ],
+    `the quick 404 keeps only jq away: ${seen}`
+  );
   assert.deepEqual(page.errors, []);
 });

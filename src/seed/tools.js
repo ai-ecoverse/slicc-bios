@@ -517,16 +517,19 @@ function createRounds({
       const alone = batch.filter(stuck);
       const together = batch.filter((entry) => !stuck(entry));
       const moving = together.length ? await move(together) : [];
-      const again = moving.length > 1 && Date.now() < until ? moving.filter(stuck) : [];
+      const again = moving.length > 1 ? moving.filter(stuck) : [];
+      const queue = blamedLast([...alone, ...again], states);
+      const late = (entry) => again.includes(entry) && Date.now() >= until;
       let failures = 0;
-      for (const entry of blamedLast([...alone, ...again], states)) {
-        if (failures === 2 || (again.includes(entry) && Date.now() >= until)) break;
+      while (queue.length && failures < 2 && !late(queue[0])) {
+        const entry = queue.shift();
         moving.push(...(await move([entry])));
         failures = stuck(entry) ? failures + 1 : 0;
       }
       if (moving.length) await linkZones(kernel).catch(warn);
       explain(batch.filter(absent), { states, lookup });
       changed();
+      return failures < 2 ? queue : [];
     } finally {
       for (const entry of batch) tried.add(entry.package);
       await placehold().catch(warn);
@@ -594,13 +597,13 @@ export function createTools({
         const until = opening ? Date.now() + cap : 0;
         if (opening) await linkZones(kernel).catch(warn);
         if (opening) await prime().catch(warn);
-        await round(
+        const late = await round(
           entries.filter((entry) => entry.first),
           until
         );
         half.done();
         if (opening) await capped(hold, cap);
-        await round(entries.filter((entry) => !entry.first));
+        await round(entries.filter((entry) => !entry.first || late.includes(entry)));
       })
       .finally(() => {
         half.done();

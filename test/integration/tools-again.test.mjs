@@ -289,20 +289,28 @@ test('one tarball that npm can’t deliver keeps only its own tool away: the fir
   await run;
 });
 
-test('a first batch that fails after the agent’s wait is over is installed one by one at the next look', async (t) => {
+test('a first batch that fails after the agent’s wait is over is installed one by one in the second round', async (t) => {
   const broken = new Set([JQ]);
   const at = world(t, FIRSTS, { entries: FIRST, broken, cap: 0 });
   await at.tools.settle();
-  assert.deepEqual(at.runs, [[GREP, JQ, SED]]);
+  assert.deepEqual(at.runs, [[GREP, JQ, SED], [GREP], [SED], [JQ]]);
   await at.napping(1);
-  await at.again();
-  assert.deepEqual(at.runs.slice(1), [[GREP], [SED], [JQ]]);
   broken.clear();
   at.naps.at(-1).wake();
   await new Promise((resolve) => setImmediate(resolve));
   await at.drained();
   assert.deepEqual(at.runs.slice(4), [[JQ]]);
   assert.equal(at.row('jq').state, 'installed');
+});
+
+test('a second batch that fails is installed one by one at the next look', async (t) => {
+  const entries = FIRST.map((entry) => ({ ...entry, first: false }));
+  const at = world(t, FIRSTS, { entries, broken: new Set([JQ]) });
+  await at.tools.settle();
+  assert.deepEqual(at.runs, [[GREP, JQ, SED]]);
+  await at.napping(1);
+  await at.again();
+  assert.deepEqual(at.runs.slice(1), [[GREP], [SED], [JQ]]);
 });
 
 test('when pnpm fails for two tools in a row, the rest wait for the next look and keep their reason', async (t) => {
