@@ -102,6 +102,7 @@ const INTEGRITY = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
 const ABBREVIATED = 'application/vnd.npm.install-v1+json';
 const MAIN = ['refs/heads/main'];
 export const WALK = 5;
+export const UNFIT = 20;
 export const PLACEHOLDER = '0.0.0';
 const ENTRY_KEYS = new Set([
   'package',
@@ -431,11 +432,15 @@ async function older(entry, latest, ctx) {
     .sort(compare)
     .reverse();
   let left = WALK;
+  let unfitting = UNFIT;
   for (const version of candidates) {
-    if (!left) break;
+    if (!left || !unfitting) break;
     const doc = await ctx.npm.version(entry.package, version).catch(() => null);
     const valid = doc?.name === entry.package && INTEGRITY.test(doc?.dist?.integrity ?? '');
-    if (valid && (await unfit(entry, doc, ctx))) continue;
+    if (valid && (await unfit(entry, doc, ctx))) {
+      unfitting -= 1;
+      continue;
+    }
     left -= 1;
     if (valid && !(await refusedFor(entry, doc, ctx))) return doc;
   }

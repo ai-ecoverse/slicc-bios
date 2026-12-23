@@ -88,7 +88,7 @@ function memory(files) {
 }
 
 function fakePnpm(files, releases) {
-  const state = { installs: [], breaks: false };
+  const state = { installs: [], breaks: false, broken: null };
   const docOf = (name, version) =>
     releases.find((one) => one.name === name && one.version === version);
   const resolved = () => {
@@ -123,7 +123,8 @@ function fakePnpm(files, releases) {
       state.installs.push(JSON.parse(files[`${HOME}/package.json`]).dependencies);
       if (state.breaks) {
         state.breaks = false;
-        place(resolved()[0]);
+        place(resolved().find(({ name }) => name === LINUX));
+        state.broken = { ...files };
         return { status: 1, stderr: '' };
       }
       state.sync();
@@ -219,10 +220,13 @@ test('an image newer than the installed Linux kernel isn’t offered: its row st
   );
 });
 
-test('the walk-back passes any number of images that don’t fit, and never lands on a placeholder', async () => {
-  const many = [1, 2, 3, 4, 5, 6, 7].map((n) => debian(`0.3.0-${n}`, BUILDS.new));
-  const far = await bench([K4, L4, PLACEHOLDER, D4, ...many], [L4]);
+test('the walk-back stops after 20 older images that don’t fit, and never lands on a placeholder', async () => {
+  const newer = (count) =>
+    Array.from({ length: count }, (_, n) => debian(`0.3.0-${n + 1}`, BUILDS.new));
+  const far = await bench([K4, L4, PLACEHOLDER, D4, ...newer(20)], [L4]);
   assert.equal(far.row('debian').offered, D4.version);
+  const past = await bench([K4, L4, PLACEHOLDER, D4, ...newer(21)], [L4]);
+  assert.equal(past.row('debian').offered, null);
   const none = await bench([K4, L4, PLACEHOLDER, D7], [L4]);
   assert.deepEqual(none.row('debian'), {
     version: null,
@@ -270,6 +274,8 @@ test('an Update on Linux that breaks off halfway puts Linux and the image back',
   const before = { ...files };
   pnpm.breaks = true;
   await assert.rejects(packages.act('linux', 'update'), /Couldn't update Linux/);
+  const manifest = `${HOME}/node_modules/${LINUX}/package.json`;
+  assert.equal(JSON.parse(pnpm.broken[manifest]).version, L7.version, 'the new Linux was in place');
   assert.deepEqual(versions(), [L4.version, D4.version]);
   for (const path of Object.keys(before).filter((one) => one.includes('/node_modules/')))
     assert.equal(files[path], before[path], path);
