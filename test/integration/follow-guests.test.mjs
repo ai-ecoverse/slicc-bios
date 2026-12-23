@@ -10,8 +10,8 @@ import {
   guestFollows,
   guestProbes,
   guestSeesFromInvitation,
-  guestSudo,
   guests,
+  guestWorks,
   KEY,
   LABEL,
   ownerSteers,
@@ -119,16 +119,6 @@ async function guestRules({ cone, guest, owner }) {
 async function rulesAfter({ cone, owner }) {
   const { answer, click, titled } = noticed(owner);
   const after = `[data-notice="guest-rules-after:${cone.id}"]`;
-  const asRoot = (argv) =>
-    owner.evaluate(async (given) => {
-      const client = await globalThis.sliccKernelClient();
-      try {
-        return (await client.run(given, { cwd: '/' })).status;
-      } finally {
-        await client.close();
-      }
-    }, argv);
-  assert.equal(await asRoot(['crontab', '-u', cone.id, '-r']), 0);
   await owner.within(90000, (found) => !!window.deep(found), after);
   await titled(after, `${cone.name} has no guests any more`);
   await owner.until((found) => !!window.deep(found), `${after} [data-action="back:1"]`);
@@ -155,7 +145,7 @@ async function ownerSays(owner, text, answer) {
   }, answer);
 }
 
-test('the owner invites a guest to a live cone; the guest sees the chat from the invitation on and chats through a seat link, can’t drive the cone or reach other streams, a follower sees the seat, and Revoke ends it at once', {
+test('the owner invites a guest to a live cone; the guest sees the chat from the invitation on and chats through a seat link, can’t drive the cone or reach other streams, and works as a kernel user of their own that reads the cone’s files only with the owner’s yes; a follower sees the seat, and Revoke ends it and its programs at once', {
   timeout: 40 * 60 * 1000,
 }, async (t) => {
   const hub = await startHub();
@@ -337,46 +327,7 @@ test('the owner invites a guest to a live cone; the guest sees the chat from the
   assert.match(delivered, /A guest message from \\"Anna\\"/);
   assert.match(await transcript(owner), /Hello from Anna/);
 
-  await guest.evaluate(() => {
-    const { agent } = document.querySelector('slicc-chat').model;
-    return agent.send(agent.active(), 'Leave a job');
-  });
-  const jobMessage = await owner.within(60000, () =>
-    document
-      .querySelector('slicc-app')
-      .model.approvals.list()
-      .find((item) => item.kind === 'guest-message')
-  );
-  await owner.evaluate(
-    (id) => document.querySelector('slicc-app').model.approvals.decide(id, 'once'),
-    jobMessage.id
-  );
-  const jobTool = await owner.within(120000, () =>
-    document
-      .querySelector('slicc-app')
-      .model.approvals.list()
-      .find((item) => item.kind === 'guest-tool')
-  );
-  await owner.evaluate(
-    (id) => document.querySelector('slicc-app').model.approvals.decide(id, 'once'),
-    jobTool.id
-  );
-  await guest.until(() => {
-    const { agent } = document.querySelector('slicc-chat').model;
-    return JSON.stringify(agent.messages(agent.active())).includes('Job left.');
-  });
-  const tagged = await owner.within(60000, async () => {
-    const client = await globalThis.sliccKernelClient();
-    try {
-      const { stdout } = await client.run(['cat', '/var/spool/cron/tags'], { cwd: '/' });
-      return /slicc-taint:/.test(stdout) ? stdout : null;
-    } catch {
-      return null;
-    } finally {
-      await client.close?.();
-    }
-  });
-  assert.match(tagged, /slicc-taint:/, 'the guest’s background job left an untainted cron line');
+  const user = await guestWorks({ cone, guest, owner });
   await shootGuest(guest, 'guest-chat');
 
   const { probe, coneState, agentsBefore } = await guestProbes({ guest, hubSeat, owner });
@@ -389,9 +340,8 @@ test('the owner invites a guest to a live cone; the guest sees the chat from the
 
   await guestRules({ cone, guest, owner });
 
-  const { follower, closedIn } = await guestFollows({ guest, hub, minted, owner, probe });
+  const { follower, closedIn } = await guestFollows({ guest, hub, minted, owner, probe, user });
 
   await revokeSeats({ closedIn, cone, follower, guest, hub, owner, probe, seatAt, t });
-  await guestSudo({ cone, guest, owner });
   await rulesAfter({ cone, owner });
 });
