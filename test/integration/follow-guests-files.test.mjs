@@ -140,8 +140,44 @@ const enabled = (owner, selector) =>
     selector
   );
 
+const hiddenBy = (owner, selector) =>
+  owner.evaluate((found) => {
+    const button = window.deep(found);
+    const list = button?.closest('.list');
+    if (!list) return null;
+    const { left, top, bottom, width } = list.getBoundingClientRect();
+    const end = Math.min(bottom, innerHeight);
+    const at = button.getBoundingClientRect();
+    const by = at.bottom > end ? at.bottom - end : Math.min(0, at.top - top);
+    return by && { by, was: at.top, x: left + width / 2, y: (top + end) / 2 };
+  }, selector);
+
+async function wheelTo(owner, selector) {
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    const hidden = await hiddenBy(owner, selector);
+    if (!hidden) return;
+    const { by, was, x, y } = hidden;
+    const seen = `${selector} is ${Math.round(by)} px outside the visible part of its list`;
+    assert.ok(Date.now() < deadline, `${seen} after 30 s of turning the wheel`);
+    const deltaY = by + Math.sign(by) * 20;
+    await owner.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
+    await owner
+      .within(
+        5000,
+        (found, top) => window.deep(found)?.getBoundingClientRect().top !== top,
+        selector,
+        was
+      )
+      .catch((error) => {
+        throw new Error(`${seen}, and the wheel doesn't move it: ${error.message}`);
+      });
+  }
+}
+
 async function press(owner, selector) {
   await enabled(owner, selector);
+  await wheelTo(owner, selector);
   await pressDeep(owner, selector);
 }
 
