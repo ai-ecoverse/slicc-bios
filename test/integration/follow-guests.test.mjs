@@ -1,24 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentUp, connectAccount, listsAccount, ready } from './bios.mjs';
-import { startHub } from './fake-hub.mjs';
 import {
   asked,
   closeAnswered,
-  deep,
   EARLIER,
   guestFollows,
   guestProbes,
   guestSeesFromInvitation,
-  guests,
   guestWorks,
-  KEY,
+  joined,
   LABEL,
   ownerSteers,
   owners,
   revokeSeats,
   seats,
   shootGuest,
+  startPair,
   transcript,
 } from './follow-guests-fixture.mjs';
 import { shoot } from './shots.mjs';
@@ -148,32 +145,7 @@ async function ownerSays(owner, text, answer) {
 test('the owner invites a guest to a live cone; the guest sees the chat from the invitation on and chats through a seat link, can’t drive the cone or reach other streams, and works as a kernel user of their own that reads the cone’s files only with the owner’s yes; a follower sees the seat, and Revoke ends it and its programs at once', {
   timeout: 40 * 60 * 1000,
 }, async (t) => {
-  const hub = await startHub();
-  t.after(() => hub.close());
-  const owner = await owners.page(t);
-  const guest = await guests.page(t);
-  await owner.init(deep);
-  await owner.init(() => {
-    globalThis.sliccKernelDebug = true;
-  });
-  await guest.init(deep);
-  await owner.goto('/');
-  await ready(owner);
-  await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
-  await owner.reload();
-  await ready(owner);
-  await guest.goto('/');
-  await ready(guest);
-  await Promise.all([
-    agentUp(owner, { label: 'owner agent' }),
-    agentUp(guest, { label: 'guest browser agent' }),
-  ]);
-  await listsAccount(owner, 'amazon-bedrock');
-  await connectAccount(owner, 'amazon-bedrock', KEY);
-  await owner.until(
-    () => document.querySelector('slicc-app').model.network.status().links?.sync === 'ready'
-  );
-
+  const { guest, hub, owner } = await startPair(t);
   await ownerSays(owner, EARLIER.asked, EARLIER.answer);
   const cone = await owner.evaluate(() => {
     const { agent } = document.querySelector('slicc-app').model;
@@ -239,19 +211,7 @@ test('the owner invites a guest to a live cone; the guest sees the chat from the
 
   await guest.goto(`/${seatAt.hash}`);
   await guest.until(() => location.pathname === '/os/join.html' && !location.hash);
-  await guest
-    .within(
-      10 * 60 * 1000,
-      () => document.querySelector('slicc-chat')?.model?.seat?.label === 'Anna'
-    )
-    .catch(async (error) => {
-      const state = await guest.evaluate(
-        () => document.querySelector('[data-seat-state]')?.textContent
-      );
-      throw new Error(
-        `the guest page never joined: ${error.message}\nstate: ${state}\nconsole:\n${guest.console.slice(-15).join('\n')}`
-      );
-    });
+  await joined(guest);
   assert.equal(
     await guest.evaluate(() => sessionStorage.getItem('slicc-os.seat')),
     `${hub.url}/join/g1`

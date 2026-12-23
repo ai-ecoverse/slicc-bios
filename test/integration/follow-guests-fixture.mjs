@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { after } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { agentUp, connectAccount, listsAccount, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
-import { model } from './fake-hub.mjs';
+import { model, startHub } from './fake-hub.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
 import { shoot } from './shots.mjs';
 
@@ -80,6 +81,13 @@ const NEXT = {
   'owner-sudo': () => spoken('Sudo answered.'),
 };
 
+const scripts = new Map();
+
+export function script(words, id, command, answer) {
+  scripts.set(words, () => runs(id, command));
+  NEXT[id] = () => spoken(answer);
+}
+
 const lastTurn = (body) => {
   try {
     const sent = JSON.parse(body.toString());
@@ -125,6 +133,8 @@ const llm = await fakeLlm(owners.cdp, {
     const says = (text) => turn.content.some((item) => item.text?.includes(text));
     const result = turn.content.find((item) => item.toolResult)?.toolResult?.toolUseId;
     if (NEXT[result]) return { status: 200, headers: EVENTS, body: NEXT[result]() };
+    const scripted = [...scripts].find(([words]) => turn.tools && says(words));
+    if (scripted) return { status: 200, headers: EVENTS, body: scripted[1]() };
     if (turn.tools && says('Try what you can do'))
       return { status: 200, headers: EVENTS, body: runs('guest-try', TRY) };
     if (turn.tools && says('Look around')) {
@@ -188,6 +198,51 @@ export function deep() {
       await client.close();
     }
   };
+}
+
+export async function startPair(t) {
+  const hub = await startHub();
+  t.after(() => hub.close());
+  const owner = await owners.page(t);
+  const guest = await guests.page(t);
+  await owner.init(deep);
+  await owner.init(() => {
+    globalThis.sliccKernelDebug = true;
+  });
+  await guest.init(deep);
+  await owner.goto('/');
+  await ready(owner);
+  await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
+  await owner.reload();
+  await ready(owner);
+  await guest.goto('/');
+  await ready(guest);
+  await Promise.all([
+    agentUp(owner, { label: 'owner agent' }),
+    agentUp(guest, { label: 'guest browser agent' }),
+  ]);
+  await listsAccount(owner, 'amazon-bedrock');
+  await connectAccount(owner, 'amazon-bedrock', KEY);
+  await owner.until(
+    () => document.querySelector('slicc-app').model.network.status().links?.sync === 'ready'
+  );
+  return { guest, hub, owner };
+}
+
+export async function joined(guest) {
+  await guest
+    .within(
+      10 * 60 * 1000,
+      () => document.querySelector('slicc-chat')?.model?.seat?.label === 'Anna'
+    )
+    .catch(async (error) => {
+      const state = await guest.evaluate(
+        () => document.querySelector('[data-seat-state]')?.textContent
+      );
+      throw new Error(
+        `the guest page never joined: ${error.message}\nstate: ${state}\nconsole:\n${guest.console.slice(-15).join('\n')}`
+      );
+    });
 }
 
 export const seats = (page) =>
@@ -463,7 +518,7 @@ function rawForge([cone, approval]) {
   })();
 }
 
-const waitsFor = (page, kind, last = null) =>
+export const waitsFor = (page, kind, last = null) =>
   page.within(
     120000,
     (wanted, before) =>
@@ -475,7 +530,7 @@ const waitsFor = (page, kind, last = null) =>
     last
   );
 
-const decide = (page, { id }, answer) =>
+export const decide = (page, { id }, answer) =>
   page.evaluate(
     (item, given) => document.querySelector('slicc-app').model.approvals.decide(item, given),
     id,
@@ -793,7 +848,7 @@ export async function ownerSteers({ agentsBefore, cone, coneState, guest, owner,
   });
 }
 
-export async function guestFollows({ guest, hub, minted, owner, probe, user }) {
+export async function watchOnly({ guest, owner }) {
   const follower = await guest.tab();
   await follower.init(deep);
   const { joinUrl } = await model(owner, (network) => network.status().links);
@@ -815,6 +870,11 @@ export async function guestFollows({ guest, hub, minted, owner, probe, user }) {
         .links.devices.find((d) => d.kind === 'seven' && d.asking && d.state === 'connected')?.id
   );
   await model(owner, (network, id) => network.setAccess(id, 'view', true), device);
+  return { device, follower };
+}
+
+export async function guestFollows({ guest, hub, minted, owner, probe, user }) {
+  const { device, follower } = await watchOnly({ guest, owner });
   await follower.within(5 * 60 * 1000, () =>
     (document.querySelector('slicc-app').model.guests?.list() ?? []).some(
       (seat) => seat.id === 's1' && seat.label === 'Anna' && seat.connected

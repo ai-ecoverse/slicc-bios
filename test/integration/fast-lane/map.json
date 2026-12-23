@@ -9,6 +9,7 @@
         "cdp-hidden-world",
         "cdp-link-worlds",
         "cdp-linked",
+        "follow-guests-files",
         "guard-goto-away",
         "guard-overhead",
         "guard-set-devtools-apex",
