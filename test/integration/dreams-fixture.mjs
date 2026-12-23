@@ -55,7 +55,7 @@ export function willDream(root, ...calls) {
   return dream.results;
 }
 
-function answer(body) {
+async function answer(body) {
   const { messages = [] } = JSON.parse(body.toString());
   const content = messages.at(-1)?.content ?? [];
   const result = content.find((item) => item.toolResult)?.toolResult;
@@ -65,6 +65,7 @@ function answer(body) {
     if (!asked && (result || !said.includes(`is a copy of ${root},`))) continue;
     if (asked) results.push(result.content.map((item) => item.text ?? '').join(''));
     const at = results.length;
+    await calls[at]?.first?.();
     return at < calls.length ? uses(`${id}-${at}`, calls[at]) : says(FILED);
   }
   return says('Done.');
@@ -84,7 +85,7 @@ const llm = await fakeLlm(chrome.cdp, {
       return {
         status: 200,
         headers: [['content-type', 'application/vnd.amazon.eventstream']],
-        body: answer(body),
+        body: await answer(body),
       };
     const type = request.url.endsWith('.tgz') ? 'application/octet-stream' : 'application/json';
     return { status: 200, headers: [['content-type', type]], body: await download(request.url) };
@@ -98,6 +99,18 @@ after(async () => {
 
 const helpers = () => {
   globalThis.sliccKernelDebug = true;
+  globalThis.Worker = class extends globalThis.Worker {
+    constructor(url, options) {
+      super(url, options);
+      this.agent = options?.name === 'slicc-agent';
+    }
+    postMessage(message, transfer) {
+      if (!this.agent || !message?.kernel || !sessionStorage.getItem('hold-agent'))
+        return super.postMessage(message, transfer);
+      sessionStorage.removeItem('hold-agent');
+      window.startAgent = () => super.postMessage(message, transfer);
+    }
+  };
   window.sh = async (command, user) => {
     const client = await globalThis.sliccKernelClient();
     try {
@@ -149,8 +162,8 @@ export async function ended(page, root, ms = 5 * 60 * 1000) {
       ms,
       async (root) => {
         const { stdout } = await window.sh('cd /home/cone && memory dreams', 'cone');
-        const line = stdout.split('\n').find((line) => line.includes(`\tkb ${root}\t`));
-        return line && !/^(queued|running)\t/.test(line) && line;
+        const lines = stdout.split('\n').filter((line) => line.includes(`\tkb ${root}\t`));
+        return !lines.some((line) => /^(queued|running)\t/.test(line)) && lines[0];
       },
       root
     )

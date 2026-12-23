@@ -90,6 +90,74 @@ async function outcome(page, { before, after, now, note }) {
   return `${sizes.join(', ')}; the original of ${lost.join(', ')} is nowhere; memory dreams: ${note}`;
 }
 
+const CHANGES = [
+  {
+    what: 'changed',
+    command: 'echo more >> big.md',
+    written: 'big.md',
+    after: { 'big.md': `${BIG}more\n`, 'note.md': 'changed\n' },
+  },
+  {
+    what: 'moved',
+    command: 'mv big.md moved.md',
+    written: 'moved.md',
+    after: { 'moved.md': BIG, 'note.md': 'changed\n' },
+  },
+];
+
+async function restart(page, { link, root, first }) {
+  if (first === 'folder')
+    await page.evaluate(() => sessionStorage.setItem('hold-agent', 'until the folder is back'));
+  await page.reload();
+  await ready(page);
+  if (first === 'folder') await page.until(() => typeof window.startAgent === 'function');
+  else await agentUp(page);
+  await link();
+  await page.until(
+    async (note) => (await window.sh(`cat '${note}'`)).status === 0,
+    `${root}/note.md`
+  );
+  if (first === 'folder') await page.evaluate(() => window.startAgent());
+  await agentUp(page);
+}
+
+const HIDDEN = /(^|\/)\./;
+
+async function dreamsOn(page, { root, dir }) {
+  const results = willDream(root, bash('find . -type f | sort'));
+  await dream(page, root);
+  const { state, note } = await ended(page, root);
+  const there = Object.keys(await filesIn(dir));
+  assert.equal(state, 'done', note);
+  assert.deepEqual(results[0].trim().split('\n'), there.map((path) => `./${path}`).sort());
+  const names = await readdir(dir, { recursive: true });
+  assert.deepEqual(
+    names.filter((path) => HIDDEN.test(path)),
+    []
+  );
+}
+
+async function stopped(page, { what, command, written, after, notes, link, first }) {
+  const name = `${what}-${first}`;
+  const dir = join(notes, name);
+  const root = `/mnt/laptop/notes/${name}`;
+  const before = { 'big.md': BIG, 'note.md': 'a note\n' };
+  await put(dir, before);
+  willDream(root, bash(`${command}; echo changed > note.md`));
+  await dream(page, root);
+  const size = await halfWritten(join(dir, written)).catch(async (error) => {
+    const listed = await sh(page, 'cd /home/cone && memory dreams', 'cone');
+    throw new Error(`${error.message}; memory dreams: ${listed}`);
+  });
+  await restart(page, { link, root, first });
+  const { state, note } = await ended(page, root);
+  const now = await filesIn(dir);
+  const got = await outcome(page, { before, after, now, note });
+  console.log(`stopped at ${size} bytes of ${written}, the ${first} back first: ${state}, ${got}`);
+  assert.ok(ALLOWED.includes(got), got);
+  await dreamsOn(page, { root, dir });
+}
+
 const ALLOWED = [
   'all changes are there',
   'the files are as before',
@@ -129,45 +197,22 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
       assert.deepEqual(await filesIn(at), { [`sub/${to}`]: 'a note\n', 'sub/other.md': 'other\n' });
     });
 
-  for (const { what, command, written, after } of [
-    {
-      what: 'changed',
-      command: 'echo more >> big.md',
-      written: 'big.md',
-      after: { 'big.md': `${BIG}more\n`, 'note.md': 'changed\n' },
-    },
-    {
-      what: 'moved',
-      command: 'mv big.md moved.md',
-      written: 'moved.md',
-      after: { 'moved.md': BIG, 'note.md': 'changed\n' },
-    },
-  ])
-    await t.test(
-      `stopping SLICC while a ${what} note is being written back loses nothing`,
-      async () => {
-        const dir = join(notes, what);
-        const before = { 'big.md': BIG, 'note.md': 'a note\n' };
-        await put(dir, before);
-        const root = `/mnt/laptop/notes/${what}`;
-        willDream(root, bash(`${command}; echo changed > note.md`));
-        await dream(page, root);
-        const size = await halfWritten(join(dir, written)).catch(async (error) => {
-          const listed = await sh(page, 'cd /home/cone && memory dreams', 'cone');
-          throw new Error(`${error.message}; memory dreams: ${listed}`);
-        });
-        await page.reload();
-        const stopped = await filesIn(dir);
-        await ready(page);
-        await link();
-        await agentUp(page);
-        const { state, note } = await ended(page, root);
-        const now = await filesIn(dir);
-        const got = await outcome(page, { before, after, now, note });
-        console.log(
-          `stopped at ${size} bytes of ${written}, with ${stopped[written]?.length} there: ${state}, ${got}`
-        );
-        assert.ok(ALLOWED.includes(got), got);
-      }
-    );
+  await t.test('a note that moves to a name someone else takes meanwhile stays', async () => {
+    const dir = join(notes, 'taken');
+    await put(dir, { 'mine.md': 'mine\n' });
+    const root = '/mnt/laptop/notes/taken';
+    const first = () => put(dir, { 'taken.md': 'theirs\n' });
+    willDream(root, { ...bash('mv mine.md taken.md'), first });
+    await dream(page, root);
+    const { state, note } = await ended(page, root);
+    const now = await filesIn(dir);
+    assert.deepEqual(now, { 'mine.md': 'mine\n', 'taken.md': 'theirs\n' }, `${state}: ${note}`);
+  });
+
+  for (const first of ['folder', 'agent'])
+    for (const change of CHANGES)
+      await t.test(
+        `stopping SLICC while a ${change.what} note is being written back loses nothing when the ${first} is back first`,
+        () => stopped(page, { ...change, notes, link, first })
+      );
 });
