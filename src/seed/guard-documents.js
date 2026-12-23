@@ -136,7 +136,6 @@ export class Documents {
 
   bindEvaluation({ method, params }, s) {
     if (
-      this.g.route !== 'devtools' ||
       method !== 'Runtime.evaluate' ||
       !['page', 'iframe'].includes(s?.type) ||
       params.contextId !== undefined ||
