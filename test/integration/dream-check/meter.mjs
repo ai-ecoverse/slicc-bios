@@ -3,6 +3,7 @@ export const LIMITS = {
   long: { calls: 120, bytes: 20_000_000 },
   short: { calls: 50, bytes: 8_000_000 },
 };
+export const BROKEN = 5;
 const BEDROCK = 'https://bedrock';
 
 const total = (sizes) => sizes.reduce((sum, size) => sum + size, 0);
@@ -23,6 +24,7 @@ const modelOf = (url) => decodeURIComponent(new URL(url).pathname.split('/')[2] 
 
 export async function meter(cdp, { limits, model = MODEL, hosts = [], forward }) {
   const seen = { calls: 0, bytes: 0, statuses: {} };
+  let broken = 0;
   const sessions = new Map();
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
@@ -43,11 +45,13 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
   };
 
   const answered = (event) => {
-    const { request, responseStatusCode: status } = event.params;
-    if (request.method === 'POST' && status) {
-      seen.statuses[status] = (seen.statuses[status] ?? 0) + 1;
-      if (status >= 400 && status < 500 && status !== 429) stop(`Bedrock answered ${status}`);
-    }
+    const { request, responseStatusCode: status, responseErrorReason } = event.params;
+    const answer = status ?? responseErrorReason;
+    if (request.method !== 'POST' || answer === 'Aborted') return pass(event.params);
+    seen.statuses[answer] = (seen.statuses[answer] ?? 0) + 1;
+    if (status >= 400 && status < 500 && status !== 429) stop(`Bedrock answered ${status}`);
+    else if (!(status < 400)) broken += 1;
+    if (broken >= BROKEN) stop(`${broken} busy or broken answers, the last one ${answer}`);
     return pass(event.params);
   };
 

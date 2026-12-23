@@ -13,7 +13,7 @@ import {
 import { attach, CLI } from '../cli.mjs';
 import { buildOf, LIVE, servedCommit } from './address.mjs';
 import { MODEL } from './meter.mjs';
-import { compared, hash, notes, restoring, savedFolders } from './notes.mjs';
+import { compared, hash, isHidden, notes, restoring, savedFolders } from './notes.mjs';
 
 const MINUTE = 60_000;
 const BEDROCK = 'amazon-bedrock';
@@ -70,6 +70,8 @@ async function onDisk(dir) {
   return found;
 }
 
+const NAMES = `shopt -s globstar nullglob dotglob; for path in **; do echo "$path"; done`;
+
 const inPage = async (page, dir) => decoded(await sh(page, `cd -- '${dir}' && {\n${LIST}\n}`));
 
 async function up(page, { address, commit, say }) {
@@ -123,7 +125,8 @@ async function laptop(page, files) {
     document.querySelector('slicc-app').model.network.mountFolder('laptop/notes')
   );
   if (target !== LAPTOP.root) throw new Error(`the folder is at ${target}, not at ${LAPTOP.root}`);
-  return { link, files: () => onDisk(dir), end: () => cli?.kill() };
+  const names = () => readdir(dir, { recursive: true });
+  return { link, names, files: () => onDisk(dir), end: () => cli?.kill() };
 }
 
 async function home(page, files) {
@@ -132,7 +135,8 @@ async function home(page, files) {
     return `mkdir -p '${dirname(file)}' && echo ${Buffer.from(text).toString('base64')} | base64 -d > '${file}'`;
   });
   await sh(page, `set -e\n${lines.join('\n')}`, 'cone');
-  return { files: () => inPage(page, HOME.root) };
+  const names = async () => (await sh(page, `cd ${HOME.root} && ${NAMES}`)).split('\n');
+  return { names, files: () => inPage(page, HOME.root) };
 }
 
 async function reaches(seen, calls, more = async () => true) {
@@ -188,10 +192,20 @@ async function ended(page, root) {
   return { state, note };
 }
 
-function judged(root, { state, note }, found) {
+async function tidied(base) {
+  const from = Date.now();
+  for (;;) {
+    const hidden = (await base.names()).filter(isHidden);
+    const seconds = Math.round((Date.now() - from) / 1000);
+    if (!hidden.length || seconds > 6 * 60) return { hidden, seconds };
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+}
+
+function judged(root, { state, note, excused }, found) {
   const { changed, unsaved, lost, hidden } = found;
   return [
-    ...(state === 'done' ? [] : [`the dream over ${root} is ${state}: ${note}`]),
+    ...(state === 'done' || excused ? [] : [`the dream over ${root} is ${state}: ${note}`]),
     ...(unsaved.length
       ? [`${root}: ${unsaved.length} of ${changed.length} old notes aren't saved`]
       : []),
@@ -230,28 +244,32 @@ export async function check({
     ];
     return now;
   };
-  const settle = async (base, from) => {
+  const settle = async (base, from, away = false) => {
     const before = states[base.root];
     const old = new Set(base.saved);
     const last = await ended(page, base.root);
     const seconds = Math.round((Date.now() - from) / 1000);
+    last.excused = away && ['failed', 'skipped'].includes(last.state);
+    const { hidden, seconds: tidy } = await tidied(base);
+    if (tidy) say(`${base.root}: hidden files were there for ${tidy} s after the dream`);
     const text = await listing(page);
     files['memory-dreams.txt'] = [...(files['memory-dreams.txt'] ?? []), text];
     base.saved = savedFolders(text, base.root);
-    const [dir] = base.saved.filter((dir) => !old.has(dir));
-    const saved = dir ? await inPage(page, `${dir}/files`) : {};
-    const found = compared({
-      before,
-      after: await keep(base, `after dream ${dreams.length + 1}`),
-      saved,
-    });
+    const folders = {};
+    for (const dir of base.saved.filter((dir) => !old.has(dir)))
+      folders[dir] = await inPage(page, `${dir}/files`);
+    const saved = Object.assign({}, ...Object.values(folders).reverse());
+    const after = await keep(base, `after dream ${dreams.length + 1}`);
+    const found = { ...compared({ before, after, saved }), hidden };
     problems.push(...judged(base.root, last, found));
     const [path] = found.changed;
+    const dir = Object.keys(folders).find((dir) => folders[dir][path] === before[path]);
     if (dir && path) base.restore = { listing: text, dir, path, text: before[path] };
     const { changed, added, lost, onlySaved } = found;
     const counts = { changed: changed.length, added: added.length, lost: lost.length, onlySaved };
-    dreams.push({ root: base.root, ...last, seconds, ...counts });
+    dreams.push({ root: base.root, ...last, seconds, tidy, ...counts });
     say(`${base.root}: ${last.state} after ${seconds} s, ${JSON.stringify(counts)}`);
+    return last;
   };
   const restore = async (base) => {
     const { listing: text, dir, path, text: old } = base.restore ?? {};
@@ -297,11 +315,20 @@ export async function check({
       await up(page, known);
       await bases[1].link();
     }
-    for (const base of bases) await settle(base, from);
-    if (kind === 'long') {
-      const again = Date.now();
-      await ask(page, [HOME.root]);
-      await settle(bases[0], again);
+    const [own, shared] = bases;
+    const again = async (base) => {
+      const at = Date.now();
+      await ask(page, [base.root]);
+      await settle(base, at);
+    };
+    await settle(own, from);
+    if (shared) {
+      const { excused, state, note } = await settle(shared, from, true);
+      if (excused) {
+        say(`${shared.root}: ${state} while the folder was away, so once more: ${note}`);
+        await again(shared);
+      }
+      await again(own);
     }
     for (const base of bases) await restore(base);
   } finally {

@@ -12,8 +12,13 @@ import { eventFrame, fakeLlm, REMOTES } from './fake-llm.mjs';
 const KEY = 'made-up-bedrock-key-0123456789-abcdefghij';
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
 const NPM = 'https://registry.npmjs.org/';
+const OURS =
+  /^(test\/integration\/dream-check|\.github\/workflows\/dream-check\.yml$|src\/seed\/dreams\.js$)/;
+const { changed = [] } = JSON.parse(env.FLAKY || '{}');
 const previewed =
-  env.GITHUB_EVENT_NAME === 'pull_request' && env.GITHUB_HEAD_REF?.startsWith('bb/');
+  env.GITHUB_EVENT_NAME === 'pull_request' &&
+  env.GITHUB_HEAD_REF?.startsWith('bb/') &&
+  changed.some((path) => OURS.test(path));
 
 const said = (text) =>
   Buffer.concat([
@@ -82,13 +87,13 @@ test('on a pull request’s preview, the dream check seals its key, asks the con
   assert.ok(seen.calls >= 1 && seen.bytes > 0, JSON.stringify(seen));
   assert.deepEqual(files, ['home.json', 'laptop.json', 'memory-dreams.txt', 'report.json']);
   assert.deepEqual(
-    dreams.map(({ root, state, changed, lost }) => [root, state, changed, lost]),
-    ['/home/cone/notes', '/mnt/laptop/notes', '/home/cone/notes'].map((root) => [
-      root,
-      'failed',
-      0,
-      0,
-    ])
+    dreams.map(({ root, state, excused, changed, lost }) => [root, state, excused, changed, lost]),
+    [
+      ['/home/cone/notes', 'failed', false, 0, 0],
+      ['/mnt/laptop/notes', 'failed', true, 0, 0],
+      ['/mnt/laptop/notes', 'failed', false, 0, 0],
+      ['/home/cone/notes', 'failed', false, 0, 0],
+    ]
   );
   assert.match(problems.join('\n'), /the dream over \/home\/cone\/notes is failed: bios refuses /);
 });

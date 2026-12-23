@@ -113,7 +113,6 @@ export function compared({ before, after: found, saved }) {
     unsaved: changed.filter((path) => saved[path] !== before[path]),
     lost: gone.filter((line) => !kept.has(line)),
     onlySaved: gone.filter((line) => kept.has(line)).length,
-    hidden: Object.keys(found).filter(isHidden),
   };
 }
 

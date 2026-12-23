@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { admitted, buildOf, servedCommit } from './dream-check/address.mjs';
-import { LIMITS, MODEL, meter } from './dream-check/meter.mjs';
+import { BROKEN, LIMITS, MODEL, meter } from './dream-check/meter.mjs';
 import { compared, notes, restoring, savedFolders } from './dream-check/notes.mjs';
 import { alarm, publish, REPLACE, removed, summary } from './dream-check/report.mjs';
 import { secret } from './dream-check/secret.mjs';
@@ -235,7 +235,7 @@ test('the dream check counts model calls and their size, and blocks every reques
   }
 });
 
-test('the dream check stops when Bedrock refuses a call, and goes on when it is busy', async () => {
+test('the dream check stops when Bedrock refuses a call, and after five busy or broken answers', async () => {
   const { sent, seen, paused, why } = await metered();
   await paused('1', { responseStatusCode: 200 });
   await paused('2', { responseStatusCode: 429 });
@@ -248,6 +248,20 @@ test('the dream check stops when Bedrock refuses a call, and goes on when it is 
   );
   assert.deepEqual(seen, { calls: 1, bytes: 1, statuses: { 200: 1, 403: 1, 429: 1 } });
   assert.equal(await why(), 'Bedrock answered 403');
+
+  const busy = await metered();
+  const answers = [{ responseStatusCode: 429 }, { responseErrorReason: 'Failed' }];
+  await busy.paused('0', { responseErrorReason: 'Aborted' });
+  for (let id = 1; id < BROKEN; id += 1) await busy.paused(`${id}`, answers[id % 2]);
+  await busy.paused('call');
+  await busy.paused('last', { responseStatusCode: 503 });
+  await busy.paused('blocked');
+  assert.deepEqual(busy.sent.slice(-3), [
+    ['continueRequest', 'call'],
+    ['continueRequest', 'last'],
+    ['failRequest', 'blocked'],
+  ]);
+  assert.equal(await busy.why(), '5 busy or broken answers, the last one 503');
 });
 
 test('the dream check compares notes line by line with the folder and the saved originals', () => {
@@ -261,7 +275,6 @@ test('the dream check compares notes line by line with the folder and the saved 
       unsaved: ['c.md'],
       lost: ['four'],
       onlySaved: 1,
-      hidden: ['.hidden/a.md'],
     }
   );
   const root = '/home/cone/notes';
