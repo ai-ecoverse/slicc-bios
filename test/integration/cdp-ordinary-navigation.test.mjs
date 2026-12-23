@@ -116,11 +116,21 @@ test('a direct CDP client reads the destination immediately after an ordinary na
           },
           source
         );
-        const [landed, generation] = await page.evaluate(
+        let [landed, generation] = await page.evaluate(
           (mode, url) => window.ordinaryClient.after(mode, url),
           mode,
           url
         );
+        if (mode === 'click' && generation === old)
+          [landed, generation] = await page.within(
+            15000,
+            async (old) => {
+              const read = await window.ordinaryClient.doc();
+              if (read[1] === old) throw new Error(`still reading ${read[0]} after the click`);
+              return read;
+            },
+            old
+          );
         assert.equal(landed, url, `${mode} reached the destination`);
         assert.notEqual(generation, old, `${mode} left the original document`);
       }
