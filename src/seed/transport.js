@@ -107,13 +107,16 @@ export function withoutUserAgent(transport) {
 
 const NPM = 'https://registry.npmjs.org';
 const CONDITIONAL = ['if-modified-since', 'if-none-match'];
+const FIXED = /\/-\/(?:[^/]+\.tgz$|npm\/v1\/attestations\/)/;
 
 export function revalidating(send) {
   return (input, init) => {
+    const url = URL.parse(input);
+    if (url?.origin !== NPM) return send(input, init);
     const headers = new Headers(init?.headers);
-    if (URL.parse(input)?.origin !== NPM || !CONDITIONAL.some((name) => headers.has(name)))
-      return send(input, init);
-    for (const name of CONDITIONAL) headers.delete(name);
+    const conditional = CONDITIONAL.filter((name) => headers.has(name));
+    if (!conditional.length && FIXED.test(url.pathname)) return send(input, init);
+    for (const name of conditional) headers.delete(name);
     return send(input, { ...init, headers, cache: 'no-cache' });
   };
 }

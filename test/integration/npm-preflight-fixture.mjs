@@ -11,7 +11,7 @@ export const REGISTRY = `https://${HOST}/`;
 export const XXD = '@ai-ecoverse/wasm-xxd';
 const TODAY = new Date().toISOString();
 
-export const npm = { latest: {}, today: false, preflights: [] };
+export const npm = { latest: {}, today: false, preflights: [], sent: [] };
 
 async function packument(name, version) {
   const doc = JSON.parse(await download(`${REGISTRY}${name}`));
@@ -45,14 +45,18 @@ const server = createServer(async (request, response) => {
   const cors = { 'access-control-allow-origin': '*' };
   try {
     const body = Buffer.from(await answer(url));
-    const etag = `"${createHash('md5').update(body).digest('hex')}"`;
+    const short = String(/install-v1/.test(headers.accept));
+    const etag = `"${createHash('md5').update(short).update(body).digest('hex')}"`;
     const head = {
       ...cors,
       etag,
+      vary: 'accept-encoding, accept',
       'cache-control': 'public, max-age=300',
       'last-modified': new Date().toUTCString(),
     };
-    if (headers['if-none-match'] === etag) return response.writeHead(304, head).end();
+    const known = headers['if-none-match'] === etag;
+    npm.sent.push([known ? 304 : 200, decodeURIComponent(url), known ? 0 : body.length]);
+    if (known) return response.writeHead(304, head).end();
     const type = url.endsWith('.tgz') ? 'application/octet-stream' : 'application/json';
     response.writeHead(200, { ...head, 'content-type': type, 'content-length': body.length });
     response.end(body);
