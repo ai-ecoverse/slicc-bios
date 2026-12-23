@@ -98,15 +98,30 @@ test('a page with an earlier service worker starts its programs as before, and a
   assert.deepEqual(page.errors, []);
 });
 
-for (const { what, answer } of FAILURES)
-  test(`after a strict start in which ${what}, the next start brings the programs back, and a later one is strict again`, async (t) => {
-    const page = await opened(t, { '/sw.js': failing(answer) });
-    await page.goto('/');
-    const starts = await page.until(() => {
+async function failedStart(page) {
+  const wait = 3 * 60 * 1000;
+  try {
+    return await page.within(wait, () => {
       const { length } = globalThis.workerPolicies();
       const done = typeof globalThis.sliccKernelClient === 'function';
       return (length > 1 || (length === 1 && done)) && length;
     });
+  } catch (error) {
+    const seen = await page.evaluate(() => ({
+      page: location.pathname,
+      policies: globalThis.workerPolicies(),
+      refused: document.querySelector('[data-refused] p')?.textContent,
+    }));
+    const tail = page.console.slice(-15).join('\n');
+    throw new Error(`${error.message}\nseen: ${JSON.stringify(seen)}\nconsole:\n${tail}`);
+  }
+}
+
+for (const { what, answer } of FAILURES)
+  test(`after a strict start in which ${what}, the next start brings the programs back, and a later one is strict again`, async (t) => {
+    const page = await opened(t, { '/sw.js': failing(answer) });
+    await page.goto('/');
+    const starts = await failedStart(page);
     console.log(`worker policy, ${what}: ${starts > 1 ? 'started again by itself' : 'reloading'}`);
     if (starts === 1) await reload(page);
     else await ready(page, undefined, { tools: false });
