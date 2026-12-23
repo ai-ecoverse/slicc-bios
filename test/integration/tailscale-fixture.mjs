@@ -44,10 +44,11 @@ export const shots = process.env.TS_SHOTS;
 
 const model = () => document.querySelector('slicc-app').model.network.status().tailnet;
 
-export async function joinLocal(t, extra = {}) {
+export async function joinLocal(t, extra = {}, served = {}) {
   const tailnet = await startTailnet();
   t.after(() => tailnet.close());
   const page = await chrome.page(t);
+  for (const [path, body] of Object.entries(served)) chrome.overrides.set(path, body);
   await page.init(
     `() => { globalThis.sliccTailscaleDebug = true; globalThis.sliccTailscaleAuthKey = ${JSON.stringify(tailnet.key)}; }`
   );
