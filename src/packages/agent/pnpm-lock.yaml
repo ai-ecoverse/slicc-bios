@@ -14,16 +14,16 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/slicc-agent':
-        specifier: 10.12.0
-        version: 10.12.0(@ai-ecoverse/slicc-kernel@1.221.0)
+        specifier: 10.13.0
+        version: 10.13.0(@ai-ecoverse/slicc-kernel@1.221.0)
       '@ai-ecoverse/slicc-kernel':
         specifier: 1.221.0
         version: 1.221.0
 
 packages:
 
-  '@ai-ecoverse/slicc-agent@10.12.0':
-    resolution: {integrity: sha512-fk2PgSXeZBLkQEqkeGAccqWUu44hiiETqmNKJY42/RMuYnwikcMnk6EOvC+1puPTmqHHJ5/sPi+31pPXZUo44w==}
+  '@ai-ecoverse/slicc-agent@10.13.0':
+    resolution: {integrity: sha512-0FMbl6BG4MfiroZ1wlPwG6Lx7vNaSAlYDwQrP3pcYOPHNwIbbDwb+Qu2aXbqbAUpMWFipo6Cv/v2aDQpcI+WGw==}
     engines: {node: '>=24'}
     peerDependencies:
       '@ai-ecoverse/slicc-kernel': '>=1.172.2 <2'
@@ -38,7 +38,7 @@ packages:
 
 snapshots:
 
-  '@ai-ecoverse/slicc-agent@10.12.0(@ai-ecoverse/slicc-kernel@1.221.0)':
+  '@ai-ecoverse/slicc-agent@10.13.0(@ai-ecoverse/slicc-kernel@1.221.0)':
     dependencies:
       '@ai-ecoverse/slicc-kernel': 1.221.0
 
