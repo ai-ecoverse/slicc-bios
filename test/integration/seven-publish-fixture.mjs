@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { relative } from 'node:path';
+import { env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { AwsClient } from 'aws4fetch';
 import { API, S3 } from '../../edge/publish.mjs';
 import { OS_RELEASE } from '../../edge/release.mjs';
+
+export const VERSION = '1.2.3';
+env.RELEASE_VERSION = VERSION;
 
 const src = fileURLToPath(new URL('../../src/', import.meta.url));
 const onDisk = (await readdir(src, { recursive: true, withFileTypes: true }))

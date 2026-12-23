@@ -20,7 +20,16 @@ import {
   UNSHIPPED,
   unnamed,
 } from './publish-tree.mjs';
-import { cloudflare, ID, key, log, SECRET, TOKEN, tree } from './seven-publish-fixture.mjs';
+import {
+  cloudflare,
+  ID,
+  key,
+  log,
+  SECRET,
+  TOKEN,
+  tree,
+  VERSION,
+} from './seven-publish-fixture.mjs';
 
 const read = `GET ${S3}/seven.json`;
 
@@ -119,15 +128,14 @@ test('a release of this commit’s src/ sends the token check, the manifest read
   );
 });
 
-test('a release publishes seed/os-release made from package.json’s version, the commit and the day it’s published', async () => {
+test('a release publishes seed/os-release made from the release’s version, the commit and the day it’s published', async () => {
   const r2 = cloudflare();
-  const before = osRelease();
+  const before = osRelease({ version: VERSION });
   await publishSeven({ token: TOKEN, fetcher: r2.fetcher, parallel: 1 });
-  const after = osRelease();
+  const after = osRelease({ version: VERSION });
   const sent = r2.bucket.get(`seven/${OS_RELEASE}`);
   assert.ok([before, after].includes(sent), sent);
-  const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url)));
-  assert.match(sent, new RegExp(`^VERSION_ID=${version.replaceAll('.', '\\.')}$`, 'm'));
+  assert.match(sent, /^VERSION_ID=1\.2\.3$/m);
   assert.match(sent, /^NAME=SLICC$/m);
 });
 

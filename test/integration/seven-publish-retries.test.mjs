@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { env } from 'node:process';
 import { test } from 'node:test';
 import { publishSeven } from '../../edge/publish.mjs';
 import { OS_RELEASE } from '../../edge/release.mjs';
@@ -150,16 +149,4 @@ test('a lockfile that still fails holds back seed/os-release, so seven doesn’t
   );
   assert.ok(r2.bucket.has('seven/packages/package-lock.json'));
   assert.ok(!r2.bucket.has(`seven/${OS_RELEASE}`));
-});
-
-test('a release run again, where semantic-release leaves package.json alone, still names the released version', async (t) => {
-  const before = env.RELEASE_VERSION;
-  t.after(() => {
-    if (before === undefined) delete env.RELEASE_VERSION;
-    else env.RELEASE_VERSION = before;
-  });
-  env.RELEASE_VERSION = '3.25.0';
-  const { r2, error } = await publish(t);
-  assert.equal(error, null);
-  assert.match(r2.bucket.get(`seven/${OS_RELEASE}`), /^VERSION_ID=3\.25\.0$/m);
 });

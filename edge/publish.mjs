@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
@@ -196,6 +197,17 @@ export async function r2(token, fetcher = fetch) {
   };
 }
 
+const TAGS = ['tag', '--points-at', 'HEAD', '--list', 'v*', '--sort=-version:refname'];
+
+export function releaseVersion(repository = fileURLToPath(new URL('../', import.meta.url))) {
+  const version =
+    env.RELEASE_VERSION ||
+    execFileSync('git', TAGS, { cwd: repository, encoding: 'utf8' }).split('\n')[0].slice(1);
+  if (!version) throw new Refused('RELEASE_VERSION is not set and no v* tag points at this commit');
+  if (version === '0.0.0') throw new Refused("0.0.0 isn't a release's version");
+  return version;
+}
+
 function stage(file) {
   if (file === OS_RELEASE) return 2;
   return ANNOUNCES.test(file) ? 1 : 0;
@@ -207,8 +219,7 @@ export async function publishSeven({
   parallel = 8,
   root: dir = root,
   sleep = delay,
-  version = env.RELEASE_VERSION,
-  release = () => osRelease({ version }),
+  release = () => osRelease({ version: releaseVersion() }),
 } = {}) {
   const width = lanes(parallel);
   const upload = released(checked(dir), release());
