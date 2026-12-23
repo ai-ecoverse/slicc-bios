@@ -1,0 +1,49 @@
+name: Ordinary CDP navigation comparison
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ordinary-navigation.yml
+      - test/integration/ordinary-navigation/**
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subject: pre-2980
+            ref: 25ec438f2af8e5136eb272cae4b2d210284921dd
+          - subject: main
+            ref: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: probe-source
+          sparse-checkout: test/integration/ordinary-navigation
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: ">=26.13.0 <27"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Compare ordinary documents
+        env:
+          SLICC_HEADLESS: '1'
+          SUBJECT: ${{ matrix.subject }}
+          SUBJECT_REF: ${{ matrix.ref }}
+        run: |
+          cp -R probe-source/test/integration/ordinary-navigation test/integration/
+          export CHROME_PATH="$(node_modules/.bin/slicc-cdp install-browser --with-deps)"
+          test -x "$CHROME_PATH"
+          node --test --test-timeout=600000 test/integration/ordinary-navigation/compare.test.mjs
