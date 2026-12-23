@@ -33,39 +33,47 @@ after(async () => {
 async function observer(t) {
   const page = await chrome.page(t);
   await page.init(() => {
-    if (self !== top) return;
-    addEventListener('pageshow', ({ persisted }) => {
+    if (self !== top || !/^https?:$/.test(location.protocol)) return;
+    addEventListener('pageshow', ({ persisted, isTrusted }) => {
+      if (!isTrusted) return;
+      window.retentionShown = true;
+      if (sessionStorage.getItem('test.retention.awaiting') !== location.href) return;
       const nav = performance.getEntriesByType('navigation')[0];
       const reasons = (node) => [
         ...(node.reasons ?? []).map(({ reason }) => reason),
         ...(node.children ?? []).flatMap(reasons),
       ];
-      window.retentionSample = {
-        persisted,
-        type: nav.type,
-        reasons: nav.notRestoredReasons
-          ? [...new Set(reasons(nav.notRestoredReasons))].sort()
-          : null,
-      };
+      sessionStorage.setItem(
+        'test.retention.result',
+        JSON.stringify({
+          persisted,
+          type: nav.type,
+          reasons: nav.notRestoredReasons
+            ? [...new Set(reasons(nav.notRestoredReasons))].sort()
+            : null,
+        })
+      );
+      sessionStorage.removeItem('test.retention.awaiting');
     });
   });
   return page;
 }
 
 async function measure(t, page, label, url) {
-  await page.within(30000, (url) => location.href === url && !!window.retentionSample, url);
+  await page.within(30000, (url) => location.href === url && window.retentionShown, url);
   const { entries, currentIndex } = await page.send('Page.getNavigationHistory');
   const entry = entries[currentIndex];
   assert.equal(entry.url, url);
   await page.evaluate(() => {
-    delete window.retentionSample;
+    sessionStorage.removeItem('test.retention.result');
+    sessionStorage.setItem('test.retention.awaiting', location.href);
   });
   await page.goto(away);
-  await page.within(30000, (url) => location.href === url && !!window.retentionSample, away);
+  await page.within(30000, (url) => location.href === url && window.retentionShown, away);
   await page.send('Page.navigateToHistoryEntry', { entryId: entry.id });
   const sample = await page.within(
     30000,
-    (url) => location.href === url && window.retentionSample,
+    (url) => location.href === url && JSON.parse(sessionStorage.getItem('test.retention.result')),
     url
   );
   assert.equal(typeof sample.persisted, 'boolean');
