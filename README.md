@@ -70,7 +70,7 @@ git, the GitHub CLI, OpenSSH, Biome, Node.js, Python and its data tools, uv (Ast
 
 A release withdrawn for a security problem, such as git before 2.55.1 (CVE-2026-111760), is never offered. If one is installed, by you or by an agent with `pnpm add -g`, a notice in the chat says so, and so does its row. **Update** in that row replaces every unsafe copy; SLICC never does it without your click. A dismissed notice comes back the next time SLICC starts.
 
-`pnpm add -g` in the terminal still installs anything; SLICC just doesn't vouch for it. **Your own packages** for every agent (skills, prompt templates, roles, commands) go in `/opt/user`, which only root can change:
+`pnpm add -g` in the terminal still installs anything; SLICC just doesn't vouch for it. pnpm skips releases less than a day old. So that `npm install -g @ai-ecoverse/<package>@latest` in root's terminal gets the newest one anyway, SLICC gives root a `~/.config/pnpm/config.yaml` that exempts `@ai-ecoverse/*`, unless that file exists; deleting the line turns it off. **Your own packages** for every agent (skills, prompt templates, roles, commands) go in `/opt/user`, which only root can change:
 
 ```sh
 cd /opt/user && pnpm add <package>          # in your terminal
