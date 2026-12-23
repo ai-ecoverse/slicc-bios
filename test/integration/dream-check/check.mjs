@@ -1,0 +1,310 @@
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import {
+  agentUp,
+  connectAccount,
+  connected,
+  listsAccount,
+  toolsSettled,
+  vaultReady,
+} from '../bios.mjs';
+import { attach, CLI } from '../cli.mjs';
+import { buildOf, LIVE, servedCommit } from './address.mjs';
+import { MODEL } from './meter.mjs';
+import { compared, hash, notes, restoring, savedFolders } from './notes.mjs';
+
+const MINUTE = 60_000;
+const BEDROCK = 'amazon-bedrock';
+const HOME = { name: 'home', root: '/home/cone/notes', theme: 'garden' };
+const LAPTOP = { name: 'laptop', root: '/mnt/laptop/notes', theme: 'harbour' };
+const TOLD = [
+  'I only tell you a few things, so answer with one word and use no tool.',
+  'The tomato moved from the north bed to the glasshouse this week.',
+  'Hedda now answers the phone until ten.',
+].join(' ');
+const LIST = [
+  'shopt -s globstar nullglob dotglob',
+  'for file in **; do',
+  `  [ -f "$file" ] && [ ! -L "$file" ] && printf '%s\\t%s\\n' "$file" "$(base64 -w0 < "$file")"`,
+  'done',
+  'exit 0',
+].join('\n');
+
+function helpers() {
+  globalThis.sliccKernelDebug = true;
+  globalThis.checkShell = async (command, user) => {
+    const client = await globalThis.sliccKernelClient();
+    try {
+      const tag = JSON.stringify({ kind: 'user', where: 'terminal:1' });
+      const options = { cwd: '/', tag, ...(user ? { user } : {}) };
+      const { status, stdout, stderr } = await client.run(['bash', '-c', command], options);
+      return { status, stdout, stderr };
+    } finally {
+      await client.close();
+    }
+  };
+}
+
+async function sh(page, command, user = null) {
+  const ran = await page.evaluate((...asked) => globalThis.checkShell(...asked), command, user);
+  if (ran.status) throw new Error(`${command.split('\n')[0]}: ${ran.stderr.trim() || ran.status}`);
+  return ran.stdout;
+}
+
+const decoded = (listed) =>
+  Object.fromEntries(
+    listed
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split('\t'))
+      .map(([path, text]) => [path, Buffer.from(text, 'base64').toString()])
+  );
+
+async function onDisk(dir) {
+  const found = {};
+  for (const path of (await readdir(dir, { recursive: true })).sort())
+    if ((await stat(join(dir, path))).isFile())
+      found[path] = await readFile(join(dir, path), 'utf8');
+  return found;
+}
+
+const inPage = async (page, dir) => decoded(await sh(page, `cd -- '${dir}' && {\n${LIST}\n}`));
+
+async function up(page, { address, commit, say }) {
+  await page.within(
+    10 * MINUTE,
+    () =>
+      location.pathname.endsWith('/os/') &&
+      typeof globalThis.sliccKernelClient === 'function' &&
+      typeof globalThis.checkShell === 'function'
+  );
+  await agentUp(page, { log: say });
+  await toolsSettled(page);
+  await vaultReady(page, { log: say });
+  const found = {
+    [address]: await servedCommit(address),
+    'the page': buildOf(await sh(page, 'cat /opt/slicc/os-release')),
+  };
+  for (const [what, is] of Object.entries(found))
+    if (is !== commit) throw new Error(`${what} is at ${is}, not at ${commit}`);
+}
+
+async function laptop(page, files) {
+  if (!CLI) throw new Error('there is no slicc CLI');
+  const dir = await mkdtemp(join(tmpdir(), 'notes-'));
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, path)), { recursive: true });
+    await writeFile(join(dir, path), text);
+  }
+  await page.evaluate(() => document.querySelector('slicc-app').model.network.setExit(null));
+  let cli = null;
+  await page.expose('sliccLinkSend', (message) => cli?.stdin.write(`${JSON.stringify(message)}\n`));
+  const link = async () => {
+    cli?.kill();
+    const mount = ['--mount', `${dir}:notes`];
+    cli = attach(CLI, ['--signal', 'stdio', '--name', 'laptop', '--no-kernel', ...mount], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    cli.stdin.on('error', () => {});
+    createInterface({ input: cli.stdout }).on('line', (line) =>
+      page.evaluate((line) => globalThis.sliccLinkReceive(line), line).catch(() => {})
+    );
+    await page.until(() =>
+      document
+        .querySelector('slicc-app')
+        .model.network.status()
+        .links?.devices.some((device) => device.state === 'connected')
+    );
+  };
+  await link();
+  const target = await page.evaluate(() =>
+    document.querySelector('slicc-app').model.network.mountFolder('laptop/notes')
+  );
+  if (target !== LAPTOP.root) throw new Error(`the folder is at ${target}, not at ${LAPTOP.root}`);
+  return { link, files: () => onDisk(dir), end: () => cli?.kill() };
+}
+
+async function home(page, files) {
+  const lines = Object.entries(files).map(([path, text]) => {
+    const file = `${HOME.root}/${path}`;
+    return `mkdir -p '${dirname(file)}' && echo ${Buffer.from(text).toString('base64')} | base64 -d > '${file}'`;
+  });
+  await sh(page, `set -e\n${lines.join('\n')}`, 'cone');
+  return { files: () => inPage(page, HOME.root) };
+}
+
+async function reaches(seen, calls, more = async () => true) {
+  for (const end = Date.now() + 10 * MINUTE; seen.calls < calls; ) {
+    if (Date.now() > end) throw new Error(`the model was asked ${seen.calls} times, not ${calls}`);
+    if (!(await more())) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+async function talk(page, seen) {
+  await page.evaluate((text) => {
+    const { agent } = document.querySelector('slicc-app').model;
+    void agent.send(agent.active(), text);
+  }, TOLD);
+  await reaches(seen, 1);
+  await page.within(5 * MINUTE, () => {
+    const { agent } = document.querySelector('slicc-app').model;
+    return !agent.busy(agent.active()) && agent.messages(agent.active()).length > 1;
+  });
+}
+
+const listing = (page) => sh(page, 'cd /home/cone && memory dreams', 'cone');
+
+async function ask(page, roots) {
+  const settings = {
+    memory: { extract: false },
+    compaction: { idleMinutes: 0 },
+    dream: { idleMinutes: 0, memory: false, model: `${BEDROCK}/${MODEL}`, bundles: roots },
+  };
+  await sh(
+    page,
+    `mkdir -p /etc/slicc/agent && printf '%s' '${JSON.stringify(settings)}' > /etc/slicc/agent/settings.json`
+  );
+  const queued = await sh(page, 'cd /home/cone && memory dream', 'cone');
+  for (const root of roots)
+    if (!queued.includes(`a knowledge-base dream into ${root} `))
+      throw new Error(`no dream into ${root}: ${queued.trim()}`);
+}
+
+async function ended(page, root) {
+  const line = await page.within(
+    20 * MINUTE,
+    async (root) => {
+      const { stdout } = await globalThis.checkShell('cd /home/cone && memory dreams', 'cone');
+      const lines = stdout.split('\n').filter((line) => line.includes(`\tkb ${root}\t`));
+      const last = lines.find((line) => !/^(queued|running|saved)\t/.test(line));
+      return !lines.some((line) => /^(queued|running)\t/.test(line)) && last;
+    },
+    root
+  );
+  const [state, , , , note = ''] = line.split('\t');
+  return { state, note };
+}
+
+function judged(root, { state, note }, found) {
+  const { changed, unsaved, lost, hidden } = found;
+  return [
+    ...(state === 'done' ? [] : [`the dream over ${root} is ${state}: ${note}`]),
+    ...(unsaved.length
+      ? [`${root}: ${unsaved.length} of ${changed.length} old notes aren't saved`]
+      : []),
+    ...(lost.length ? [`${root}: ${lost.length} lines are lost`] : []),
+    ...(hidden.length ? [`${root}: hidden files are left: ${hidden.join(', ')}`] : []),
+  ];
+}
+
+const hashed = (files) =>
+  Object.fromEntries(
+    Object.entries(files).map(([path, text]) => [path, { sha256: hash(text), text }])
+  );
+
+export async function check({
+  page,
+  meter,
+  address,
+  commit,
+  kind,
+  key,
+  reloadAfter = 3,
+  say,
+  report,
+}) {
+  const { problems, dreams, files } = report;
+  const origin = new URL(address).origin;
+  const known = { address, commit, say };
+  const states = {};
+  const bases = [];
+  const keep = async (base, at) => {
+    const now = await base.files();
+    states[base.root] = now;
+    files[`${base.name}.json`] = [
+      ...(files[`${base.name}.json`] ?? []),
+      { at, notes: hashed(now) },
+    ];
+    return now;
+  };
+  const settle = async (base, from) => {
+    const before = states[base.root];
+    const old = new Set(base.saved);
+    const last = await ended(page, base.root);
+    const seconds = Math.round((Date.now() - from) / 1000);
+    const text = await listing(page);
+    files['memory-dreams.txt'] = [...(files['memory-dreams.txt'] ?? []), text];
+    base.saved = savedFolders(text, base.root);
+    const [dir] = base.saved.filter((dir) => !old.has(dir));
+    const saved = dir ? await inPage(page, `${dir}/files`) : {};
+    const found = compared({
+      before,
+      after: await keep(base, `after dream ${dreams.length + 1}`),
+      saved,
+    });
+    problems.push(...judged(base.root, last, found));
+    const [path] = found.changed;
+    if (dir && path) base.restore = { listing: text, dir, path, text: before[path] };
+    const { changed, added, lost, onlySaved } = found;
+    const counts = { changed: changed.length, added: added.length, lost: lost.length, onlySaved };
+    dreams.push({ root: base.root, ...last, seconds, ...counts });
+    say(`${base.root}: ${last.state} after ${seconds} s, ${JSON.stringify(counts)}`);
+  };
+  const restore = async (base) => {
+    const { listing: text, dir, path, text: old } = base.restore ?? {};
+    const command = dir && restoring(text, { dir, root: base.root, path });
+    if (!command)
+      return problems.push(`memory dreams doesn't say how to get a note of ${base.root} back`);
+    await sh(page, `mkdir -p "$(dirname '${base.root}/${path}')" && ${command}`);
+    const now = (await keep(base, `after getting ${path} back`))[path];
+    if (now !== old) problems.push(`${path} came back as another text`);
+    say(`${command}: ${now === old ? 'the old text is back' : 'another text'}`);
+  };
+
+  await page.init(helpers);
+  if (LIVE.includes(address))
+    await page.init(
+      `() => { if (location.origin === ${JSON.stringify(origin)}) localStorage.setItem('slicc-os.dreams', 'check'); }`
+    );
+  await page.goto(address);
+  await up(page, known);
+  bases.push({ ...HOME, saved: [], ...(await home(page, notes(HOME.theme))) });
+  if (kind === 'long')
+    bases.push({ ...LAPTOP, saved: [], ...(await laptop(page, notes(LAPTOP.theme))) });
+  try {
+    for (const base of bases) await keep(base, 'before');
+    await listsAccount(page, BEDROCK);
+    await up(page, known);
+    await connectAccount(page, BEDROCK, key);
+    await connected(page, BEDROCK);
+    await talk(page, meter.seen);
+    say(`the cone answered, ${meter.seen.calls} model calls so far`);
+    const from = Date.now();
+    await ask(
+      page,
+      bases.map(({ root }) => root)
+    );
+    if (kind === 'long') {
+      const more = async () => /^(queued|running)\t/m.test(await listing(page));
+      await reaches(meter.seen, meter.seen.calls + reloadAfter, more);
+      if (!new RegExp(`^running\\t.*\\tkb ${HOME.root}\\t`, 'm').test(await listing(page)))
+        problems.push('the first dream ended before the reload');
+      say(`reloading after ${meter.seen.calls} model calls`);
+      await page.reload();
+      await up(page, known);
+      await bases[1].link();
+    }
+    for (const base of bases) await settle(base, from);
+    if (kind === 'long') {
+      const again = Date.now();
+      await ask(page, [HOME.root]);
+      await settle(bases[0], again);
+    }
+    for (const base of bases) await restore(base);
+  } finally {
+    for (const base of bases) base.end?.();
+  }
+}
