@@ -2,90 +2,110 @@
   "@ai-ecoverse/wasm-grep": {
     "id": "grep",
     "label": "grep",
-    "first": true
+    "first": true,
+    "commands": ["grep", "egrep", "fgrep"]
   },
   "@ai-ecoverse/wasm-sed": {
     "id": "sed",
     "label": "sed",
-    "first": true
+    "first": true,
+    "commands": ["sed"]
   },
   "@ai-ecoverse/wasm-curl": {
     "id": "curl",
     "label": "curl",
-    "first": true
+    "first": true,
+    "commands": ["curl"]
   },
   "@ai-ecoverse/wasm-tar": {
     "id": "tar",
     "label": "tar",
-    "first": true
+    "first": true,
+    "commands": ["tar"]
   },
   "@ai-ecoverse/wasm-gzip": {
     "id": "gzip",
     "label": "gzip",
-    "first": true
+    "first": true,
+    "commands": ["gzip", "zcat", "gunzip"]
   },
   "@ai-ecoverse/wasm-jq": {
     "id": "jq",
     "label": "jq",
-    "first": true
+    "first": true,
+    "commands": ["jq"]
   },
   "@ai-ecoverse/wasi-ripgrep": {
     "id": "rg",
     "label": "ripgrep",
-    "first": true
+    "first": true,
+    "commands": ["rg"]
   },
   "@ai-ecoverse/wasm-ncurses-utils": {
     "id": "ncurses",
     "label": "ncurses utilities (tput, clear)",
-    "first": true
+    "first": true,
+    "commands": ["tput", "tset", "clear", "reset"]
   },
   "@ai-ecoverse/wasm-gawk": {
     "id": "awk",
-    "label": "gawk"
+    "label": "gawk",
+    "commands": ["awk", "gawk"]
   },
   "@ai-ecoverse/wasm-diffutils": {
     "id": "diff",
-    "label": "diffutils"
+    "label": "diffutils",
+    "commands": ["cmp", "diff", "diff3", "sdiff"]
   },
   "@ai-ecoverse/wasm-patch": {
     "id": "patch",
-    "label": "patch"
+    "label": "patch",
+    "commands": ["patch"]
   },
   "@ai-ecoverse/wasm-xz": {
     "id": "xz",
-    "label": "xz"
+    "label": "xz",
+    "commands": ["xz", "lzma", "unxz", "lzcat", "xzcat", "unlzma", "xzdiff", "xzgrep", "xzless"]
   },
   "@ai-ecoverse/wasm-bzip2": {
     "id": "bzip2",
-    "label": "bzip2"
+    "label": "bzip2",
+    "commands": ["bzcat", "bzip2", "bunzip2", "bzip2recover"]
   },
   "@ai-ecoverse/wasm-less": {
     "id": "less",
-    "label": "less"
+    "label": "less",
+    "commands": ["less"]
   },
   "@ai-ecoverse/wasm-tree": {
     "id": "tree",
-    "label": "tree"
+    "label": "tree",
+    "commands": ["tree"]
   },
   "@ai-ecoverse/wasm-which": {
     "id": "which",
-    "label": "which"
+    "label": "which",
+    "commands": ["which"]
   },
   "@ai-ecoverse/wasm-procps": {
     "id": "procps",
-    "label": "procps (ps, free, pgrep)"
+    "label": "procps (ps, free, pgrep)",
+    "commands": ["ps", "free", "kill", "pgrep", "pidof", "pkill", "uptime"]
   },
   "@ai-ecoverse/wasm-mount": {
     "id": "mount",
-    "label": "mount"
+    "label": "mount",
+    "commands": ["mount", "umount"]
   },
   "@ai-ecoverse/slicc-cdp": {
     "id": "cdp",
-    "label": "slicc-cdp (playwright-cli, curlwright)"
+    "label": "slicc-cdp (playwright-cli, curlwright)",
+    "commands": ["curlwright", "playwright-cli"]
   },
   "@ai-ecoverse/slicc-clipboard": {
     "id": "clipboard",
-    "label": "slicc-clipboard (pbcopy, xclip)"
+    "label": "slicc-clipboard (pbcopy, xclip)",
+    "commands": ["xsel", "xclip", "pbcopy", "sccopy", "pbpaste", "scpaste", "wl-copy", "wl-paste"]
   },
   "@ai-ecoverse/tzdata": {
     "id": "tzdata",
@@ -93,10 +113,12 @@
   },
   "@ai-ecoverse/gh-upskill": {
     "id": "upskill",
-    "label": "upskill (upskill, gh-upskill)"
+    "label": "upskill (upskill, gh-upskill)",
+    "commands": ["upskill", "gh-upskill"]
   },
   "@ai-ecoverse/slicc-man": {
     "id": "man",
-    "label": "slicc-man (man, apropos, whatis)"
+    "label": "slicc-man (man, apropos, whatis)",
+    "commands": ["man", "scman", "whatis", "apropos"]
   }
 }

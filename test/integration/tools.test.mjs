@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { commandsOf } from '../../src/seed/packages.js';
 import { boot, toolsSettled } from './bios.mjs';
 import { shoot } from './shots.mjs';
 import {
@@ -143,6 +144,26 @@ test('a fresh profile gets every tool after boot, from npm, into /opt/slicc/tool
     `test -e ${TOOLS}/${JQ}/package.json && test ! -e /node_modules/${JQ} && test -e /node_modules/@ai-ecoverse/wasm-bash/package.json && echo split`
   );
   assert.equal(where.out, 'split');
+  const shipped = new Map();
+  for (const name of Object.keys(listed)) {
+    const { out } = await sh(page, `cat ${TOOLS}/${name}/package.json`);
+    shipped.set(name, commandsOf(JSON.parse(out)));
+  }
+  const every = new Set([...shipped.values()].flat());
+  for (const [name, { commands = [] }] of Object.entries(listed)) {
+    const has = shipped.get(name);
+    const added = has.filter((command) => !commands.includes(command));
+    const gone = commands.filter((command) => !has.includes(command));
+    if (added.length || gone.length)
+      t.diagnostic(
+        `tools.json is behind ${name}: it lacks ${added.join(', ') || 'nothing'} and still lists ${gone.join(', ') || 'nothing'}`
+      );
+    assert.deepEqual(
+      gone.filter((command) => !every.has(command)),
+      [],
+      `tools.json lists commands for ${name} that no tool has`
+    );
+  }
   await shoot(page, 'tools-installed', { show: 'updates', target: '[data-id="tools:grep"]' });
   assert.deepEqual(page.errors, []);
 });
@@ -201,7 +222,7 @@ test('an old profile whose first replay can’t read tools.json keeps its base-s
   assert.deepEqual(page.errors, []);
 });
 
-test('a first-batch tool that fails drops its placeholder when its batch ends: while the second batch still installs, jq is plainly not found and less still says seven is installing it (#1086)', {
+test('a first-batch tool that fails changes its placeholder when its batch ends: while the second batch still installs, jq says SLICC couldn’t get it yet and less still says SLICC is installing it (#1086)', {
   timeout: 25 * 60 * 1000,
 }, async (t) => {
   const page = await chrome.page(t);
@@ -223,18 +244,23 @@ test('a first-batch tool that fails drops its placeholder when its batch ends: w
       window.toolsSeen
     );
   });
-  const during = await sh(
-    page,
-    'jq --version; echo "rc=$?"; command -v jq || echo "no-jq"; less --version; echo "rc=$?"'
+  const during = await sh(page, 'jq --version; echo "rc=$?"; less --version; echo "rc=$?"');
+  assert.match(
+    during.out,
+    /^jq: SLICC couldn't get it yet; Install \/ Update shows why$/m,
+    `${during.out}\n${seen}`
   );
-  assert.match(during.out, /jq: command not found/, `${during.out}\n${seen}`);
   assert.doesNotMatch(during.out, /jq: SLICC is still installing/, during.out);
-  assert.match(during.out, /^no-jq$/m, during.out);
   assert.match(
     during.out,
     /^less: SLICC is still installing it; Install \/ Update shows its progress$/m,
     `the second batch keeps its placeholders: ${during.out}`
   );
-  assert.equal((await jqRow(page)).state, 'failed');
+  const first = (await rows(page)).filter((row) => listed[row.name].first);
+  assert.deepEqual(
+    first.filter((row) => row.state !== 'installed').map((row) => row.name),
+    [JQ],
+    `the quick 404 keeps only jq away: ${seen}`
+  );
   assert.deepEqual(page.errors, []);
 });
