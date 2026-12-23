@@ -125,7 +125,7 @@ const HIDDEN = /(^|\/)\./;
 
 async function dreamsOn(page, { root, dir }) {
   const results = willDream(root, bash('find . -type f | sort'));
-  await dream(page, root);
+  await dream(page, root, ['find', 'sort']);
   const { state, note } = await ended(page, root);
   const there = Object.keys(await filesIn(dir));
   assert.equal(state, 'done', note);
