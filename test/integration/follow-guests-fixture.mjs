@@ -483,12 +483,25 @@ const decide = (page, { id }, answer) =>
     answer
   );
 
-const resultOf = (id) =>
-  asked
+function resultOf(id) {
+  const found = asked
     .flatMap((body) => lastTurn(body).content)
-    .find((item) => item.toolResult?.toolUseId === id)
-    ?.toolResult.content.map(({ text }) => text ?? '')
-    .join('');
+    .find((item) => item.toolResult?.toolUseId === id);
+  const parts = found?.toolResult.content.map(({ text }) => text ?? '') ?? [];
+  const added = /^<harness>\n([\s\S]*)\n<\/harness>$/.exec(parts.at(-1))?.[1];
+  if (added === undefined) return { text: parts.join(''), added: [] };
+  return { text: parts.slice(0, -1).join(''), added: added.split('\n') };
+}
+
+const LIMITS = [
+  /^guest-[0-9a-f]{10}\n/,
+  /sudo is turned off for this connection\nsudo=[1-9]/,
+  /crontab: not allowed[^\n]*\ncrontab=[1-9]/,
+  /^HTTP\/1\.1 403 /m,
+  /Programs a guest starts can't go online in SLICC\./,
+  /'\/mnt': Permission denied\nmnt=[1-9]/,
+  /gift\.txt: Permission denied\ncat=[1-9]/,
+];
 
 export async function guestWorks({ cone, guest, owner }) {
   const gift = `/home/${cone.id}/gift.txt`;
@@ -525,28 +538,25 @@ export async function guestWorks({ cone, guest, owner }) {
   await shoot(owner, 'guest-reads-file', { show: 'chat' });
   await decide(owner, first, 'deny');
   const second = await waitsFor(owner, 'guest-tool', first.id);
-  assert.match(
-    resultOf('guest-read-1'),
-    /The owner declined this tool call in a run a guest started\.$/
-  );
+  assert.deepEqual(resultOf('guest-read-1'), {
+    text: '',
+    added: [
+      '[error] Tool call blocked: The owner declined this tool call in a run a guest started.',
+    ],
+  });
   assert.ok(!(await guestSaid(guest)).includes(GIFT), 'the guest got the file without a yes');
   await decide(owner, second, 'once');
   await guest.until(() => {
     const { agent } = document.querySelector('slicc-chat').model;
     return JSON.stringify(agent.messages(agent.active())).includes('Done trying.');
   });
-  assert.equal(resultOf('guest-read-2').trim(), GIFT);
+  assert.deepEqual(resultOf('guest-read-2'), { text: `${GIFT}\n`, added: [] });
   assert.ok((await guestSaid(guest)).includes(GIFT), 'the guest’s chat lacks the approved file');
 
   const tried = resultOf('guest-try');
-  const [user] = tried.split('\n');
-  assert.match(user, /^guest-[0-9a-f]{10}$/);
-  assert.match(tried, /sudo is turned off for this connection\nsudo=[1-9]/);
-  assert.match(tried, /crontab: not allowed[^\n]*\ncrontab=[1-9]/);
-  assert.match(tried, /^HTTP\/1\.1 403 /m);
-  assert.match(tried, /Programs a guest starts can't go online in SLICC\./);
-  assert.match(tried, /'\/mnt': Permission denied\nmnt=[1-9]/);
-  assert.match(tried, /gift\.txt: Permission denied\ncat=[1-9]/);
+  const missing = LIMITS.filter((expected) => !expected.test(tried.text));
+  assert.ok(!missing.length, `no ${missing.join(' and no ')} in ${JSON.stringify(tried, null, 2)}`);
+  const [user] = tried.text.split('\n');
   const told = asked.find((body) => body.includes('Try what you can do'));
   assert.ok(
     told.includes(`Tools in this run work as a user of the guest's own, in /home/${user}.`)
@@ -704,8 +714,8 @@ export async function ownerSteers({ agentsBefore, cone, coneState, guest, owner,
     (body) => body.includes('owner-look') && body.includes('toolResult')
   );
   assert.ok(toolRound, 'the run never sent its tool result');
-  const [ranAs] = resultOf('owner-look').split('\n');
-  assert.equal(ranAs, cone.id, 'the owner’s run works as another user after a guest’s run');
+  const look = resultOf('owner-look');
+  assert.equal(look.text.split('\n')[0], cone.id, `the owner’s run printed ${look.text}`);
   assert.ok(!toolRound.includes('Not a steer'), 'the guest’s message steered the run');
   assert.ok(!asked.some((body) => /raw guest/.test(body)), 'a forged call reached the model');
   assert.doesNotMatch(await transcript(owner), /raw guest/);
