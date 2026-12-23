@@ -1,3 +1,25 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function archiveErrorPage(path, row, report, env = process.env) {
+  const { RUNNER_TEMP: temp, GITHUB_RUN_ATTEMPT: attempt, SLICC_TEST_RETRY: retry } = env;
+  if (
+    !temp ||
+    !/^\d+$/.test(attempt) ||
+    path !== 'link' ||
+    row.id !== 'C8.protected-error-page.fragment' ||
+    row.target !== 'seven' ||
+    row.variant !== 'prompt' ||
+    row.observations?.guarded?.preEnabledEventsWithheld !== false
+  )
+    return;
+  const dir = join(temp, 'slicc-flaky', 'failed');
+  mkdirSync(dir, { recursive: true });
+  const leg = retry === '1' ? 'retry' : 'initial';
+  const file = join(dir, `c8-fragment-${attempt}-${leg}.json`);
+  writeFileSync(file, JSON.stringify({ failed: [], attempt: Number(attempt), trace: report }));
+}
+
 export const tracesErrorPage = (id) => id?.startsWith('C8.protected-error-page');
 
 const labels = (prefix) => {

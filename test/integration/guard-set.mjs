@@ -15,7 +15,7 @@ import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
-import { errorPageTrace, tracesErrorPage } from './guard-error-page-trace.mjs';
+import { archiveErrorPage, errorPageTrace, tracesErrorPage } from './guard-error-page-trace.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
 import { ALL_TARGETS, groupTargets, partRows, rowKey } from './guard-groups.mjs';
@@ -1338,6 +1338,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
               const report = page?.trace.report(row) ?? { sampled: false };
               const withheld = row.observations?.guarded?.preEnabledEventsWithheld;
               const file = `${row.id}-${row.target}-${row.variant}.json`;
+              archiveErrorPage(path, row, report);
               if (page)
                 writeFileSync(
                   new URL(file, page.dir),
