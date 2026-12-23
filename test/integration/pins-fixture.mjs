@@ -119,3 +119,88 @@ export const BUILDERS = {
   'wasi-slicc': 'slicc-cli',
   'wasm-tailscale': 'wasm-tailscale',
 };
+
+export function builderOf(name) {
+  const short = name.replace(/^@ai-ecoverse\//, '');
+  return BUILDERS[short] ?? (/^(wasm|wasi|wasix|py)-/.test(short) ? 'homescoop' : null);
+}
+
+const NPM = {
+  registry: 'https://registry.npmjs.org',
+  limit: 90000,
+  each: 20000,
+  pause: 500,
+};
+
+async function askNpm(path, again, { registry, limit, each, pause } = NPM) {
+  const url = `${registry}${path}`;
+  const deadline = Date.now() + limit;
+  for (let asked = 1; ; asked++) {
+    let status;
+    let seen;
+    try {
+      const signal = AbortSignal.timeout(Math.max(1, Math.min(each, deadline - Date.now())));
+      const response = await fetch(url, { signal });
+      status = response.status;
+      seen = `answered ${status}`;
+      if (status === 200) return { status, body: await response.json() };
+    } catch (error) {
+      if (error instanceof SyntaxError) throw error;
+      status = undefined;
+      seen = `gave no answer (${error.cause?.code ?? error.name})`;
+    }
+    const passing = status === undefined || status === 429 || status >= 500;
+    if (!passing && !again.includes(status)) throw new Error(`${url} ${seen}`);
+    const wait = Math.min(pause * 2 ** (asked - 1), 10000);
+    if (Date.now() + wait >= deadline) {
+      if (!passing) return { status };
+      throw new Error(`${url} ${seen}, asked ${asked} times in ${limit} ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+}
+
+async function provenanceOf(name, version, npm) {
+  const path = `/-/npm/v1/attestations/${name.replace('/', '%2f')}@${encodeURIComponent(version)}`;
+  const { body } = await askNpm(path, [404], npm);
+  for (const attestation of body?.attestations ?? []) {
+    if (!/slsa\.dev\/provenance/.test(attestation.predicateType ?? '')) continue;
+    const statement = JSON.parse(
+      Buffer.from(attestation.bundle.dsseEnvelope.payload, 'base64').toString('utf8')
+    );
+    const workflow = statement.predicate?.buildDefinition?.externalParameters?.workflow ?? {};
+    return {
+      repository: workflow.repository,
+      path: workflow.path,
+      ref: workflow.ref,
+      subjects: (statement.subject ?? []).map((subject) => subject.digest?.sha512),
+    };
+  }
+  return null;
+}
+
+async function deprecationOf(name, version, npm) {
+  const path = `/${name.replace('/', '%2f')}/${encodeURIComponent(version)}`;
+  return (await askNpm(path, [], npm)).body.deprecated ?? null;
+}
+
+export async function npmFaults({ name, version, integrity }, npm) {
+  const repo = builderOf(name);
+  if (!repo) return ['no repository is known to build it'];
+  const faults = [];
+  const built = await provenanceOf(name, version, npm);
+  const hex = Buffer.from(integrity.replace(/^sha512-/, ''), 'base64').toString('hex');
+  if (!built) faults.push('no npm provenance');
+  else if (
+    built.repository !== `https://github.com/ai-ecoverse/${repo}` ||
+    built.ref !== 'refs/heads/main'
+  )
+    faults.push(
+      `built by ${built.repository} ${built.path} at ${built.ref}, not ai-ecoverse/${repo} at main`
+    );
+  else if (!built.subjects.includes(hex))
+    faults.push("the provenance names another tarball than the lockfile's");
+  const deprecated = await deprecationOf(name, version, npm);
+  if (deprecated) faults.push(`deprecated on npm: ${deprecated}`);
+  return faults;
+}
