@@ -24,11 +24,14 @@ const LEFT = 'dream-abcdef0123';
 const ACCOUNT = { homeMode: 0o700, umask: 0o002 };
 const after = [];
 const t = { after: (end) => after.push(end) };
-const said = (call) =>
-  call().then(
-    () => 'yes',
-    ({ code, message }) => `${code}: ${message}`
-  );
+async function said(call) {
+  try {
+    await call();
+    return 'yes';
+  } catch ({ code, message }) {
+    return `${code}: ${message}`;
+  }
+}
 
 async function asked(without) {
   const { kernel, source } = await guestKernel(t, { without });

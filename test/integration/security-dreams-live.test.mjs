@@ -6,7 +6,12 @@ import { promisify } from 'node:util';
 
 const FIXTURE = fileURLToPath(new URL('./security-dreams-live-fixture.mjs', import.meta.url));
 const SEVEN = 'seven.sliccy.ai';
-const ASKED = ['add', 'work', 'reads'];
+const REFUSED = {
+  add: 'the kernel user dream-0123456789: a guest is guest-<10 hex digits>, home 0700',
+  work: 'dream:abcdef0123 as the kernel user dream-abcdef0123',
+  reads: 'dream:0123456789:reads as the kernel user cone',
+};
+const SAME = 'slicc-agent warns a cone once for each text, so the text stays the released one';
 
 async function at(page) {
   const { stdout } = await promisify(execFile)(process.execPath, [FIXTURE, JSON.stringify(page)], {
@@ -26,13 +31,13 @@ for (const [what, page, open] of [
 ])
   test(`${what} ${open ? 'takes' : 'refuses'} dreams, as it was when the page started, and cleans up their groups`, async () => {
     const { full, lacking, reads } = await at(page);
-    for (const call of ASKED)
+    for (const [call, text] of Object.entries(REFUSED))
       if (open) {
         assert.equal(full[call], 'yes', call);
         assert.match(lacking[call], /^ENOSYS: /, call);
       } else
         for (const said of [full, lacking])
-          assert.equal(said[call], 'EPERM: bios refuses dreams at this address', call);
+          assert.equal(said[call], `EPERM: bios refuses ${text}`, SAME);
     for (const { groups, guest } of [full, lacking])
       assert.deepEqual([groups, guest], [['users'], 'yes']);
     assert.ok(reads <= 1, `storage was read ${reads} times`);

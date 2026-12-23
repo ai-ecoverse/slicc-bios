@@ -29,11 +29,7 @@ function opened() {
   }
 }
 
-const open = opened();
-
-function admit() {
-  if (!open) throw refused('dreams at this address');
-}
+export const dreamsOpen = opened();
 
 export const dreamAgent = (user) => (USER.test(user) ? user.replace('-', ':') : null);
 
@@ -62,8 +58,8 @@ export function dreamUsers({ kernel, privileged, ready, files, readable }) {
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     able(agentId);
     await demote(kernel, privileged, [user]);
-    const shared = await openFolder(kernel, await files(), user);
-    if (shared) throw failure('ENOTSUP', shared);
+    const open = await openFolder(kernel, await files(), user);
+    if (open) throw failure('ENOTSUP', open);
     const port = await kernel.connect({
       user,
       tag: agentTag(agentId),
@@ -73,12 +69,9 @@ export function dreamUsers({ kernel, privileged, ready, files, readable }) {
   }
 
   return {
-    async connect({ user, agentId, ...options }) {
-      admit();
-      return (dreamAgent(user) ? work : read)(user, agentId, given(options));
-    },
+    connect: async ({ user, agentId, ...options }) =>
+      (dreamAgent(user) ? work : read)(user, agentId, given(options)),
     async add({ name, ...fields }) {
-      admit();
       if (!dreamAgent(name) || !same(given(fields), ACCOUNT))
         throw refused(`the kernel user ${name}: a dream is dream-<10 hex digits>, home 0700`);
       able(name);
