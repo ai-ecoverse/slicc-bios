@@ -129,16 +129,25 @@ const tree = (owner, top) =>
     top
   );
 
-async function press(owner, selector) {
-  await owner.within(
+const enabled = (owner, selector) =>
+  owner.within(
     60000,
     (found) => {
       const button = window.deep(found);
+      button?.getRootNode().querySelector('.scroll')?.scrollTo(0, Number.MAX_SAFE_INTEGER);
       return button && !button.hasAttribute('disabled') && !button.hasAttribute('pending');
     },
     selector
   );
+
+async function press(owner, selector) {
+  await enabled(owner, selector);
   await pressDeep(owner, selector);
+}
+
+async function shot(owner, name, options) {
+  await shoot(owner, name, options);
+  await owner.evaluate(() => document.querySelector('slicc-app').show('guest-files'));
 }
 
 async function doubleClick(owner, selector) {
@@ -335,10 +344,10 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   await place(owner, '~/from-guests');
   await placed(owner, FOLDER);
   assert.deepEqual(await rows(owner), listed('accept'));
-  await shoot(owner, 'guest-files', { show: 'guest-files' });
+  await shot(owner, 'guest-files', { show: 'guest-files' });
 
   await open(owner, 'AGENTS.md');
-  await shoot(owner, 'guest-files-open');
+  await shot(owner, 'guest-files-open');
   await accept(owner, 'AGENTS.md');
   await accept(owner, 'notes.md');
   const taken = {
@@ -392,10 +401,7 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   await doubleClick(owner, '.foot [data-action="accept"]');
   await views(owner, 'draft.md', CHANGED);
   await views(owner, 'draft.md', SECOND.trim());
-  await owner.within(
-    60000,
-    () => window.deep('.foot [data-action="accept"]')?.hasAttribute('disabled') === false
-  );
+  await enabled(owner, '.foot [data-action="accept"]');
   assert.deepEqual(await tree(owner, FOLDER), kept(taken));
   await accept(owner, 'draft.md', SECOND);
   taken['draft.md'] = SECOND;
@@ -419,10 +425,8 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   await place(owner, SHARED);
   await placed(owner, SHARED);
   await owner.within(60000, () => !!window.deep('li[data-path="list.md"] [data-action="accept"]'));
-  assert.ok(
-    await owner.evaluate(() =>
-      window.deep('slicc-guest-files', '[data-linked]')?.textContent.includes('linked from outside')
-    )
+  await owner.until(() =>
+    window.deep('slicc-guest-files', '[data-linked]')?.textContent.includes('linked from outside')
   );
   await writeFile(join(dir, 'LIST.md'), 'The owner’s list.\n');
   await owner.within(

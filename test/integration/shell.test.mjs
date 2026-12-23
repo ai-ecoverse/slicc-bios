@@ -100,7 +100,7 @@ test('waits for an updated service worker before opening the shell', async (t) =
   await shows(page, 'upgraded 2');
 });
 
-test('boots into the SLICC UI: a file from the terminal shows up in the tree, opens and edits in a tab, and stays', async (t) => {
+test('boots into the SLICC UI with every panel slicc-spectrum has, and no Guest files without an agent: a file from the terminal shows up in the tree, opens and edits in a tab, and stays', async (t) => {
   const page = await chrome.page(t);
   await ui(page);
   await boot(page);
@@ -124,6 +124,25 @@ test('boots into the SLICC UI: a file from the terminal shows up in the tree, op
       !!window.ui.app().model.updates,
     ]),
     [true, true]
+  );
+  const OMITTED = [];
+  assert.deepEqual(
+    await page.evaluate(async () => {
+      const { surfaces } = await import('@ai-ecoverse/slicc-spectrum/ui');
+      const here = window.ui.app().surfaces.map(({ id }) => id);
+      return surfaces.map(({ id }) => id).filter((id) => !here.includes(id));
+    }),
+    OMITTED,
+    'the page leaves out a surface of slicc-spectrum'
+  );
+  assert.deepEqual(
+    await page.evaluate(() =>
+      ['network', 'guest-files'].map(
+        (id) => !!window.ui.app().shadowRoot.querySelector(`[data-surface="${id}"]`)
+      )
+    ),
+    [true, false],
+    'without an agent, Network has a button and Guest files has none'
   );
 
   await run(
