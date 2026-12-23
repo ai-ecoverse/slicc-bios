@@ -39,7 +39,7 @@ import { denialLog, installCommand, watchProtected } from './denials.js';
 import { profileSchema } from './durable.js';
 import { createExitRouter } from './exits.js';
 import { LINK_PORT, LINK_URL, linkFacade, permitted, trayRequests } from './facade.js';
-import { firmware, linkOsRelease } from './firmware.js';
+import { firmware, linkOsRelease, releaseOf } from './firmware.js';
 import { certificate, deviceName, dropCertificate, hubClient } from './follow.js';
 import { createFollowers } from './followers.js';
 import { createForwarder, createScrubForwarder } from './forward.js';
@@ -128,7 +128,7 @@ import { notSeven, notSevenText, refusesBoot, sevenHost } from './seven-host.js'
 import { BIOS, home, sharesOrigin } from './site.js';
 import { importSix, retirePreview, said } from './six.js';
 import { installPrompts, keepStorage, onSend } from './storage.js';
-import { chosenWorkers, strictWorkers } from './strict-workers.js';
+import { chosenWorkers, strictNote, strictWorkers } from './strict-workers.js';
 import { sudoRules } from './sudo-rules.js';
 import { createSupport, offersSupport, supportBase } from './support.js';
 import { createSwitches } from './switches.js';
@@ -1099,8 +1099,10 @@ const opening = storageCutover({
   go: () => location.replace(BIOS),
 });
 
+const strictStart = strictNote(localStorage, releaseOf(root, text));
+
 async function startKernel(choosing, options) {
-  const workers = await chosenWorkers(choosing);
+  const workers = await chosenWorkers(choosing, strictStart);
   if (globalThis.sliccKernelDebug === true) globalThis.sliccWorkerPolicy = workers.said;
   return opening(createKernel, { ...options, ...workers.options });
 }
@@ -1125,7 +1127,7 @@ function mountRefused(target, body) {
 }
 
 async function own() {
-  const workers = strictWorkers(kernelModule);
+  const workers = strictWorkers(kernelModule, strictStart);
   folders = createFolders({
     storage: localStorage,
     secret: await offTheRecord(),
@@ -1203,7 +1205,7 @@ async function own() {
     console.warn(`legacy files: ${error.message}`)
   );
   await layoutMnt(kernel).catch((error) => console.warn(`/mnt: ${error.message}`));
-  await linkOsRelease(kernel).catch((error) => console.warn(error.message));
+  await strictStart.until(linkOsRelease(kernel));
   await watchShadows({
     root,
     kernel,

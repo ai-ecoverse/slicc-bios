@@ -49,6 +49,15 @@ export const noteWorkers = (page) =>
     globalThis.sliccKernelDebug = true;
     globalThis.startedWorkers = [];
     performance.setResourceTimingBufferSize(10000);
+    const key = 'slicc-test-worker-policies';
+    globalThis.workerPolicies = () => JSON.parse(sessionStorage.getItem(key) ?? '[]');
+    const { info } = console;
+    console.info = (...args) => {
+      const [, policy] = /^kernel workers: content policy ([a-z ]+),/.exec(args[0]) ?? [];
+      if (policy)
+        sessionStorage.setItem(key, JSON.stringify([...globalThis.workerPolicies(), policy]));
+      info.apply(console, args);
+    };
     globalThis.Worker = class extends globalThis.Worker {
       constructor(url, options) {
         super(url, options);

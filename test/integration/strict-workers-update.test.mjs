@@ -21,6 +21,22 @@ export async function chosenWorkers() {
 }
 `;
 const ANOTHER = 'the service worker sends another one';
+const UNFINISHED = 'the last strict start didn’t finish';
+const SCRIPTS = '  if (!KERNEL_WORKER.test(pathname)) return response;\n';
+assert.equal(current.split(SCRIPTS).length, 2);
+const failing = (answer) =>
+  current.replace(
+    SCRIPTS,
+    `${SCRIPTS}  if (search === STRICT && request.destination === 'worker') return ${answer};\n`
+  );
+const FAILURES = [
+  { what: 'the kernel doesn’t start', answer: "failed(500, 'refused on purpose')" },
+  {
+    what: 'the kernel starts no program',
+    answer:
+      'amended(response, (headers) => headers.append("content-security-policy", "worker-src \'none\'"))',
+  },
+];
 
 async function opened(t) {
   const page = await chrome.page(t);
@@ -83,3 +99,29 @@ test('a page with an earlier service worker starts its programs as before, and a
   await startsPrograms(page, 'the new service worker');
   assert.deepEqual(page.errors, []);
 });
+
+for (const { what, answer } of FAILURES)
+  test(`after a strict start in which ${what}, the next start brings the programs back, and a later one is strict again`, async (t) => {
+    chrome.overrides.set('/sw.js', failing(answer));
+    t.after(() => chrome.overrides.clear());
+    const page = await opened(t);
+    await page.goto('/');
+    const starts = await page.until(() => {
+      const { length } = globalThis.workerPolicies();
+      const done = typeof globalThis.sliccKernelClient === 'function';
+      return (length > 1 || (length === 1 && done)) && length;
+    });
+    console.log(`worker policy, ${what}: ${starts > 1 ? 'started again by itself' : 'reloading'}`);
+    if (starts === 1) await reload(page);
+    else await ready(page, undefined, { tools: false });
+    await startsPrograms(page, `the start after one in which ${what}`, UNFINISHED);
+    assert.deepEqual(await page.evaluate(() => globalThis.workerPolicies()), [
+      'strict',
+      'as before',
+    ]);
+
+    chrome.overrides.delete('/sw.js');
+    await updateWorker(page);
+    await reload(page);
+    await startsPrograms(page, 'the start after the service worker is right again');
+  });
