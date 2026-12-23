@@ -43,6 +43,11 @@ const PROGRAMS = {
   return 0;
 }
 `,
+  variable: `export default async function (ctx) {
+  await ctx.write(1, ctx.env[ctx.argv[1]] ?? 'unset');
+  return 0;
+}
+`,
   stay: `export default async function (ctx) {
   const home = ctx.env.HOME;
   await ctx.fs.writeFile(home + '/waiting', 'yes');
@@ -58,9 +63,11 @@ const PROGRAMS = {
 `,
 };
 
-export async function guestKernel(t, { users = 'enforce' } = {}) {
+export async function guestKernel(t, { users = 'enforce', without = [] } = {}) {
   const made = await rightsKernel(t, KINDS, users);
   const { kernel, requests } = made;
+  const { supports } = kernel;
+  kernel.supports = (name) => !without.includes(name) && supports(name);
   await kernel.writeFile(
     '/node_modules/guest-probe/package.json',
     JSON.stringify({

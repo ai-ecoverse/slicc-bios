@@ -40,7 +40,11 @@ async function asGuest({ user, agentId, seat, kernelModule }) {
   said.home = home;
   said.who = await run('id -un && echo hi > ~/note && stat -c %a ~ ~/note');
   said.sudo = await run('sudo -n true');
+  said.offline = window.probeKernel.supports('connect-network-false');
   said.web = await run('curl -sS -w " %{http_code}" https://example.com/');
+  const start = performance.now();
+  said.pnpm = await run('pnpm add is-odd');
+  said.pnpmSeconds = (performance.now() - start) / 1000;
   said.note = await guest.fs.readText(`${home}/note`);
   said.port = await failed(guest.dial({ port: 9222 }));
 
@@ -81,7 +85,12 @@ test('in the page, a guest’s programs run as their own kernel user without sud
   assert.equal(said.home, `/home/${GUEST}`);
   assert.deepEqual([said.who.stdout, said.who.stderr], [`${GUEST}\n700\n600\n`, '']);
   assert.notEqual(said.sudo.status, 0);
-  assert.match(said.web.stdout, /Programs a guest starts can't go online in SLICC\.\s* 403$/);
+  assert.equal(said.offline, true);
+  assert.deepEqual([said.web.status, said.web.stdout], [7, ' 000']);
+  assert.match(said.web.stderr, /Failed to connect to example\.com:443/);
+  assert.notEqual(said.pnpm.status, 0);
+  assert.match(said.pnpm.stderr, /ENETUNREACH/);
+  assert.ok(said.pnpmSeconds < 30, `pnpm gave up after ${said.pnpmSeconds} s`);
   assert.equal(said.note, 'hi\n');
   assert.equal(said.port, 'EPERM');
   assert.deepEqual([said.mine, said.stored, said.theirs], ['mine', 'EPERM', 'EACCES']);
