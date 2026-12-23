@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import {
-  BUILDERS,
+  builderOf,
   lockedGated,
   nestedCopies,
+  npmFaults,
   read,
   SHIPPED_AT_ROOT,
   satisfies,
@@ -17,39 +19,6 @@ const AGENT = '@ai-ecoverse/slicc-agent';
 const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
 const SPECTRUM = '@ai-ecoverse/slicc-spectrum';
-
-function builderOf(name) {
-  const short = name.replace(/^@ai-ecoverse\//, '');
-  return BUILDERS[short] ?? (/^(wasm|wasi|wasix|py)-/.test(short) ? 'homescoop' : null);
-}
-
-async function deprecationOf(name, version) {
-  const url = `https://registry.npmjs.org/${name.replace('/', '%2f')}/${encodeURIComponent(version)}`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(60000) });
-  assert.equal(response.status, 200, url);
-  return (await response.json()).deprecated ?? null;
-}
-
-async function provenanceOf(name, version) {
-  const url = `https://registry.npmjs.org/-/npm/v1/attestations/${name.replace('/', '%2f')}@${encodeURIComponent(version)}`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(60000) });
-  if (response.status === 404) return null;
-  assert.equal(response.status, 200, url);
-  for (const attestation of (await response.json()).attestations ?? []) {
-    if (!/slsa\.dev\/provenance/.test(attestation.predicateType ?? '')) continue;
-    const statement = JSON.parse(
-      Buffer.from(attestation.bundle.dsseEnvelope.payload, 'base64').toString('utf8')
-    );
-    const workflow = statement.predicate?.buildDefinition?.externalParameters?.workflow ?? {};
-    return {
-      repository: workflow.repository,
-      path: workflow.path,
-      ref: workflow.ref,
-      subjects: (statement.subject ?? []).map((subject) => subject.digest?.sha512),
-    };
-  }
-  return null;
-}
 
 test('/opt/agent pins the same slicc-kernel as the base set, and pnpm resolves only that one', async () => {
   const base = JSON.parse(await read('package.json')).dependencies[KERNEL];
@@ -236,6 +205,92 @@ test('the range check reads the forms the packages use', () => {
   assert.throws(() => satisfies('1.0.0', '^1.0.0 ||'), /unsupported range clause/);
 });
 
+const PIN = {
+  name: '@ai-ecoverse/slicc-kernel',
+  version: '1.2.3',
+  integrity: `sha512-${Buffer.from('tarball').toString('base64')}`,
+};
+const RELEASE = '/@ai-ecoverse%2fslicc-kernel/1.2.3';
+const ATTESTED = '/-/npm/v1/attestations/@ai-ecoverse%2fslicc-kernel@1.2.3';
+const LIMITS = { limit: 3000, each: 200, pause: 10 };
+
+const attested = (repository) => {
+  const statement = {
+    predicate: {
+      buildDefinition: {
+        externalParameters: {
+          workflow: { repository, path: 'ci.yml', ref: 'refs/heads/main' },
+        },
+      },
+    },
+    subject: [{ digest: { sha512: Buffer.from('tarball').toString('hex') } }],
+  };
+  const payload = Buffer.from(JSON.stringify(statement)).toString('base64');
+  return {
+    attestations: [
+      {
+        predicateType: 'https://slsa.dev/provenance/v1',
+        bundle: { dsseEnvelope: { payload } },
+      },
+    ],
+  };
+};
+const BUILT = attested('https://github.com/ai-ecoverse/slicc-kernel');
+
+async function fakeNpm(t, answers) {
+  const asked = { [RELEASE]: 0, [ATTESTED]: 0 };
+  const server = createServer((request, response) => {
+    const list = answers[request.url];
+    const answer = list[Math.min(asked[request.url]++, list.length - 1)];
+    if (answer === 'silent') return;
+    const [status, body] = typeof answer === 'number' ? [answer, {}] : [200, answer];
+    response.writeHead(status).end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  return { asked, registry: `http://127.0.0.1:${server.address().port}` };
+}
+
+test('npm is asked again after a 5xx, a 429, no answer or an attestation it does not have yet, and the pin then passes', async (t) => {
+  const { asked, registry } = await fakeNpm(t, {
+    [ATTESTED]: [404, 503, BUILT],
+    [RELEASE]: [502, 429, 'silent', {}],
+  });
+  assert.deepEqual(await npmFaults(PIN, { ...LIMITS, registry }), []);
+  assert.deepEqual(asked, { [ATTESTED]: 3, [RELEASE]: 4 });
+});
+
+test('a pin another repository built, a deprecated pin and a version npm does not have fail on the first answer', async (t) => {
+  const wrong = await fakeNpm(t, {
+    [ATTESTED]: [attested('https://github.com/someone/slicc-kernel'), BUILT],
+    [RELEASE]: [{ deprecated: 'broken' }, {}],
+  });
+  assert.deepEqual(await npmFaults(PIN, { ...LIMITS, registry: wrong.registry }), [
+    'built by https://github.com/someone/slicc-kernel ci.yml at refs/heads/main, not ai-ecoverse/slicc-kernel at main',
+    'deprecated on npm: broken',
+  ]);
+  assert.deepEqual(wrong.asked, { [ATTESTED]: 1, [RELEASE]: 1 });
+  const absent = await fakeNpm(t, { [ATTESTED]: [BUILT], [RELEASE]: [404, {}] });
+  await assert.rejects(npmFaults(PIN, { ...LIMITS, registry: absent.registry }), /answered 404/);
+  assert.equal(absent.asked[RELEASE], 1);
+});
+
+test('npm that stays down, or never has the attestation, fails once the limit is over and says what it answered', async (t) => {
+  const limits = { ...LIMITS, limit: 300 };
+  const down = await fakeNpm(t, { [ATTESTED]: [BUILT], [RELEASE]: [502] });
+  await assert.rejects(
+    npmFaults(PIN, { ...limits, registry: down.registry }),
+    /slicc-kernel\/1\.2\.3 answered 502, asked \d+ times in 300 ms/
+  );
+  const bare = await fakeNpm(t, { [ATTESTED]: [404], [RELEASE]: [{}] });
+  assert.deepEqual(await npmFaults(PIN, { ...limits, registry: bare.registry }), [
+    'no npm provenance',
+  ]);
+});
+
 test('every gated pin is a release its own repository built from main, with npm provenance for that tarball, not deprecated on npm, and homescoop withdrew none', async (t) => {
   const { exceptionsOf, ruled } = await import('../../src/seed/packages.js');
   const exceptions = exceptionsOf(JSON.parse(await read('optional/exceptions.json')));
@@ -247,23 +302,9 @@ test('every gated pin is a release its own repository built from main, with npm 
     [...found].map(async ([key, [file, integrity]]) => {
       const at = key.lastIndexOf('@');
       const [name, version] = [key.slice(0, at), key.slice(at + 1)];
-      const repo = builderOf(name);
-      if (!repo) return wrong.push(`${file} ${key}: no repository is known to build it`);
-      const built = await provenanceOf(name, version);
-      const hex = Buffer.from(integrity.replace(/^sha512-/, ''), 'base64').toString('hex');
-      if (!built) wrong.push(`${file} ${key}: no npm provenance`);
-      else if (
-        built.repository !== `https://github.com/ai-ecoverse/${repo}` ||
-        built.ref !== 'refs/heads/main'
-      )
-        wrong.push(
-          `${file} ${key}: built by ${built.repository} ${built.path} at ${built.ref}, not ai-ecoverse/${repo} at main`
-        );
-      else if (!built.subjects.includes(hex))
-        wrong.push(`${file} ${key}: the provenance names another tarball than the lockfile's`);
-      const deprecated = await deprecationOf(name, version);
-      if (deprecated) wrong.push(`${file} ${key}: deprecated on npm: ${deprecated}`);
-      const withdrawn = repo === 'homescoop' && ruled(exceptions, name, version, pins);
+      for (const fault of await npmFaults({ name, version, integrity }))
+        wrong.push(`${file} ${key}: ${fault}`);
+      const withdrawn = builderOf(name) === 'homescoop' && ruled(exceptions, name, version, pins);
       if (withdrawn) wrong.push(`${file} ${key}: ${withdrawn}`);
     })
   );
