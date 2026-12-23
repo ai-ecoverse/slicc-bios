@@ -124,6 +124,7 @@
       "tests": [
         "guard-native-jerk-create",
         "guard-native-script-navigation",
+        "page-retention",
         "security-forward",
         "security-forward-link-cli",
         "security-forward-mcpcat"
