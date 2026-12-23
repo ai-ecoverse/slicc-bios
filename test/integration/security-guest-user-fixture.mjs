@@ -1,0 +1,101 @@
+import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
+import { kernelSource } from '../../src/seed/users.js';
+import { bounded } from './full-storage-security-fixture.mjs';
+import { rightsKernel } from './security-rights-fixture.mjs';
+
+export const KEY = '0123456789';
+export const GUEST = `guest-${KEY}`;
+export const AGENT = `guest:${KEY}`;
+export const READS = `${AGENT}:reads`;
+export const OTHER = 'guest-9876543210';
+export const SPEC = { name: GUEST, homeMode: 0o700, umask: 0o077 };
+export const WORK = { user: GUEST, agentId: AGENT, sudo: false };
+export const READING = {
+  user: 'cone',
+  agentId: READS,
+  readonly: true,
+  spawn: false,
+  sudo: false,
+};
+export const SEATS = '/var/lib/slicc/agent/guests';
+export const SEAT = `${SEATS}/${KEY}.json`;
+export const KINDS = ['open.url', 'capture.screen'];
+
+const PROGRAMS = {
+  files: `export default async function (ctx) {
+  for (const [method, ...args] of JSON.parse(ctx.argv[1])) await ctx.fs[method](...args);
+  return 0;
+}
+`,
+  change: `export default async function (ctx) {
+  const [, at, other] = ctx.argv;
+  await ctx.write(1, 'started');
+  for (;;) {
+    await ctx.fs.rename(at, at + '.own');
+    await ctx.fs.symlink(other, at);
+    await ctx.fs.unlink(at);
+    await ctx.fs.rename(at + '.own', at);
+  }
+}
+`,
+  leave: `export default async function (ctx) {
+  await ctx.spawn({ argv: ['stay'], env: ctx.env });
+  return 0;
+}
+`,
+  stay: `export default async function (ctx) {
+  const home = ctx.env.HOME;
+  await ctx.fs.writeFile(home + '/waiting', 'yes');
+  while (!(await ctx.fs.exists(home + '/go'))) await new Promise((next) => setTimeout(next, 5));
+  const said = {
+    sudo: (await ctx.sudo(['who'])).error ?? 'sudo ran',
+    http: await ctx.fetch('https://example.test/').then((r) => r.text(), (error) => error.message),
+  };
+  await ctx.fs.writeFile(home + '/said.new', JSON.stringify(said));
+  await ctx.fs.rename(home + '/said.new', home + '/said');
+  return 0;
+}
+`,
+};
+
+export async function guestKernel(t, { users = 'enforce' } = {}) {
+  const made = await rightsKernel(t, KINDS, users);
+  const { kernel, requests } = made;
+  await kernel.writeFile(
+    '/node_modules/guest-probe/package.json',
+    JSON.stringify({
+      slicc: {
+        commands: Object.fromEntries(
+          Object.keys(PROGRAMS).map((name) => [name, { abi: 'js', module: `${name}.mjs` }])
+        ),
+      },
+    })
+  );
+  for (const [name, source] of Object.entries(PROGRAMS))
+    await kernel.writeFile(`/node_modules/guest-probe/${name}.mjs`, source);
+  const source = kernelSource(kernel, requests, attachKernel);
+  const root = await attachKernel(await kernel.connect());
+  const run = (client, argv, options) =>
+    bounded(client.run(argv, { cwd: '/', ...options }), argv.join(' '), 30_000);
+  const files = async (...calls) => {
+    const { status, stderr } = await run(root, ['files', JSON.stringify(calls)]);
+    if (status) throw new Error(stderr);
+  };
+  const seat = async (fields = {}, path = SEAT) => {
+    await kernel.writeFile(
+      path,
+      JSON.stringify({ v: 1, cone: 'cone', expiresAt: null, ...fields })
+    );
+    await kernel.chmod(SEATS, 0o700);
+    await kernel.chmod(path, 0o600);
+  };
+  const client = async (options) => attachKernel(await source.connect(options));
+  return { ...made, source, client, rootClient: root, run, files, seat };
+}
+
+export async function groupsOf(kernel, user) {
+  return (await kernel.groups.list())
+    .filter(({ members }) => members.includes(user))
+    .map(({ name }) => name)
+    .sort();
+}

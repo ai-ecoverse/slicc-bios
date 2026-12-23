@@ -1,3 +1,4 @@
+import { guestAgent, RESERVED } from './guests.js';
 import { agentsIn, labelsOf } from './tags.js';
 import { agentFor, connectionLabel, UNIDENTIFIED, userOf } from './users.js';
 
@@ -28,11 +29,14 @@ const EVERYTHING = {
   clipboard: true,
   requests: REQUESTS,
   capture: true,
+  listing: true,
   devices: true,
   runtimes: true,
   facades: true,
   mounts: true,
 };
+
+const CAPTURES = ['capture.screen', 'capture.camera', 'audio.record'];
 
 const REFUSAL = "SLICC doesn't let this user do that";
 
@@ -45,6 +49,11 @@ export const RIGHTS = {
     may: { http: true, dial: true, udp: true, websocket: true, mounts: true },
     refusal: UNIDENTIFIED,
   },
+  guest: {
+    may: { requests: CAPTURES, capture: true },
+    refusal: "Programs a guest starts can't do that in SLICC.",
+    offline: "Programs a guest starts can't go online in SLICC.",
+  },
   reserved: { may: {} },
 };
 
@@ -52,12 +61,20 @@ export const REFUSALS = Object.fromEntries(
   Object.entries(RIGHTS).map(([kind, { refusal }]) => [kind, refusal || REFUSAL])
 );
 
-const reserved = (user, stamp) =>
-  /^(dream|guest)-/.test(user) || agentsIn(stamp).some((id) => /^(dream|guest):/.test(id));
+const NETWORK = ['http', 'dial', 'udp', 'websocket'];
+
+function setApart(user, stamp) {
+  const agents = agentsIn(stamp);
+  if (!RESERVED.test(user) && !agents.some((id) => /^(dream|guest):/.test(id))) return null;
+  const own = guestAgent(user);
+  const fits = own && agents.length > 0 && agents.every((id) => id === own) && labelsOf(stamp);
+  return fits ? 'guest' : 'reserved';
+}
 
 function kindOf(stamp) {
   const user = stamp?.user;
-  if (reserved(user, stamp)) return 'reserved';
+  const apart = setApart(user, stamp);
+  if (apart) return apart;
   const agent = agentFor(user);
   const known = typeof user === 'string' && user !== '' && labelsOf(stamp) !== null;
   if (!known || (agent !== null && !connectionLabel(stamp, user))) return 'unidentified';
@@ -75,7 +92,8 @@ export function denial(stamp, right, request) {
 
 export function whyNot(stamp, right, request) {
   const kind = denial(stamp, right, request);
-  return kind && REFUSALS[kind];
+  if (!kind) return null;
+  return (NETWORK.includes(right) && RIGHTS[kind].offline) || REFUSALS[kind];
 }
 
 export function demand(stamp, right) {

@@ -1,4 +1,5 @@
 import { provenance, REGISTRY } from './beta.js';
+import { RESERVED } from './guests.js';
 import {
   folder,
   installProject,
@@ -633,7 +634,8 @@ export function homes(passwd) {
     .split('\n')
     .map((line) => line.split(':'))
     .filter(
-      ([name, , uid, , , home]) => LOGIN.test(name) && Number(uid) > 0 && OWN.test(home ?? '')
+      ([name, , uid, , , home]) =>
+        LOGIN.test(name) && !RESERVED.test(name) && Number(uid) > 0 && OWN.test(home ?? '')
     )
     .map(([name, , , , , home]) => ({ user: name, home }));
 }

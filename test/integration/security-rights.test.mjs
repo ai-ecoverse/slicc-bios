@@ -13,9 +13,12 @@ import { memoryStorage } from './crest-folders-fixture.mjs';
 import { PEOPLE, rightsKernel } from './security-rights-fixture.mjs';
 
 const FORBIDDEN = "SLICC doesn't let this user do that";
+const NO_GUEST = "Programs a guest starts can't do that in SLICC.";
+const NO_INTERNET = "Programs a guest starts can't go online in SLICC.";
+const CAPTURES = ['capture.screen', 'capture.camera', 'audio.record'];
 const EVERYTHING = ['root', 'cone', 'scoop', 'nobody', 'a user the owner made'];
 const NETWORK = ['a cone without its tag', 'a scoop with its cone’s tag'];
-const NOTHING = Object.keys(PEOPLE).filter((who) => ![...EVERYTHING, ...NETWORK].includes(who));
+const CAPTURING = ['a guest'];
 
 const SERVED = {
   sudo: /^root$/,
@@ -51,6 +54,14 @@ function expected(who, kinds) {
     };
   const asked = [...Object.keys(SERVED), ...kinds, 'page.new'];
   if (NETWORK.includes(who)) return { ...refusals(asked, UNIDENTIFIED), ...ONLINE };
+  if (CAPTURING.includes(who))
+    return {
+      ...refusals(asked, NO_GUEST),
+      ...refusals(Object.keys(ONLINE), NO_INTERNET),
+      ...Object.fromEntries(
+        kinds.filter((kind) => CAPTURES.includes(kind)).map((kind) => [kind, /^answered$/])
+      ),
+    };
   return refusals([...asked, ...Object.keys(ONLINE)], FORBIDDEN);
 }
 
@@ -64,7 +75,7 @@ async function gets(run, who, kinds, want) {
     assert.match(got[what], pattern, `${what} for ${who}`);
 }
 
-test('root, cones, scoops and other users get everything SLICC offers a program, an agent process SLICC can’t identify gets only the network, and a reserved name or tag gets nothing', async (t) => {
+test('root, cones, scoops and other users get everything SLICC offers a program, an agent process SLICC can’t identify gets only the network, a guest’s program gets only captures, and a reserved name or tag gets nothing', async (t) => {
   const kinds = RIGHTS.root.may.requests;
   for (const kind of [...Object.keys(KINDS), ...Object.keys(LEASE_KINDS)])
     assert.ok(kinds.includes(kind), kind);
@@ -129,10 +140,13 @@ test('UDP and a program’s mounts go by the caller the kernel names', async (t)
       { op: 'mount', type: 'hostfs', source: 'laptop/proj' },
       { op: 'umount', type: 'tmpfs', source: 'none' },
     ].map((request) => allow({ ...request, target: '/tmp', pid: caller.pid, caller }));
-    const free = !NOTHING.includes(who);
+    const free = [...EVERYTHING, ...NETWORK].includes(who);
     assert.deepEqual(await Promise.all(mounts), Array(4).fill(free), who);
     if (free) (await opened).close();
-    else await assert.rejects(opened, { code: 'ENETUNREACH', message: FORBIDDEN }, who);
+    else {
+      const message = CAPTURING.includes(who) ? NO_INTERNET : FORBIDDEN;
+      await assert.rejects(opened, { code: 'ENETUNREACH', message }, who);
+    }
   }
 });
 
@@ -194,4 +208,45 @@ test('a user who is no agent uses the camera, microphone or screen only from a t
     message: FORBIDDEN,
   });
   assert.deepEqual(seen.handled, ['audio.record']);
+});
+
+test('a guest’s capture is asked for and shown as a guest’s, and a guest gets no list of microphones', async (t) => {
+  const { kernel } = await rightsKernel(t, []);
+  const approved = [];
+  const { handlers, clicks, live, seen } = seven({
+    permission: async () => 'granted',
+    agent: async ({ kind, stamp }) => {
+      approved.push([kind, stamp.tag]);
+      return 'once';
+    },
+  });
+  const asked = [];
+  const shown = [];
+  clicks.on('approvals', (list) => {
+    for (const item of list) {
+      asked.push([item.requester.name, item.body]);
+      void clicks.decide(item.id, 'once');
+    }
+  });
+  live.on('items', (list) => shown.push(...list.map((item) => item.asker)));
+  const kinds = { 'capture.screen': {}, 'audio.record': {} };
+  const requests = pageRequests({ handlers, kinds });
+  const { user, tag } = PEOPLE['a guest'];
+  const { uid } = (await kernel.users.list()).find(({ name }) => name === user);
+  const stamp = { uid, tag };
+  await assert.rejects(
+    requests.handle({ kind: 'audio.record', options: { devices: true }, stamp }),
+    { name: 'NotAllowedError', message: NO_GUEST }
+  );
+  assert.deepEqual([approved, seen.handled], [[], []]);
+  await requests.handle({ kind: 'capture.screen', options: STILL, stamp });
+  await requests.handle({ kind: 'audio.record', options: { seconds: 1 }, stamp });
+  assert.deepEqual(approved, [
+    ['capture.screen', tag],
+    ['audio.record', tag],
+  ]);
+  assert.deepEqual(seen.handled, ['capture.screen', 'audio.record']);
+  assert.equal(asked[0][0], 'a guest');
+  assert.match(asked[0][1], /^A guest’s program asks SLICC to capture your screen/);
+  assert.equal(shown[0], 'a guest');
 });

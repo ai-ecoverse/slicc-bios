@@ -38,9 +38,10 @@ const adjacency = {
   'seven-rule': 'export:S',
   vault: 'causes kernel-oauth policy rights scrub-receipts secrets site',
   causes: 'rights',
-  rights: 'tags users',
+  rights: 'guests tags users',
   secrets: 'rights tags users',
-  users: 'site tags',
+  users: 'guests site tags',
+  guests: 'tags',
 };
 const edge = (a, via, b) => a + ' → ' + b + ' (' + via + ')';
 const expected = [];
