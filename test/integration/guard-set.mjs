@@ -1565,6 +1565,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             spawn(process.execPath, ['-e', 'for (;;);'], { stdio: 'ignore' })
           );
           const tally = {};
+          const crossing = {};
           let failures = 0;
           while (ids[0] === 'all' && Date.now() < until && failures < 6) {
             const made = new Map();
@@ -1607,18 +1608,49 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
                       const built = await options.clientFactory({ ...configuration, slot });
                       made.push(built.client);
                       const send = built.client.send;
-                      const [low, high] = (process.env.GUARD_DELAY ?? '').split('-').map(Number);
-                      if (high)
-                        built.client.send = async (method, params, sessionId) => {
-                          if (
-                            method === 'Fetch.continueRequest' &&
-                            /rewritten/.test(params?.url ?? '')
-                          )
-                            await new Promise((resolve) =>
-                              setTimeout(resolve, low + Math.random() * (high - low))
+                      const tellAnswers = (seen) => {
+                        for (const [answer, count] of Object.entries(seen))
+                          crossing[answer] = (crossing[answer] ?? 0) + count;
+                      };
+                      built.client.send = async (method, params, sessionId) => {
+                        const answer = send(method, params, sessionId);
+                        if (
+                          method === 'Fetch.continueRequest' &&
+                          /rewritten/.test(params?.url ?? '')
+                        ) {
+                          const seen = {};
+                          const until = Date.now() + 400;
+                          const reads = [];
+                          while (Date.now() < until) {
+                            const sent = Date.now();
+                            reads.push(
+                              send(
+                                'Runtime.evaluate',
+                                {
+                                  expression: 'document.title',
+                                  awaitPromise: true,
+                                  returnByValue: true,
+                                  userGesture: true,
+                                },
+                                sessionId
+                              ).then(
+                                (out) =>
+                                  `ok ${out?.result?.value ?? JSON.stringify(out).slice(0, 120)}`,
+                                (error) => {
+                                  console.log('PROBE-CROSS', slot, sent, Date.now(), error.message);
+                                  return `error ${error.message}`;
+                                }
+                              )
                             );
-                          return send(method, params, sessionId);
-                        };
+                            await new Promise((resolve) => setTimeout(resolve, 2));
+                          }
+                          void Promise.all(reads).then((all) => {
+                            for (const one of all) seen[one] = (seen[one] ?? 0) + 1;
+                            tellAnswers(seen);
+                          });
+                        }
+                        return answer;
+                      };
                       return built;
                     },
                   }
@@ -1638,6 +1670,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
           );
           for (const burner of burners) burner.kill('SIGKILL');
           const rounds = failures;
+          console.log('PROBE-CROSSING', path, JSON.stringify(crossing).slice(0, 3000));
           console.log('PROBE-TALLY', path, target, rounds, JSON.stringify(tally));
           continue;
         }
