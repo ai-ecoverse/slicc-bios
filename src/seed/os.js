@@ -464,6 +464,9 @@ const board = shared
   : localBoard({ versions: mine });
 document.addEventListener('visibilitychange', () => board.show(visible()));
 const claimed = await claim();
+const strictStart = strictNote(localStorage, releaseOf(root, text));
+const chooseWorkers = () => strictWorkers(kernelModule, strictStart);
+const choosing = claimed.owner ? chooseWorkers() : null;
 document.documentElement.dataset.tools = claimed.owner ? 'installing' : 'elsewhere';
 const notes = createNotes({ releases: createReleases() });
 const launching = claimed.owner && (await agentStartable());
@@ -1099,10 +1102,8 @@ const opening = storageCutover({
   go: () => location.replace(BIOS),
 });
 
-const strictStart = strictNote(localStorage, releaseOf(root, text));
-
-async function startKernel(choosing, options) {
-  const workers = await chosenWorkers(choosing, strictStart);
+async function startKernel(asked, options) {
+  const workers = await chosenWorkers(asked, strictStart);
   if (globalThis.sliccKernelDebug === true) globalThis.sliccWorkerPolicy = workers.said;
   return opening(createKernel, { ...options, ...workers.options });
 }
@@ -1127,7 +1128,7 @@ function mountRefused(target, body) {
 }
 
 async function own() {
-  const workers = strictWorkers(kernelModule, strictStart);
+  const workers = choosing ?? chooseWorkers();
   folders = createFolders({
     storage: localStorage,
     secret: await offTheRecord(),
