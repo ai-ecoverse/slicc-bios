@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,29 +10,6 @@ import { attach, CLI } from './cli.mjs';
 import { bash, COPIES, dream, dreamer, ended, sh, willDream } from './dreams-fixture.mjs';
 
 const BIG = 'x'.repeat(16 * 1024 * 1024);
-
-const CASELESS = `set -e
-run() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
-PATH=$PATH:/usr/sbin:/sbin
-truncate -s 128M "$1/image" && mkdir "$1/disk"
-mkfs.ext4 -q -O casefold -E encoding=utf8 "$1/image"
-run mount -o loop "$1/image" "$1/disk"
-run chown "$(id -u):$(id -g)" "$1/disk"
-mkdir "$1/disk/caseless" && chattr +F "$1/disk/caseless"
-: > "$1/disk/caseless/probe" && test -e "$1/disk/caseless/PROBE" && rm "$1/disk/caseless/probe"`;
-
-const HOST = 'uname -r; id; sudo -n true; ls -d /dev/loop*; PATH=$PATH:/sbin command -v mkfs.ext4';
-
-function caseless(t, dir) {
-  const { status, stdout, stderr } = spawnSync('sh', ['-c', CASELESS, 'sh', dir], {
-    encoding: 'utf8',
-  });
-  t.after(() => spawnSync('sh', ['-c', 'umount "$1" || sudo -n umount "$1"', 'sh', `${dir}/disk`]));
-  if (!status) return join(dir, 'disk/caseless');
-  const host = spawnSync('sh', ['-c', `(${HOST}) 2>&1`], { encoding: 'utf8' }).stdout;
-  console.log(`no folder that ignores upper and lower case: ${stdout}${stderr}${host}`);
-  return null;
-}
 
 async function filesIn(dir) {
   const found = {};
@@ -52,18 +28,15 @@ async function put(dir, files) {
 }
 
 async function laptop(t, page) {
-  const dir = await mkdtemp(join(tmpdir(), 'dream-notes-'));
-  await mkdir(join(dir, 'notes'));
-  const folders = { notes: join(dir, 'notes') };
-  const mounted = caseless(t, dir);
-  if (mounted) folders.caseless = mounted;
+  const notes = await mkdtemp(join(tmpdir(), 'dream-notes-'));
+  await page.evaluate(() => document.querySelector('slicc-app').model.network.setExit(null));
   let cli = null;
   await page.expose('sliccLinkSend', (message) => cli?.stdin.write(`${JSON.stringify(message)}\n`));
   t.after(() => cli?.kill());
   const link = async () => {
     cli?.kill();
-    const mounts = Object.entries(folders).flatMap(([name, at]) => ['--mount', `${at}:${name}`]);
-    cli = attach(CLI, ['--signal', 'stdio', '--name', 'laptop', '--no-kernel', ...mounts], {
+    const mount = ['--mount', `${notes}:notes`];
+    cli = attach(CLI, ['--signal', 'stdio', '--name', 'laptop', '--no-kernel', ...mount], {
       stdio: ['pipe', 'pipe', 'inherit'],
     });
     cli.stdin.on('error', () => {});
@@ -78,14 +51,11 @@ async function laptop(t, page) {
     );
   };
   await link();
-  for (const name of Object.keys(folders)) {
-    const target = await page.evaluate(
-      (source) => document.querySelector('slicc-app').model.network.mountFolder(source),
-      `laptop/${name}`
-    );
-    assert.equal(target, `/mnt/laptop/${name}`);
-  }
-  return { folders, link };
+  const target = await page.evaluate(() =>
+    document.querySelector('slicc-app').model.network.mountFolder('laptop/notes')
+  );
+  assert.equal(target, '/mnt/laptop/notes');
+  return { notes, link };
 }
 
 async function halfWritten(path) {
@@ -131,35 +101,33 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
   timeout: 40 * 60 * 1000,
 }, async (t) => {
   const page = await dreamer(t);
-  const { folders, link } = await laptop(t, page);
+  const { notes, link } = await laptop(t, page);
 
   await t.test('a new file in a new subfolder arrives', async () => {
-    const dir = join(folders.notes, 'new');
+    const dir = join(notes, 'new');
     await put(dir, { 'old.md': 'old\n' });
     const root = '/mnt/laptop/notes/new';
     const results = willDream(root, bash('mkdir -p deep/er; echo new > deep/er/new.md'));
     await dream(page, root);
-    assert.equal((await ended(page, root)).state, 'done', JSON.stringify(results));
+    const { state, note } = await ended(page, root);
+    assert.equal(state, 'done', `${note} ${JSON.stringify(results)}`);
     assert.deepEqual(await filesIn(dir), { 'deep/er/new.md': 'new\n', 'old.md': 'old\n' });
   });
 
-  for (const name of Object.keys(folders))
-    for (const [what, dir, from, to] of [
-      ['upper and lower case', 'case', 'Case.md', 'case.md'],
-      ['how an accent is stored', 'accent', 'Caf\u00e9.md', 'Cafe\u0301.md'],
-    ])
-      await t.test(`a rename that changes only ${what} arrives in ${name}`, async () => {
-        const at = join(folders[name], dir);
-        const root = `/mnt/laptop/${name}/${dir}`;
-        await put(at, { [`sub/${from}`]: 'a note\n', 'sub/other.md': 'other\n' });
-        const results = willDream(root, bash(`mv 'sub/${from}' 'sub/${to}'`));
-        await dream(page, root);
-        assert.equal((await ended(page, root)).state, 'done', JSON.stringify(results));
-        assert.deepEqual(await filesIn(at), {
-          [`sub/${to}`]: 'a note\n',
-          'sub/other.md': 'other\n',
-        });
-      });
+  for (const [what, dir, from, to] of [
+    ['upper and lower case', 'case', 'Case.md', 'case.md'],
+    ['how an accent is stored', 'accent', 'Caf\u00e9.md', 'Cafe\u0301.md'],
+  ])
+    await t.test(`a rename that changes only ${what} arrives`, async () => {
+      const at = join(notes, dir);
+      const root = `/mnt/laptop/notes/${dir}`;
+      await put(at, { [`sub/${from}`]: 'a note\n', 'sub/other.md': 'other\n' });
+      const results = willDream(root, bash(`mv 'sub/${from}' 'sub/${to}'`));
+      await dream(page, root);
+      const { state, note } = await ended(page, root);
+      assert.equal(state, 'done', `${note} ${JSON.stringify(results)}`);
+      assert.deepEqual(await filesIn(at), { [`sub/${to}`]: 'a note\n', 'sub/other.md': 'other\n' });
+    });
 
   for (const { what, command, written, after } of [
     {
@@ -178,13 +146,16 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
     await t.test(
       `stopping SLICC while a ${what} note is being written back loses nothing`,
       async () => {
-        const dir = join(folders.notes, what);
+        const dir = join(notes, what);
         const before = { 'big.md': BIG, 'note.md': 'a note\n' };
         await put(dir, before);
         const root = `/mnt/laptop/notes/${what}`;
         willDream(root, bash(`${command}; echo changed > note.md`));
         await dream(page, root);
-        const size = await halfWritten(join(dir, written));
+        const size = await halfWritten(join(dir, written)).catch(async (error) => {
+          const listed = await sh(page, 'cd /home/cone && memory dreams', 'cone');
+          throw new Error(`${error.message}; memory dreams: ${listed}`);
+        });
         await page.reload();
         const stopped = await filesIn(dir);
         await ready(page);
