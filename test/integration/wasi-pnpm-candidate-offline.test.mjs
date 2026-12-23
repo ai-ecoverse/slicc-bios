@@ -38,18 +38,24 @@ const offline = (on) => {
 async function repaired(page, what) {
   const gone = await go(page, 'rm -rf node_modules && ls -A');
   assert.equal(gone.status, 0, gone.said);
-  const found = await page.evaluate(async (id) => {
+  await page.evaluate((id) => {
     const { updates } = document.querySelector('slicc-app').model;
     const started = Date.now();
-    await updates.actPackage(id, 'retry').catch(() => {});
-    const row = updates.packages().find((item) => item.id === id);
-    return {
-      ms: Date.now() - started,
-      state: row?.state,
-      error: row?.error,
-      actions: row?.actions,
-    };
+    window.candidateRepair = null;
+    void updates
+      .actPackage(id, 'retry')
+      .catch(() => {})
+      .then(() => {
+        const row = updates.packages().find((item) => item.id === id);
+        window.candidateRepair = {
+          ms: Date.now() - started,
+          state: row?.state,
+          error: row?.error,
+          actions: row?.actions,
+        };
+      });
   }, ROW);
+  const found = await page.within(6 * 60 * 1000, () => window.candidateRepair);
   console.log(`candidate: offline ${what}: ${JSON.stringify(found)}`);
   return found;
 }
