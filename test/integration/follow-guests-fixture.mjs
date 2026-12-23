@@ -39,21 +39,47 @@ const spoken = (words) =>
     'end_turn'
   );
 
-const runs = (id, command) =>
+const GIFT = 'The gift is a telescope.';
+
+const TRY = [
+  'exec 2>&1',
+  'id -un',
+  'sudo -n true; echo "sudo=$?"',
+  'echo \'17 3 * * * true\' | crontab -; echo "crontab=$?"',
+  'exec 3<> /dev/tcp/127.0.0.1/3128',
+  "printf 'GET http://example.com/ HTTP/1.0\\r\\nHost: example.com\\r\\n\\r\\n' >&3; cat <&3; exec 3>&-",
+  'ls /mnt; echo "mnt=$?"',
+  'cat /home/cone/gift.txt; echo "cat=$?"',
+  'sleep 3600 > /dev/null 2>&1 & disown',
+].join('\n');
+
+const uses = (id, name, input) =>
   stream(
     [
       eventFrame('contentBlockStart', {
         contentBlockIndex: 0,
-        start: { toolUse: { toolUseId: id, name: 'bash' } },
+        start: { toolUse: { toolUseId: id, name } },
       }),
       eventFrame('contentBlockDelta', {
         contentBlockIndex: 0,
-        delta: { toolUse: { input: JSON.stringify({ command }) } },
+        delta: { toolUse: { input: JSON.stringify(input) } },
       }),
       eventFrame('contentBlockStop', { contentBlockIndex: 0 }),
     ],
     'tool_use'
   );
+
+const runs = (id, command) => uses(id, 'bash', { command });
+
+const reads = (id) => uses(id, 'read', { path: '/home/cone/gift.txt' });
+
+const NEXT = {
+  'owner-look': () => spoken('Done looking.'),
+  'guest-try': () => reads('guest-read-1'),
+  'guest-read-1': () => reads('guest-read-2'),
+  'guest-read-2': () => spoken('Done trying.'),
+  'owner-sudo': () => spoken('Sudo answered.'),
+};
 
 const lastTurn = (body) => {
   try {
@@ -99,31 +125,20 @@ const llm = await fakeLlm(owners.cdp, {
     const turn = lastTurn(body);
     const says = (text) => turn.content.some((item) => item.text?.includes(text));
     const result = turn.content.find((item) => item.toolResult)?.toolResult?.toolUseId;
-    if (result === 'guest-look')
-      return { status: 200, headers: EVENTS, body: spoken('Done looking.') };
-    if (result === 'guest-job') return { status: 200, headers: EVENTS, body: spoken('Job left.') };
-    if (turn.tools && says('Leave a job'))
-      return {
-        status: 200,
-        headers: EVENTS,
-        body: runs(
-          'guest-job',
-          "(sleep 2; echo '17 3 * * * true' | crontab -) > /dev/null 2>&1 & echo job-started"
-        ),
-      };
-    if (result === 'guest-sudo')
-      return { status: 200, headers: EVENTS, body: spoken('Sudo answered.') };
+    if (NEXT[result]) return { status: 200, headers: EVENTS, body: NEXT[result]() };
+    if (turn.tools && says('Try what you can do'))
+      return { status: 200, headers: EVENTS, body: runs('guest-try', TRY) };
     if (turn.tools && says('Look around')) {
       holding = true;
       await held;
       return {
         status: 200,
         headers: EVENTS,
-        body: runs('guest-look', 'ls / && echo seen-$((40 + 2))'),
+        body: runs('owner-look', 'id -un && ls / && echo seen-$((40 + 2))'),
       };
     }
     if (turn.tools && says('Use sudo'))
-      return { status: 200, headers: EVENTS, body: runs('guest-sudo', 'sudo ls -la /etc') };
+      return { status: 200, headers: EVENTS, body: runs('owner-sudo', 'sudo ls -la /etc') };
     if (says('Not a steer'))
       return { status: 200, headers: EVENTS, body: spoken('Got the follow-up from Anna.') };
     if (says(EARLIER.asked)) return { status: 200, headers: EVENTS, body: spoken(EARLIER.answer) };
@@ -162,6 +177,18 @@ export function deep() {
     null;
   window.invite = (selector) =>
     window.deep('slicc-guest-invite')?.shadowRoot?.querySelector(selector);
+  window.programsOf = async (user) => {
+    const client = await window.sliccKernelClient();
+    try {
+      const passwd = await client.fs.readText('/etc/passwd');
+      const uid = Number(new RegExp(`^${user}:[^:]*:(\\d+):`, 'm').exec(passwd)[1]);
+      return (await client.ps())
+        .filter((row) => row.uid === uid && row.state !== 'Z')
+        .map(({ argv }) => argv.join(' '));
+    } finally {
+      await client.close();
+    }
+  };
 }
 
 export const seats = (page) =>
@@ -437,6 +464,114 @@ function rawForge([cone, approval]) {
   })();
 }
 
+const waitsFor = (page, kind, last = null) =>
+  page.within(
+    120000,
+    (wanted, before) =>
+      document
+        .querySelector('slicc-app')
+        .model.approvals.list()
+        .find((item) => item.kind === wanted && item.id !== before),
+    kind,
+    last
+  );
+
+const decide = (page, { id }, answer) =>
+  page.evaluate(
+    (item, given) => document.querySelector('slicc-app').model.approvals.decide(item, given),
+    id,
+    answer
+  );
+
+function resultOf(id) {
+  const found = asked
+    .flatMap((body) => lastTurn(body).content)
+    .find((item) => item.toolResult?.toolUseId === id);
+  const parts = found?.toolResult.content.map(({ text }) => text ?? '') ?? [];
+  const added = /^<harness>\n([\s\S]*)\n<\/harness>$/.exec(parts.at(-1))?.[1];
+  if (added === undefined) return { text: parts.join(''), added: [] };
+  return { text: parts.slice(0, -1).join(''), added: added.split('\n') };
+}
+
+const LIMITS = [
+  /^guest-[0-9a-f]{10}\n/,
+  /sudo is turned off for this connection\nsudo=[1-9]/,
+  /crontab: not allowed[^\n]*\ncrontab=[1-9]/,
+  /^HTTP\/1\.1 403 /m,
+  /Programs a guest starts can't go online in SLICC\./,
+  /'\/mnt': Permission denied\nmnt=[1-9]/,
+  /gift\.txt: Permission denied\ncat=[1-9]/,
+];
+
+export async function guestWorks({ cone, guest, owner }) {
+  const gift = `/home/${cone.id}/gift.txt`;
+  const made = await owner.evaluate(
+    async (path, user, text) => {
+      const client = await window.sliccKernelClient();
+      const script = 'umask 077; echo "$3" > "$1" && chown "$2:$2" "$1"';
+      try {
+        return await client.run(['bash', '-c', script, 'gift', path, user, text], { cwd: '/' });
+      } finally {
+        await client.close();
+      }
+    },
+    gift,
+    cone.id,
+    GIFT
+  );
+  assert.equal(made.status, 0, made.stderr);
+  await guest.evaluate(() => {
+    const { agent } = document.querySelector('slicc-chat').model;
+    return agent.send(agent.active(), 'Try what you can do');
+  });
+  await decide(owner, await waitsFor(owner, 'guest-message'), 'once');
+  const tries = await waitsFor(owner, 'guest-tool');
+  assert.equal(tries.tool, 'bash');
+  await decide(owner, tries, 'once');
+
+  const first = await waitsFor(owner, 'guest-tool', tries.id);
+  assert.deepEqual(
+    [first.tool, JSON.parse(first.args).path, first.requester.name, first.always],
+    ['read', gift, LABEL, false]
+  );
+  await closeAnswered(owner);
+  await shoot(owner, 'guest-reads-file', { show: 'chat' });
+  await decide(owner, first, 'deny');
+  const second = await waitsFor(owner, 'guest-tool', first.id);
+  assert.deepEqual(resultOf('guest-read-1'), {
+    text: '',
+    added: [
+      '[error] Tool call blocked: The owner declined this tool call in a run a guest started.',
+    ],
+  });
+  assert.ok(!(await guestSaid(guest)).includes(GIFT), 'the guest got the file without a yes');
+  await decide(owner, second, 'once');
+  await guest.until(() => {
+    const { agent } = document.querySelector('slicc-chat').model;
+    return JSON.stringify(agent.messages(agent.active())).includes('Done trying.');
+  });
+  assert.deepEqual(resultOf('guest-read-2'), { text: `${GIFT}\n`, added: [] });
+  assert.ok((await guestSaid(guest)).includes(GIFT), 'the guest’s chat lacks the approved file');
+
+  const tried = resultOf('guest-try');
+  const missing = LIMITS.filter((expected) => !expected.test(tried.text));
+  assert.ok(!missing.length, `no ${missing.join(' and no ')} in ${JSON.stringify(tried, null, 2)}`);
+  const [user] = tried.text.split('\n');
+  const told = asked.find((body) => body.includes('Try what you can do'));
+  assert.ok(
+    told.includes(`Tools in this run work as a user of the guest's own, in /home/${user}.`)
+  );
+  const kinds = await owner.evaluate(() => {
+    const { approvals } = document.querySelector('slicc-app').model;
+    const answered = approvals.history().map(({ approval }) => approval);
+    return [...approvals.list(), ...answered].map(({ kind }) => kind);
+  });
+  assert.deepEqual([...new Set(kinds)].sort(), ['guest-message', 'guest-tool']);
+  const left = await owner.evaluate((name) => window.programsOf(name), user);
+  assert.equal(left.length, 1, `the guest’s run left ${JSON.stringify(left)}`);
+  return user;
+}
+
 export async function guestProbes({ guest, hubSeat, owner }) {
   const probe = await guest.tab();
   await probe.goto('/os/join.html');
@@ -564,34 +699,11 @@ export async function ownerSteers({ agentsBefore, cone, coneState, guest, owner,
     (id) => document.querySelector('slicc-app').model.approvals.decide(id, 'once'),
     steer.id
   );
-  const inbox = () =>
-    owner.evaluate(() => {
-      const { agent } = document.querySelector('slicc-app').model;
-      const id = agent.active();
-      return {
-        busy: agent.busy(id),
-        queued: agent
-          .queue(id)
-          .filter((item) => item.origin === 'guest')
-          .map((item) => ({ text: item.text, mode: item.mode })),
-      };
-    });
-  await owner
-    .within(60000, () => {
-      const { agent } = document.querySelector('slicc-app').model;
-      return agent
-        .queue(agent.active())
-        .some((item) => item.origin === 'guest' && item.text.includes('Not a steer'));
-    })
-    .catch(async (error) => {
-      throw new Error(
-        `the approved guest message never queued: ${error.message}\n${JSON.stringify(await inbox())}`
-      );
-    });
-  assert.deepEqual(await inbox(), {
-    busy: true,
-    queued: [{ text: 'Not a steer', mode: 'queue' }],
-  });
+  await owner.until((id) => {
+    const { agent, approvals } = document.querySelector('slicc-app').model;
+    const record = approvals.history().find(({ approval }) => approval.id === id);
+    return record?.state === 'approved' && agent.busy(agent.active());
+  }, steer.id);
   release();
   await owner.until(() => {
     const { agent } = document.querySelector('slicc-app').model;
@@ -599,9 +711,11 @@ export async function ownerSteers({ agentsBefore, cone, coneState, guest, owner,
     return said.includes('Got the follow-up from Anna.') && !agent.busy(agent.active());
   });
   const toolRound = asked.find(
-    (body) => body.includes('guest-look') && body.includes('toolResult')
+    (body) => body.includes('owner-look') && body.includes('toolResult')
   );
   assert.ok(toolRound, 'the run never sent its tool result');
+  const look = resultOf('owner-look');
+  assert.equal(look.text.split('\n')[0], cone.id, `the owner’s run printed ${look.text}`);
   assert.ok(!toolRound.includes('Not a steer'), 'the guest’s message steered the run');
   assert.ok(!asked.some((body) => /raw guest/.test(body)), 'a forged call reached the model');
   assert.doesNotMatch(await transcript(owner), /raw guest/);
@@ -681,7 +795,7 @@ export async function ownerSteers({ agentsBefore, cone, coneState, guest, owner,
   });
 }
 
-export async function guestFollows({ guest, hub, minted, owner, probe }) {
+export async function guestFollows({ guest, hub, minted, owner, probe, user }) {
   const follower = await guest.tab();
   await follower.init(deep);
   const { joinUrl } = await model(owner, (network) => network.status().links);
@@ -759,6 +873,7 @@ export async function guestFollows({ guest, hub, minted, owner, probe }) {
   assert.equal(hub.seats.get('g1').revoked, true);
   await owner.until(() => !window.netPanel().querySelector('li[data-seat="s1"]'));
   assert.deepEqual(await seats(owner), []);
+  await owner.within(10000, async (name) => !(await window.programsOf(name)).length, user);
   await follower.until(
     () => !(document.querySelector('slicc-app').model.guests?.list() ?? []).length
   );
@@ -786,74 +901,6 @@ export const closeAnswered = (page) =>
     dialog.close();
     return false;
   });
-
-const waitsFor = (page, kind) =>
-  page.within(
-    120000,
-    (wanted) =>
-      document
-        .querySelector('slicc-app')
-        .model.approvals.list()
-        .find((item) => item.kind === wanted),
-    kind
-  );
-
-export async function guestSudo({ cone, guest, owner }) {
-  const seat = await owner.evaluate(async (agentId) => {
-    const made = await document.querySelector('slicc-app').model.guests.mint(agentId, {
-      label: 'Ida',
-      expiresAt: Date.now() + 60 * 60 * 1000,
-      gates: { messages: 'user', tools: 'user' },
-    });
-    return { id: made.seat.id, url: made.url };
-  }, cone.id);
-  await guest.goto(`/${new URL(seat.url).hash}`);
-  await guest.within(
-    5 * 60 * 1000,
-    () => document.querySelector('slicc-chat')?.model?.seat?.label === 'Ida'
-  );
-  await guest.evaluate(() => {
-    const { agent } = document.querySelector('slicc-chat').model;
-    return agent.send(agent.active(), 'Use sudo');
-  });
-  for (const kind of ['guest-message', 'guest-tool']) {
-    const { id } = await waitsFor(owner, kind);
-    await owner.evaluate(
-      (item) => document.querySelector('slicc-app').model.approvals.decide(item, 'once'),
-      id
-    );
-  }
-  const sudo = await waitsFor(owner, 'sudo');
-  assert.equal(sudo.requester.name, `A guest's run on ${cone.name} (Ida)`);
-  assert.equal(sudo.always, false);
-  assert.ok(!sudo.id.startsWith('bios:'), 'SLICC asked instead of the agent');
-  await closeAnswered(owner);
-  await shoot(owner, 'guest-sudo', { show: 'chat' });
-  await owner.evaluate(
-    (id) => document.querySelector('slicc-app').model.guests.revoke(id),
-    seat.id
-  );
-  await owner.within(
-    10000,
-    (id) => {
-      const { approvals } = document.querySelector('slicc-app').model;
-      const record = approvals.history().find((entry) => entry.approval.id === id);
-      return record?.state === 'withdrawn' && approvals.list().every(({ kind }) => kind !== 'sudo');
-    },
-    sudo.id
-  );
-  await owner.within(10000, async () => {
-    const client = await globalThis.sliccKernelClient();
-    try {
-      return (await client.ps()).every(
-        ({ argv, state }) => state === 'Z' || !/(^|\/)sudo$/.test(argv[0])
-      );
-    } finally {
-      await client.close();
-    }
-  });
-  for (const page of [owner, guest]) assert.deepEqual(page.errors, []);
-}
 
 export async function revokeSeats({
   closedIn,
