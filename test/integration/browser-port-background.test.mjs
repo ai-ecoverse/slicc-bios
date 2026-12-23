@@ -1,25 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boot, run } from './bios.mjs';
-import { browser, chrome, define, elsewhere, opfsFile } from './browser-port-fixture.mjs';
+import { boot } from './bios.mjs';
+import {
+  browser,
+  chrome,
+  cli,
+  define,
+  elsewhere,
+  opfsFile,
+  paintInFront,
+  shell,
+} from './browser-port-fixture.mjs';
 import { countColor, decodePng } from './png.mjs';
 
-const cli = 'playwright-cli --runtime devtools';
 const color = [49, 143, 78];
-
-async function shell(page, name, command, ms) {
-  const file = `/tmp/${name}`;
-  await run(page, `{ ${command}; } > ${file} 2>&1; echo $? > ${file}.exit`);
-  const code = await page.within(
-    ms,
-    async (name) => {
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('tmp');
-      return (await (await (await dir.getFileHandle(`${name}.exit`)).getFile()).text()).trim();
-    },
-    name
-  );
-  return { code: Number(code), out: (await opfsFile(page, file)).toString().trim() };
-}
 
 test('the pinned CLI sees its ordinary tab behind seven and paints it in place or promptly explains how to capture it', async (t) => {
   const page = await chrome.page(t);
@@ -52,21 +46,8 @@ test('the pinned CLI sees its ordinary tab behind seven and paints it in place o
     'visible',
     'seven is still in front'
   );
-  if (result.code !== 0) {
-    assert.match(
-      result.out,
-      /slicc: refused: .*tab-select <index> --foreground and retry/,
-      result.out
-    );
-    await assert.rejects(opfsFile(page, '/tmp/paint.png'), /not found|could not be found/i);
-    const retry = await shell(
-      page,
-      'paint-retry',
-      `${cli} tab-select ${index} --foreground && ${shot}`,
-      18000
-    );
-    assert.equal(retry.code, 0, retry.out);
-  }
+  if (result.code !== 0)
+    await paintInFront(page, { index, shot, refused: result.out, file: '/tmp/paint.png' });
   const image = decodePng(await opfsFile(page, '/tmp/paint.png'));
   assert.ok(
     countColor(image, color) > 2000,

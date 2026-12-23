@@ -128,7 +128,9 @@ test('boots into the SLICC UI with every panel slicc-spectrum has, and no Guest 
   const OMITTED = [];
   assert.deepEqual(
     await page.evaluate(async () => {
-      const { surfaces } = await import('@ai-ecoverse/slicc-spectrum/ui');
+      const { surfaces } = await import(
+        '/node_modules/@ai-ecoverse/slicc-spectrum/dist/slicc-ui.js'
+      );
       const here = window.ui.app().surfaces.map(({ id }) => id);
       return surfaces.map(({ id }) => id).filter((id) => !here.includes(id));
     }),
