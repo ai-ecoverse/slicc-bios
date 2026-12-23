@@ -15,6 +15,7 @@ import { booting, handedOff, ready } from './bios.mjs';
 import { devtools, launch } from './chrome.mjs';
 import { extensionFrames, sendsErrorProtected } from './fake-extension-frames.mjs';
 import { attachRecorder, attachReport } from './guard-attach-evidence.mjs';
+import { commandLog, controlLog } from './guard-control-log.mjs';
 import { archiveErrorPage, errorPageTrace, tracesErrorPage } from './guard-error-page-trace.mjs';
 import { fixtureTargets, protectedFixtureHosts } from './guard-fixture-targets.mjs';
 import { auditForwards } from './guard-forward-audit.mjs';
@@ -934,11 +935,15 @@ export async function guardHost(
     count += 1;
     const row = count;
     const { events, push, waitEvent } = eventsOf();
+    const commands = commandLog();
     const messages = [];
     const transportEvents = [];
     const workerHost = WORKER_HOST_ROWS.includes(vector?.id) ? { events: transportEvents } : null;
     rows.set(row, {
-      push,
+      push: (event) => {
+        commands.event(event);
+        push(event);
+      },
       messages,
       transportEvents,
       clientEvents: tracesErrorPage(vector?.id) && events,
@@ -952,6 +957,7 @@ export async function guardHost(
     };
     let ledger = [];
     const client = {
+      commands,
       get forwarded() {
         return ledger;
       },
@@ -1021,11 +1027,13 @@ export async function guardHost(
         };
       },
       send: async (method, params = {}, sessionId) => {
+        const sent = Date.now();
         const answer = await seven.evaluate(
           ([row, method, params, sessionId, wait]) =>
             window.guards.send(row, method, params, sessionId ?? undefined, wait),
           [row, method, params, sessionId ?? null, COMMAND_MS]
         );
+        commands.answered(method, answer, sent);
         ledger = await seven
           .evaluate((row) => window.guards.forwarded(row), row)
           .catch(() => ledger);
@@ -1299,6 +1307,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const workerHosts = new Map();
         const errorPages = new Map();
         const jarReads = [];
+        const commands = new Map();
         const observe = (made, id) => {
           if (tracesErrorPage(id)) {
             const trace = errorPageTrace(made.client, made.unguarded);
@@ -1318,6 +1327,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             rowScope.enterWith(here);
             const made = await hosts[configuration.slot](path)(configuration);
             here.transportEvents = made.client.transportEvents;
+            commands.set(here.id, [...(commands.get(here.id) ?? []), made.client.commands]);
             if (made.workerHost) workerHosts.set(here.id, made.workerHost);
             return path === 'link' ? made : observe(made, here.id);
           },
@@ -1333,6 +1343,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
             openCommandScopeReplay: scopeFixture(path),
           },
           log: (row) => {
+            process.stdout.write(controlLog(path, row, commands.get(row.id)));
             if (tracesErrorPage(row.id)) {
               const page = errorPages.get(row.id);
               const report = page?.trace.report(row) ?? { sampled: false };

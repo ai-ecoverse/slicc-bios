@@ -18,17 +18,17 @@ export const tailnetWanted = process.env.TAILSCALE_E2E
 
 const RELEASES = {
   x64: {
-    headscale: '212ed0a884c0d3541e094c4bebbe94397df6f4e01bd3d7f059c520cb55e0d757',
+    headscale: '4f55dc066924bdc234a4b300c7330df4fbd89d42ba180176b6335d4a3c19759b',
     tailscale: '108d1d96ecf410d305571e173516f27038f870919a9b89c914a167c6d33a4528',
     arch: 'amd64',
   },
   arm64: {
-    headscale: 'cbad8f02524cc6a94955a107a72e1d4cc652ae3f22e740d5c60884e7f384d60e',
+    headscale: '0b02e6f23e0fc3cbe679f9fd3abf9933f6c579e1cb7fca94e2d921d15948b755',
     tailscale: 'f60294374967f3dfd8cf57bbbd474d6cfce32d123e3a8ddeab82a87940daa806',
     arch: 'arm64',
   },
 };
-const HEADSCALE_VERSION = '0.29.4';
+const HEADSCALE_VERSION = '0.29.8';
 const TAILSCALE_VERSION = '1.104.1';
 
 async function binaries() {

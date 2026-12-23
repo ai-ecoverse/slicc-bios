@@ -3,12 +3,13 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { env } from 'node:process';
 import { after, test } from 'node:test';
-import { boot } from './bios.mjs';
+import { actPackage, boot } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeRegistry, localRelease, REMOTES } from './fake-npm.mjs';
 import { runAs } from './run-as.mjs';
 
 const UPSKILL = '@ai-ecoverse/gh-upskill';
+const AWK = '@ai-ecoverse/wasm-gawk';
 const TOOLS = `/opt/slicc/tools/node_modules/${UPSKILL}`;
 const SKILLS = '/usr/share/skills';
 const REPO = 'ai-ecoverse/upskill-fixture';
@@ -139,6 +140,16 @@ async function decide(page, decision) {
   return request;
 }
 
+const tool = (page, name) =>
+  page.evaluate(
+    (name) =>
+      document
+        .querySelector('slicc-app')
+        .model.updates.packages()
+        .find((item) => item.package === name),
+    name
+  );
+
 const marker = json({
   kind: 'github',
   source: REPO,
@@ -157,15 +168,12 @@ test('seven ships upskill root-owned in /usr/bin: a cone runs it and lists the o
   await page.init('() => { globalThis.sliccKernelDebug = true; }');
   await boot(page);
 
-  const row = await page.evaluate(
-    (name) =>
-      document
-        .querySelector('slicc-app')
-        .model.updates.packages()
-        .find((item) => item.package === name),
-    UPSKILL
-  );
+  const row = await tool(page, UPSKILL);
   assert.equal(row?.state, 'installed', `the ${UPSKILL} row: ${JSON.stringify(row)}`);
+  if (!(await tool(page, AWK)).version)
+    assert.equal(await actPackage(page, 'tools:awk', 'retry'), 'ok');
+  const awk = await tool(page, AWK);
+  assert.ok(awk.version, `upskill reads its markers with awk: ${JSON.stringify(awk)}`);
 
   const where = await sh(
     page,
