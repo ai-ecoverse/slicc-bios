@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { pressDeep } from './bios.mjs';
 import { attach, CLI } from './cli.mjs';
+import { model } from './fake-hub.mjs';
 import {
   closeAnswered,
   decide,
@@ -65,6 +66,13 @@ function helpers() {
     [...root.querySelectorAll('*')]
       .map(({ shadowRoot }) => (shadowRoot ? text(shadowRoot) : ''))
       .join(' ') + (root.textContent ?? '');
+  addEventListener(
+    'pointerdown',
+    ({ clientX, clientY }) => {
+      window.pressedAt = { x: clientX, y: clientY };
+    },
+    true
+  );
   window.words = (element) => (element ? text(element.shadowRoot ?? element) : '');
   window.guestFile = (path) => all(document, 'slicc-guest-file').find((view) => view.path === path);
   window.guestFilesHere = () => ({
@@ -133,6 +141,13 @@ async function press(owner, selector) {
   await pressDeep(owner, selector);
 }
 
+async function doubleClick(owner, selector) {
+  await press(owner, selector);
+  const at = await owner.evaluate(() => window.pressedAt);
+  for (const type of ['mousePressed', 'mouseReleased'])
+    await owner.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 2 });
+}
+
 const views = (owner, path, text) =>
   owner.within(
     60000,
@@ -166,6 +181,34 @@ const placed = (owner, folder) =>
 
 const touch = (owner, path) =>
   owner.evaluate((at) => window.kernel(({ fs }) => fs.writeFile(at, '')), path);
+
+const hasNone = async (page) =>
+  assert.deepEqual(await page.evaluate(() => window.guestFilesHere()), {
+    model: false,
+    buttons: 0,
+    entries: 0,
+    panels: 0,
+    named: false,
+  });
+
+async function controls({ device, follower, owner }) {
+  await model(owner, (network, id) => network.setAccess(id, 'control', true), device);
+  await follower.within(60000, () => {
+    const { agent, follow } = document.querySelector('slicc-app').model;
+    return (
+      follow.state().access.control &&
+      agent?.send(agent.active(), 'From the linked device').then(
+        () => true,
+        () => false
+      )
+    );
+  });
+  await owner.within(60000, () => {
+    const { agent } = document.querySelector('slicc-app').model;
+    const id = agent.active();
+    return !agent.busy(id) && JSON.stringify(agent.messages(id)).includes('From the linked device');
+  });
+}
 
 async function invites({ guest, owner }) {
   const url = await owner.evaluate(async (label) => {
@@ -233,7 +276,7 @@ async function shares(t, owner) {
   return dir;
 }
 
-test('the owner opens the files a guest made and accepts them into a folder, also a linked one, or discards them; what changed since it was opened isn’t accepted; the guest and a watch-only device have no Guest files', {
+test('the owner opens the files a guest made and accepts them into a folder, also a linked one, or discards them; what changed since it was opened isn’t accepted; the guest and a linked device, also one with full control, have no Guest files', {
   skip: !CLI,
   timeout: 40 * 60 * 1000,
 }, async (t) => {
@@ -276,7 +319,7 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   ];
   assert.deepEqual(await rows(owner), listed('open'));
 
-  const { follower } = await watchOnly({ guest, owner });
+  const { device, follower } = await watchOnly({ guest, owner });
   await follower.evaluate(helpers);
   await follower.within(5 * 60 * 1000, () =>
     (document.querySelector('slicc-app').model.guests?.list() ?? []).some((seat) => seat.connected)
@@ -284,14 +327,10 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   const here = await owner.evaluate(() => window.guestFilesHere());
   assert.ok(here.model && here.buttons && here.panels && here.named, JSON.stringify(here));
   await guest.evaluate(helpers);
-  for (const page of [guest, follower])
-    assert.deepEqual(await page.evaluate(() => window.guestFilesHere()), {
-      model: false,
-      buttons: 0,
-      entries: 0,
-      panels: 0,
-      named: false,
-    });
+  await hasNone(guest);
+  await hasNone(follower);
+  await controls({ device, follower, owner });
+  await hasNone(follower);
 
   await place(owner, '~/from-guests');
   await placed(owner, FOLDER);
@@ -350,8 +389,13 @@ test('the owner opens the files a guest made and accepts them into a folder, als
     `${home}/draft.md`,
     SECOND
   );
-  await press(owner, '.foot [data-action="accept"]');
+  await doubleClick(owner, '.foot [data-action="accept"]');
   await views(owner, 'draft.md', CHANGED);
+  await views(owner, 'draft.md', SECOND.trim());
+  await owner.within(
+    60000,
+    () => window.deep('.foot [data-action="accept"]')?.hasAttribute('disabled') === false
+  );
   assert.deepEqual(await tree(owner, FOLDER), kept(taken));
   await accept(owner, 'draft.md', SECOND);
   taken['draft.md'] = SECOND;
