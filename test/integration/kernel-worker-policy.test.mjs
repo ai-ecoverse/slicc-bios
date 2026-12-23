@@ -12,9 +12,10 @@ const POLICY = `${FRAMING}, script-src 'self' 'unsafe-eval' blob: data:; connect
 const PACKAGE = '@ai-ecoverse/slicc-kernel/dist/';
 const DIST = new URL(`../../node_modules/${PACKAGE}`, import.meta.url);
 const STARTED = /new URL\("\.\/([^"]+)", import\.meta\.url\)/g;
-const WORKERS = ['index.js', 'kernel-worker.js'].flatMap((name) =>
+const NAMED = ['index.js', 'kernel-worker.js'].flatMap((name) =>
   [...readFileSync(new URL(name, DIST), 'utf8').matchAll(STARTED)].map(([, script]) => script)
 );
+const WORKERS = [...new Set(NAMED)];
 const { version } = JSON.parse(readFileSync(new URL('../package.json', DIST), 'utf8'));
 const FOLDERS = [
   '/node_modules/',
@@ -65,7 +66,7 @@ async function asked(running, script, path, destination = '') {
 }
 
 test('the kernel package starts its workers from the scripts this file checks', () => {
-  assert.deepEqual([...WORKERS].sort(), [
+  assert.deepEqual(WORKERS.toSorted(), [
     'driver-worker.js',
     'kernel-worker.js',
     'process-worker.js',
