@@ -4,6 +4,7 @@ import {
   asked,
   closeAnswered,
   EARLIER,
+  guestBack,
   guestFollows,
   guestProbes,
   guestSeesFromInvitation,
@@ -106,10 +107,7 @@ async function guestRules({ cone, guest, owner }) {
   await titled(shared, `Some sudo rules also cover ${cone.name}`);
   await shoot(owner, 'guests-rules-shared', { show: 'chat', target: shared });
   await click(`${shared} [data-action="aside:0"]`);
-  await guest.within(60000, () => {
-    const chat = document.querySelector('slicc-chat');
-    return !chat.hidden && chat.model?.seat?.label === 'Anna';
-  });
+  await guestBack(guest, owner);
   assert.equal(await policy(owner, TEAM), null);
 }
 

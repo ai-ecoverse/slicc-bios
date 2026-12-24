@@ -8,6 +8,7 @@ import { grantFor, proposal as makeProposal } from '../../src/seed/lease-scope.j
 import { fields, proofBytes, records } from '../../src/seed/lease-wire.js';
 import { startHub } from './fake-hub.mjs';
 import { leaseFixturePage } from './lease-test-build.mjs';
+import { rtcSeen, traceRtc } from './rtc-trace.mjs';
 
 const site = 'https://billing.example';
 const proposal = { allow: [{ kind: 'origin', url: site }], ttlSeconds: 3600 };
@@ -32,6 +33,21 @@ test('real local WebRTC: pending is not access, peer pin and holder proof, site/
   t.after(() => browser.close());
   const page = await browser.newPage();
   const owner = await browser.newPage();
+  await Promise.all([page.addInitScript(traceRtc), owner.addInitScript(traceRtc)]);
+  const stuck = setTimeout(async () => {
+    const lease = page.evaluate(() => JSON.stringify(globalThis.state?.() ?? 'no lease yet'));
+    const broker = owner.evaluate(() => {
+      const { opens, nonces, actions, verified } = globalThis.fixtureBroker ?? {};
+      return JSON.stringify({ opens, proofs: nonces?.length, actions, verified });
+    });
+    const saw = await Promise.all([lease, broker, rtcSeen(page), rtcSeen(owner)]).catch((error) => [
+      error.message,
+    ]);
+    console.log(
+      `still running after 35 s: lease, broker, the job's WebRTC, the broker's WebRTC:\n${saw.join('\n')}`
+    );
+  }, 35000);
+  t.after(() => clearTimeout(stuck));
   await Promise.all([page.goto(`${local.url}blank.html`), owner.goto(`${local.url}blank.html`)]);
   const pin = await owner.evaluate(async () => {
     const { broker } = await import('/fixture/lease-broker.mjs');
