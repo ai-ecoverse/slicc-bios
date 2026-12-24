@@ -108,14 +108,15 @@ test('a remembered linked folder mounted before its CLI links fills in when the 
   assert.equal(seen.out, 'remembered');
 });
 
-test('the real slicc CLI lists its folders on its device row, and Mount and Eject mount one at /mnt/<device>/<name>', {
+test('the real slicc CLI lists its folders on its device row, and Mount and Eject mount one at /mnt/<device>/<name>, where root can create files in subfolders too', {
   skip: !cli,
 }, async (t) => {
-  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const { mkdir, mkdtemp, readFile, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const dir = await mkdtemp(join(tmpdir(), 'link-row-'));
   await writeFile(join(dir, 'hello.txt'), 'from the row\n');
+  await mkdir(join(dir, 'sub'));
   const page = await chrome.page(t);
   await boot(page);
   await ready(page);
@@ -170,6 +171,16 @@ test('the real slicc CLI lists its folders on its device row, and Mount and Ejec
     ),
     { code: '0', out: 'from the row\n750 root\n755 root' }
   );
+  assert.deepEqual(
+    await shell(
+      page,
+      '{ id -un && cd /mnt/ref-node/proj/sub && stat -c %U . && echo from root > new.txt && mkdir deep && cp new.txt deep/copy.txt; }',
+      'row-root'
+    ),
+    { code: '0', out: 'root\ncone' }
+  );
+  assert.equal(await readFile(join(dir, 'sub', 'new.txt'), 'utf8'), 'from root\n');
+  assert.equal(await readFile(join(dir, 'sub', 'deep', 'copy.txt'), 'utf8'), 'from root\n');
   assert.deepEqual(
     await shell(
       page,
