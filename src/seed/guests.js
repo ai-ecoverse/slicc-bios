@@ -12,6 +12,9 @@ const OFFLINE = 'connect-network-false';
 const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
 const READING = { readonly: true, spawn: false, sudo: false };
 const QUOTA = 'user-quota';
+export const GUESTS = 'slicc-guests';
+export const GUESTS_GID = 899;
+const SHARED_MEMORY = '/dev/shm';
 export const MOST_STORED = 2 * 1024 ** 3;
 export const LEAST_STORED = 100 * 1024 ** 2;
 const FREE_SHARE = 1 / 4;
@@ -153,6 +156,32 @@ export async function demoteGuests(kernel, privileged, names) {
         await kernel.groups.removeMember(group, user);
 }
 
+async function joinGuests(kernel, user, warn) {
+  try {
+    await kernel.groups.addMember(GUESTS, user);
+  } catch (error) {
+    warn(`${user} is not in the group ${GUESTS}: ${error.message}`);
+  }
+}
+
+async function closeToGuests(kernel) {
+  await kernel.groups.add(GUESTS, { gid: GUESTS_GID });
+  for (const { name } of await kernel.users.list())
+    if (guestAgent(name)) await kernel.groups.addMember(GUESTS, name);
+  const { status, stderr } = await kernel.run(['chgrp', GUESTS, SHARED_MEMORY], { cwd: '/' });
+  if (status) throw new Error(stderr.trim() || `chgrp exited with ${status}`);
+  await kernel.chmod(SHARED_MEMORY, 0o1707);
+}
+
+export async function closeSharedMemory(kernel, warn = console.warn) {
+  if (kernel.users?.mode !== 'enforce') return;
+  try {
+    await closeToGuests(kernel);
+  } catch (error) {
+    warn(`${SHARED_MEMORY} stays open to guests: ${error.message}`);
+  }
+}
+
 async function shareFor(used, estimate) {
   const { quota, usage } = await estimate().catch(() => ({}));
   const free = quota - usage;
@@ -270,6 +299,7 @@ export function guestUsers({
     await limitStorage(user);
     await seated(key);
     await demoteGuests(kernel, privileged, [user]);
+    await joinGuests(kernel, user, warn);
     const open = await openFolder(kernel, await files(), user);
     if (open) throw failure('ENOTSUP', open);
     const offline = supports(OFFLINE);
@@ -299,6 +329,7 @@ export function guestUsers({
       ready(name);
       await kernel.users.add({ name, ...ACCOUNT });
       await demoteGuests(kernel, privileged, [name]);
+      await joinGuests(kernel, name, warn);
       await limitStorage(name);
       return (await kernel.users.list()).find((user) => user.name === name);
     },
