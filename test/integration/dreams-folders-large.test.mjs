@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bash, dream, dreamer, ended, willDream } from './dreams-fixture.mjs';
+import { bash, dream, dreamer, ended, sh, willDream } from './dreams-fixture.mjs';
 import { CLI, judged, laptop, notesIn, put, ROOT, seen } from './dreams-folders-fixture.mjs';
 
 const FOLDERS = 30;
 const NOTES = 100;
 const STEP = 900_000;
 const two = (at) => String(at).padStart(2, '0');
+const EDITED = Array.from({ length: 10 }, (_, at) => `d${two(at)}`);
 
 test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below the agent’s limit for one step', {
   skip: !CLI,
@@ -24,7 +25,7 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
   const after = Object.fromEntries(
     Object.entries(before).map(([path, text]) => [
       path.replace(/^d29/, 'e29'),
-      path < 'd10' ? `${text}a new line\n` : text,
+      EDITED.includes(path.slice(0, 3)) ? `${text}a new line\n` : text,
     ])
   );
   await put(dir, before);
@@ -33,23 +34,35 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
   const call = (command, what) => ({ ...bash(command), first: () => mark(what) });
   const results = willDream(
     root,
-    call('echo "a new line" | tee -a d0*/*.md; mv d29 e29', 'the copy is ready'),
+    call(
+      `${EDITED.map((at) => `echo "a new line" | tee -a ${at}/*.md`).join('; ')}; mv d29 e29`,
+      'the copy is ready'
+    ),
     call('cat d00/n00.md', 'the dream made its changes')
   );
+  const reached = (what, look) =>
+    seen(dir, what, look, STEP).catch(async (error) => {
+      const so = times.map(([step]) => step).join(', ');
+      const listed = await sh(page, 'cd /home/cone && memory dreams', 'cone').catch(String);
+      throw new Error(`${error.message}; so far: ${so}; results: ${results}; dreams: ${listed}`);
+    });
   mark('asked');
   await dream(page, root, ['tee']);
-  await seen(dir, 'the hidden folder was there', ({ hidden }) => hidden, STEP);
+  await reached('the hidden folder was there', ({ hidden }) => hidden);
   mark('the old notes are saved');
-  await seen(dir, 'a note was in place', ({ size }) => size('e29/n00.md') !== null, STEP);
+  await reached('a note was in place', ({ size }) => size('e29/n00.md') !== null);
   mark('the new texts are written and checked');
-  await seen(dir, 'the hidden folder was gone', ({ hidden }) => !hidden, STEP);
+  await reached('the hidden folder was gone', ({ hidden }) => !hidden);
   mark('all notes are in place');
   const { state, note } = await ended(page, root, STEP);
   mark('the result is checked');
   const took = times.slice(1).map(([what, at], before) => [what, at - times[before][1]]);
   console.log(took.map(([what, ms]) => `${what}: ${Math.round(ms / 1000)} s`).join('; '));
   assert.equal(state, 'done', note);
-  assert.deepEqual(results, ['a new line\n', `${before['d00/n00.md']}a new line\n`]);
+  assert.deepEqual(results, [
+    'a new line\n'.repeat(EDITED.length),
+    `${before['d00/n00.md']}a new line\n`,
+  ]);
   assert.equal(
     await judged(page, { root, dir, before, after, finished: true }),
     'all changes are there'
