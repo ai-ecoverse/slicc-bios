@@ -396,7 +396,7 @@ test('the Install / Update panel offers the catalog, in every state', async (t) 
     `clear; pnpm add -g ${POPPLER}@${older} >/tmp/added 2>&1; echo "by hand $((40+$?))"; cat /tmp/added`
   );
   await shows(page, 'by hand 40', 300000);
-  await shows(page, `deprecated: ${POPPLER}@${older}`);
+  await shows(page, '1 package is deprecated');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await state(page, 'pdf', 'outdated');
   const pdf = (await items(page)).find(({ id }) => id === 'pdf');

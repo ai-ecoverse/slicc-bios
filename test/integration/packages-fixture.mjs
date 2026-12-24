@@ -29,7 +29,8 @@ export function deprecateOlder(name) {
     .filter((version) => version !== all['dist-tags'].latest)
     .at(-1);
   all.versions[older].deprecated = 'Please use a newer version.';
-  registry.docs.set(`${REGISTRY}${name}`, JSON.stringify(all));
+  for (const path of [name, name.replace('/', '%2F')])
+    registry.docs.set(`${REGISTRY}${path}`, JSON.stringify(all));
   registry.docs.set(`${REGISTRY}${name}/${older}`, JSON.stringify(all.versions[older]));
   return { older, latest: all['dist-tags'].latest };
 }
