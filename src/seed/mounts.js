@@ -276,6 +276,63 @@ const info = (storage) => (entry) => {
   return type === 'hostfs' ? { target, source, type } : { target, type };
 };
 
+function emptyDrives({ pick, state, place, update }) {
+  const returned = new Set();
+  const waiting = new Map();
+  let picked = null;
+
+  async function renew(target, folder) {
+    const { kernel } = state();
+    const { options } = (await kernel.mounts()).find((entry) => entry.target === target) ?? {};
+    await kernel.umount(target).catch((error) => {
+      if (error.code !== 'EBUSY') throw error;
+      throw new Error(`A program is using ${target}. Close it, then insert the folder again.`);
+    });
+    try {
+      await place({ type: 'fsa', source: 'none', target, options });
+      await kernel.insert(target, folder);
+    } catch (error) {
+      await update(await kernel.mounts());
+      throw error;
+    }
+  }
+
+  return {
+    waiting: () => [...waiting.keys()],
+    wait: ({ target, source, insert }) => void waiting.set(target, { source, insert }),
+    settled(table) {
+      for (const target of waiting.keys())
+        if (table.find((mount) => mount.target === target)?.state !== 'nomedium')
+          waiting.delete(target);
+    },
+    returning(entries) {
+      for (const { type, source } of entries) if (type === 'fsa') returned.add(source);
+    },
+    pick() {
+      return picked ? pick().then(picked) : pick();
+    },
+    async insert(target) {
+      if (!waiting.has(target)) throw new Error(`${target} is not waiting for a folder`);
+      const { source, insert } = waiting.get(target);
+      if (!returned.has(source)) return chosen(insert());
+      let folder = null;
+      picked = (handle) => {
+        folder = handle;
+        throw new Error(`${target} gets a new drive for this folder`);
+      };
+      const inserting = chosen(insert());
+      picked = null;
+      try {
+        return await inserting;
+      } catch (error) {
+        if (!folder) throw error;
+      }
+      await renew(target, folder);
+      return true;
+    },
+  };
+}
+
 function linkedActions(state, update, { owner, place }) {
   const at = (source) =>
     folders(state().table).find((entry) => entry.type === 'hostfs' && entry.source === source)
@@ -569,7 +626,6 @@ export function createFolders({
   let secret = initial;
   mark(secret);
   const listeners = new Map();
-  const waiting = new Map();
   const inserting = new Set();
   let kernel = null;
   let fs = null;
@@ -615,11 +671,7 @@ export function createFolders({
     table = next;
     remember(storage, secret, previous, folders(next));
     crest.released(previous, next);
-    for (const target of waiting.keys()) {
-      if (next.find((mount) => mount.target === target)?.state !== 'nomedium') {
-        waiting.delete(target);
-      }
-    }
+    drives.settled(next);
     emit('mounts', mounted());
     await refresh(true);
   }
@@ -631,22 +683,21 @@ export function createFolders({
     remember(storage, secret, [], folders(table));
   }
 
-  function pending({ target, insert }) {
-    if (inserting.has(target)) return;
-    waiting.set(target, insert);
+  function pending(drive) {
+    if (inserting.has(drive.target)) return;
+    drives.wait(drive);
     emit('mounts', mounted());
   }
 
   async function fill(target) {
-    const insert = waiting.get(target);
-    if (!insert) throw new Error(`${target} is not waiting for a folder`);
-    const inserted = chosen(insert());
+    const inserted = drives.insert(target);
     void upgrade().catch(() => {});
     if ((await inserted) === null) return null;
     await update(await kernel.mounts());
     return target;
   }
 
+  const drives = emptyDrives({ pick, state: () => ({ kernel }), place: gate.place, update });
   const allow = mountPolicy({ state: () => kernel, linked, gate, update });
 
   const crest = crestMounts({
@@ -659,7 +710,11 @@ export function createFolders({
   });
   const { restore, restoring } = restorer({
     state: () => ({ kernel, fs }),
-    list: () => remembered(storage, secret),
+    list() {
+      const saved = remembered(storage, secret);
+      drives.returning(saved);
+      return saved;
+    },
     gate,
     crest,
     owner,
@@ -693,7 +748,7 @@ export function createFolders({
     revert: (path) => files.revert(path),
     mounts: mounted,
     mountInfo: () => folders(table).map(info(storage)),
-    needsFolder: () => [...waiting.keys()],
+    needsFolder: drives.waiting,
     async mountFolder(path) {
       if (path) return fill(path);
       const bridge = bridgeOf(scope);
@@ -725,7 +780,7 @@ export function createFolders({
   };
 
   return {
-    options: kernelOptions({ secret: initial, pick, pending, allow, hostfs }),
+    options: kernelOptions({ secret: initial, pick: drives.pick, pending, allow, hostfs }),
     async attach(attached, model) {
       kernel = attached;
       files = model.files;
