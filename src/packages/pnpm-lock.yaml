@@ -33,8 +33,8 @@ importers:
         specifier: 1.53.0-2
         version: 1.53.0-2
       '@ai-ecoverse/wasi-pnpm':
-        specifier: 12.29.0-1
-        version: 12.29.0-1
+        specifier: 12.30.1-1
+        version: 12.30.1-1
       '@ai-ecoverse/wasm-bash':
         specifier: 5.3.0-29
         version: 5.3.0-29
@@ -42,11 +42,11 @@ importers:
         specifier: 9.12.0-20
         version: 9.12.0-20
       '@ai-ecoverse/wasm-findutils':
-        specifier: 4.11.0-5
-        version: 4.11.0-5
+        specifier: 4.11.0-6
+        version: 4.11.0-6
       '@ai-ecoverse/wasm-tls-engine':
-        specifier: 4.3.0-4
-        version: 4.3.0-4
+        specifier: 4.3.0-5
+        version: 4.3.0-5
 
 packages:
 
@@ -132,8 +132,8 @@ packages:
     resolution: {integrity: sha512-uPi9Wclb0/k0ceVX4M2oveRK38NOCaqZUPpQovgH6Dm6A/aDFYUHl8PQjPk0F8v2pU3XVV9yqi4CcuuP6cwhWA==}
     engines: {slicc-kernel: '>=1.175.0'}
 
-  '@ai-ecoverse/wasi-pnpm@12.29.0-1':
-    resolution: {integrity: sha512-80Z21Tl4MNiAmZMFqO/S5urVbdnIkZNsd2o2sRLxV1ql30Cb+jOaxW84HRlFvalldgygSVgyy0g/ZRgV6fhdWQ==}
+  '@ai-ecoverse/wasi-pnpm@12.30.1-1':
+    resolution: {integrity: sha512-GW8KkF3joA3RGt3t5hweJYlnoGcNlcVWtwBXF36MFRf9QGU3aF1W0pGFCLTYqeVmQ35/Wqf6MhVoLBEMj4thFA==}
     engines: {slicc-kernel: '>=1.7.2'}
 
   '@ai-ecoverse/wasm-bash@5.3.0-29':
@@ -144,11 +144,11 @@ packages:
     resolution: {integrity: sha512-qT50EA/nm3mINOlTI22mOUyHeRGYgNY9/3QNM4r/cwsXl7LKYqVX0VpTh8fKZpXnC+5ZExTb2xUWqJl+vmGheQ==}
     engines: {slicc-kernel: '>=1.44.0'}
 
-  '@ai-ecoverse/wasm-findutils@4.11.0-5':
-    resolution: {integrity: sha512-UNQgX1BFtHUa8HE5M7D1gSZmfl9HztvamvhrZbQENVlKcqZdCiQo/Bzi8WPhklU7+SpglSVe5PFVggLrfKQ1Tw==}
+  '@ai-ecoverse/wasm-findutils@4.11.0-6':
+    resolution: {integrity: sha512-e7r7/oZNi5aX7sQ7/ToU3V2d8U7RavHnrNBy8xSL34EmbmSEVzNlioRuumSynCmAagvWJoUXffi2MondbVi++A==}
 
-  '@ai-ecoverse/wasm-tls-engine@4.3.0-4':
-    resolution: {integrity: sha512-4ZHKwxIugLTVkdZuEKtDI46IVCRwADvs5td/DmQ3o18zMt7uzSVUHYCaFtWyOnEtIu2fOb5Sov0kavxJ0yVvHQ==}
+  '@ai-ecoverse/wasm-tls-engine@4.3.0-5':
+    resolution: {integrity: sha512-yykksm7ldIhdYswu/JmaHFhi99KETs4Nl0gcxiWfUMiMoYKTO+Uu4zda5GaWoPJa4sw/K07lmEocK6bomP/A8Q==}
 
   '@huggingface/jinja@0.5.10':
     resolution: {integrity: sha512-SgS1D1bglQ94ceD4ZCL6eayUDy9uV1xuyk61OjgSxU5GJh7upqZCKII0JoTYMc6wWsg3JUgaPRX0ElQzXPk3Cw==}
@@ -310,15 +310,15 @@ snapshots:
 
   '@ai-ecoverse/wasi-fnox@1.53.0-2': {}
 
-  '@ai-ecoverse/wasi-pnpm@12.29.0-1': {}
+  '@ai-ecoverse/wasi-pnpm@12.30.1-1': {}
 
   '@ai-ecoverse/wasm-bash@5.3.0-29': {}
 
   '@ai-ecoverse/wasm-coreutils@9.12.0-20': {}
 
-  '@ai-ecoverse/wasm-findutils@4.11.0-5': {}
+  '@ai-ecoverse/wasm-findutils@4.11.0-6': {}
 
-  '@ai-ecoverse/wasm-tls-engine@4.3.0-4': {}
+  '@ai-ecoverse/wasm-tls-engine@4.3.0-5': {}
 
   '@huggingface/jinja@0.5.10':
     optional: true
