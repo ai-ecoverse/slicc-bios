@@ -1,3 +1,4 @@
+import { closeFolders, GUESTS, ownTmp, temporary } from './guest-folders.js';
 import { foldersOf, openFolder, supportOf } from './mount-access.js';
 import { agentTag } from './tags.js';
 
@@ -12,13 +13,11 @@ const OFFLINE = 'connect-network-false';
 const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
 const READING = { readonly: true, spawn: false, sudo: false };
 const QUOTA = 'user-quota';
-export const GUESTS = 'slicc-guests';
-export const GUESTS_GID = 899;
-const SHARED_MEMORY = '/dev/shm';
 export const MOST_STORED = 2 * 1024 ** 3;
 export const LEAST_STORED = 100 * 1024 ** 2;
 const FREE_SHARE = 1 / 4;
 const PATIENCE = 3000;
+const CHMOD_PATIENCE = 30_000;
 const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
 
 const FIELDS = {
@@ -76,12 +75,16 @@ function answerTo({ id, nid }, { message, code }) {
   return nid === undefined ? { id, error: message, code } : { net: 'error', nid, message, code };
 }
 
-const offlineSpawn = (call) =>
-  call?.op === 'spawn'
-    ? { ...call, options: { ...call.options, env: { ...NO_RETRIES, ...call.options?.env } } }
-    : call;
+const launching =
+  ({ offline, ...folders }) =>
+  (call) => {
+    if (call?.op !== 'spawn') return call;
+    const given = call.options?.env;
+    const env = { ...(offline ? NO_RETRIES : {}), ...given, ...temporary(given, folders) };
+    return { ...call, options: { ...call.options, env } };
+  };
 
-function filtered(kernelPort, agentId, calls, { check, offline } = {}) {
+function filtered(kernelPort, agentId, calls, { check, launch = (call) => call } = {}) {
   const { port1: near, port2: far } = new MessageChannel();
   const refuse = (data, error) => near.postMessage(answerTo(data, error));
   const close = () => {
@@ -90,8 +93,7 @@ function filtered(kernelPort, agentId, calls, { check, offline } = {}) {
   };
   let leaving = null;
   near.addEventListener('message', ({ data }) => {
-    const asked = passed(data, calls);
-    const call = offline ? offlineSpawn(asked) : asked;
+    const call = launch(passed(data, calls));
     if (call?.op === 'detach') leaving = call.id;
     if (!call) {
       if (data?.id === undefined && data?.nid === undefined) return;
@@ -164,21 +166,15 @@ async function joinGuests(kernel, user, warn) {
   }
 }
 
-async function closeToGuests(kernel) {
-  await kernel.groups.add(GUESTS, { gid: GUESTS_GID });
-  for (const { name } of await kernel.users.list())
-    if (guestAgent(name)) await kernel.groups.addMember(GUESTS, name);
-  const { status, stderr } = await kernel.run(['chgrp', GUESTS, SHARED_MEMORY], { cwd: '/' });
-  if (status) throw new Error(stderr.trim() || `chgrp exited with ${status}`);
-  await kernel.chmod(SHARED_MEMORY, 0o1707);
-}
-
-export async function closeSharedMemory(kernel, warn = console.warn) {
-  if (kernel.users?.mode !== 'enforce') return;
+async function within(task, ms, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took over ${ms} ms`)), ms);
+  });
   try {
-    await closeToGuests(kernel);
-  } catch (error) {
-    warn(`${SHARED_MEMORY} stays open to guests: ${error.message}`);
+    return await Promise.race([task, late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -299,18 +295,29 @@ export function guestUsers({
     await limitStorage(user);
     await seated(key);
     await demoteGuests(kernel, privileged, [user]);
-    await joinGuests(kernel, user, warn);
-    const open = await openFolder(kernel, await files(), user);
+    const fs = await files();
+    const guest = await closeFolders(kernel, fs, user);
+    const open = await openFolder(kernel, fs, user);
     if (open) throw failure('ENOTSUP', open);
     const offline = supports(OFFLINE);
-    const port = await kernel.connect({
+    const own = {
       user,
       tag: agentTag(agentId),
       ...WORK,
       ...(offline ? { network: false } : {}),
-      ...(requests ? { requests } : {}),
+    };
+    const tmp = await ownTmp(fs, guest, async (task) => {
+      const client = await attach(await kernel.connect(own));
+      try {
+        await within(task(client), CHMOD_PATIENCE, `making ${guest.home}/tmp`);
+      } finally {
+        await client.close({ kill: true }).catch(() => undefined);
+      }
     });
-    return filtered(port, agentId, CALLS.work, { offline });
+    await seated(key);
+    const port = await kernel.connect({ ...own, ...(requests ? { requests } : {}) });
+    const launch = launching({ offline, home: guest.home, tmp });
+    return filtered(port, agentId, CALLS.work, { launch });
   }
 
   return {

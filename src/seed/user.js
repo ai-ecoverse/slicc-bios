@@ -1,3 +1,4 @@
+import { GUESTS_GID } from './guest-folders.js';
 import { edit, entries, FIELDS, readLayer, unfinished } from './layer.js';
 import { blamed, follow, REPORTER } from './pnpm-events.js';
 import { fence, makeDir, STORE, text, write } from './update.js';
@@ -27,7 +28,16 @@ const CLEAN = {
   NODE_OPTIONS: '',
   SLICC_WASM_BACKTRACE: '1',
 };
-const READABLE = ['chmod', '-R', 'u=rwX,go=rX', `/${folder}`];
+const TOP = ['-path', `/${folder}`];
+const CLOSED_TO_GUESTS = ['-gid', String(GUESTS_GID)];
+const READABLE = [
+  ...['find', `/${folder}`, '-maxdepth', '1'],
+  ...['(', ...TOP, ...CLOSED_TO_GUESTS, '-exec', 'chmod', 'u=rwX,o=rX', '{}', ';', ')'],
+  ...['-o', '(', ...TOP, '!', ...CLOSED_TO_GUESTS],
+  ...['-exec', 'chmod', 'u=rwX,go=rX', '{}', ';', ')'],
+  ...['-o', '(', '!', ...TOP, '!', '-type', 'l'],
+  ...['-exec', 'chmod', '-R', 'u=rwX,go=rX', '{}', '+', ')'],
+];
 const REQUIRED = ['dependencies', 'devDependencies'];
 const MANIFEST = {
   name: 'slicc-user-packages',

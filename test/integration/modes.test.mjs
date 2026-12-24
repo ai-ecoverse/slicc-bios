@@ -37,13 +37,15 @@ test('the BIOS installer keeps each packed file’s mode, so a shim outside bin/
   assert.deepEqual(page.errors, []);
 });
 
-test('the first start and a reload both leave the guests’ group no rights to /dev/shm', async (t) => {
+test('the first start and a reload both leave the guests’ group no rights to /dev/shm and /tmp', async (t) => {
   const page = await chrome.page(t);
   for (const start of ['first', 'again']) {
     await boot(page);
-    await run(page, `clear; stat -c 'shm=%a %U:%G' /dev/shm; echo ${start}-$((40 + 2))`);
+    await run(page, `clear; stat -c '%n=%a %U:%G' /dev/shm /tmp; echo ${start}-$((40 + 2))`);
     await shows(page, `${start}-42`);
-    assert.match(await screen(page), /shm=1707 root:slicc-guests/, start);
+    const text = await screen(page);
+    for (const folder of ['/dev/shm', '/tmp'])
+      assert.ok(text.includes(`${folder}=1707 root:slicc-guests`), `${start}: ${text}`);
   }
   assert.deepEqual(page.errors, []);
 });

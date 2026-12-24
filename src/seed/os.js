@@ -43,7 +43,7 @@ import { firmware, linkOsRelease, releaseOf } from './firmware.js';
 import { certificate, deviceName, dropCertificate, hubClient } from './follow.js';
 import { createFollowers } from './followers.js';
 import { createForwarder, createScrubForwarder } from './forward.js';
-import { closeSharedMemory } from './guests.js';
+import { closeAtStart } from './guest-folders.js';
 import { clearHandOff } from './handoff.js';
 import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
 import { instanceName } from './inventory.js';
@@ -1132,7 +1132,7 @@ function mountRefused(target, body) {
 async function setUpUsers(kernel) {
   const cone = await addCone(kernel);
   await deviceGroups(kernel).catch((error) => console.warn(`device groups: ${error.message}`));
-  await closeSharedMemory(kernel);
+  await closeAtStart(kernel, attachKernel);
   return cone;
 }
 
