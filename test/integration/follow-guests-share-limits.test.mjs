@@ -22,13 +22,13 @@ const CHANGED = 30;
 const make = [
   `umask 077; mkdir -p ${BIG} ${MANY}`,
   `for i in $(seq 11); do head -c 10000000 /dev/zero > ${BIG}/$i.bin; done`,
-  `for i in $(seq 100 ${99 + FILES}); do head -c 1000 /dev/zero | tr '\\0' a > ${MANY}/$i.txt; done`,
+  `text=$(printf 'a%.0s' {1..1000}); for i in {100..${99 + FILES}}; do printf %s "$text" > ${MANY}/$i.txt; done`,
 ].join('\n');
 
 script(
   'Change what is there',
   'guest-overwrite',
-  `cd ~/many && for i in $(ls | head -n ${CHANGED}); do head -c 1000 /dev/zero | tr '\\0' b > $i; done; ls | wc -l`,
+  `cd ~/many && text=$(printf 'b%.0s' {1..1000}) && for i in $(ls | head -n ${CHANGED}); do printf %s "$text" > $i; done; ls | wc -l`,
   'Done changing.'
 );
 
@@ -51,11 +51,14 @@ const freeSpace = async (owner, bytes) => {
 test('a folder that doesn’t fit into a guest’s storage is refused before anything is copied; a copy that fills it up says so, and the owner can take it back with the guest’s changes', {
   timeout: 40 * 60 * 1000,
 }, async (t) => {
-  const pair = await startShare(t, { make, init: held });
+  const pair = await startShare(t, {
+    make,
+    init: held,
+    made: (page) => freeSpace(page, 300 * MB),
+  });
   const { guest, owner } = pair;
   const [big, many] = [await snapshot(owner, BIG), await snapshot(owner, MANY)];
 
-  await freeSpace(owner, 300 * MB);
   assert.equal((await picks(owner, BIG)).count, 11);
   await press(owner, '[data-action="share-send"]');
   await owner.within(60000, () => !!window.deep('slicc-guest-share', '[data-error="send"]'));

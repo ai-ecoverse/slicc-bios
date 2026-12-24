@@ -68,10 +68,11 @@ export async function snapshot(owner, folder) {
   };
 }
 
-export async function startShare(t, { make, init } = {}) {
+export async function startShare(t, { make, init, made } = {}) {
   const pair = await startPair(t, { init });
   await pair.owner.evaluate(helpers);
   await runs(pair.owner, make, 'cone');
+  await made?.(pair.owner);
   await invites(pair);
   await pair.guest.evaluate(helpers);
   return pair;

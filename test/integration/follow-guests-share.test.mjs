@@ -91,6 +91,9 @@ test('the owner shares a copy of a folder with a guest, also of one a computer s
 
   const { device, follower } = await watchOnly(pair);
   await follower.evaluate(helpers);
+  await follower.within(5 * 60 * 1000, () =>
+    (document.querySelector('slicc-app').model.guests?.list() ?? []).some((seat) => seat.connected)
+  );
   const alone = async () => {
     await follower.evaluate(() => document.querySelector('slicc-app').show('network'));
     await follower.until(() => !!window.netPanel()?.querySelector('li[data-seat]'));
