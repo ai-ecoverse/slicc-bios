@@ -32,7 +32,7 @@ jobs:
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       glob: ${{ steps.lane.outputs.glob }}
-      shards: 5
+      shards: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -67,7 +67,7 @@ jobs:
       node-version: ">=26.13.0 <27"
       test: npm run test:lane -- 'test/integration/probe-*.test.mjs'
       test-glob: 'test/integration/probe-*.test.mjs'
-      shards: 5
+      shards: 1
       test-concurrency: 3
       test-solo: test/integration/capture*.test.mjs
       timeout-minutes: 90
