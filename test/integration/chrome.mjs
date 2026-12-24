@@ -8,8 +8,10 @@ import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
 import { startFakeGitHub } from './fake-github.mjs';
 import { startFakeVault } from './fake-vault.mjs';
 import { fixtureFont } from './fixture-font.mjs';
+import { withoutDeprecations } from './npm-docs.mjs';
 
 env.SLICC_CDP_PORTS ??= '9300-9309';
+globalThis.fetch = withoutDeprecations(globalThis.fetch);
 
 export const FONT_FACES = [
   ['Regular', 400],
