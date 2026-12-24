@@ -1,5 +1,6 @@
 import { after } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { compare } from '../../src/seed/packages.js';
 import { actPackage } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
@@ -20,6 +21,18 @@ export const REGISTRY = 'https://registry.npmjs.org/';
 
 export const doc = async (name, version) =>
   JSON.parse(await download(`${REGISTRY}${name}/${encodeURIComponent(version)}`));
+
+export function deprecateOlder(name) {
+  const all = JSON.parse(registry.docs.get(`${REGISTRY}${name}`));
+  const older = Object.keys(all.versions)
+    .sort(compare)
+    .filter((version) => version !== all['dist-tags'].latest)
+    .at(-1);
+  all.versions[older].deprecated = 'Please use a newer version.';
+  registry.docs.set(`${REGISTRY}${name}`, JSON.stringify(all));
+  registry.docs.set(`${REGISTRY}${name}/${older}`, JSON.stringify(all.versions[older]));
+  return { older, latest: all['dist-tags'].latest };
+}
 
 export function offer(latest) {
   const catalog = {

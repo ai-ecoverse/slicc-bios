@@ -7,6 +7,7 @@ import { boot, run, shows } from './bios.mjs';
 import {
   act,
   chrome,
+  deprecateOlder,
   doc,
   items,
   LATEST,
@@ -94,6 +95,8 @@ const answer = (page, button) =>
       .renderRoot.querySelector(`[data-${button}]`)
       .click();
   }, button);
+
+const POPPLER = '@ai-ecoverse/wasm-poppler';
 
 const OLD_XXD = '9.2.1167-1';
 
@@ -342,6 +345,7 @@ test('the Install / Update panel offers the catalog, in every state', async (t) 
   registry.reset();
   chrome.overrides.delete('/packages/optional/catalog.json');
   await pinCatalog();
+  const { older, latest } = deprecateOlder(POPPLER);
   await boot(page);
   await state(page, 'git', 'available');
   const color = (value) =>
@@ -389,11 +393,17 @@ test('the Install / Update panel offers the catalog, in every state', async (t) 
 
   await run(
     page,
-    'pnpm add -g @ai-ecoverse/wasm-poppler@26.10.0-1 >/dev/null 2>&1; echo "by hand $((40+$?))"'
+    `clear; pnpm add -g ${POPPLER}@${older} >/tmp/added 2>&1; echo "by hand $((40+$?))"; grep -o 'deprecated:.*' /tmp/added`
   );
   await shows(page, 'by hand 40', 300000);
+  await shows(page, `deprecated: ${POPPLER}@${older}`);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await state(page, 'pdf', 'outdated');
+  const pdf = (await items(page)).find(({ id }) => id === 'pdf');
+  assert.deepEqual(
+    [pdf.version, pdf.offered, pdf.actions, pdf.error],
+    [older, latest, ['update', 'remove'], null]
+  );
   assert.equal(await act(page, 'rsync', 'install'), 'ok');
   registry.tarballs = 404;
   assert.match(await act(page, 'bind', 'install'), /^Couldn't install BIND tools/);
