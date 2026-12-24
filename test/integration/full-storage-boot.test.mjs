@@ -66,3 +66,94 @@ test('with localStorage full before the first boot, the owner tab keeps no sudo 
     page.errors.join('\n')
   );
 });
+
+const OVER = 10_000_000;
+const NOTICE = 'This browser’s storage is full';
+
+async function filled(t) {
+  const page = await chrome.page(t);
+  await page.init('() => { globalThis.sliccKernelDebug = true; }');
+  await page.goto('/');
+  await ready(page, undefined, { tools: false });
+  const { origin } = new URL(chrome.url);
+  const quota = (quotaSize) => page.send('Storage.overrideQuotaForOrigin', { origin, quotaSize });
+  t.after(() => quota().catch(() => undefined));
+  return {
+    page,
+    room: () => quota(),
+    async full() {
+      const usage = await page.evaluate(async () => (await navigator.storage.estimate()).usage);
+      await quota(usage - OVER);
+    },
+  };
+}
+
+const told = (page) =>
+  page.evaluate(() =>
+    document
+      .querySelector('slicc-app')
+      .model.notices.list()
+      .map(({ title }) => title)
+  );
+
+test('when the browser’s storage is full, SLICC starts the installed version from its address and after a reload, says so, and root can delete files', async (t) => {
+  const { page, room, full } = await filled(t);
+  const run = async (line) => {
+    await page.until(() => typeof globalThis.sliccKernelClient === 'function');
+    return page.evaluate(async (line) => {
+      const client = await globalThis.sliccKernelClient();
+      const { status } = await client.run(['bash', '-c', line], { cwd: '/' });
+      await client.close();
+      return status;
+    }, line);
+  };
+  assert.equal(await run('for n in 1 2; do head -c 1000000 /dev/zero > /root/$n; done'), 0);
+  await full();
+  for (const [n, start] of [
+    [1, () => page.goto('/')],
+    [2, () => page.reload()],
+  ]) {
+    await start();
+    await ready(page, undefined, { tools: false });
+    await page.until(
+      (title) =>
+        document
+          .querySelector('slicc-app')
+          .model.notices.list()
+          .some((notice) => notice.title === title),
+      NOTICE
+    );
+    assert.equal(await run(`rm /root/${n}`), 0);
+  }
+  await room();
+  await page.goto('/');
+  await ready(page, undefined, { tools: false });
+  assert.equal(await run('[ ! -e /root/1 ] && [ ! -e /root/2 ] && echo new > /root/new'), 0);
+  assert.ok(!(await told(page)).includes(NOTICE));
+});
+
+test('when the browser’s storage is full and the installed version isn’t complete, the BIOS says so and what to do, and Try again starts SLICC once there is room', async (t) => {
+  const { page, room, full } = await filled(t);
+  await page.evaluate(async () => {
+    let dir = await navigator.storage.getDirectory();
+    for (const part of ['var', 'lib', 'slicc']) dir = await dir.getDirectoryHandle(part);
+    await dir.removeEntry('pnpm-lock.yaml');
+  });
+  await full();
+  await page.goto('/');
+  await page.until(() => document.querySelector('.splash')?.dataset.state === 'failed');
+  const shown = await page.evaluate(() => {
+    const step = document.querySelector('[data-step][data-state="failed"]');
+    return {
+      step: step.querySelector('output').value,
+      detail: document.querySelector('.detail').textContent,
+      retry: [...document.querySelectorAll('.retry')].every((button) => !button.hidden),
+    };
+  });
+  const sentence =
+    'This browser’s storage is full, so SLICC can’t start. Your files are still here. Make room outside SLICC, for example by deleting files on this device, then reload.';
+  assert.deepEqual(shown, { step: sentence, detail: sentence, retry: true });
+  await room();
+  await page.evaluate(() => document.querySelector('.diagnostics .retry').click());
+  await ready(page, undefined, { tools: false });
+});

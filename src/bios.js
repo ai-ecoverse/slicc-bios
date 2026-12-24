@@ -1,4 +1,5 @@
 import { activated } from './seed/activate.js';
+import { fullStorage } from './seed/full.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
 import { STUCK_MS as STUCK } from './seed/limits.js';
 import { neverCached } from './seed/site.js';
@@ -60,7 +61,8 @@ function connect() {
     if (!call) return;
     if ('progress' in data) return call.progress(data.progress);
     calls.delete(data.id);
-    if ('error' in data) call.reject(new Error(data.error));
+    if ('error' in data)
+      call.reject(Object.assign(new Error(data.error), { name: data.name ?? 'Error' }));
     else call.resolve(data.result);
   };
   const ask = (op, args, progress = () => {}) =>
@@ -129,6 +131,24 @@ function fixed(changed) {
     : '';
 }
 
+const KEEPS = ['packages', 'seed'];
+
+async function whole() {
+  const [{ RESTORE, usable }, { openIntegrity }, { opfsReader }] = await Promise.all([
+    import('./sw/offline.js'),
+    import('./sw/integrity.js'),
+    import('./sw/opfs.js'),
+  ]);
+  if (new URLSearchParams(location.search).has(RESTORE)) return false;
+  return usable({ ledger: await openIntegrity(), read: opfsReader() });
+}
+
+async function orInstalled(name, error) {
+  if (!KEEPS.includes(name) || !fullStorage(error) || !(await whole().catch(() => false)))
+    throw error;
+  return 'the browser’s storage is full, so SLICC keeps the installed version';
+}
+
 async function step(name, task) {
   const item = document.querySelector(`[data-step="${name}"]`);
   const output = item.querySelector('output');
@@ -151,11 +171,11 @@ async function step(name, task) {
       said = performance.now();
       output.value = text;
       splash.report(name, text, counted);
-    });
+    }).catch((error) => orInstalled(name, error));
   } catch (error) {
     item.dataset.state = 'failed';
-    output.value = error.message;
-    splash.fail(name, error.message);
+    output.value = fullStorage(error) ?? error.message;
+    splash.fail(name, output.value);
     throw error;
   } finally {
     clearInterval(beat);
@@ -265,6 +285,12 @@ async function installSeed({ files, sources }) {
   return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
 }
 
+const SHARED = {
+  'kernel-worker-policy.js': '../sw/kernel-worker-policy.js',
+  'semver.js': '../sw/semver.js',
+  'seven-rule.js': '../sw/seven-rule.js',
+};
+
 await step('seed', async () => {
   const files = [
     'activate.js',
@@ -298,6 +324,7 @@ await step('seed', async () => {
     'followers.js',
     'forward.js',
     'frames.js',
+    'full.js',
     'guard.js',
     'guard-cookies.js',
     'guard-documents.js',
@@ -410,14 +437,7 @@ await step('seed', async () => {
     'vault.js',
     'writers.js',
   ];
-  return installSeed({
-    files,
-    sources: {
-      'kernel-worker-policy.js': '../sw/kernel-worker-policy.js',
-      'semver.js': '../sw/semver.js',
-      'seven-rule.js': '../sw/seven-rule.js',
-    },
-  });
+  return installSeed({ files, sources: SHARED });
 });
 
 const root = new URL('/', import.meta.url);

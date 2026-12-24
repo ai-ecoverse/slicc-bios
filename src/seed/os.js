@@ -43,6 +43,7 @@ import { firmware, linkOsRelease, releaseOf } from './firmware.js';
 import { certificate, deviceName, dropCertificate, hubClient } from './follow.js';
 import { createFollowers } from './followers.js';
 import { createForwarder, createScrubForwarder } from './forward.js';
+import { fullStorage } from './full.js';
 import { closeAtStart } from './guest-folders.js';
 import { clearHandOff } from './handoff.js';
 import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
@@ -64,6 +65,7 @@ import {
   holdComposer,
   LAUNCHING,
   mirrorHold,
+  NO_ROOM,
   reportRepairs,
   reportStopped,
   startingLine,
@@ -1136,6 +1138,14 @@ async function setUpUsers(kernel) {
   return cone;
 }
 
+async function installProfiles() {
+  await installProfile(root, { text, write }).catch((error) => {
+    if (fullStorage(error)) notices.show(NO_ROOM, () => {});
+    console.warn(`login profile: ${error.message}`);
+  });
+  await installLeaseCommand(root, kernel, write);
+}
+
 async function own() {
   const workers = choosing ?? chooseWorkers();
   folders = createFolders({
@@ -1232,9 +1242,7 @@ async function own() {
       busy: (path) => installing(kernel, path),
     }).catch((error) => console.warn(`protect watch: ${error.message}`));
   }
-  await installProfile(root, { text, write })
-    .catch((error) => console.warn(`login profile: ${error.message}`))
-    .then(() => installLeaseCommand(root, kernel, write));
+  await installProfiles();
   if (mode !== 'off') {
     await installCommand(root, kernel, write).catch((error) =>
       console.warn(`slicc-denials: ${error.message}`)
