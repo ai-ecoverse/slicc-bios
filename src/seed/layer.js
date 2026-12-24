@@ -270,6 +270,28 @@ export async function unfinished(root, { state }) {
 
 const record = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const told = new Set();
+
+export async function stored(root, path) {
+  const text = await strict(root, path).catch(() => undefined);
+  if (text === null) return { text, value: null, lost: false };
+  const value = parse(text ?? null);
+  const lost = !record(value);
+  if (!lost) told.delete(path);
+  return { text: text ?? null, value: lost ? null : value, lost };
+}
+
+export function leave(path) {
+  if (told.has(path)) return;
+  told.add(path);
+  console.warn(
+    `SLICC can't read /${path}, so it leaves it as it is and looks again at the next check.`
+  );
+}
+
+const UNCHANGED = (path) =>
+  `SLICC can't read /${path}, so it changed nothing. Try again, or fix or move that file in the terminal.`;
+
 const usable = (entry) =>
   record(entry) && typeof entry.spec === 'string' && FIELDS.includes(entry.field);
 
@@ -307,18 +329,31 @@ async function relaxed(kernel, root, project, report, to, lock, certs) {
   return `Needs ${found.join(', ')}, which SLICC hasn't tested. SLICC went back to its own versions.`;
 }
 
+async function look(root, { folder, state }) {
+  const receipt = await text(root, `${state}/pnpm-lock.yaml`);
+  const manifest = await stored(root, `${folder}/package.json`);
+  const user = await stored(root, `${state}/user.json`);
+  const pending = await unfinished(root, { state });
+  if (pending) return { receipt, manifest, user, pending };
+  if (user.lost) leave(`${state}/user.json`);
+  const stays = receipt !== null && !enforced();
+  if (stays && manifest.lost) leave(`${folder}/package.json`);
+  const left = stays && (manifest.lost || user.lost);
+  return { receipt, manifest, user, pending, kept: user.lost, left };
+}
+
 async function inspect(root, project, force) {
   const { folder, state } = project;
   const lock = await source(project, 'pnpm-lock.yaml');
-  const receipt = await text(root, `${state}/pnpm-lock.yaml`);
-  const currentText = await text(root, `${folder}/package.json`);
-  const saved = sealed(readLayer(await text(root, `${state}/user.json`)));
+  const { receipt, manifest, user, pending, kept, left } = await look(root, project);
+  if (left) return null;
+  const currentText = manifest.text;
+  const saved = sealed(layerOf(user.value ?? {}));
   const changed = lock !== receipt;
-  const pending = await unfinished(root, project);
   const broken = receipt !== null && (await text(root, `${folder}/pnpm-lock.yaml`)) === null;
   const asked = changed || force || pending || broken || Boolean(saved.pending);
   if (!asked && seen.get(folder) === currentText) return null;
-  const current = parse(currentText);
+  const current = manifest.value;
   const recordedBase = await text(root, `${state}/package.json`);
   const baseText =
     changed || pending || recordedBase === null
@@ -348,6 +383,7 @@ async function inspect(root, project, force) {
     layer,
     refused,
     due,
+    kept,
   };
 }
 
@@ -405,14 +441,14 @@ export async function apply(root, project, options = {}) {
   if (!found) return false;
   const { layer, refused, baseText } = found;
   if (!found.due) {
-    await write(root, `${state}/user.json`, json(layer));
+    if (!found.kept) await write(root, `${state}/user.json`, json(layer));
     if (found.recordedBase === null) await write(root, `${state}/package.json`, baseText);
     seen.set(folder, found.currentText);
     return false;
   }
   const { wanted, error } = await install(root, project, found, { ...options, report });
   const kept = error ? { ...layer, error } : { add: layer.add, pin: layer.pin };
-  await write(root, `${state}/user.json`, json(kept));
+  if (!found.kept) await write(root, `${state}/user.json`, json(kept));
   await write(root, `${state}/package.json`, baseText);
   await write(root, `${state}/applied.json`, wanted);
   await write(root, `${state}/pnpm-lock.yaml`, found.lock);
@@ -430,8 +466,14 @@ export async function edit(root, project, name = null) {
     if (!names.length) return;
     throw Object.assign(new Error(PENDING(folder)), { plain: PENDING(folder), pending: true });
   }
-  const layer = readLayer(await text(root, `${state}/user.json`));
-  const base = parse(await text(root, `${state}/package.json`)) ?? {};
+  const paths = [`${state}/user.json`, `${state}/package.json`];
+  const [user, recorded] = await Promise.all(paths.map((path) => stored(root, path)));
+  if (user.lost || recorded.lost) {
+    const plain = UNCHANGED(paths[user.lost ? 0 : 1]);
+    throw Object.assign(new Error(plain), { plain, pending: true });
+  }
+  const layer = layerOf(user.value ?? {});
+  const base = recorded.value ?? {};
   for (const one of names) {
     delete layer.add[one];
     delete layer.pin[one];
