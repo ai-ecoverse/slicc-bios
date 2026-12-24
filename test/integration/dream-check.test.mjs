@@ -283,11 +283,15 @@ test('the dream check compares notes line by line with the folder and the saved 
     `done\tcone\tkb ${root}\t2026-12-23T00:00:00.000Z\tFiled.`,
     `saved\tkb ${root}\t2026-12-23T00:00:00.000Z\t${dir}`,
     'saved\tkb /srv/other\t2026-12-23T00:00:00.000Z\t/elsewhere',
-    'Each has the old files. To get one back: sudo cat <saved folder>/files/<file> > <knowledge base>/<file>. They stay for 30 days.',
+    "Each has the old files. To get one back, run this in the cone's terminal: saved='<saved folder>' kb='<knowledge base>' file='<file>'; sudo cat -- \"$saved/files/$file\" > \"$kb/$file\"",
+    'They stay for 30 days.',
   ].join('\n');
   assert.deepEqual(savedFolders(listing, root), [dir]);
   const command = restoring(listing, { dir, root, path: 'a.md' });
-  assert.equal(command, `sudo cat ${dir}/files/a.md > ${root}/a.md`);
+  assert.equal(
+    command,
+    `saved='${dir}' kb='${root}' file='a.md'; sudo cat -- "$saved/files/$file" > "$kb/$file"`
+  );
   assert.equal(restoring('no dreams yet', { dir, root, path: 'a.md' }), null);
   for (const theme of ['garden', 'harbour']) {
     const made = notes(theme);

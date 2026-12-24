@@ -124,7 +124,7 @@ export function savedFolders(listing, root) {
 }
 
 export function restoring(listing, { dir, root, path }) {
-  const [, command] = /To get one back: (.+?)\. They stay/.exec(listing) ?? [];
+  const [, command] = /To get one back, [^:]+: (.+)\n/.exec(listing) ?? [];
   if (!command) return null;
   return command
     .replaceAll('<saved folder>', dir)
