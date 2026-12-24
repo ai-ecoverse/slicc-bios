@@ -174,7 +174,7 @@ test('the real slicc CLI lists its folders on its device row, and Mount and Ejec
   assert.deepEqual(
     await shell(
       page,
-      '{ id -un && cd /mnt/ref-node/proj/sub && stat -c %U . && echo from root > new.txt && mkdir deep && cp new.txt deep/copy.txt; }',
+      '(id -un && cd /mnt/ref-node/proj/sub && stat -c %U . && echo from root > new.txt && mkdir deep && cp new.txt deep/copy.txt)',
       'row-root'
     ),
     { code: '0', out: 'root\ncone' }
