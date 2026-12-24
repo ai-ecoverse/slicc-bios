@@ -99,7 +99,13 @@ function linkedComputer(files, top) {
 export async function shareNode(t, { files = {}, storage, top } = {}) {
   const { link, hostfs } = linkedComputer(files, top);
   const kernel = await createNodeKernel({ users: 'enforce', hostfs });
-  t.after(() => kernel.terminate());
+  const clients = [];
+  const closing = [];
+  t.after(async () => {
+    for (const close of closing.reverse()) await close();
+    for (const client of clients) await client.close({ kill: true }).catch(() => {});
+    await kernel.terminate();
+  });
   for (const at of PROGRAMS)
     for (const { header, data } of await unpackTar(gunzipSync(await download(lock[at].resolved))))
       if (header.type === 'file')
@@ -130,13 +136,7 @@ export async function shareNode(t, { files = {}, storage, top } = {}) {
   const supports = (name) => name === 'mounts-agents-only' || source.supports(name);
   const channel = new MessageChannel();
   serveAdmin(channel.port1, { ...source, supports });
-  const clients = [];
-  const closing = [];
-  t.after(async () => {
-    for (const close of closing.reverse()) await close();
-    for (const client of clients) await client.close({ kill: true }).catch(() => {});
-    channel.port1.close();
-  });
+  closing.push(() => channel.port1.close());
   const host = await start(
     { fetch, location: { origin: 'https://slicc.test' }, addEventListener() {} },
     Promise.resolve({ kernel: await kernel.connect(), admin: channel.port2 }),
