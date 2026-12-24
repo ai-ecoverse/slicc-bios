@@ -5,13 +5,14 @@ import { argv, env } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { serve, launch as start } from '@ai-ecoverse/slicc-shared-web/harness';
 import { OS_RELEASE, osRelease } from '../../edge/release.mjs';
+import { withCandidate } from './candidate.mjs';
 import { startFakeGitHub } from './fake-github.mjs';
 import { startFakeVault } from './fake-vault.mjs';
 import { fixtureFont } from './fixture-font.mjs';
 import { withoutDeprecations } from './npm-docs.mjs';
 
 env.SLICC_CDP_PORTS ??= '9300-9309';
-globalThis.fetch = withoutDeprecations(globalThis.fetch);
+globalThis.fetch = withCandidate(withoutDeprecations(globalThis.fetch));
 
 export const FONT_FACES = [
   ['Regular', 400],
