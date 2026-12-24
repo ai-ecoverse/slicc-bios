@@ -500,6 +500,10 @@ export function createFollow({
       void run();
     },
     session: () => session,
+    wake() {
+      attempts = 0;
+      for (const wake of [...stop]) wake();
+    },
     async open(meta) {
       if (!session) throw failure('ENOTCONN: not following anyone right now');
       return session.open(meta);

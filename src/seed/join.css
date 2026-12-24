@@ -42,6 +42,11 @@ sp-theme {
   text-align: center;
 }
 
+[data-seat-again] {
+  margin: 1.5rem auto 0;
+  text-align: center;
+}
+
 [hidden] {
   display: none;
 }
