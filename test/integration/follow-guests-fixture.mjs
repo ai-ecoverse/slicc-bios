@@ -6,6 +6,7 @@ import { agentUp, connectAccount, listsAccount, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { model, startHub } from './fake-hub.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
+import { rtcSeen, traceRtc } from './rtc-trace.mjs';
 import { shoot } from './shots.mjs';
 
 export const KEY = 'dummy-bedrock-key-0000';
@@ -205,6 +206,8 @@ export async function startPair(t, { init } = {}) {
   t.after(() => hub.close());
   const owner = await owners.page(t);
   const guest = await guests.page(t);
+  await owner.init(traceRtc);
+  await guest.init(traceRtc);
   await owner.init(deep);
   await owner.init(() => {
     globalThis.sliccKernelDebug = true;
@@ -245,6 +248,21 @@ export async function joined(guest) {
       );
     });
 }
+
+export const guestBack = (guest, owner) =>
+  guest
+    .within(60000, () => {
+      const chat = document.querySelector('slicc-chat');
+      return !chat.hidden && chat.model?.seat?.label === 'Anna';
+    })
+    .catch(async (error) => {
+      const state = await guest.evaluate(
+        () => document.querySelector('[data-seat-state]')?.textContent
+      );
+      throw new Error(
+        `the guest never came back: ${error.message}\nstate: ${state}\nseats: ${JSON.stringify(await seats(owner))}\nguest's WebRTC: ${await rtcSeen(guest)}\nowner's WebRTC: ${await rtcSeen(owner)}`
+      );
+    });
 
 export const seats = (page) =>
   page.evaluate(() =>
