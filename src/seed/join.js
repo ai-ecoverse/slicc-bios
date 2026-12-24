@@ -10,7 +10,11 @@ export const SEAT_KEY = 'slicc-os.seat';
 export const REFUSED = 'This guest link isn’t valid any more.';
 export const CONNECTING = 'Connecting to the host…';
 export const WAITING = 'Waiting for the owner…';
+export const TRYING = 'Couldn’t connect to the host. Trying again…';
+export const LOST = 'Couldn’t connect to the host. SLICC there may be closed or offline.';
 export const RETRY_MS = 2_000;
+export const LATE_MS = 30_000;
+export const PAUSES = [2, 4, 8, 15, 30, 30, 30, 30, 30, 30].map((seconds) => seconds * 1_000);
 const NOWHERE = { setItem() {}, removeItem() {} };
 
 export function takeSeat({
@@ -60,8 +64,10 @@ export function joinSeat({
   kept,
   show,
   say,
+  onAgain = () => undefined,
   post,
   makePeer,
+  following = createFollow,
   prepare = async () => undefined,
   connect = (open) => followGuest(open),
   create = async (connection) => unlabeled((await loadChat()).createAgentModel(connection, {})),
@@ -70,7 +76,7 @@ export function joinSeat({
   timers = globalThis,
   tab = crypto.randomUUID(),
 }) {
-  const follow = createFollow({
+  const follow = following({
     kept,
     storage: NOWHERE,
     post,
@@ -85,24 +91,51 @@ export function joinSeat({
   let again = false;
   let over = false;
   let waiting = false;
+  let lost = false;
+  let failures = 0;
   let retry = null;
+  let late = null;
+  const tell = () => {
+    if (waiting) say(WAITING);
+    else if (failures === 0) say(CONNECTING);
+    else say(lost ? LOST : TRYING, true);
+  };
   const drop = () => {
     const old = connection;
     connection = null;
     show(null);
     void old?.close().catch(() => undefined);
   };
+  const calm = () => {
+    timers.clearTimeout(retry);
+    timers.clearTimeout(late);
+    retry = null;
+    late = null;
+  };
   const refuse = (text) => {
     over = true;
-    timers.clearTimeout(retry);
+    calm();
     storage.removeItem(SEAT_KEY);
     drop();
     say(text);
     void follow.leave();
   };
-  const later = () => {
+  const later = (ms) => {
     timers.clearTimeout(retry);
-    retry = timers.setTimeout(sync, RETRY_MS);
+    retry = timers.setTimeout(() => {
+      retry = null;
+      void sync();
+    }, ms);
+  };
+  const apart = () => {
+    waiting = false;
+    lost = false;
+    failures = Math.min(failures, 1);
+    late ??= timers.setTimeout(() => {
+      late = null;
+      failures ||= 1;
+      tell();
+    }, LATE_MS);
   };
   async function join() {
     await prepare();
@@ -119,33 +152,39 @@ export function joinSeat({
     void joined.closed.then(() => {
       if (connection !== joined || over) return;
       drop();
-      say(CONNECTING);
-      later();
+      tell();
+      later(RETRY_MS);
     });
   }
-  const reached = () => {
-    const session = follow.session();
-    if (!session) waiting = false;
-    say(waiting ? WAITING : CONNECTING);
-    return Boolean(session);
-  };
   const failed = (error) => {
+    if (error?.code === 'EVERSION') return refuse(error.message);
+    if (error?.code === 'EACCES') return refuse(REFUSED);
     waiting = error?.code === SEAT_HELD;
-    if (waiting) say(WAITING);
-    if (error?.code === 'EVERSION') refuse(error.message);
-    else if (error?.code === 'EACCES') refuse(REFUSED);
-    else later();
+    if (waiting) later(RETRY_MS);
+    else {
+      lost = failures === PAUSES.length;
+      if (!lost) later(PAUSES[failures++]);
+    }
+    tell();
   };
   async function sync() {
     if (busy) again = true;
     if (over || busy) return;
     if (follow.status().link === 'failed') return refuse(REFUSED);
-    if (connection && !follow.session()) drop();
-    if (connection || !reached()) return;
+    const session = follow.session();
+    if (connection && !session) drop();
+    if (connection) return;
+    if (session) {
+      timers.clearTimeout(late);
+      late = null;
+    } else apart();
+    tell();
+    if (!session || lost || retry !== null) return;
     busy = true;
     try {
       await join();
       waiting = false;
+      failures = 0;
     } catch (error) {
       failed(error);
     } finally {
@@ -156,6 +195,15 @@ export function joinSeat({
       await sync();
     }
   }
+  onAgain(() => {
+    if (over || connection) return;
+    calm();
+    lost = false;
+    failures = 0;
+    tell();
+    follow.wake();
+    void sync();
+  });
   follow.on(() => void sync());
   follow.start();
   void sync();
@@ -170,6 +218,7 @@ export function seatPage(
   const sp = doc.querySelector('sp-theme');
   const chat = doc.querySelector('slicc-chat');
   const state = doc.querySelector('[data-seat-state]');
+  const again = doc.querySelector('[data-seat-again]');
   const color = () => {
     const name = media?.matches ? 'dark' : 'light';
     theme.className = `swc-theme swc-theme--sizeM swc-theme--${name}`;
@@ -183,10 +232,13 @@ export function seatPage(
       if (model) chat.model = model;
       chat.hidden = !model;
       state.hidden = Boolean(model);
+      if (model) again.hidden = true;
     },
-    say(text) {
-      state.textContent = text;
+    onAgain: (run) => again.addEventListener('click', run),
+    say(text, offered = false) {
+      if (state.textContent !== text) state.textContent = text;
       state.hidden = false;
+      again.hidden = !offered;
       chat.hidden = true;
     },
   };
