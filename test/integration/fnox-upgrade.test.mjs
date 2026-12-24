@@ -92,8 +92,9 @@ test('policy seeding preserves root contents and existing metadata across reload
   assert.match(initial.out, /\n0 644$/);
   const appended = await sh(page, "printf 'DOCK_NOTE = 1\\n' >> /etc/fnox/config.toml", 'append');
   assert.equal(appended.code, '0', appended.out);
-  const expected = { code: '0', out: '0 0 755 directory\n0 0 644 regular file\n1' };
-  assert.deepEqual(await modes(page, 'appended'), expected);
+  const seeded = (folder) => ({ code: '0', out: `${folder} directory\n0 0 644 regular file\n1` });
+  assert.deepEqual(await modes(page, 'appended'), seeded('0 0 755'));
+  const expected = seeded('0 899 705');
   await page.reload();
   await ready(page);
   assert.deepEqual(await modes(page, 'kept'), expected);

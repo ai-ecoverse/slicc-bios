@@ -3,16 +3,26 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { createNodeKernel, fetchTransport, memoryRoot } from '@ai-ecoverse/slicc-kernel/node';
+import {
+  attachKernel,
+  createNodeKernel,
+  fetchTransport,
+  memoryRoot,
+} from '@ai-ecoverse/slicc-kernel/node';
 import { packTar, unpackTar } from 'modern-tar';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { closeAtStart, GUESTS_GID } from '../../src/seed/guest-folders.js';
 import { text, write } from '../../src/seed/update.js';
 import { createUserPackages } from '../../src/seed/user.js';
 
 const REGISTRY = 'https://registry.npmjs.org/';
 const PUBLISHED = '2026-01-01T00:00:00.000Z';
 const MANIFEST = 'opt/user/package.json';
-const BASE = ['@ai-ecoverse/wasi-pnpm', '@ai-ecoverse/wasm-coreutils'];
+const BASE = [
+  '@ai-ecoverse/wasi-pnpm',
+  '@ai-ecoverse/wasm-coreutils',
+  '@ai-ecoverse/wasm-findutils',
+];
 
 const locked = JSON.parse(
   await readFile(new URL('../../src/packages/package-lock.json', import.meta.url), 'utf8')
@@ -61,7 +71,7 @@ const optional = (root, names) =>
     })
   );
 
-async function world(dependencies, npm = {}, prepare = async () => {}) {
+async function world(dependencies, npm = {}, prepare = async () => {}, users = 'off') {
   const root = memoryRoot();
   const downloads = [];
   const answer = async (url) => {
@@ -76,7 +86,7 @@ async function world(dependencies, npm = {}, prepare = async () => {}) {
   await write(root, MANIFEST, JSON.stringify({ name: 'mine', private: true, dependencies }));
   const kernel = await createNodeKernel({
     root,
-    users: 'off',
+    users,
     network: { transport: fetchTransport({ fetch: answer }) },
   });
   kernels.push(kernel);
@@ -97,7 +107,7 @@ async function world(dependencies, npm = {}, prepare = async () => {}) {
     });
     assert.equal(status, 0, stdout + stderr);
   };
-  await prepare({ root, terminal });
+  await prepare({ root, terminal, kernel });
   await yours.tidy();
   return {
     root,
@@ -300,4 +310,29 @@ test('an optional package Retry can’t install says why, also after the next ch
   npm.withoutTarball = [];
   await act('gone', 'retry');
   assert.deepEqual(await rows(), { ...left, gone: installed });
+});
+
+test('installing keeps your packages readable for cones and closed to guests', async () => {
+  const seen = async (run, path) => (await run('stat', '-c', '%g %a', path)).stdout.trim();
+  for (const [closes, top] of [
+    [true, `${GUESTS_GID} 705`],
+    [false, '0 755'],
+  ]) {
+    const { root, act, run, rows } = await world(
+      { good: '^1.0.0' },
+      {},
+      ({ kernel }) => closes && closeAtStart(kernel, attachKernel, assert.fail),
+      'enforce'
+    );
+    assert.equal(await seen(run, '/opt/user'), top);
+    await optional(root, ['lost']);
+    assert.equal((await run('chmod', 'o-rx', '/opt/user', 'package.json')).status, 0);
+    assert.equal((await run('ln', '-s', '/root', '/opt/user/link')).status, 0);
+    await act('lost', 'retry');
+    assert.deepEqual(await rows(), { good: installed, lost: installed });
+    assert.equal(await seen(run, '/opt/user'), top);
+    assert.equal(await seen(run, '/opt/user/package.json'), '0 644');
+    assert.equal(await seen(run, '/opt/user/node_modules/lost/package.json'), '0 644');
+    assert.equal(await seen(run, '/root'), '0 700');
+  }
 });

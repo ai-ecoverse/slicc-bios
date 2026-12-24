@@ -1,11 +1,12 @@
 import { attachKernel, createNodeKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel/node';
-import { GUESTS, GUESTS_GID } from '../../src/seed/guests.js';
+import { closeAtStart } from '../../src/seed/guest-folders.js';
 import { createFolders, mountOpts } from '../../src/seed/mounts.js';
 import { agentTag } from '../../src/seed/tags.js';
 import { deviceGroups, joinCone, kernelSource } from '../../src/seed/users.js';
 import { memoryStorage } from './crest-folders-fixture.mjs';
 import { memoryFolder } from './fake-crest.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
+import { addPackage } from './security-guest-user-fixture.mjs';
 
 const KEY = '0123456789';
 export const GUEST = `guest-${KEY}`;
@@ -95,7 +96,8 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
   for (const name of ['cone', 'cone-2', 'scoop-a', 'ada']) await kernel.users.add({ name });
   await deviceGroups(kernel);
   await joinCone(kernel);
-  await kernel.groups.add(GUESTS, { gid: GUESTS_GID });
+  await addPackage(kernel, 'wasm-coreutils', ['chgrp', 'chmod']);
+  await closeAtStart(kernel, attachKernel);
   const commands = Object.fromEntries(
     Object.keys(PROGRAMS).map((name) => [name, { abi: 'js', module: `${name}.mjs` }])
   );
@@ -114,7 +116,13 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
   const { uid, gid } = (await kernel.users.list()).find(({ name }) => name === 'cone');
   Object.assign(ids, { uid, gid });
   await files(['mkdir', '/mnt', {}], ['chown', '/mnt', 0, gid], ['chmod', '/mnt', 0o750]);
-  for (const path of ['/mnt/laptop', '/mnt/laptop/docs', '/mnt/picked', '/srv', '/srv/docs'])
+  for (const path of [
+    '/mnt/laptop',
+    '/mnt/laptop/docs',
+    '/mnt/picked',
+    '/usr/srv',
+    '/usr/srv/docs',
+  ])
     await files(['mkdir', path, { mode: 0o755 }], ['chmod', path, 0o755]);
   const model = { files: { on() {}, list: async () => [], changes: () => [] } };
   const { files: panel } = await folders.attach(kernel, model);
