@@ -4,6 +4,7 @@ import { actPackage, boot, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { fakeCatalog } from './fake-catalog.mjs';
 import { fakeNtfy, WASI_NTFY } from './fake-ntfy.mjs';
+import { textOf } from './written.mjs';
 
 const HOST = 'ntfy.example.test';
 const QUIET = 50;
@@ -31,23 +32,10 @@ const row = (page, id) =>
     id
   );
 
-const read = (page, path) =>
-  page.evaluate(async (path) => {
-    let dir = await navigator.storage.getDirectory();
-    const names = path.split('/');
-    const name = names.pop();
-    try {
-      for (const part of names) dir = await dir.getDirectoryHandle(part);
-      return await (await (await dir.getFileHandle(name)).getFile()).text();
-    } catch {
-      return null;
-    }
-  }, path);
-
 async function lines(page, path, count, ms, why) {
   const deadline = Date.now() + ms;
   for (;;) {
-    const text = (await read(page, path)) ?? '';
+    const text = (await textOf(page, path)) ?? '';
     const found = text.split('\n').filter(Boolean);
     if (found.length >= count) return found;
     if (Date.now() > deadline)
@@ -121,7 +109,7 @@ describe('ntfy installs from the catalog and talks to an ntfy server from seven:
     assert.equal(sent.length, 1);
     assert.equal(sent[0].message, 'hello from seven');
     assert.equal(sent[0].title, 'Greeting');
-    const polled = json(await read(page, 'home/ntfy-poll.json')).filter(
+    const polled = json(await textOf(page, 'home/ntfy-poll.json')).filter(
       (message) => message.event === 'message'
     );
     assert.deepEqual(

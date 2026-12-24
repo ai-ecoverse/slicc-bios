@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after } from 'node:test';
 import { run } from './bios.mjs';
 import { devtools as boundPort, debuggerUrl, launch } from './chrome.mjs';
+import { written } from './written.mjs';
 
 export const chrome = await launch({
   args: ['--remote-allow-origins=*', '--host-resolver-rules=MAP *.frame.test 127.0.0.1'],
@@ -42,14 +43,7 @@ export async function opfsFile(page, path) {
 export async function shell(page, name, command, ms) {
   const file = `/tmp/${name}`;
   await run(page, `{ ${command}; } > ${file} 2>&1; echo $? > ${file}.exit`);
-  const code = await page.within(
-    ms,
-    async (name) => {
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('tmp');
-      return (await (await (await dir.getFileHandle(`${name}.exit`)).getFile()).text()).trim();
-    },
-    name
-  );
+  const code = await written(page, `${file}.exit`, ms);
   return { code: Number(code), out: (await opfsFile(page, file)).toString().trim() };
 }
 

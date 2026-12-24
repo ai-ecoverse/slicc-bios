@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { boot, ready, run } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { follower, model, startHub } from './fake-hub.mjs';
+import { textOf, written } from './written.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -103,17 +104,8 @@ test('SLICC leads a tray: the toolbar and peer see the same name, rotation moves
     page,
     "curl -s --noproxy '*' http://far.slicc.internal:8080/ > /home/far.txt; echo $? > /home/far.done"
   );
-  await page.until(async () => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return home.getFileHandle('far.done').then(
-      async (h) => (await h.getFile()).size > 0,
-      () => false
-    );
-  });
-  const far = await page.evaluate(async () => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return (await (await home.getFileHandle('far.txt')).getFile()).text();
-  });
+  await written(page, 'home/far.done');
+  const far = await textOf(page, 'home/far.txt');
   assert.equal(far.trim(), 'from far');
 
   await page.evaluate(() => {

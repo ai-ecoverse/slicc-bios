@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { boot, ready, run } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { textOf, written } from './written.mjs';
 
 const chrome = await launch();
 after(() => chrome.close());
@@ -117,25 +118,13 @@ const rows = (page) =>
       .sort()
   );
 
-const kernelFile = (page, name) =>
-  page.evaluate(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return (await (await home.getFileHandle(name)).getFile()).text();
-  }, name);
-
 async function curl(page, host, name) {
   await run(
     page,
     `curl -s --noproxy '*' --max-time 10 http://${host}:8080/ > /home/${name}.txt 2>&1; echo $? > /home/${name}.done`
   );
-  await page.until(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return home.getFileHandle(`${name}.done`).then(
-      async (handle) => (await handle.getFile()).size > 0,
-      () => false
-    );
-  }, name);
-  return `${(await kernelFile(page, `${name}.done`)).trim()} ${(await kernelFile(page, `${name}.txt`)).trim()}`;
+  const done = await written(page, `home/${name}.done`);
+  return `${done.trim()} ${(await textOf(page, `home/${name}.txt`)).trim()}`;
 }
 
 async function linked(page, nonce, want) {

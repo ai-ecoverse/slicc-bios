@@ -4,6 +4,7 @@ import { after } from 'node:test';
 import { ready, run } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { startTailnet, tailnetWanted } from './tailnet.mjs';
+import { textOf, written } from './written.mjs';
 
 const dist = process.env.TAILSCALE_DIST;
 
@@ -23,19 +24,9 @@ after(() => chrome?.close());
 
 export const curled = async (page, url, name, command = `curl -s -o /home/${name}.txt ${url}`) => {
   await run(page, `${command}; echo $? > /home/${name}.done`);
-  await page.until(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return home.getFileHandle(`${name}.done`).then(
-      async (handle) => (await handle.getFile()).size > 0,
-      () => false
-    );
-  }, name);
-  return page.evaluate(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    const read = async (file) => (await (await home.getFileHandle(file)).getFile()).text();
-    const body = await read(`${name}.txt`).catch(() => '');
-    return { code: (await read(`${name}.done`)).trim(), body: body.trim() };
-  }, name);
+  const code = await written(page, `home/${name}.done`);
+  const body = (await textOf(page, `home/${name}.txt`)) ?? '';
+  return { code: code.trim(), body: body.trim() };
 };
 
 export const authKey = process.env.TS_AUTHKEY;
