@@ -54,6 +54,8 @@ test('a package whose shipped code the unit tests load from the root is pinned a
       `${name}: root ${root.devDependencies[name]}, base set ${base[name]}`
     );
   }
+  const agent = JSON.parse(await read('agent/package.json')).dependencies;
+  assert.equal(root.devDependencies[AGENT], agent[AGENT], `${AGENT}: root and /opt/agent`);
 });
 
 test('the pinned slicc-kernel satisfies every pinned package’s engines and peers', async () => {
