@@ -288,7 +288,11 @@ test('a failed installer ledger open is reported without caching the failed conn
     await port.onmessage({
       data: { id, op: 'install', args: { source: 'os', from: SRC.href, to: 'os/', files: [] } },
     });
-    assert.deepEqual(messages.at(-1), { id, error: 'ledger not available' });
+    assert.deepEqual(messages.at(-1), {
+      id,
+      error: 'ledger not available',
+      name: 'Error',
+    });
   }
   assert.equal(open.mock.callCount(), 2);
 });

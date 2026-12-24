@@ -163,6 +163,7 @@ export async function start({
   follow = () => import('./follow.js'),
   follower = () => import('./follower.js'),
   os = () => import('./os.js'),
+  full = () => import('./full.js'),
   fail = refused,
   check = filesState,
   doc = globalThis.document,
@@ -227,11 +228,15 @@ export async function start({
     }
     if (trip === 'os') forgetTrip(storage);
   } catch (error) {
-    if (trip === 'fresh' && osTripped(storage, entry, error))
+    const noRoom = await full().then(
+      ({ fullStorage }) => fullStorage(error),
+      () => null
+    );
+    if (!noRoom && trip === 'fresh' && osTripped(storage, entry, error))
       return go(`${await target()}?${RESTORE}${asked}`);
     hand.forgetHandOffs();
     console.error(error);
-    fail(undefined, undefined, explain(error, await check(), worker()));
+    fail(undefined, undefined, noRoom ?? explain(error, await check(), worker()));
   }
 }
 

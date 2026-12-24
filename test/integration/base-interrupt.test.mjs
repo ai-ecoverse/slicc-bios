@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { packTar } from 'modern-tar';
+import { fullStorage } from '../../src/seed/full.js';
 import { boot, eventually, installable, ready, watch } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
@@ -245,7 +246,8 @@ test('a base package whose write fails partway keeps the old lock, receipt and h
   const bios = await watch(page);
   await page.goto('/');
   const stopped = await page.within(5 * 60 * 1000, stage);
-  assert.deepEqual(stopped, { path: '/', failed: 'packages', output: REFUSED, retry: true });
+  const output = fullStorage({ name: 'QuotaExceededError' });
+  assert.deepEqual(stopped, { path: '/', failed: 'packages', output, retry: true });
   const failed = await installer('globalThis.baseInterrupt.writes');
   t.diagnostic(`fixture writes in the failed run: ${failed.join(', ')}`);
   assert.deepEqual(

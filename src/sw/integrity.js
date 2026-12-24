@@ -207,6 +207,7 @@ export function createIntegrity(connection) {
       using((db) =>
         done(db.transaction('files').objectStore('files').index('source').getAll(source))
       ),
+    recorded: () => all('files'),
     generation: async (tree) => (await get('trees', tree))?.generation ?? 0,
     tampered: async (now = Date.now()) =>
       (await all('tampered')).filter((entry) => due(entry, '/', now)).map(({ path }) => path),
