@@ -30,6 +30,18 @@ const paste = (page, text) =>
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const flat = (text) => text.replace(/\s+/g, '');
 
+async function sees(page, pattern, ms = 60000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const text = await screen(page);
+    const found = pattern.exec(text);
+    if (found) return found;
+    if (Date.now() > deadline)
+      throw new Error(`${pattern} never showed: ${text.replace(/\s+/g, ' ').slice(0, 1500)}`);
+    await pause(200);
+  }
+}
+
 async function times(page, count, key, ...modifiers) {
   for (let i = 0; i < count; i++) await page.press(key, ...modifiers);
 }
@@ -57,7 +69,7 @@ const STEPS = {
       await page.enter();
       await shows(page, 'end-42');
       const text = await screen(page);
-      return { whole, start: text.includes('start-2'), count: /^300\b/m.test(text) };
+      return { whole, start: text.includes('start-2'), count: /\s300\s/.test(text) };
     },
   'the same long line taken from history with Up, changed in its middle': async (page) => {
     await run(page, `echo ${LONG}; echo one-${answer}`);
@@ -70,10 +82,8 @@ const STEPS = {
     await page.insert(`; echo done-${answer}`);
     await page.enter();
     await shows(page, 'done-42');
-    return (await screen(page))
-      .split('\n')
-      .filter((line) => /^\S*42\s*$/.test(line))
-      .map((line) => line.trim());
+    const text = await screen(page);
+    return ['one-42', 'two', 'done-42'].map((one) => [one, text.split(one).length - 1]);
   },
   'Ctrl-W, Ctrl-U and Ctrl-Y': async (page) => {
     await page.insert('echo one two');
@@ -155,8 +165,7 @@ const STEPS = {
   },
   'a resized window while a long line is edited': async (page) => {
     await run(page, 'clear; echo "cols=$COLUMNS."');
-    await shows(page, 'cols=');
-    const before = /cols=(\d+)\./.exec(await screen(page))?.[1];
+    const [, before] = await sees(page, /cols=(\d+)\./);
     await page.insert(`printf %s ${LONG}`);
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 900,
@@ -174,10 +183,9 @@ const STEPS = {
     await page.insert(`; echo resized-${answer}`);
     await page.enter();
     await shows(page, 'resized-42');
-    const count = /^303\b/m.test(await screen(page));
+    const count = /\s303\s/.test(await screen(page));
     await run(page, 'clear; echo "size=$COLUMNS,$(stty size | cut -d " " -f 2)."');
-    await shows(page, 'size=');
-    const [, columns, stty] = /size=(\d+),(\d+)\./.exec(await screen(page)) ?? [];
+    const [, columns, stty] = await sees(page, /size=(\d+),(\d+)\./);
     await page.send('Emulation.clearDeviceMetricsOverride');
     await pause(2000);
     await focus(page);
@@ -218,17 +226,12 @@ const STEPS = {
   },
   'a cone’s interactive shell: its prompt, history and Ctrl-C': async (page) => {
     await run(page, 'clear; sudo -u cone bash -i');
-    await page.within(60000, () => {
-      const { dock } = document.querySelector('slicc-app');
-      const id = dock.api.panels
-        .map((panel) => panel.id)
-        .findLast((id) => id.startsWith('terminal:'));
-      return /\$ *$/.test(dock.content(id).screen.textContent.trimEnd());
-    });
-    const prompt = (await screen(page)).trim().split('\n').at(-1).trim();
+    await run(page, `echo up-${answer}`);
+    await sees(page, /up-42/);
+    const [, prompt] = await sees(page, /(\S+) echo up-/);
     await run(page, `echo "me=$(id -un) pwd=$PWD home=$HOME rc=$-"; echo cone-${answer}`);
     await shows(page, 'cone-42');
-    const me = /^me=.*/m.exec(await screen(page))?.[0].trim();
+    const [me] = await sees(page, /me=cone \S+ \S+ rc=\S+/);
     await run(page, 'clear');
     await times(page, 2, 'ArrowUp');
     await page.enter();
@@ -250,10 +253,10 @@ const STEPS = {
         `cp ~/.bashrc /tmp/rc-before 2>/dev/null; echo 'RC=rc-${answer}' >> ~/.bashrc; echo 'LOGIN=login-${answer}' > ~/.bash_profile; echo 'ALL=all-${answer}' > /etc/profile.d/probe.sh; clear`
       );
       await run(page, `bash -ic 'echo "i=$RC,$LOGIN,$ALL."'; bash -lc 'echo "l=$RC,$LOGIN,$ALL."'`);
-      await shows(page, 'l=');
-      const text = await screen(page);
+      const [, inner] = await sees(page, /i=([^$\s]*)\.\s/);
+      const [, login] = await sees(page, /l=([^$\s]*)\.\s/);
       await run(page, 'rm ~/.bash_profile /etc/profile.d/probe.sh');
-      return [/^i=.*/m.exec(text)?.[0].trim(), /^l=.*/m.exec(text)?.[0].trim()];
+      return [inner, login];
     },
 };
 

@@ -24,6 +24,7 @@ for (const version of [PUBLISHED, CANDIDATE])
       Object.entries(seen[version]).filter(([, said]) => /^FAILED/.test(said)),
       []
     );
+    console.log(`candidate: errors ${JSON.stringify(page.errors)}`);
     assert.deepEqual(page.errors, []);
   });
 
