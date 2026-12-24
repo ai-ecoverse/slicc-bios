@@ -6,6 +6,7 @@ import { connect, serve } from '@ai-ecoverse/slicc-shared-web/harness';
 import { chromium } from 'playwright-core';
 import { pipe } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdp.mjs';
 import manifest from '../../package.json' with { type: 'json' };
+import { ownCandidate } from './candidate.mjs';
 import { devtools } from './chrome.mjs';
 import { exerciseReceipt, requires, SetupFailure, setupStep } from './jerk-receipt-guest.mjs';
 import { provider } from './native-jerk-provider.mjs';
@@ -36,6 +37,7 @@ async function exercise(home, mode, version, digest) {
   });
   mark('zip-verified');
   const site = await setupStep('bios-site', () => serve({ aliases: [['/os/', 'src/seed/']] }));
+  await ownCandidate(site, origin);
   const tls = await setupStep('bios-site', () =>
     front({ url: new URL(site.url) }, { onlyHost: host, record: false })
   );

@@ -334,7 +334,7 @@ const RIGGED =
 async function job(change, { code = true } = {}) {
   const ci = await read('.github/workflows/ci.yml');
   const steps = ci.split('\n  lane:\n')[1].split('\n  ci:\n')[0];
-  const runs = [...steps.matchAll(/\n {6}(?:- |  )run: (.+)(?=\n)/g)].map(([, line]) => line);
+  const runs = [...steps.matchAll(/\n {6}(?:- | {2})run: (.+)(?=\n)/g)].map(([, line]) => line);
   assert.deepEqual(runs, [
     'git checkout --quiet --detach HEAD^1',
     'npm ci --ignore-scripts',

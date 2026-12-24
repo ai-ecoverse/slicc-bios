@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { after, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import manifest from '../../package.json' with { type: 'json' };
+import { TARBALL } from './candidate.mjs';
 import { launch } from './chrome.mjs';
 import { attach, CLI } from './cli.mjs';
 import { forwardPage } from './forward-page.mjs';
@@ -66,7 +67,7 @@ const listening = await new Promise((resolve) => {
 });
 after(() => site.close());
 
-const chrome = await launch({ vault: false, intercept: [] });
+const chrome = await launch({ vault: false, intercept: [TARBALL] });
 const vault = await realVault(new URL(chrome.url).origin, {
   version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
 });

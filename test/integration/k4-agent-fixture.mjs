@@ -1,5 +1,6 @@
 import { after } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { SCRIPT } from './candidate-zone.mjs';
 import { launch } from './chrome.mjs';
 import { eventFrame, fakeLlm } from './fake-llm.mjs';
 
@@ -51,6 +52,9 @@ function answer(body) {
   if (result === 'grant-1') return text('The harbor token reached the command.');
   if (sent.toolConfig?.tools?.length && said.includes('Use the harbor token'))
     return bash('grant-1', 'printenv HARBOR_TOKEN; printf "%s" "$HARBOR_TOKEN" | wc -c');
+  if (result === 'zone-1') return text('The zone came through.');
+  if (sent.toolConfig?.tools?.length && said.includes('Tell the zone'))
+    return bash('zone-1', `(\n${SCRIPT}\n) > /tmp/zone-agent 2>&1`);
   if (result === 'bytes-1') return text('The output came through.');
   if (sent.toolConfig?.tools?.length && said.includes('Show the bytes'))
     return bash(
