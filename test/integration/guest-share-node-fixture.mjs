@@ -168,7 +168,8 @@ export async function shareNode(t, { files = {}, storage, top } = {}) {
     gates: { messages: 'user', tools: 'user' },
   });
   if (opened.error) throw new Error(JSON.stringify(opened.error));
-  const { user, home } = await accountOf(SEAT);
+  const { user } = await accountOf(SEAT);
+  const home = `/home/${user}`;
   const port = createAgentModel(owner).guestFolders;
   port.list();
   const copy = (path) => port.list().find((folder) => folder.path === path);
