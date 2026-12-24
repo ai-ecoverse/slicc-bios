@@ -4,6 +4,7 @@ import { after, test } from 'node:test';
 import { boot, ready, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { startServeHub } from './fake-serve-hub.mjs';
+import { written } from './written.mjs';
 
 const chrome = await launch({ tools: false });
 after(() => chrome.close());
@@ -29,16 +30,6 @@ async function install(page) {
     }
   }, files);
 }
-
-const read = (page, name) =>
-  page.evaluate(async (name) => {
-    try {
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-      return await (await (await dir.getFileHandle(name)).getFile()).text();
-    } catch {
-      return null;
-    }
-  }, name);
 
 async function until(check, what, ms = 60000) {
   const deadline = Date.now() + ms;
@@ -66,13 +57,13 @@ async function published(t) {
     page,
     `{ exec 3<>/dev/embedder; printf '%s\\n' '${publish}' >&3; head -n1 <&3 > /home/pub.json; cat <&3 > /dev/null; } & echo $! > /home/pub.pid`
   );
-  const line = await until(() => read(page, 'pub.json'), 'the publish');
+  const line = await written(page, 'home/pub.json', 60000);
   const { previewToken } = JSON.parse(line);
   await run(
     page,
     `{ exec 4<>/dev/embedder; printf '%s\\n' '${publish}' >&4; head -n1 <&4 > /home/counter.json; cat <&4 > /dev/null; } &`
   );
-  const counter = JSON.parse(await until(() => read(page, 'counter.json'), 'the counter'));
+  const counter = JSON.parse(await written(page, 'home/counter.json', 60000));
   const count = async () =>
     JSON.parse((await hub.visit(counter.previewToken, '/count')).body.toString());
   return { hub, page, token: previewToken, count };

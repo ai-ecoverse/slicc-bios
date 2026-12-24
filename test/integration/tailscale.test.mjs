@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { ready, run } from './bios.mjs';
 import { tailnetAvailable } from './tailnet.mjs';
 import { authKey, chrome, curled, joinLocal, online, shots, usable } from './tailscale-fixture.mjs';
+import { written } from './written.mjs';
 
 const tailnet = (page) =>
   page.evaluate(() => document.querySelector('slicc-app').model.network.status().tailnet ?? null);
@@ -316,14 +317,8 @@ test('stage B on a tailnet of its own: raw TCP to a peer and through an exit nod
       page,
       'pnpm add -g @ai-ecoverse/wasm-git@2.55.0-11 > /home/git-install.txt 2>&1; echo $? > /home/git-install.done'
     );
-    const installed = await page.until(async () => {
-      const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-      return home.getFileHandle('git-install.done').then(
-        async (handle) => (await (await handle.getFile()).text()).trim() || false,
-        () => false
-      );
-    });
-    assert.equal(installed, '0', 'pnpm add -g wasm-git');
+    const installed = await written(page, 'home/git-install.done');
+    assert.equal(installed.trim(), '0', 'pnpm add -g wasm-git');
     const cloned = await curled(
       page,
       '',

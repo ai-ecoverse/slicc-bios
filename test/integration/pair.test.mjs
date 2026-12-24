@@ -25,6 +25,7 @@ import {
   short,
   slicc,
 } from './pair-fixture.mjs';
+import { textOf, written } from './written.mjs';
 
 async function confirmDialog(page, label) {
   const find = () => {
@@ -54,26 +55,10 @@ async function confirmDialog(page, label) {
   );
 }
 
-async function kernelFile(page, name) {
-  return page.evaluate(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return (await (await home.getFileHandle(name)).getFile()).text();
-  }, name);
-}
-
 async function shell(page, command, name) {
   await run(page, `${command} > /home/${name}.txt 2>&1; echo $? > /home/${name}.done`);
-  await page.until(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return home.getFileHandle(`${name}.done`).then(
-      async (handle) => (await handle.getFile()).size > 0,
-      () => false
-    );
-  }, name);
-  return {
-    code: (await kernelFile(page, `${name}.done`)).trim(),
-    out: (await kernelFile(page, `${name}.txt`)).trim(),
-  };
+  const code = await written(page, `home/${name}.done`);
+  return { code: code.trim(), out: (await textOf(page, `home/${name}.txt`)).trim() };
 }
 
 async function listen(t, name, port = 0) {

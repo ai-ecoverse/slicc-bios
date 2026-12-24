@@ -2,6 +2,7 @@ import { after } from 'node:test';
 import { run } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { CLI } from './cli.mjs';
+import { textOf, written } from './written.mjs';
 
 export const chrome = await launch();
 
@@ -180,14 +181,7 @@ export function fakeNode(key, hello = {}, signal = {}) {
   globalThis.sliccLinkReceive(JSON.stringify({ t: 'hello', v: 1, nonce, ...signal }));
 }
 
-export const kernelFile = (page, name) =>
-  page.evaluate(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    const parts = name.split('/');
-    let dir = home;
-    for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
-    return (await (await dir.getFileHandle(parts.at(-1))).getFile()).text();
-  }, name);
+export const kernelFile = (page, name) => textOf(page, `home/${name}`);
 
 export const knownHosts = (page, name) =>
   shell(
@@ -205,18 +199,8 @@ export const linked = (page) =>
 
 export async function shell(page, command, name, ms) {
   await run(page, `${command} > /home/${name}.txt 2>&1; echo $? > /home/${name}.done`);
-  const wait = ms ? (fn, arg) => page.within(ms, fn, arg) : (fn, arg) => page.until(fn, arg);
-  await wait(async (name) => {
-    const home = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return home.getFileHandle(`${name}.done`).then(
-      async (handle) => (await handle.getFile()).size > 0,
-      () => false
-    );
-  }, name);
-  return {
-    code: (await kernelFile(page, `${name}.done`)).trim(),
-    out: (await kernelFile(page, `${name}.txt`)).trim(),
-  };
+  const code = await written(page, `home/${name}.done`, ms);
+  return { code: code.trim(), out: (await kernelFile(page, `${name}.txt`)).trim() };
 }
 
 export const cli = CLI;
