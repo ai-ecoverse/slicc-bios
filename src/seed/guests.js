@@ -11,6 +11,11 @@ const WORK = { sudo: false };
 const OFFLINE = 'connect-network-false';
 const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
 const READING = { readonly: true, spawn: false, sudo: false };
+const QUOTA = 'user-quota';
+export const MOST_STORED = 2 * 1024 ** 3;
+export const LEAST_STORED = 100 * 1024 ** 2;
+const FREE_SHARE = 1 / 4;
+const PATIENCE = 3000;
 const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
 
 const FIELDS = {
@@ -148,8 +153,74 @@ export async function demoteGuests(kernel, privileged, names) {
         await kernel.groups.removeMember(group, user);
 }
 
-export function guestUsers({ kernel, requests, attach, privileged, now = Date.now }) {
+async function shareFor(used, estimate) {
+  const { quota, usage } = await estimate().catch(() => ({}));
+  const free = quota - usage;
+  if (!Number.isFinite(free)) return MOST_STORED;
+  return Math.min(MOST_STORED, Math.floor((Math.max(0, free) + used) * FREE_SHARE));
+}
+
+function storageLimits({ users, supported, estimate, least, patience, warn }) {
+  const setting = new Map();
+  let told = false;
+
+  async function set(user, late) {
+    if (late()) return;
+    const known = await users.quota(user);
+    if (late()) return;
+    if (!known) await users.setQuota(user, MOST_STORED);
+    const { limit, used } = known ?? (await users.quota(user));
+    const wanted = Math.max(used, least, await shareFor(used, estimate));
+    if (wanted !== limit && !late()) await users.setQuota(user, wanted);
+  }
+
+  return async (user) => {
+    if (!supported) {
+      if (!told) warn('guests have no storage limit: this kernel has no user-quota');
+      told = true;
+      return;
+    }
+    let late = false;
+    let timer;
+    const before = setting.get(user) ?? Promise.resolve();
+    const mine = before.catch(() => undefined).then(() => set(user, () => late));
+    setting.set(user, mine);
+    const waited = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        late = true;
+        reject(new Error(`the kernel took over ${patience} ms`));
+      }, patience);
+    });
+    try {
+      await Promise.race([mine, waited]);
+    } catch (error) {
+      warn(`the storage limit of ${user} was not set: ${error.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+export function guestUsers({
+  kernel,
+  requests,
+  attach,
+  privileged,
+  now = Date.now,
+  estimate = async () => navigator.storage.estimate(),
+  least = LEAST_STORED,
+  patience = PATIENCE,
+  warn = console.warn,
+}) {
   const supports = supportOf(kernel);
+  const limitStorage = storageLimits({
+    users: kernel.users,
+    supported: supports(QUOTA),
+    estimate,
+    least,
+    patience,
+    warn,
+  });
   let root = null;
   const files = async () => {
     root ??= kernel.connect({ ...READING, tag: agentTag('root') }).then(attach);
@@ -194,7 +265,10 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     if (!guestAgent(user) || guestAgent(user) !== agentId || !same(options, WORK))
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     ready(agentId);
-    await seated(USER.exec(user)[1]);
+    const key = USER.exec(user)[1];
+    await seated(key);
+    await limitStorage(user);
+    await seated(key);
     await demoteGuests(kernel, privileged, [user]);
     const open = await openFolder(kernel, await files(), user);
     if (open) throw failure('ENOTSUP', open);
@@ -213,12 +287,19 @@ export function guestUsers({ kernel, requests, attach, privileged, now = Date.no
     supports,
     connect: async ({ user, agentId, ...options }) =>
       (RESERVED.test(user) ? work : read)(user, agentId, given(options)),
+    ...(supports(QUOTA) && {
+      async quota(name) {
+        if (!guestAgent(name)) throw refused(`the storage limit of ${name}: only a guest has one`);
+        return (await kernel.users.quota(name)) ?? null;
+      },
+    }),
     async add({ name, ...fields }) {
       if (!guestAgent(name) || !same(given(fields), ACCOUNT))
         throw refused(`the kernel user ${name}: a guest is guest-<10 hex digits>, home 0700`);
       ready(name);
       await kernel.users.add({ name, ...ACCOUNT });
       await demoteGuests(kernel, privileged, [name]);
+      await limitStorage(name);
       return (await kernel.users.list()).find((user) => user.name === name);
     },
   };

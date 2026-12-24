@@ -63,7 +63,7 @@ const PROGRAMS = {
 `,
 };
 
-export async function guestKernel(t, { users = 'enforce', without = [] } = {}) {
+export async function guestKernel(t, { users = 'enforce', without = [], storage } = {}) {
   const made = await rightsKernel(t, KINDS, users);
   const { kernel, requests } = made;
   const { supports } = kernel;
@@ -80,7 +80,7 @@ export async function guestKernel(t, { users = 'enforce', without = [] } = {}) {
   );
   for (const [name, source] of Object.entries(PROGRAMS))
     await kernel.writeFile(`/node_modules/guest-probe/${name}.mjs`, source);
-  const source = kernelSource(kernel, requests, attachKernel);
+  const source = kernelSource(kernel, requests, attachKernel, storage);
   const root = await attachKernel(await kernel.connect());
   const run = (client, argv, options) =>
     bounded(client.run(argv, { cwd: '/', ...options }), argv.join(' '), 30_000);
