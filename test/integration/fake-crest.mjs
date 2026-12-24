@@ -1,4 +1,11 @@
-export function memoryFolder(files = {}, { file = 0o644, folder = 0o755 } = {}) {
+let numbered = 1000;
+
+export function memoryFolder(files = {}, { file = 0o644, folder = 0o755, numbers = false } = {}) {
+  const inos = new WeakMap();
+  const numberOf = (node) => {
+    if (!inos.has(node)) inos.set(node, ++numbered);
+    return { ino: inos.get(node) };
+  };
   const fail = (code, message) => Object.assign(new Error(`${code}: ${message}`), { code });
   const names = (path) => path.split('/').filter(Boolean);
   const FILE = 0o100000 | file;
@@ -19,10 +26,12 @@ export function memoryFolder(files = {}, { file = 0o644, folder = 0o755 } = {}) 
     if (dir.kind !== 'directory') throw fail('ENOTDIR', path);
     return [dir, all.at(-1)];
   };
-  const attr = (node) =>
-    node.kind === 'directory'
+  const attr = (node) => ({
+    ...(node.kind === 'directory'
       ? { kind: 'directory', size: 0, mtime: node.mtime, mode: DIR }
-      : { kind: 'file', size: node.data.length, mtime: node.mtime, mode: FILE };
+      : { kind: 'file', size: node.data.length, mtime: node.mtime, mode: FILE }),
+    ...(numbers ? numberOf(node) : {}),
+  });
   const put = (path, text) => {
     const parts = names(path);
     let dir = root;

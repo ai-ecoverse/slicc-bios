@@ -200,7 +200,7 @@ export function deep() {
   };
 }
 
-export async function startPair(t) {
+export async function startPair(t, { init } = {}) {
   const hub = await startHub();
   t.after(() => hub.close());
   const owner = await owners.page(t);
@@ -209,6 +209,7 @@ export async function startPair(t) {
   await owner.init(() => {
     globalThis.sliccKernelDebug = true;
   });
+  if (init) await owner.init(init);
   await guest.init(deep);
   await owner.goto('/');
   await ready(owner);
