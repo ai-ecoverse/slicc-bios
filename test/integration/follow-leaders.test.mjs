@@ -48,6 +48,23 @@ const devices = async (page) =>
     (item) => item.kind === 'cli' && item.mode === 'remote'
   );
 
+const deviceIs = (page, id, state) =>
+  page
+    .within(
+      60000,
+      ([id, state]) =>
+        document
+          .querySelector('slicc-app')
+          .model.network.status()
+          .links.devices.some((item) => item.id === id && item.state === state),
+      [id, state]
+    )
+    .catch(async (error) => {
+      throw new Error(
+        `the owner never saw ${id.slice(0, 8)} ${state}: ${error.message}\n${JSON.stringify(await devices(page))}`
+      );
+    });
+
 const rows = (page) => model(page, (network) => network.status().leaders ?? []);
 
 async function leaderIs(page, id, state, ms = STEP) {
@@ -230,15 +247,7 @@ test('Leaders: Disconnect holds across a reload with no dial, Reconnect keeps th
 
   await press(page, real, 'disconnect-leader');
   await leaderIs(page, real, 'disconnected');
-  await owner.within(
-    60000,
-    (id) =>
-      document
-        .querySelector('slicc-app')
-        .model.network.status()
-        .links.devices.some((item) => item.id === id && item.state === 'offline'),
-    device.id
-  );
+  await deviceIs(owner, device.id, 'offline');
   const dials = hub.dials[tokenOf(joinUrl)];
   const refused = await slicc(page, joinUrl);
   assert.equal(refused.status, 3, refused.out);
@@ -267,6 +276,7 @@ test('Leaders: Disconnect holds across a reload with no dial, Reconnect keeps th
   await press(page, real, 'reconnect-leader');
   await leaderIs(page, real, 'connected');
   assert.ok(hub.dials[tokenOf(joinUrl)] > dials);
+  await deviceIs(owner, device.id, 'connected');
   const back = await devices(owner);
   assert.deepEqual(
     back.map((item) => [item.id, item.state, item.control.allowed]),

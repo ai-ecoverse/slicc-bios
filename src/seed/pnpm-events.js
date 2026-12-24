@@ -109,6 +109,7 @@ export function follow(cwd) {
   const counts = { resolved: 0, reused: 0, downloaded: 0, added: 0 };
   const downloads = new Map();
   const stats = {};
+  const left = [];
   let [log, failure, held] = ['', '', ''];
   let [roots, deprecated] = [[], []];
   let [now, wrote, drawn] = [0, 0, 0];
@@ -178,7 +179,10 @@ export function follow(cwd) {
       status === 'started' ? LOCKFILE.started : release(LOCKFILE[status], held),
     'pnpm:execution-time': ({ startedAt, endedAt }) =>
       release(held, `Done in ${lasted(endedAt - startedAt)}`),
-    'pnpm:skipped-optional-dependency': skipped,
+    'pnpm:skipped-optional-dependency': (event) => {
+      left.push({ name: event.package.name, reason: event.reason });
+      return skipped(event);
+    },
     'pnpm:lifecycle': script,
   };
 
@@ -240,7 +244,7 @@ export function follow(cwd) {
     end() {
       stdout.end();
       stderr.end();
-      return { log: tail(log + failure), failure: failure.trim() };
+      return { log: tail(log + failure), failure: failure.trim(), left };
     },
     state: () => ({ progress: progress(), log }),
   };

@@ -20,10 +20,8 @@ test('a folder mounted under /mnt is open to agents only', async (t) => {
   await source.users.add(SPEC);
   await share('/mnt/laptop/docs');
   const client = await guest();
-  await files(['mkdir', '/tmp/way', {}], ['chmod', '/tmp/way', 0o777]);
-  const link = JSON.stringify([['symlink', '/mnt/laptop/docs', '/tmp/way/docs']]);
-  assert.equal((await through(client)(['files', link])).status, 0);
-  for (const folder of ['/mnt/laptop/docs', '/mnt/laptop/docs/deep', '/tmp/way/docs']) {
+  await files(['mkdir', '/usr/way', {}], ['symlink', '/mnt/laptop/docs', '/usr/way/docs']);
+  for (const folder of ['/mnt/laptop/docs', '/mnt/laptop/docs/deep', '/usr/way/docs']) {
     assert.deepEqual(await look(through(client), folder), CLOSED, folder);
     assert.deepEqual(await look(user('ada'), folder), CLOSED, folder);
     for (const name of ['cone', 'cone-2', 'scoop-a']) {
@@ -53,28 +51,28 @@ const FSA = { type: 'fsa', source: 'none' };
 
 const CASES = {
   'under /mnt': [{ ...HOSTFS, target: '/mnt/laptop/docs' }, true],
-  elsewhere: [{ ...HOSTFS, target: '/srv/docs' }, false],
-  'in a folder that is root’s alone': [{ ...HOSTFS, target: '/srv/root/docs' }, true],
-  'in a folder of the group users': [{ ...HOSTFS, target: '/srv/users/docs' }, false],
-  'in a folder of the guest': [{ ...HOSTFS, target: '/srv/guest/docs' }, false],
-  'a drive without a mask': [{ ...FSA, target: '/srv/docs' }, false],
-  'a drive with umask 007': [{ ...FSA, target: '/srv/docs', options: { umask: '007' } }, true],
-  'a drive with umask 002': [{ ...FSA, target: '/srv/docs', options: { umask: '002' } }, false],
+  elsewhere: [{ ...HOSTFS, target: '/usr/srv/docs' }, false],
+  'in a folder that is root’s alone': [{ ...HOSTFS, target: '/usr/srv/root/docs' }, true],
+  'in a folder of the group users': [{ ...HOSTFS, target: '/usr/srv/users/docs' }, false],
+  'in a folder of the guest': [{ ...HOSTFS, target: '/usr/srv/guest/docs' }, false],
+  'a drive without a mask': [{ ...FSA, target: '/usr/srv/docs' }, false],
+  'a drive with umask 007': [{ ...FSA, target: '/usr/srv/docs', options: { umask: '007' } }, true],
+  'a drive with umask 002': [{ ...FSA, target: '/usr/srv/docs', options: { umask: '002' } }, false],
   'a drive with a mask for its folders only': [
-    { ...FSA, target: '/srv/docs', options: { dmask: '007' } },
+    { ...FSA, target: '/usr/srv/docs', options: { dmask: '007' } },
     false,
   ],
   'a drive with both masks': [
-    { ...FSA, target: '/srv/docs', options: { dmask: '007', fmask: '117' } },
+    { ...FSA, target: '/usr/srv/docs', options: { dmask: '007', fmask: '117' } },
     true,
   ],
   'a drive of the group users': [
-    { ...FSA, target: '/srv/docs', options: { umask: '007', gid: String(USERS) } },
+    { ...FSA, target: '/usr/srv/docs', options: { umask: '007', gid: String(USERS) } },
     false,
   ],
-  memory: [{ type: 'tmpfs', source: 'none', target: '/srv/docs' }, true],
+  memory: [{ type: 'tmpfs', source: 'none', target: '/usr/srv/docs' }, true],
   'an option this kernel doesn’t have': [
-    { ...HOSTFS, target: '/srv/docs', options: { noother: '' } },
+    { ...HOSTFS, target: '/usr/srv/docs', options: { noother: '' } },
     false,
   ],
 };
@@ -87,10 +85,10 @@ async function places(files, kernel) {
     ['guest', uid, 0, 0o700],
   ])
     await files(
-      ['mkdir', `/srv/${name}`, {}],
-      ['mkdir', `/srv/${name}/docs`, {}],
-      ['chown', `/srv/${name}`, owner, group],
-      ['chmod', `/srv/${name}`, mode]
+      ['mkdir', `/usr/srv/${name}`, {}],
+      ['mkdir', `/usr/srv/${name}/docs`, {}],
+      ['chown', `/usr/srv/${name}`, owner, group],
+      ['chmod', `/usr/srv/${name}`, mode]
     );
 }
 
@@ -104,6 +102,10 @@ test('a connection for a guest’s programs opens while only agents can open the
     else await assert.rejects(guest(), under(spec.target), what);
     await kernel.umount(spec.target);
   }
+  await files(['mkdir', '/srv', {}], ['mkdir', '/srv/docs', {}]);
+  await kernel.mount({ ...HOSTFS, target: '/srv/docs' });
+  await (await guest()).close();
+  await kernel.umount('/srv/docs');
   await files(['chmod', '/mnt', 0o755]);
   await assert.rejects(guest(), {
     code: 'ENOTSUP',
@@ -141,14 +143,14 @@ test('with a guest user, a program mounts a folder where only agents can open it
 
 test('a mount that is still on its way counts like one that is there', async (t) => {
   const { kernel, folders, source, guest } = await computer(t);
-  const spec = { ...HOSTFS, target: '/srv/docs' };
+  const spec = { ...HOSTFS, target: '/usr/srv/docs' };
   assert.equal(await folders.options.processMounts({ op: 'mount', pid: 7, ...spec }), true);
   await source.users.add(SPEC);
-  await assert.rejects(guest(), under('/srv/docs'));
+  await assert.rejects(guest(), under('/usr/srv/docs'));
   await kernel.mount(spec);
-  await eventually(() => assert.deepEqual(folders.mountedAt('laptop/docs'), '/srv/docs'));
-  await assert.rejects(guest(), under('/srv/docs'));
-  await kernel.umount('/srv/docs');
+  await eventually(() => assert.deepEqual(folders.mountedAt('laptop/docs'), '/usr/srv/docs'));
+  await assert.rejects(guest(), under('/usr/srv/docs'));
+  await kernel.umount('/usr/srv/docs');
   await (await guest()).close();
 });
 
@@ -170,19 +172,19 @@ test('folders come back after a reload where they were, and count from the start
   const { list: _list, ...cone } = await again.look(again.user('cone'), '/mnt/laptop/docs');
   assert.deepEqual(cone, { read: 'linked', cd: '0', write: 'written', change: 'written' });
 
-  const elsewhere = { ...HOSTFS, target: '/srv/docs', options: { noother: '' } };
+  const elsewhere = { ...HOSTFS, target: '/usr/srv/docs', options: { noother: '' } };
   const open = await computer(t, { storage: remembered(...saved, elsewhere) });
   await open.source.users.add(SPEC);
   const restored = open.folders.restore();
-  await assert.rejects(open.guest(), under('/srv/docs'));
+  await assert.rejects(open.guest(), under('/usr/srv/docs'));
   await restored;
-  await assert.rejects(open.guest(), under('/srv/docs'));
-  const [entry] = (await open.kernel.mounts()).filter(({ target }) => target === '/srv/docs');
+  await assert.rejects(open.guest(), under('/usr/srv/docs'));
+  const [entry] = (await open.kernel.mounts()).filter(({ target }) => target === '/usr/srv/docs');
   assert.deepEqual(entry.options, { uid: String(open.ids.uid), gid: String(open.ids.gid) });
 });
 
 test('where the kernel has noother, SLICC sets it on every linked folder it mounts or brings back', async (t) => {
-  const elsewhere = { ...HOSTFS, source: 'laptop/other', target: '/srv/docs', options: {} };
+  const elsewhere = { ...HOSTFS, source: 'laptop/other', target: '/usr/srv/docs', options: {} };
   const { kernel, folders, source, said, guest } = await computer(t, {
     storage: remembered(elsewhere),
     noOther: true,
@@ -194,21 +196,21 @@ test('where the kernel has noother, SLICC sets it on every linked folder it moun
     Object.fromEntries(
       (await kernel.mounts()).map((entry) => [entry.target, entry.options.noother])
     );
-  assert.deepEqual(await options(), { '/srv/docs': '', '/mnt/laptop/docs': '' });
+  assert.deepEqual(await options(), { '/usr/srv/docs': '', '/mnt/laptop/docs': '' });
   await (await guest()).close();
-  await kernel.umount('/srv/docs');
+  await kernel.umount('/usr/srv/docs');
   await kernel.mount({ ...elsewhere, options: { noother: '1', gid: String(USERS) } });
   await assert.rejects(guest(), {
     code: 'ENOTSUP',
     message: /only agents can open, or add -o noother\.$/,
   });
-  await kernel.umount('/srv/docs');
+  await kernel.umount('/usr/srv/docs');
   await kernel.mount({ ...elsewhere, target: '/mnt/laptop/docs/deep', options: {} });
   await (await guest()).close();
   const asked = { op: 'mount', pid: 7, ...elsewhere, options: {} };
   assert.equal(await folders.options.processMounts(asked), false);
   assert.deepEqual(said, [
-    'Every user could open the folder at /srv/docs. Mount it under /mnt, which only agents can open, or add -o noother.',
+    'Every user could open the folder at /usr/srv/docs. Mount it under /mnt, which only agents can open, or add -o noother.',
   ]);
   assert.equal(await folders.options.processMounts({ ...asked, options: { noother: '' } }), true);
 });
@@ -220,11 +222,11 @@ test('a linked folder outside /mnt is open to agents only once the kernel has no
   });
   if (!real.supports('mount-noother')) return t.skip('this kernel has no noother');
   await source.users.add(SPEC);
-  await share('/srv/docs');
+  await share('/usr/srv/docs');
   assert.equal((await kernel.mounts()).at(-1).options.noother, '');
-  assert.deepEqual(await look(through(await guest()), '/srv/docs'), CLOSED);
-  assert.deepEqual(await look(user('ada'), '/srv/docs'), CLOSED);
-  const { list: _list, ...cone } = await look(user('cone'), '/srv/docs');
+  assert.deepEqual(await look(through(await guest()), '/usr/srv/docs'), CLOSED);
+  assert.deepEqual(await look(user('ada'), '/usr/srv/docs'), CLOSED);
+  const { list: _list, ...cone } = await look(user('cone'), '/usr/srv/docs');
   assert.deepEqual(cone, { read: 'linked', cd: '0', write: 'written', change: 'written' });
 });
 
@@ -233,10 +235,12 @@ test('SLICC decides by the folder a path leads to, for its own mounts, a program
   const { folders, source, files, refused, guest } = await computer(t, {
     storage: remembered(saved),
   });
-  await files(['rm', '/mnt/laptop'], ['symlink', '/srv', '/mnt/laptop']);
+  await files(['rm', '/mnt/laptop'], ['symlink', '/usr/srv', '/mnt/laptop']);
   await source.users.add(SPEC);
-  await assert.rejects(folders.mountLinked('laptop/docs'), { message: under('/srv/docs').message });
-  for (const target of [saved.target, '/mnt/../srv/docs', '/srv/docs/', '/mnt/laptop/new'])
+  await assert.rejects(folders.mountLinked('laptop/docs'), {
+    message: under('/usr/srv/docs').message,
+  });
+  for (const target of [saved.target, '/mnt/../usr/srv/docs', '/usr/srv/docs/', '/mnt/laptop/new'])
     assert.equal(
       await folders.options.processMounts({ op: 'mount', pid: 7, ...HOSTFS, target }),
       false,
@@ -244,9 +248,9 @@ test('SLICC decides by the folder a path leads to, for its own mounts, a program
     );
   assert.equal(refused.length, 4);
   const restored = folders.restore();
-  await assert.rejects(guest(), under('/srv/docs'));
+  await assert.rejects(guest(), under('/usr/srv/docs'));
   await restored;
-  await assert.rejects(guest(), under('/srv/docs'));
+  await assert.rejects(guest(), under('/usr/srv/docs'));
 });
 
 test('SLICC says that only agents can open /mnt when it found or made it so at its start', async (t) => {
@@ -275,8 +279,9 @@ test('SLICC says that only agents can open /mnt when it found or made it so at i
 });
 
 test('a guest’s connection closes when the kernel says goodbye and when the agent leaves', async (t) => {
-  const { kernel, source: real } = await computer(t);
+  const { kernel, source: real, guest } = await computer(t);
   await real.users.add(SPEC);
+  await (await guest()).close();
   const opened = async () => {
     const { port1, port2 } = new MessageChannel();
     const connect = async (options) => (options.user === GUEST ? port2 : kernel.connect(options));

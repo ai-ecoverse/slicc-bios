@@ -3,7 +3,7 @@ import { gunzipSync } from 'node:zlib';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { unpackTar } from 'modern-tar';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
-import { closeSharedMemory } from '../../src/seed/guests.js';
+import { closeAtStart } from '../../src/seed/guest-folders.js';
 import { kernelSource } from '../../src/seed/users.js';
 import { bounded } from './full-storage-security-fixture.mjs';
 import { rightsKernel } from './security-rights-fixture.mjs';
@@ -70,6 +70,27 @@ const PROGRAMS = {
   return 0;
 }
 `,
+  rights: `export default async function (ctx) {
+  const tries = {
+    list: (at) => ctx.fs.readdir(at),
+    read: (at) => ctx.fs.readFile(at + '/note'),
+    write: async (at) => {
+      const made = at + '/by-' + ctx.env.USER;
+      await ctx.fs.writeFile(made, 'x');
+      await ctx.fs.unlink(made);
+    },
+  };
+  const out = {};
+  for (const at of ctx.argv.slice(1)) {
+    const said = [];
+    for (const attempt of Object.values(tries))
+      said.push(await attempt(at).then(() => 'ok', (error) => error.code ?? String(error)));
+    out[at] = said.join(' ');
+  }
+  await ctx.write(1, JSON.stringify(out));
+  return 0;
+}
+`,
   variable: `export default async function (ctx) {
   await ctx.write(1, ctx.env[ctx.argv[1]] ?? 'unset');
   return 0;
@@ -90,17 +111,29 @@ const PROGRAMS = {
 `,
 };
 
-const COREUTILS = 'node_modules/@ai-ecoverse/wasm-coreutils';
 const lock = new URL('../../src/packages/package-lock.json', import.meta.url);
-const { resolved } = JSON.parse(await readFile(lock, 'utf8')).packages[COREUTILS];
-const coreutils = (await unpackTar(gunzipSync(await download(resolved)))).filter(
-  ({ header }) => header.type === 'file'
-);
+const locked = JSON.parse(await readFile(lock, 'utf8')).packages;
+const unpacked = new Map();
 
-function onlyChgrp(data) {
+async function filesOf(at) {
+  const files = await unpackTar(gunzipSync(await download(locked[at].resolved)));
+  return files.filter(({ header }) => header.type === 'file');
+}
+
+function only(names, data) {
   const manifest = JSON.parse(Buffer.from(data));
-  const { chgrp } = manifest.slicc.commands;
-  return JSON.stringify({ ...manifest, slicc: { ...manifest.slicc, commands: { chgrp } } });
+  const commands = Object.fromEntries(names.map((name) => [name, manifest.slicc.commands[name]]));
+  return JSON.stringify({ ...manifest, slicc: { ...manifest.slicc, commands } });
+}
+
+export async function addPackage(kernel, name, commands) {
+  const at = `node_modules/@ai-ecoverse/${name}`;
+  if (!unpacked.has(at)) unpacked.set(at, filesOf(at));
+  for (const { header, data } of await unpacked.get(at)) {
+    const path = header.name.replace(/^package/, at);
+    const filtered = commands && path === `${at}/package.json`;
+    await kernel.writeFile(`/${path}`, filtered ? only(commands, data) : data);
+  }
 }
 
 export async function addPrograms(kernel) {
@@ -116,10 +149,7 @@ export async function addPrograms(kernel) {
   );
   for (const [name, source] of Object.entries(PROGRAMS))
     await kernel.writeFile(`/node_modules/guest-probe/${name}.mjs`, source);
-  for (const { header, data } of coreutils) {
-    const path = header.name.replace(/^package/, COREUTILS);
-    await kernel.writeFile(`/${path}`, path.endsWith('/package.json') ? onlyChgrp(data) : data);
-  }
+  await addPackage(kernel, 'wasm-coreutils', ['chgrp', 'chmod', 'chown']);
 }
 
 export async function guestKernel(
@@ -132,7 +162,7 @@ export async function guestKernel(
   kernel.supports = (name) => !without.includes(name) && supports(name);
   await addPrograms(kernel);
   await prepare(kernel);
-  await closeSharedMemory(kernel, storage?.warn);
+  await closeAtStart(kernel, attachKernel, storage?.warn);
   const source = kernelSource(kernel, requests, attachKernel, storage);
   const root = await attachKernel(await kernel.connect());
   const run = (client, argv, options) =>

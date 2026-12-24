@@ -39,6 +39,11 @@ function expecting(kernel, spec) {
   return () => specs.delete(spec);
 }
 
+export async function mountsOf(kernel) {
+  const there = (await kernel.mounts()).filter(({ state }) => state !== 'failed');
+  return [...(expected.get(kernel) ?? []), ...there];
+}
+
 const hides = (mask) => (Number.parseInt(mask, 8) & OTHERS) === OTHERS;
 
 function closed(kernel, { type, options = {} }, { uids, gids }) {
@@ -48,14 +53,19 @@ function closed(kernel, { type, options = {} }, { uids, gids }) {
   return type === 'fsa' && hides(fmask) && hides(dmask);
 }
 
-async function reachable(kernel, fs, folder, { mounts, uids, gids }) {
+function passMask(gid, { gids, shared }) {
+  if (shared.includes(gid)) return 0o010;
+  return gids.includes(gid) ? 0o011 : 0o001;
+}
+
+async function reachable(kernel, fs, folder, { mounts, uids, gids, shared }) {
   if (closed(kernel, folder, { uids, gids })) return false;
   for (const path of foldersOf(await resolved(fs, folder.target))) {
     const outer = mounts.find(({ target }) => path === target || path.startsWith(`${target}/`));
     if (outer && closed(kernel, outer, { uids, gids })) return false;
     const stat = outer ? null : await fs.lstat(path).catch(() => null);
     if (!stat?.isDirectory || uids.includes(stat.uid)) continue;
-    if ((stat.mode & (gids.includes(stat.gid) ? 0o011 : 0o001)) === 0) return false;
+    if ((stat.mode & passMask(stat.gid, { gids, shared })) === 0) return false;
   }
   return true;
 }
@@ -65,8 +75,10 @@ async function seen(kernel, isUser) {
     ({ type, state }) => type !== 'tmpfs' && state !== 'failed'
   );
   const users = (await kernel.users.list()).filter(({ name }) => isUser(name));
-  const gids = users.flatMap(({ gid, groups }) => [gid, ...groups]);
-  return { mounts, uids: users.map(({ uid }) => uid), gids };
+  const groups = users.map((user) => [user.gid, ...user.groups]);
+  const gids = groups.flat();
+  const shared = gids.filter((gid) => groups.every((mine) => mine.includes(gid)));
+  return { mounts, uids: users.map(({ uid }) => uid), gids, shared };
 }
 
 export async function openFolder(kernel, fs, user) {

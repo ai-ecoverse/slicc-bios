@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { attachKernel, memoryRoot } from '@ai-ecoverse/slicc-kernel/node';
-import { closeSharedMemory, GUESTS } from '../../src/seed/guests.js';
+import { closeAtStart, GUESTS } from '../../src/seed/guest-folders.js';
 import { byUser, userGlobals } from '../../src/seed/packages.js';
 import { deviceGroups, kernelSource } from '../../src/seed/users.js';
 import { eventually } from './bios.mjs';
@@ -303,7 +303,7 @@ test('a guest’s user is in the guests’ group, in no agent’s group, no devi
   await kernel.users.add(SPEC);
   await kernel.groups.add('friends', { gid: 700 });
   for (const name of [GUEST, 'dream-0123456789']) await kernel.groups.removeMember('sudo', name);
-  await closeSharedMemory(kernel);
+  await closeAtStart(kernel, attachKernel);
   const listed = async () =>
     (await kernel.groups.list()).map((group) => ({ ...group, members: group.members.sort() }));
   const before = await listed();
@@ -311,7 +311,7 @@ test('a guest’s user is in the guests’ group, in no agent’s group, no devi
   const steps = {
     'at boot': async () => {
       await deviceGroups(kernel);
-      await closeSharedMemory(kernel);
+      await closeAtStart(kernel, attachKernel);
     },
     'when added': () => source.users.add(SPEC),
     'before it connects': () => client(WORK),

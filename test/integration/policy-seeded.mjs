@@ -25,11 +25,12 @@ export async function policySeeded(page) {
         return observed.every(
           (stat, index) =>
             stat.uid === 0 &&
-            stat.gid === 0 &&
             stat.link === false &&
             (index < 2
-              ? stat.directory === true && stat.mode === 0o755
-              : stat.file === true && stat.mode === 0o644)
+              ? stat.directory === true &&
+                stat.mode === (stat.gid === 899 ? 0o705 : 0o755) &&
+                [0, 899].includes(stat.gid)
+              : stat.file === true && stat.gid === 0 && stat.mode === 0o644)
         );
       } catch (error) {
         globalThis.sliccPolicySeedState = { observed, error: String(error.message) };

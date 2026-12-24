@@ -54,9 +54,11 @@ async function asGuest({ user, agentId, seat, kernelModule }) {
   const reads = await client(reading);
   said.mine = await reads.fs.readText('/home/cone/mine.md');
   said.stored = await failed(reads.fs.writeFile('/home/cone/mine.md', 'x'));
-  await guest.fs.mkdir('/tmp/of-guest');
-  await guest.fs.writeFile('/tmp/of-guest/a.txt', 'x');
-  said.theirs = await failed(reads.fs.readFile('/tmp/of-guest/a.txt'));
+  said.temporary = await run('f=$(mktemp) && echo "${f%/*}"');
+  said.outside = [];
+  for (const folder of ['/tmp', '/home', '/var/log', '/var/lib/slicc/agent'])
+    said.outside.push(await failed(guest.fs.readdir(folder)));
+  said.theirs = await failed(reads.fs.readFile(`${home}/note`));
   for (const each of [guest, reads]) await each.close();
   return said;
 }
@@ -95,6 +97,8 @@ test('in the page, a guest’s programs run as their own kernel user without sud
   assert.ok(said.pnpmSeconds < 30, `pnpm gave up after ${said.pnpmSeconds} s`);
   assert.equal(said.note, 'hi\n');
   assert.equal(said.port, 'EPERM');
+  assert.deepEqual([said.temporary.stdout, said.temporary.stderr], [`/home/${GUEST}/tmp\n`, '']);
+  assert.deepEqual(said.outside, ['EACCES', 'EACCES', 'EACCES', 'EACCES']);
   assert.deepEqual([said.mine, said.stored, said.theirs], ['mine', 'EPERM', 'EACCES']);
   assert.deepEqual(page.errors, []);
 });

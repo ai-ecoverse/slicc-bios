@@ -125,22 +125,25 @@ test('while a folder keeps changing, reading a file in it is refused', async (t)
   await cone.fs.mkdir('/home/cone/private');
   await cone.fs.writeFile('/home/cone/private/a.txt', 'private');
   const guest = await client(WORK);
-  await guest.fs.mkdir('/tmp/shared/at');
-  await guest.fs.writeFile('/tmp/shared/at/a.txt', 'harmless');
+  const home = `/home/${GUEST}`;
+  const at = `${home}/shared/at`;
+  await guest.fs.mkdir(at);
+  await guest.fs.writeFile(`${at}/a.txt`, 'harmless');
   const open = [
-    ['chmod', '/tmp/shared', 0o755],
-    ['chmod', '/tmp/shared/at', 0o755],
-    ['chmod', '/tmp/shared/at/a.txt', 0o644],
+    ['chmod', home, 0o755],
+    ['chmod', `${home}/shared`, 0o755],
+    ['chmod', at, 0o755],
+    ['chmod', `${at}/a.txt`, 0o644],
   ];
   assert.equal((await run(guest, ['files', JSON.stringify(open)])).status, 0);
   const started = Promise.withResolvers();
-  const changing = await guest.spawn(['change', '/tmp/shared/at', '/home/cone/private'], {
+  const changing = await guest.spawn(['change', at, '/home/cone/private'], {
     cwd: '/',
     onStdout: started.resolve,
   });
   await started.promise;
   const seen = new Set();
-  const read = () => reads.fs.readText('/tmp/shared/at/a.txt').catch(({ code }) => code);
+  const read = () => reads.fs.readText(`${at}/a.txt`).catch(({ code }) => code);
   for (let turn = 0; turn < 60; turn += 1)
     for (const got of await Promise.all(Array.from({ length: 25 }, read))) seen.add(got);
   await changing.signal('SIGKILL');

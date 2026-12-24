@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
-import { GUESTS } from '../../src/seed/guests.js';
+import { GUESTS } from '../../src/seed/guest-folders.js';
 import { deviceGroups, kernelSource } from '../../src/seed/users.js';
 import { eventually } from './bios.mjs';
 import {

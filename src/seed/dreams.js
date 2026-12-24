@@ -5,6 +5,7 @@ import {
   failure,
   filtered,
   given,
+  launching,
   OFFLINE,
   READING,
   refused,
@@ -65,7 +66,7 @@ export function dreamUsers({ kernel, privileged, ready, files, readable }) {
       tag: agentTag(agentId),
       ...APART,
     });
-    return filtered(port, agentId, CALLS.work, { offline: true });
+    return filtered(port, agentId, CALLS.work, { launch: launching({ offline: true }) });
   }
 
   return {
