@@ -39,20 +39,21 @@ export async function usable({ ledger, read, exact = false }) {
     if (!source) return false;
     const pinned = pins.some(({ integrity }) => integrity === source.integrity);
     if (!pinned && !(waiting.has(path) && (await accepted(path)))) return false;
-    for (const { path: at, size, sha256: expected } of await ledger.files(path)) {
-      const file = await read(at);
-      if (file.size !== size) return false;
-      if (exact && (await sha256(await file.arrayBuffer())) !== expected) return false;
-    }
+    for (const { path: at, size } of await ledger.files(path))
+      if ((await read(at)).size !== size) return false;
+    return true;
+  };
+  const same = async (files) => {
+    for (const { path, sha256: expected } of files)
+      if ((await sha256(await (await read(path)).arrayBuffer())) !== expected) return false;
     return true;
   };
   const page = async () => {
     const files = await ledger.files('os');
-    for (const { path, sha256: expected } of files)
-      if ((await sha256(await (await read(path)).arrayBuffer())) !== expected) return false;
-    return files.some(({ path }) => path === PAGE);
+    return files.some(({ path }) => path === PAGE) && (await same(files));
   };
-  const checks = await Promise.all([page(), ...[...packages].map(installed)]);
+  const everything = async () => !exact || same(await ledger.recorded());
+  const checks = await Promise.all([page(), everything(), ...[...packages].map(installed)]);
   return checks.every(Boolean);
 }
 

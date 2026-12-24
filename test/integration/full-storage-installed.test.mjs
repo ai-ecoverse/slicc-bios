@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createNodeKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { fullStorage } from '../../src/seed/full.js';
+import { addCone } from '../../src/seed/users.js';
 import { usable } from '../../src/sw/offline.js';
 import { opfsReader } from '../../src/sw/opfs.js';
 import {
@@ -33,6 +35,7 @@ const LOCK = [
 ].join('\n');
 
 const page = (version) => ({ 'index.html': `<p>${version}</p>`, 'start.js': `start(${version});` });
+const OTHER = 'node_modules/unlisted-fixture';
 const complete = (ledger) => usable({ ledger, read: opfsReader(), exact: true }).catch(() => false);
 
 async function installed() {
@@ -76,7 +79,12 @@ test('when full storage stops the update of a package in the middle, the install
   );
   assert.equal(await usable({ ledger, read: opfsReader() }), true, 'the sizes are the same');
   assert.equal(await complete(ledger), false);
-  assert.equal((await run(v1)).error, undefined);
+  shared.lock = LOCK.replace(v1.entry.integrity, v2.entry.integrity);
+  assert.equal((await run(v2)).error, undefined);
+  assert.equal(await complete(ledger), true);
+  const [file] = (await ledger.files(TARGET)).filter(({ path }) => path.endsWith('/index.js'));
+  await ledger.record(OTHER, [{ ...file, sha256: 'of another version' }], 'sha512-other');
+  assert.equal(await complete(ledger), false, 'a package that the lockfile doesn’t name');
 });
 
 test('no other failed write, and no download that fails its check, counts as full storage', async () => {
@@ -91,4 +99,23 @@ test('no other failed write, and no download that fails its check, counts as ful
   const failed = await run(other);
   assert.match(failed.error, /integrity|match|hash/i);
   assert.equal(fullStorage(failed), null);
+});
+
+test('with full storage, the cone’s user counts as it is once it exists, and any other failure still counts', async (t) => {
+  const kernel = await createNodeKernel({ users: 'enforce' });
+  t.after(() => kernel.terminate());
+  const failing = (code) => ({
+    ...kernel,
+    users: {
+      ...kernel.users,
+      add: async () => {
+        throw Object.assign(new Error(`${code}: /home/cone`), { code });
+      },
+    },
+  });
+  await assert.rejects(addCone(failing('ENOSPC')), { code: 'ENOSPC' });
+  const { uid, gid } = await addCone(kernel);
+  const known = await addCone(failing('ENOSPC'));
+  assert.deepEqual([known.name, known.uid, known.gid], ['cone', uid, gid]);
+  await assert.rejects(addCone(failing('EIO')), { code: 'EIO' });
 });

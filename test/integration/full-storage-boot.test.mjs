@@ -67,8 +67,9 @@ test('with localStorage full before the first boot, the owner tab keeps no sudo 
   );
 });
 
-const OVER = 10_000_000;
+const OVER = 50_000_000;
 const NOTICE = 'This browser’s storage is full';
+const STALE_MS = 2 * 60 * 1000;
 
 async function filled(t) {
   const page = await chrome.page(t);
@@ -78,14 +79,30 @@ async function filled(t) {
   const { origin } = new URL(chrome.url);
   const quota = (quotaSize) => page.send('Storage.overrideQuotaForOrigin', { origin, quotaSize });
   t.after(() => quota().catch(() => undefined));
+  const run = async (line) => {
+    await page.until(() => typeof globalThis.sliccKernelClient === 'function');
+    return page.evaluate(root, line);
+  };
   return {
     page,
+    run,
     room: () => quota(),
     async full() {
       const usage = await page.evaluate(async () => (await navigator.storage.estimate()).usage);
       await quota(usage - OVER);
+      await page.within(
+        STALE_MS,
+        `async () => (await (${root})('m=$(stat -c %a /root/full); chmod $((m ^ 1)) /root/full')) !== 0`
+      );
     },
   };
+}
+
+async function root(line) {
+  const client = await globalThis.sliccKernelClient();
+  const { status } = await client.run(['bash', '-c', line], { cwd: '/' });
+  await client.close();
+  return status;
 }
 
 const told = (page) =>
@@ -97,17 +114,9 @@ const told = (page) =>
   );
 
 test('when the browser’s storage is full, SLICC starts the installed version from its address and after a reload, says so, and root can delete files', async (t) => {
-  const { page, room, full } = await filled(t);
-  const run = async (line) => {
-    await page.until(() => typeof globalThis.sliccKernelClient === 'function');
-    return page.evaluate(async (line) => {
-      const client = await globalThis.sliccKernelClient();
-      const { status } = await client.run(['bash', '-c', line], { cwd: '/' });
-      await client.close();
-      return status;
-    }, line);
-  };
-  assert.equal(await run('for n in 1 2; do head -c 1000000 /dev/zero > /root/$n; done'), 0);
+  const { page, run, room, full } = await filled(t);
+  const big = 'for n in 1 2; do head -c 1000000 /dev/zero > /root/$n; done';
+  assert.equal(await run(`${big}; : > /root/full; chmod 1777 /tmp`), 0);
   await full();
   for (const [n, start] of [
     [1, () => page.goto('/')],
@@ -133,7 +142,8 @@ test('when the browser’s storage is full, SLICC starts the installed version f
 });
 
 test('when the browser’s storage is full and the installed version isn’t complete, the BIOS says so and what to do, and Try again starts SLICC once there is room', async (t) => {
-  const { page, room, full } = await filled(t);
+  const { page, run, room, full } = await filled(t);
+  assert.equal(await run(': > /root/full'), 0);
   await page.evaluate(async () => {
     let dir = await navigator.storage.getDirectory();
     for (const part of ['var', 'lib', 'slicc']) dir = await dir.getDirectoryHandle(part);

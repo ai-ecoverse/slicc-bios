@@ -40,7 +40,7 @@ const adjacency = {
   causes: 'rights',
   rights: 'guests tags users',
   secrets: 'rights tags users',
-  users: 'guests site tags',
+  users: 'full guests site tags',
   guests: 'guest-folders mount-access tags',
   'guest-folders': 'mount-access',
 };

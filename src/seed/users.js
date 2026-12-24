@@ -1,3 +1,4 @@
+import { fullStorage } from './full.js';
 import { asksForGuest, demoteGuests, guestAgent, guestUsers, RESERVED, refused } from './guests.js';
 import { production } from './site.js';
 import { agentTag, tagsOf } from './tags.js';
@@ -161,7 +162,13 @@ export async function joinCone(kernel) {
 
 export async function addCone(kernel, name = 'cone') {
   if (!kernel.users || kernel.users.mode === 'off') return null;
-  return kernel.users.add({ name, groups: ['sudo'], homeMode: 0o710, umask: 0o077 });
+  try {
+    return await kernel.users.add({ name, groups: ['sudo'], homeMode: 0o710, umask: 0o077 });
+  } catch (error) {
+    const known = fullStorage(error) && (await kernel.users.list()).find((u) => u.name === name);
+    if (known) return known;
+    throw error;
+  }
 }
 
 export const LEGACY = [
