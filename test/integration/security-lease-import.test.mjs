@@ -12,6 +12,7 @@ const paths = {
   C: pkg + 'catalog.json',
   P: pkg + 'protected.mjs',
   S: 'src/sw/seven-rule.js',
+  V: 'src/sw/semver.js',
 };
 const name = (s) => paths[s] ?? seed + s + '.js';
 const adjacency = {
@@ -41,7 +42,9 @@ const adjacency = {
   rights: 'guests tags users',
   secrets: 'rights tags users',
   users: 'guests site tags',
-  guests: 'guest-folders mount-access tags',
+  guests: 'guest-folders guest-homes mount-access tags',
+  'guest-homes': 'guest-folders mount-access semver',
+  semver: 'export:V',
   'guest-folders': 'mount-access',
 };
 const edge = (a, via, b) => a + ' → ' + b + ' (' + via + ')';

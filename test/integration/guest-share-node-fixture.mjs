@@ -96,7 +96,7 @@ function linkedComputer(files, top) {
   return { link, hostfs };
 }
 
-export async function shareNode(t, { files = {}, storage, top } = {}) {
+export async function shareNode(t, { files = {}, storage, top, homes = '/home' } = {}) {
   const { link, hostfs } = linkedComputer(files, top);
   const kernel = await createNodeKernel({ users: 'enforce', hostfs });
   const clients = [];
@@ -169,7 +169,7 @@ export async function shareNode(t, { files = {}, storage, top } = {}) {
   });
   if (opened.error) throw new Error(JSON.stringify(opened.error));
   const { user } = await accountOf(SEAT);
-  const home = `/home/${user}`;
+  const home = `${homes}/${user}`;
   const port = createAgentModel(owner).guestFolders;
   port.list();
   const copy = (path) => port.list().find((folder) => folder.path === path);

@@ -89,9 +89,9 @@ function spec({ name, home, groups: asked = [], umask, homeGroup, homeMode }) {
   };
 }
 
-export function kernelSource(kernel, requests, attach, storage = {}) {
-  const guests = guestUsers({ kernel, requests, attach, privileged, ...storage });
-  const { supports } = guests;
+export function kernelSource(kernel, requests, attach, options = {}) {
+  const guests = guestUsers({ kernel, requests, attach, privileged, ...options });
+  const { supports, closed } = guests;
   const bound = requests ? { requests } : {};
   const connect = (options) => {
     if (options === undefined || options === null || !('user' in options))
@@ -116,6 +116,7 @@ export function kernelSource(kernel, requests, attach, storage = {}) {
   return {
     connect,
     supports,
+    guests: { closed },
     users: {
       mode: users.mode,
       add: async (asked) => {
@@ -197,7 +198,7 @@ export function homeSkips(passwd) {
   const homes = (passwd ?? '')
     .split('\n')
     .map((line) => line.split(':')[5])
-    .filter((home) => home?.startsWith('/home/'));
+    .filter((home) => /^\/(home|var\/guests)\//.test(home));
   return homes.flatMap((home) => [`${home}/.local/share/pnpm`, `${home}/.cache`]);
 }
 

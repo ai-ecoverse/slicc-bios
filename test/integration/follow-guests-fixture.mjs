@@ -631,7 +631,7 @@ export async function guestWorks({ cone, guest, owner }) {
   const [user] = tried.text.split('\n');
   const told = asked.find((body) => body.includes('Try what you can do'));
   assert.ok(
-    told.includes(`Tools in this run work as a user of the guest's own, in /home/${user}.`)
+    told.includes(`Tools in this run work as a user of the guest's own, in /var/guests/${user}.`)
   );
   const kinds = await owner.evaluate(() => {
     const { approvals } = document.querySelector('slicc-app').model;

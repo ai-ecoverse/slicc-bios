@@ -147,19 +147,55 @@ test('folders that are closed to guests stay exactly as they are, and so does ev
   assert.deepEqual(await guest(...paths), {
     ...each(paths, DENIED),
   });
-  await closeAtStart(kernel, attachKernel, assert.fail);
+  await closeAtStart(kernel, attachKernel, { warn: assert.fail });
   for (const [path, owner, group, mode] of kept)
     assert.deepEqual(await stat(path), [owner, group, mode.toString(8)], path);
+});
+
+test('a folder an agent made in / is closed to guests, and everybody else can do there what they could before', async (t) => {
+  const { kernel, files, guest, stat } = await started(t);
+  const users = new Map((await kernel.users.list()).map((user) => [user.name, user]));
+  const [cone, scoop] = [users.get('cone'), users.get('scoop-a')];
+  const made = [
+    ['/workspace', cone.uid, cone.gid],
+    ['/by-sudo', cone.uid, 0],
+    ['/by-scoop', scoop.uid, scoop.gid],
+  ];
+  const paths = made.map(([path]) => path);
+  for (const [path, uid, gid] of made)
+    await files(...folder(path), ['chown', path, uid, gid], ['chmod', path, OPEN]);
+  const all = async () => {
+    const got = {};
+    for (const [who, user] of Object.entries(NOBODY)) got[who] = await rights(kernel, user, paths);
+    return got;
+  };
+  const before = await all();
+  assert.equal(before.cone['/workspace'], 'ok ok ok');
+  assert.equal(before.scoop['/workspace'], 'ok ok EACCES');
+  assert.deepEqual(await guest(...paths), each(paths, DENIED));
+  for (const [path, uid] of made)
+    assert.deepEqual(await stat(path), [uid, GUESTS_GID, '705'], path);
+  assert.deepEqual(await all(), before);
 });
 
 test('SLICC leaves a folder it can’t close without changing it for others, connects no guest, and what it says to do helps', async (t) => {
   const { kernel, rootClient, files, guest, stat, run } = await started(t);
   const users = await kernel.users.list();
   const cone = users.find(({ name }) => name === 'cone');
+  const ada = users.find(({ name }) => name === 'ada');
   const { uid } = users.find(({ name }) => name === GUEST);
   const regroup = 'chgrp slicc-guests and then chmod g-rwx';
   const cases = [
-    ['a folder of another user', '/team', cone.uid, cone.gid, 0o755, 'chmod o-rwx'],
+    ['a folder of an ordinary user', '/team', ada.uid, ada.gid, 0o755, 'chmod o-rwx'],
+    ['a folder an agent shares with its group', '/team', cone.uid, cone.gid, 0o775, 'chmod o-rwx'],
+    [
+      'a folder that passes on an agent’s group',
+      '/team',
+      cone.uid,
+      cone.gid,
+      0o2755,
+      'chmod o-rwx',
+    ],
     ['a folder of the guest', '/theirs', uid, 0, 0o700, 'chown root'],
     ['a folder with its own group', '/team', 0, cone.gid, 0o755, 'chmod o-rwx'],
     ['a folder of the group users', '/team', 0, 100, 0o750, 'chmod g-rwx'],
@@ -233,7 +269,7 @@ test('a guest connects only once every folder is closed, also after SLICC was in
     broken = name;
     await assert.rejects(guest(), { code: 'ENOTSUP', message: line(path, name, advice) }, name);
     assert.deepEqual(await stat(path), left);
-    await closeAtStart(kernel, attachKernel, (said) => warned.push(said));
+    await closeAtStart(kernel, attachKernel, { warn: (said) => warned.push(said) });
     assert.deepEqual(warned.splice(0), [`guests: ${line(path, name, advice)}`]);
     broken = null;
     assert.deepEqual(await guest(path), { [path]: DENIED });

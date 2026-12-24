@@ -3,7 +3,7 @@ import { gunzipSync } from 'node:zlib';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { unpackTar } from 'modern-tar';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
-import { closeAtStart } from '../../src/seed/guest-folders.js';
+import { guestsAtStart } from '../../src/seed/guest-homes.js';
 import { kernelSource } from '../../src/seed/users.js';
 import { bounded } from './full-storage-security-fixture.mjs';
 import { rightsKernel } from './security-rights-fixture.mjs';
@@ -162,7 +162,7 @@ export async function guestKernel(
   kernel.supports = (name) => !without.includes(name) && supports(name);
   await addPrograms(kernel);
   await prepare(kernel);
-  await closeAtStart(kernel, attachKernel, storage?.warn);
+  await (await guestsAtStart(kernel, attachKernel, storage)).moved;
   const source = kernelSource(kernel, requests, attachKernel, storage);
   const root = await attachKernel(await kernel.connect());
   const run = (client, argv, options) =>
