@@ -46,13 +46,15 @@ const RELEASES = {
 const kernels = [];
 after(() => Promise.all(kernels.map((kernel) => kernel.terminate())));
 
-async function world(dependencies, npm = {}) {
+async function world(dependencies, npm = {}, prepare = async () => {}) {
   const root = memoryRoot();
+  const downloads = [];
   const answer = async (url) => {
     if (npm.offline) throw new TypeError('Failed to fetch');
     const [name, file] = decodeURIComponent(new URL(url).pathname.slice(1)).split('/-/');
     const missing = file ? npm.withoutTarball : npm.without;
     if (missing?.includes(name)) return Response.json({ error: 'Not found' }, { status: 404 });
+    if (file) downloads.push(name);
     return file ? new Response(RELEASES[name].tarball) : Response.json(RELEASES[name].doc);
   };
   for (const [path, data] of base) await write(root, path, data);
@@ -73,9 +75,19 @@ async function world(dependencies, npm = {}) {
     strict: () => true,
     notices: { show() {} },
   });
+  const terminal = async (...argv) => {
+    const { status, stdout, stderr } = await kernel.run(['pnpm', ...argv], {
+      cwd: '/opt/user',
+      env: { HOME: '/home', PNPM_HOME: '/usr/local/share/pnpm' },
+    });
+    assert.equal(status, 0, stdout + stderr);
+  };
+  await prepare({ root, terminal });
   await yours.tidy();
   return {
     root,
+    downloads,
+    tidy: yours.tidy,
     npm,
     act: yours.act,
     rows: async () =>
@@ -171,4 +183,58 @@ test('without a network no package is blamed', async () => {
   npm.offline = false;
   await act('good', 'retry');
   assert.deepEqual(await rows(), { good: installed, gone: installed });
+});
+
+const STORED = 'opt/user/node_modules/.modules.yaml';
+const SHARED = '/usr/local/share/pnpm/store/';
+const OWN_STORE = 'storeDir: ./mine\n';
+const WORKSPACE = 'opt/user/pnpm-workspace.yaml';
+
+const storeOf = async (root) => /"?storeDir"?: "?([^",\n]+)/.exec(await text(root, STORED))?.[1];
+
+test('SLICC installs in /opt/user from its package store, whatever store pnpm-workspace.yaml names', async () => {
+  const { root, act, rows } = await world({ good: '^1.0.0', lost: '^1.0.0' }, {}, ({ root }) =>
+    write(root, WORKSPACE, OWN_STORE)
+  );
+  assert.deepEqual(await rows(), { good: installed, lost: installed });
+  assert.ok((await storeOf(root)).startsWith(SHARED), await storeOf(root));
+  await act('lost', 'remove');
+  assert.deepEqual(await rows(), { good: installed });
+  const names = [];
+  const folder = await (await root.getDirectoryHandle('opt')).getDirectoryHandle('user');
+  for await (const [name] of folder.entries()) names.push(name);
+  assert.ok(!names.includes('mine'), names.join());
+});
+
+test('packages pnpm installed in /opt/user before keep working and aren’t downloaded again', async () => {
+  const { root, downloads, tidy, rows } = await world(
+    { good: '^1.0.0' },
+    {},
+    async ({ root, terminal }) => {
+      await terminal('install');
+      assert.ok((await storeOf(root)).startsWith(SHARED), await storeOf(root));
+    }
+  );
+  assert.deepEqual(await rows(), { good: installed });
+  const manifest = JSON.parse(await text(root, MANIFEST));
+  manifest.dependencies.lost = '^1.0.0';
+  await write(root, MANIFEST, JSON.stringify(manifest));
+  await tidy();
+  assert.deepEqual(await rows(), { good: installed, lost: installed });
+  assert.deepEqual(downloads, ['good', 'lost']);
+});
+
+test('Remove still works on packages pnpm installed from another store', async () => {
+  const { root, act, rows } = await world(
+    { good: '^1.0.0', lost: '^1.0.0' },
+    {},
+    async ({ root, terminal }) => {
+      await write(root, WORKSPACE, OWN_STORE);
+      await terminal('install');
+    }
+  );
+  assert.match(await storeOf(root), /\/mine\//);
+  await act('lost', 'remove');
+  assert.deepEqual(await rows(), { good: installed });
+  assert.ok((await storeOf(root)).startsWith(SHARED), await storeOf(root));
 });

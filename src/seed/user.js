@@ -10,7 +10,14 @@ export const DROPPED =
 const UNINSTALLED = 'Not installed in /opt/user yet. Retry installs it.';
 const HOME = '/var/lib/slicc/user/home';
 const SYSTEM = '/usr/local/share/pnpm';
-const HYGIENE = ['--ignore-scripts', '--ignore-pnpmfile', '--config.userconfig=/dev/null'];
+const HYGIENE = [
+  '--ignore-scripts',
+  '--ignore-pnpmfile',
+  '--config.userconfig=/dev/null',
+  `--config.store-dir=${SYSTEM}/store`,
+];
+const INSTALL = ['install', '--no-frozen-lockfile'];
+const OTHER_STORE = /ERR_PNPM_UNEXPECTED_STORE/;
 const CLEAN = {
   HOME,
   XDG_CONFIG_HOME: `${HOME}/.config`,
@@ -194,7 +201,7 @@ export function createUserPackages({
   async function install() {
     try {
       await locked(async () => {
-        if ((await missing(root)).length) await pnpm(['install', '--no-frozen-lockfile']);
+        if ((await missing(root)).length) await pnpm(INSTALL);
       });
       settled();
     } catch (error) {
@@ -206,7 +213,12 @@ export function createUserPackages({
       await locked(async () => {
         const names = await listed();
         const also = [...blocked].filter((one) => one !== name && names.has(one));
-        await pnpm(['remove', name, ...also]);
+        const argv = ['remove', name, ...also];
+        await pnpm(argv).catch(async (error) => {
+          if (!OTHER_STORE.test(error.message)) throw error;
+          await pnpm(INSTALL);
+          await pnpm(argv);
+        });
       });
       settled();
     } catch (error) {
