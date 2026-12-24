@@ -72,11 +72,6 @@
       "allowedVersions": "!/^5\\.3\\.0-26$/"
     },
     {
-      "description": "Held below 10.16.0 until seven's tests cover its new guest features together with slicc-spectrum (ai-ecoverse/slicc-spectrum#1329).",
-      "matchPackageNames": ["@ai-ecoverse/slicc-agent"],
-      "allowedVersions": "<10.16.0"
-    },
-    {
       "description": "The Tailscale project (src/packages/tailscale) is pinned by hand: Renovate lists it on the dependency dashboard and opens a PR only when it is ticked there.",
       "matchFileNames": ["src/packages/tailscale/package.json"],
       "matchPackageNames": ["@ai-ecoverse/**"],

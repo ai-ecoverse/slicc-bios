@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { CLI } from './cli.mjs';
@@ -133,7 +133,7 @@ test('the owner shares a copy of a folder with a guest: the preview says what is
   for (const page of [owner, guest, follower]) assert.deepEqual(page.errors, []);
 });
 
-test('the owner shares a copy of a folder that a computer shares, and accepting a guest’s change writes it on that computer', {
+test('the owner shares a copy of a folder that a computer shares, and accepting a guest’s change writes it on that computer, where no one else can read it who couldn’t before', {
   skip: !CLI,
   timeout: 20 * 60 * 1000,
 }, async (t) => {
@@ -141,7 +141,7 @@ test('the owner shares a copy of a folder that a computer shares, and accepting 
   const { guest, owner } = pair;
   const { dir } = await shares(t, owner);
   await mkdir(join(dir, 'docs'));
-  await writeFile(join(dir, 'docs', 'plan.md'), 'The owner’s plan.\n');
+  await writeFile(join(dir, 'docs', 'plan.md'), 'The owner’s plan.\n', { mode: 0o600 });
   await owner.within(
     30000,
     (path) => window.kernel(({ fs }) => fs.exists(path)),
@@ -161,6 +161,8 @@ test('the owner shares a copy of a folder that a computer shares, and accepting 
   assert.equal(await readFile(join(dir, 'docs', 'plan.md'), 'utf8'), 'The owner’s plan.\n');
   await accept(owner, 'docs/plan.md', PLAN);
   assert.equal(await readFile(join(dir, 'docs', 'plan.md'), 'utf8'), PLAN);
+  const { mode } = await stat(join(dir, 'docs', 'plan.md'));
+  assert.equal(mode & 0o077, 0, `others can read the file: ${(mode & 0o777).toString(8)}`);
   assert.equal(await readFile(join(dir, 'theirs.txt'), 'utf8'), 'from the host\n');
 
   for (const page of [owner, guest]) assert.deepEqual(page.errors, []);

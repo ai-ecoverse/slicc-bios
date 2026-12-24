@@ -8,8 +8,8 @@ const OTHER = 'ref-node/other';
 const UNKNOWN =
   "A folder was linked here since, and SLICC can't tell whether it's the same one. Take the copy back, then share the folder again.";
 
-async function shared(t, files = FILES) {
-  const made = await shareNode(t, { files });
+async function shared(t, files = FILES, top) {
+  const made = await shareNode(t, { files, top });
   await made.add(LINKED);
   await made.is(LINKED, 'ready');
   const { id } = made.copy(LINKED);
@@ -114,11 +114,26 @@ for (const [how, again] of [
   });
 }
 
-test('a folder that lacks most of the files is refused, and the guest keeps every file', async (t) => {
-  const { link, theirs, updates } = await shared(t);
+const deletesMost = async (link) => {
   const host = link.folder.transport(false);
   for (const path of ['b.txt', 'c.txt', 'd.txt']) await host.call('unlink', { path });
   link.reports();
+};
+
+test('after the owner deleted most files of the shared folder, an update deletes them for the guest too and keeps the one the guest changed', async (t) => {
+  const { home, link, run, theirs, updates, user } = await shared(t);
+  await run(`printf guest > ${home}/proj/b.txt`, user);
+  await deletesMost(link);
+  assert.deepEqual(
+    (await updates()).newer,
+    ['b.txt', 'c.txt', 'd.txt'].map((path) => ({ path, status: 'deleted' }))
+  );
+  assert.deepEqual(await theirs(), { 'a.txt': 'alpha', 'b.txt': 'guest' });
+});
+
+test('a whole drive that lacks most of the files is refused, and the guest keeps every file', async (t) => {
+  const { link, theirs, updates } = await shared(t, FILES, 2);
+  await deletesMost(link);
   assert.match((await updates()).refused, /^Only 1 of 4 files of this copy are in the folder now/);
   assert.deepEqual(await theirs(), FILES);
 });

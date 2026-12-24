@@ -55,14 +55,14 @@ async function fromDisk(open) {
   }
 }
 
-function linkedComputer(files) {
+function linkedComputer(files, top) {
   const listeners = new Set();
   const link = {
     up: true,
-    folder: memoryFolder(files, { numbers: true }),
+    folder: memoryFolder(files, { numbers: true, top }),
     before: async () => {},
     swap(other) {
-      link.folder = memoryFolder(other, { numbers: true });
+      link.folder = memoryFolder(other, { numbers: true, top });
     },
     drop() {
       link.up = false;
@@ -96,8 +96,8 @@ function linkedComputer(files) {
   return { link, hostfs };
 }
 
-export async function shareNode(t, { files = {}, storage } = {}) {
-  const { link, hostfs } = linkedComputer(files);
+export async function shareNode(t, { files = {}, storage, top } = {}) {
+  const { link, hostfs } = linkedComputer(files, top);
   const kernel = await createNodeKernel({ users: 'enforce', hostfs });
   t.after(() => kernel.terminate());
   for (const at of PROGRAMS)
