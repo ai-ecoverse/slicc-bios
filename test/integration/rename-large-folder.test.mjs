@@ -89,7 +89,7 @@ async function long(page, fn, ...args) {
 
 async function fill(folder, { files, size }) {
   const { fs } = window.measureClient;
-  await fs.mkdir(folder.slice(0, folder.lastIndexOf('/')));
+  for (let n = 0; n < 40; n += 1) await fs.mkdir(`${folder}/${n}`);
   for (let at = 0; at < files; at += 20)
     await Promise.all(
       Array.from({ length: Math.min(20, files - at) }, (_, i) =>
