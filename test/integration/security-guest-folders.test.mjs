@@ -16,6 +16,7 @@ const FOLDERS = [
   '/srv',
   '/var/lib/bios',
   '/var/log',
+  '/var/spool',
   '/work',
   `${STATE}/optional`,
   `${AGENT}/requests`,

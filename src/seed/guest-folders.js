@@ -18,6 +18,7 @@ const CLOSED = [
   '/tmp',
   '/var/lib/bios',
   '/var/log',
+  '/var/spool',
 ];
 const SYSTEM = [
   '/bin',
