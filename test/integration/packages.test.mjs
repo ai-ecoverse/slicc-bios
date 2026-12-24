@@ -393,7 +393,7 @@ test('the Install / Update panel offers the catalog, in every state', async (t) 
 
   await run(
     page,
-    `clear; pnpm add -g ${POPPLER}@${older} >/tmp/added 2>&1; echo "by hand $((40+$?))"; grep -o 'deprecated:.*' /tmp/added`
+    `clear; pnpm add -g ${POPPLER}@${older} >/tmp/added 2>&1; echo "by hand $((40+$?))"; cat /tmp/added`
   );
   await shows(page, 'by hand 40', 300000);
   await shows(page, `deprecated: ${POPPLER}@${older}`);
