@@ -16,7 +16,7 @@ const HYGIENE = [
   '--config.userconfig=/dev/null',
   `--config.store-dir=${SYSTEM}/store`,
 ];
-const INSTALL = ['install', '--no-frozen-lockfile'];
+const INSTALL = ['install', '--no-frozen-lockfile', '--config.optimistic-repeat-install=false'];
 const OTHER_STORE = /ERR_PNPM_UNEXPECTED_STORE/;
 const CLEAN = {
   HOME,
@@ -64,6 +64,11 @@ function explained(failure, names) {
     : firstLine(failure);
   return { name: null, error, others: error };
 }
+
+const leftOut = (name, reason) =>
+  reason === 'unsupported_platform'
+    ? `pnpm left out ${name}, because it isn't made for SLICC's platform. It's optional, so your other packages don't need it.`
+    : `pnpm left out ${name}, because it couldn't download it. It's optional, so your other packages don't need it. Retry later.`;
 
 function parse(data) {
   try {
@@ -114,10 +119,10 @@ export async function adopt(root, project, { move, strict }) {
   return { moved, pins, adds };
 }
 
-export async function missing(root) {
+export async function missing(root, fields = REQUIRED) {
   const manifest = parse(await text(root, `${folder}/package.json`)) ?? {};
   const out = [];
-  for (const field of REQUIRED) {
+  for (const field of fields) {
     for (const name of Object.keys(manifest[field] ?? {})) {
       if ((await text(root, `${folder}/node_modules/${name}/package.json`)) === null)
         out.push(name);
@@ -131,7 +136,10 @@ function bins(manifest) {
   return Object.keys(manifest?.bin ?? {});
 }
 
-export async function rows(root, { failure = null, unremoved = new Map() } = {}) {
+export async function rows(
+  root,
+  { failure = null, unremoved = new Map(), skipped = new Map() } = {}
+) {
   const manifest = parse(await text(root, `${folder}/package.json`));
   const out = [];
   for (const [name, { spec }] of entries(manifest)) {
@@ -142,7 +150,11 @@ export async function rows(root, { failure = null, unremoved = new Map() } = {})
     const failed = failure?.name === name;
     const error =
       unremoved.get(name) ??
-      (failed ? failure.error : installed ? null : (failure?.others ?? UNINSTALLED));
+      (failed
+        ? failure.error
+        : installed
+          ? null
+          : (skipped.get(name) ?? failure?.others ?? UNINSTALLED));
     out.push({
       id: `user:user:${name}`,
       package: name,
@@ -173,6 +185,7 @@ export function createUserPackages({
 }) {
   let failure = null;
   const unremoved = new Map();
+  const skipped = new Map();
   const blocked = new Set();
   const locked = (task) => locks.request(LOCK, task);
   const listed = async () =>
@@ -186,10 +199,13 @@ export function createUserPackages({
       onStdout: events.stdout,
       onStderr: events.stderr,
     });
-    if (status) throw new Error(events.end().failure || `${argv[0]} exited with ${status}`);
+    const { failure, left } = events.end();
+    if (status) throw new Error(failure || `${argv[0]} exited with ${status}`);
+    for (const { name, reason } of left) skipped.set(name, leftOut(name, reason));
   };
   const pnpm = async (argv) => {
     await ensure(root);
+    skipped.clear();
     await locks.request(STORE, () => run(['pnpm', ...argv, ...HYGIENE, REPORTER]));
     await run(READABLE);
   };
@@ -198,12 +214,13 @@ export function createUserPackages({
     unremoved.clear();
     blocked.clear();
   };
-  async function install() {
+  async function install(fields = REQUIRED) {
     try {
-      await locked(async () => {
-        if ((await missing(root)).length) await pnpm(INSTALL);
+      const kept = await locked(async () => {
+        if ((await missing(root, fields)).length) await pnpm(INSTALL);
+        else return (await missing(root, FIELDS)).includes(failure?.name);
       });
-      settled();
+      if (!kept) settled();
     } catch (error) {
       failure = explained(error.message, await listed());
     }
@@ -236,7 +253,7 @@ export function createUserPackages({
     }
   }
   return {
-    rows: () => rows(root, { failure, unremoved }),
+    rows: () => rows(root, { failure, unremoved, skipped }),
     async tidy() {
       await locked(() => ensure(root));
       const on = strict();
@@ -254,7 +271,7 @@ export function createUserPackages({
       if (action !== 'retry') return remove(name);
       unremoved.clear();
       blocked.clear();
-      return install();
+      return install(FIELDS);
     },
   };
 }

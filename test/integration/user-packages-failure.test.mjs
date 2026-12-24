@@ -40,11 +40,26 @@ const RELEASES = {
   good: await release('good'),
   gone: await release('gone'),
   lost: await release('lost'),
+  plan9: await release('plan9'),
   parent: await release('parent', { gone: '^1.0.0' }),
 };
 
+RELEASES.plan9.doc.versions['1.0.0'].os = ['plan9'];
+
 const kernels = [];
 after(() => Promise.all(kernels.map((kernel) => kernel.terminate())));
+
+const optional = (root, names) =>
+  write(
+    root,
+    MANIFEST,
+    JSON.stringify({
+      name: 'mine',
+      private: true,
+      dependencies: { good: '^1.0.0' },
+      optionalDependencies: Object.fromEntries(names.map((name) => [name, '^1.0.0'])),
+    })
+  );
 
 async function world(dependencies, npm = {}, prepare = async () => {}) {
   const root = memoryRoot();
@@ -86,6 +101,7 @@ async function world(dependencies, npm = {}, prepare = async () => {}) {
   await yours.tidy();
   return {
     root,
+    run: (...argv) => kernel.run(argv, { cwd: '/opt/user' }),
     downloads,
     tidy: yours.tidy,
     npm,
@@ -237,4 +253,51 @@ test('Remove still works on packages pnpm installed from another store', async (
   await act('lost', 'remove');
   assert.deepEqual(await rows(), { good: installed });
   assert.ok((await storeOf(root)).startsWith(SHARED), await storeOf(root));
+});
+
+const UNINSTALLED = failed('Not installed in /opt/user yet. Retry installs it.');
+
+test('Retry installs a missing optional package, which a boot leaves alone', async () => {
+  const { root, run, downloads, tidy, act, rows } = await world({ good: '^1.0.0' });
+  await optional(root, ['lost']);
+  await tidy();
+  assert.deepEqual(await rows(), { good: installed, lost: UNINSTALLED });
+  assert.deepEqual(downloads, ['good']);
+  await act('lost', 'retry');
+  assert.deepEqual(await rows(), { good: installed, lost: installed });
+  for (const name of ['lost', 'good']) {
+    const { status, stderr } = await run('rm', '-r', `node_modules/${name}`);
+    assert.equal(status, 0, stderr);
+    assert.deepEqual((await rows())[name], UNINSTALLED);
+    await act(name, 'retry');
+    assert.deepEqual(await rows(), { good: installed, lost: installed });
+  }
+});
+
+test('an optional package Retry can’t install says why, also after the next check', async () => {
+  const { npm, root, tidy, act, rows } = await world({ good: '^1.0.0' }, { without: ['gone'] });
+  await optional(root, ['gone']);
+  await act('gone', 'retry');
+  assert.deepEqual(await rows(), { good: installed, gone: absent('gone') });
+  await tidy();
+  assert.deepEqual(await rows(), { good: installed, gone: absent('gone') });
+  npm.without = [];
+  npm.withoutTarball = ['gone'];
+  await optional(root, ['gone', 'plan9']);
+  await act('gone', 'retry');
+  const left = {
+    good: installed,
+    gone: failed(
+      "pnpm left out gone, because it couldn't download it. It's optional, so your other packages don't need it. Retry later."
+    ),
+    plan9: failed(
+      "pnpm left out plan9, because it isn't made for SLICC's platform. It's optional, so your other packages don't need it."
+    ),
+  };
+  assert.deepEqual(await rows(), left);
+  await tidy();
+  assert.deepEqual(await rows(), left);
+  npm.withoutTarball = [];
+  await act('gone', 'retry');
+  assert.deepEqual(await rows(), { ...left, gone: installed });
 });
