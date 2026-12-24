@@ -1293,7 +1293,13 @@ const CREATE_FIELDS = new Set([
   'truncate',
   'owner',
   'parent',
+  'mode',
 ]);
+
+const MODE_MAX = 0o7777;
+
+const createMode = (mode) =>
+  mode === undefined || (Number.isInteger(mode) && mode >= 0 && mode <= MODE_MAX);
 
 const checkedCreate = (body) =>
   body.write === true &&
@@ -1456,6 +1462,8 @@ export function linkFs(session, { mount, readonly, token }) {
       throw failure(`ENOTSUP: ${body.path}: this folder has no ${what}`);
     if (op === 'open' && !checkedCreate(body))
       throw failure(`ENOTSUP: ${body.path}: only an exclusive create can name its parent`);
+    if (op === 'open' && !createMode(body.mode))
+      throw failure(`ENOTSUP: ${body.path}: a checked create takes a mode from 0 to 0o7777`);
     if (!keys.parent(body.path, body.parent))
       throw failure(`ESTALE: ${body.path}: its parent was not looked up on this grant`);
   };
