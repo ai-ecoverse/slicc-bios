@@ -196,7 +196,9 @@ test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.
       `${rule.matchPackageNames} names its issue`
     );
   const refused = (name, versions) => {
-    const [, pattern] = effective(name, PINNED[0]).allowedVersions.match(/^!\/(.+)\/$/);
+    const { allowedVersions } = effective(name, PINNED[0]);
+    const [, pattern] = allowedVersions.match(/^!\/(.+)\/$/);
+    assert.doesNotMatch(pattern, /\(\?<?[=!]/, 'Renovate’s RE2 has no lookaround');
     return versions.map((version) => new RegExp(pattern).test(version));
   };
   assert.deepEqual(
@@ -205,9 +207,13 @@ test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.
       '12.9.1-11',
       '12.9.1-12',
       '12.9.1-13',
+      '12.9.1-23',
+      '12.9.1-24',
       '12.9.1-111',
+      '12.29.0-1',
+      '12.30.0-1',
     ]),
-    [false, true, true, false, false]
+    [false, true, true, false, false, false, false, false, false]
   );
   assert.deepEqual(
     refused('@ai-ecoverse/wasm-bash', ['5.3.0-25', '5.3.0-26', '5.3.0-27', '5.3.0-260']),

@@ -1,4 +1,5 @@
 import { edit, entries, FIELDS, readLayer, unfinished } from './layer.js';
+import { blamed, follow, REPORTER } from './pnpm-events.js';
 import { fence, makeDir, STORE, text, write } from './update.js';
 
 export const folder = 'opt/user';
@@ -9,7 +10,14 @@ export const DROPPED =
 const UNINSTALLED = 'Not installed in /opt/user yet. Retry installs it.';
 const HOME = '/var/lib/slicc/user/home';
 const SYSTEM = '/usr/local/share/pnpm';
-const HYGIENE = ['--ignore-scripts', '--ignore-pnpmfile', '--config.userconfig=/dev/null'];
+const HYGIENE = [
+  '--ignore-scripts',
+  '--ignore-pnpmfile',
+  '--config.userconfig=/dev/null',
+  `--config.store-dir=${SYSTEM}/store`,
+];
+const INSTALL = ['install', '--no-frozen-lockfile'];
+const OTHER_STORE = /ERR_PNPM_UNEXPECTED_STORE/;
 const CLEAN = {
   HOME,
   XDG_CONFIG_HOME: `${HOME}/.config`,
@@ -31,6 +39,31 @@ const MANIFEST = {
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const firstLine = (message) => message.split('\n')[0].trim();
+
+const own = (name, { spec }) => spec === name || spec.startsWith(`${name}@`);
+
+function reasonOf(failure, blame) {
+  if (!blame?.absent) return firstLine(failure).replace(/^ERR_\w+ {2}/, '');
+  return `the registry doesn't have ${blame.spec}${own(blame.name, blame) ? '' : ', which it needs'}`;
+}
+
+function explained(failure, names) {
+  const blame = blamed(failure);
+  if (blame && names.has(blame.name)) {
+    const { name } = blame;
+    const reason = reasonOf(failure, blame);
+    return {
+      name,
+      reason,
+      error: `SLICC couldn't install ${name}: ${reason}. Remove it, or Retry later.`,
+      others: `Waits for ${name}, which SLICC couldn't install.`,
+    };
+  }
+  const error = blame?.absent
+    ? `The registry doesn't have ${blame.spec}, which one of your packages needs. Retry later.`
+    : firstLine(failure);
+  return { name: null, error, others: error };
+}
 
 function parse(data) {
   try {
@@ -98,7 +131,7 @@ function bins(manifest) {
   return Object.keys(manifest?.bin ?? {});
 }
 
-export async function rows(root, errors = new Map()) {
+export async function rows(root, { failure = null, unremoved = new Map() } = {}) {
   const manifest = parse(await text(root, `${folder}/package.json`));
   const out = [];
   for (const [name, { spec }] of entries(manifest)) {
@@ -106,7 +139,10 @@ export async function rows(root, errors = new Map()) {
     const shipped =
       (await text(root, `node_modules/${name}/package.json`)) !== null ||
       (await text(root, `opt/slicc/tools/node_modules/${name}/package.json`)) !== null;
-    const error = errors.get(name) ?? (installed ? null : UNINSTALLED);
+    const failed = failure?.name === name;
+    const error =
+      unremoved.get(name) ??
+      (failed ? failure.error : installed ? null : (failure?.others ?? UNINSTALLED));
     out.push({
       id: `user:user:${name}`,
       package: name,
@@ -120,7 +156,7 @@ export async function rows(root, errors = new Map()) {
       offered: null,
       progress: null,
       error,
-      actions: installed ? ['remove'] : ['retry', 'remove'],
+      actions: installed && !failed ? ['remove'] : ['retry', 'remove'],
       ...(shipped ? { warnings: [`SLICC ships its own ${name} and ignores this one.`] } : {}),
     });
   }
@@ -135,34 +171,72 @@ export function createUserPackages({
   notices,
   locks = navigator.locks,
 }) {
-  const errors = new Map();
+  let failure = null;
+  const unremoved = new Map();
+  const blocked = new Set();
   const locked = (task) => locks.request(LOCK, task);
+  const listed = async () =>
+    new Set(entries(parse(await text(root, `${folder}/package.json`))).keys());
   const run = async (argv) => {
-    const { status, stderr } = await kernel().run(argv, { cwd: `/${folder}`, env: CLEAN });
-    if (status) throw new Error(stderr.trim() || `${argv[0]} exited with ${status}`);
+    const events = follow(`/${folder}`);
+    const { status } = await kernel().run(argv, {
+      cwd: `/${folder}`,
+      env: CLEAN,
+      collect: false,
+      onStdout: events.stdout,
+      onStderr: events.stderr,
+    });
+    if (status) throw new Error(events.end().failure || `${argv[0]} exited with ${status}`);
   };
   const pnpm = async (argv) => {
     await ensure(root);
-    await locks.request(STORE, () => run(['pnpm', ...argv, ...HYGIENE]));
+    await locks.request(STORE, () => run(['pnpm', ...argv, ...HYGIENE, REPORTER]));
     await run(READABLE);
   };
+  const settled = () => {
+    failure = null;
+    unremoved.clear();
+    blocked.clear();
+  };
   async function install() {
-    let names = [];
-    let failure = null;
     try {
       await locked(async () => {
-        names = await missing(root);
-        if (names.length) await pnpm(['install', '--no-frozen-lockfile']);
+        if ((await missing(root)).length) await pnpm(INSTALL);
       });
+      settled();
     } catch (error) {
-      failure = firstLine(error.message);
+      failure = explained(error.message, await listed());
     }
-    const left = new Set(await missing(root));
-    for (const name of [...errors.keys()]) if (!left.has(name)) errors.delete(name);
-    if (failure) for (const name of names) errors.set(name, failure);
+  }
+  async function remove(name) {
+    try {
+      await locked(async () => {
+        const names = await listed();
+        const also = [...blocked].filter((one) => one !== name && names.has(one));
+        const argv = ['remove', name, ...also];
+        await pnpm(argv).catch(async (error) => {
+          if (!OTHER_STORE.test(error.message)) throw error;
+          await pnpm(INSTALL);
+          await pnpm(argv);
+        });
+      });
+      settled();
+    } catch (error) {
+      const found = explained(error.message, await listed());
+      if (found.name === null || found.name === name) {
+        unremoved.set(name, found.error);
+        return;
+      }
+      failure = found;
+      blocked.add(name);
+      unremoved.set(
+        name,
+        `Not removed yet, because SLICC couldn't install ${found.name}: ${found.reason}. Remove ${found.name}, and SLICC removes this too.`
+      );
+    }
   }
   return {
-    rows: () => rows(root, errors),
+    rows: () => rows(root, { failure, unremoved }),
     async tidy() {
       await locked(() => ensure(root));
       const on = strict();
@@ -177,13 +251,10 @@ export function createUserPackages({
       await install();
     },
     async act(name, action) {
-      if (action === 'retry') return install();
-      try {
-        await locked(() => pnpm(['remove', name]));
-        errors.delete(name);
-      } catch (error) {
-        errors.set(name, firstLine(error.message));
-      }
+      if (action !== 'retry') return remove(name);
+      unremoved.clear();
+      blocked.clear();
+      return install();
     },
   };
 }

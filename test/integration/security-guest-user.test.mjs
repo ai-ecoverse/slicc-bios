@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { attachKernel, memoryRoot } from '@ai-ecoverse/slicc-kernel/node';
+import { closeSharedMemory, GUESTS } from '../../src/seed/guests.js';
 import { byUser, userGlobals } from '../../src/seed/packages.js';
 import { deviceGroups, kernelSource } from '../../src/seed/users.js';
 import { eventually } from './bios.mjs';
@@ -39,7 +40,10 @@ for (const { kernel: name, without, http } of KERNELS) {
     await seat();
     const { uid, home, groups } = await source.users.add(SPEC);
     assert.equal(home, `/home/${GUEST}`);
-    assert.deepEqual([groups.includes(27), await groupsOf(kernel, GUEST)], [false, ['users']]);
+    assert.deepEqual(
+      [groups.includes(27), await groupsOf(kernel, GUEST)],
+      [false, [GUESTS, 'users']]
+    );
     const guest = await client(WORK);
     assert.equal((await run(guest, ['who'])).stdout, GUEST);
     const { mode, uid: owner } = await guest.fs.stat(home);
@@ -292,28 +296,35 @@ test('a seat counts again after SLICC couldn’t read its file once', async (t) 
   await source.connect(WORK);
 });
 
-test('a guest’s user is in no agent’s group, no device group and not in sudo after a boot, after it is added and when it connects', async (t) => {
+test('a guest’s user is in the guests’ group, in no agent’s group, no device group and not in sudo after a boot, after it is added and when it connects', async (t) => {
   const { kernel, source, client, seat } = await guestKernel(t);
   await seat();
   await kernel.users.add({ name: OTHER });
   await kernel.users.add(SPEC);
   await kernel.groups.add('friends', { gid: 700 });
   for (const name of [GUEST, 'dream-0123456789']) await kernel.groups.removeMember('sudo', name);
-  const before = await kernel.groups.list();
+  await closeSharedMemory(kernel);
+  const listed = async () =>
+    (await kernel.groups.list()).map((group) => ({ ...group, members: group.members.sort() }));
+  const before = await listed();
   const groups = ['cone', 'sudo', 'dialout', 'plugdev', 'bluetooth', 'audio', 'scoop-a', OTHER];
   const steps = {
-    'at boot': () => deviceGroups(kernel),
+    'at boot': async () => {
+      await deviceGroups(kernel);
+      await closeSharedMemory(kernel);
+    },
     'when added': () => source.users.add(SPEC),
     'before it connects': () => client(WORK),
   };
   for (const [when, step] of Object.entries(steps)) {
     for (const group of groups) await kernel.groups.addMember(group, GUEST);
+    await kernel.groups.removeMember(GUESTS, GUEST);
     await step();
-    assert.deepEqual(await kernel.groups.list(), before, when);
+    assert.deepEqual(await listed(), before, when);
   }
   await kernel.groups.addMember('friends', GUEST);
   await client(WORK);
-  assert.deepEqual(await groupsOf(kernel, GUEST), ['friends', 'users']);
+  assert.deepEqual(await groupsOf(kernel, GUEST), ['friends', GUESTS, 'users']);
 });
 
 test('Install / Update looks for packages in no guest’s home', async () => {

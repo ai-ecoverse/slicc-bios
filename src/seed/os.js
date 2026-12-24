@@ -43,6 +43,7 @@ import { firmware, linkOsRelease, releaseOf } from './firmware.js';
 import { certificate, deviceName, dropCertificate, hubClient } from './follow.js';
 import { createFollowers } from './followers.js';
 import { createForwarder, createScrubForwarder } from './forward.js';
+import { closeSharedMemory } from './guests.js';
 import { clearHandOff } from './handoff.js';
 import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
 import { instanceName } from './inventory.js';
@@ -1128,6 +1129,13 @@ function mountRefused(target, body) {
   notices.show({ id, tone: 'warning', title, body, actions: [], session: true }, () => {});
 }
 
+async function setUpUsers(kernel) {
+  const cone = await addCone(kernel);
+  await deviceGroups(kernel).catch((error) => console.warn(`device groups: ${error.message}`));
+  await closeSharedMemory(kernel);
+  return cone;
+}
+
 async function own() {
   const workers = choosing ?? chooseWorkers();
   folders = createFolders({
@@ -1197,8 +1205,7 @@ async function own() {
   void connect()
     .then((client) => runtimes.watch(client))
     .catch((error) => console.warn(`runtimes watch: ${error.message}`));
-  const cone = await addCone(kernel);
-  await deviceGroups(kernel).catch((error) => console.warn(`device groups: ${error.message}`));
+  const cone = await setUpUsers(kernel);
   await seats.start();
   serial.nodes(kernel);
   coneIds = cone && { uid: cone.uid, gid: cone.gid };

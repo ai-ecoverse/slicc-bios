@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
+import { GUESTS } from '../../src/seed/guests.js';
 import { deviceGroups, kernelSource } from '../../src/seed/users.js';
 import { eventually } from './bios.mjs';
 import {
@@ -201,7 +202,7 @@ test('SLICC refuses with EPERM any other way to add or connect a dream, never re
   await kernel.groups.addMember('helpers', GUEST);
   for (const group of ['helpers', 'cone', GUEST])
     await assert.rejects(async () => source.groups.removeMember(group, GUEST), { code: 'EPERM' });
-  assert.deepEqual(await groupsOf(kernel, GUEST), ['helpers', 'users']);
+  assert.deepEqual(await groupsOf(kernel, GUEST), ['helpers', GUESTS, 'users']);
   for (const users of ['off', 'report']) {
     const other = await guestKernel(t, { users });
     for (const options of [WORK, READS])

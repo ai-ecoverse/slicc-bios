@@ -12,17 +12,17 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/py-matplotlib':
-        specifier: 3.11.2-18
-        version: 3.11.2-18
+        specifier: 3.11.2-19
+        version: 3.11.2-19
       '@ai-ecoverse/py-numpy':
         specifier: 2.5.4-7
         version: 2.5.4-7
       '@ai-ecoverse/py-pandas':
-        specifier: 3.0.6-7
-        version: 3.0.6-7
+        specifier: 3.0.6-9
+        version: 3.0.6-9
       '@ai-ecoverse/py-scipy':
-        specifier: 1.18.1-4
-        version: 1.18.1-4
+        specifier: 1.18.1-5
+        version: 1.18.1-5
 
 packages:
 
@@ -38,8 +38,8 @@ packages:
   '@ai-ecoverse/py-kiwisolver@1.5.1-13':
     resolution: {integrity: sha512-iz2t8bjNUWFnFAIS35Ea/M6AUAmiEM0mBw7XkxFYE/5lEyIJkU2wSZcUrxebLiFXTRuaD9R70It27uZNbNIP0w==}
 
-  '@ai-ecoverse/py-matplotlib@3.11.2-18':
-    resolution: {integrity: sha512-MeK6t3Iew29LgxKKvpOpjOfQr8FhvYdoBI+Py9pQ/+to0NleryWb/5lNwb8EsNc2zNdX+/CxLzrY8i/yvzJO3g==}
+  '@ai-ecoverse/py-matplotlib@3.11.2-19':
+    resolution: {integrity: sha512-NBqljeQSnGTCWgYjQYx1YBHp/LoBejZzuHfA7/U/YGF43R72rzzEkBeHgUnMctCce5yhK8RRjb2RMQEcHe90RQ==}
 
   '@ai-ecoverse/py-numpy@2.5.4-7':
     resolution: {integrity: sha512-e8FNl1UKYkH0c80RSsvRYmRTF1k/vtuxbbVE7P1g5py3KGoJ8sWyRv8C/YV9eMESgWr0+DkxmaiOIgjnjP5sJA==}
@@ -47,8 +47,8 @@ packages:
   '@ai-ecoverse/py-packaging@26.4.0-1':
     resolution: {integrity: sha512-2HO668lGK0sUXJ8wZ9vRm61G9zvMOntg//lZoIa48bfdsZ88TaXF/CKxDRybOOV4ZG2F7Mu9DmQ0O5c/wQYulg==}
 
-  '@ai-ecoverse/py-pandas@3.0.6-7':
-    resolution: {integrity: sha512-hYUqGjapotrt5mDcXOkKRyi6NhhnzG1Z2XlMgM0rTeyysddloOibZDQ8wWCX8QeFB4Mvr1ecljLsJCHv2EL0SA==}
+  '@ai-ecoverse/py-pandas@3.0.6-9':
+    resolution: {integrity: sha512-EW1Joj08jltopNEx7vs94fYdpq5BDwQXoZE4ke4Z4UoMbahPLBXy5Raq83h8jfWYLppnjnmg4mVohSCrggGKhA==}
 
   '@ai-ecoverse/py-pillow@13.0.0-5':
     resolution: {integrity: sha512-XfORyWq42dpIdfdePNJhYNrFDt0rE016XtTmCMoJoe+YwUkRaxNCaZEqY4WydXYUg/h/3WNV8ULZEUVwpsmK9A==}
@@ -59,8 +59,8 @@ packages:
   '@ai-ecoverse/py-python-dateutil@2.9.0-post0.5':
     resolution: {integrity: sha512-0iab5qUccPh8zBODCBuDlEUpYs8y+DhAs9a6Xccscpfq/Qd6uAAm8AnVEUtDextP27wMSBYsr4o9vss8nHSfUg==}
 
-  '@ai-ecoverse/py-scipy@1.18.1-4':
-    resolution: {integrity: sha512-20A8FsHqn8JucORUcdBZSM4O1rXdooAjKOIFClPduA1BNIbMEY6wgrIQEhX6b/y3ZfzqIRBKSuPyMKPsQY+Hwg==}
+  '@ai-ecoverse/py-scipy@1.18.1-5':
+    resolution: {integrity: sha512-k7jSzSSkdw+4Q0Oakgb03bh8kLGqRpN7kVoN/iJ8Intds4OHmr71toFInH0TJfXITh/bshh3rjZWivlasWWELA==}
 
   '@ai-ecoverse/py-six@1.17.0-5':
     resolution: {integrity: sha512-Bt/qpiRBFhq1Aco45vPk0byJjjSph4o4xK6sO+MHKeZLI0WynmEYts9KIPu6zA4AKkfqmIFPQa114/ClZYyUkA==}
@@ -80,7 +80,7 @@ snapshots:
 
   '@ai-ecoverse/py-kiwisolver@1.5.1-13': {}
 
-  '@ai-ecoverse/py-matplotlib@3.11.2-18':
+  '@ai-ecoverse/py-matplotlib@3.11.2-19':
     dependencies:
       '@ai-ecoverse/py-contourpy': 1.4.0-13
       '@ai-ecoverse/py-cycler': 0.12.1-11
@@ -96,7 +96,7 @@ snapshots:
 
   '@ai-ecoverse/py-packaging@26.4.0-1': {}
 
-  '@ai-ecoverse/py-pandas@3.0.6-7':
+  '@ai-ecoverse/py-pandas@3.0.6-9':
     dependencies:
       '@ai-ecoverse/py-numpy': 2.5.4-7
       '@ai-ecoverse/py-python-dateutil': 2.9.0-post0.5
@@ -110,7 +110,7 @@ snapshots:
     dependencies:
       '@ai-ecoverse/py-six': 1.17.0-5
 
-  '@ai-ecoverse/py-scipy@1.18.1-4':
+  '@ai-ecoverse/py-scipy@1.18.1-5':
     dependencies:
       '@ai-ecoverse/py-numpy': 2.5.4-7
 

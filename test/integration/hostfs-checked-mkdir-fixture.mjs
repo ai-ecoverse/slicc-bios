@@ -21,6 +21,9 @@ const line = (entry) => (entry instanceof Raw ? entry.text : JSON.stringify(entr
 export function folderHost({ keys = true, mode = 0o40777 } = {}) {
   let made = 0;
   const directory = () => ({ key: `d${++made}`, entries: new Map() });
+  const file = (text = '') => ({ text });
+  const handles = new Map();
+  let opened = 0;
   const root = directory();
   const armed = new Map();
   const at = (path) => {
@@ -35,25 +38,54 @@ export function folderHost({ keys = true, mode = 0o40777 } = {}) {
     const all = names(path);
     return [all.slice(0, -1).join('/'), all.at(-1)];
   };
-  const attrOf = (node) => ({
-    kind: 'directory',
-    size: 0,
-    mtime: 0,
-    mode,
-    ...(keys ? { directoryKey: node.key } : {}),
-  });
+  const attrOf = (node) =>
+    node.entries
+      ? {
+          kind: 'directory',
+          size: 0,
+          mtime: 0,
+          mode,
+          ...(keys ? { directoryKey: node.key } : {}),
+        }
+      : { kind: 'file', size: node.text.length, mtime: 0, mode: 0o100666 };
+  const intoOf = (path, parent) => {
+    const [dir, name] = split(path);
+    const change = armed.get(path);
+    armed.delete(path);
+    change?.();
+    const into = at(dir);
+    if (parent !== undefined && into.key !== parent) throw fail('ESTALE', path);
+    return { into, name };
+  };
   const ops = {
     stat: ({ path }) => attrOf(at(path)),
     list: ({ path }) => [...at(path).entries].map(([name, node]) => ({ name, attr: attrOf(node) })),
     mkdir({ path, parent }) {
-      const [dir, name] = split(path);
-      const change = armed.get(path);
-      armed.delete(path);
-      change?.();
-      const into = at(dir);
-      if (parent !== undefined && into.key !== parent) throw fail('ESTALE', path);
+      const { into, name } = intoOf(path, parent);
       if (into.entries.has(name)) throw fail('EEXIST', path);
       into.entries.set(name, directory());
+      return {};
+    },
+    open({ path, create, exclusive, truncate, parent }) {
+      const { into, name } = intoOf(path, parent);
+      const there = into.entries.get(name);
+      if (there && create && exclusive) throw fail('EEXIST', path);
+      if (!there && !create) throw fail('ENOENT', path);
+      const node = there ?? file();
+      into.entries.set(name, node);
+      if (truncate) node.text = '';
+      opened += 1;
+      handles.set(opened, node);
+      return { fh: opened, attr: attrOf(node), created: !there };
+    },
+    read: ({ fh, offset, size }) => handles.get(fh).text.slice(offset, offset + size),
+    write({ fh, offset }, text) {
+      const node = handles.get(fh);
+      node.text = node.text.slice(0, offset) + text + node.text.slice(offset + text.length);
+      return {};
+    },
+    release({ fh }) {
+      handles.delete(fh);
       return {};
     },
     setattr: () => ({}),
@@ -64,6 +96,12 @@ export function folderHost({ keys = true, mode = 0o40777 } = {}) {
     keyOf: (path) => at(path).key,
     list: (path) => [...at(path).entries.keys()].sort(),
     make: (path) => ops.mkdir({ path }),
+    text: (path) => at(path).text,
+    held: () => handles.size,
+    put(path, text) {
+      const [dir, name] = split(path);
+      at(dir).entries.set(name, file(text));
+    },
     replace(path) {
       const [dir, name] = split(path);
       const into = at(dir);
@@ -123,7 +161,25 @@ export function linkedNode({ mounts, hosts, attr = {} }) {
     if (!host?.ops[op]) throw fail('ENOSYS', op);
     const failed = attr.fail?.(op, body);
     if (failed) throw fail(failed, body.path);
+    if (op === 'write')
+      return {
+        async handle(s) {
+          s.accepted({});
+          const chunks = [];
+          for (let c = await s.read(); c; c = await s.read()) chunks.push(c);
+          host.ops.write(body, Buffer.concat(chunks).toString());
+          s.closeWrite();
+        },
+      };
     const result = host.ops[op](body);
+    if (op === 'read')
+      return {
+        async handle(s) {
+          s.accepted({});
+          if (result) await s.write(encoder.encode(result));
+          s.closeWrite();
+        },
+      };
     const extra = attr[op]?.(body, result);
     const reset = attr.reset?.(op, body);
     const end = (s) => (reset ? s.reset(reset) : s.closeWrite());
@@ -184,6 +240,10 @@ export function linkedNode({ mounts, hosts, attr = {} }) {
       const stream = await nodeSession.open({ kind: 'mounts', mounts }, { shared: true });
       stream.closeWrite();
     },
+    creates: (mount) =>
+      calls
+        .filter((c) => c.op === 'open' && c.create && c.exclusive && c.mount === mount)
+        .map(({ path, parent }) => [path, parent]),
     mkdirs: (mount) =>
       calls
         .filter((c) => c.op === 'mkdir' && c.mount === mount)
@@ -200,17 +260,34 @@ const JS = `export default async function main(ctx) {
   }
 }`;
 
+const CREATE = `export default async function main(ctx) {
+  const [, path, exclusive] = ctx.argv;
+  try {
+    const file = await ctx.open(path, { write: true, create: true, exclusive: exclusive === 'x', mode: 0o644 });
+    await file.write(0, new TextEncoder().encode('made'));
+    await file.close();
+    await ctx.write(1, 'ok');
+  } catch (err) {
+    await ctx.write(1, err.code);
+  }
+}`;
+
 export async function kernelOn(t, node) {
   const kernel = await createNodeKernel({
     users: 'enforce',
     hostfs: (source, options) => node.links.fsGrant(source, options),
   });
   t.after(() => kernel.terminate());
-  await kernel.writeFile(
-    '/node_modules/mkdir-js/package.json',
-    JSON.stringify({ slicc: { commands: { 'mkdir-js': { abi: 'js', module: 'main.mjs' } } } })
-  );
-  await kernel.writeFile('/node_modules/mkdir-js/main.mjs', JS);
+  for (const [name, source] of [
+    ['mkdir-js', JS],
+    ['create-js', CREATE],
+  ]) {
+    await kernel.writeFile(
+      `/node_modules/${name}/package.json`,
+      JSON.stringify({ slicc: { commands: { [name]: { abi: 'js', module: 'main.mjs' } } } })
+    );
+    await kernel.writeFile(`/node_modules/${name}/main.mjs`, source);
+  }
   await kernel.users.add({ name: 'bob' });
   const mkdir = async (path, options, as = { user: 'bob' }) => {
     const argv = ['mkdir-js', path, ...(options ? [JSON.stringify(options)] : [])];
@@ -218,13 +295,19 @@ export async function kernelOn(t, node) {
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
   };
-  const mount = async (source, target) => {
+  const create = async (path, { user = 'root', exclusive = true } = {}) => {
+    const argv = ['create-js', path, ...(exclusive ? ['x'] : [])];
+    const r = await kernel.run(argv, { cwd: '/', user });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const mount = async (source, target, options = {}) => {
     await kernel.writeFile(`${target}/.keep`, '');
-    await kernel.mount({ type: 'hostfs', source, target });
+    await kernel.mount({ type: 'hostfs', source, target, options });
     const state = (await kernel.mounts()).find((m) => m.target === target)?.state;
     assert.equal(state, 'ok', `${target} is ${state}`);
   };
-  return { kernel, mkdir, mount };
+  return { kernel, mkdir, create, mount };
 }
 
 export const MOUNTS = [

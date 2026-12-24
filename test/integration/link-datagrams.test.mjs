@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { boot, ready } from './bios.mjs';
 import { attach } from './cli.mjs';
 import { chrome, cli, fakeNode, KEY, shell } from './link-fixture.mjs';
 
-const PYTHON = '@ai-ecoverse/wasix-python@3.14.2-18';
+const NAME = '@ai-ecoverse/wasix-python';
+const { range } = JSON.parse(
+  readFileSync(new URL('../../src/packages/optional/catalog.json', import.meta.url), 'utf8')
+)[NAME];
+const PYTHON = `'${NAME}@>=${range}-0 <=${range}'`;
 
 const UDP_SCRIPT = `import errno, socket, sys
 host, port, mode, sends = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])

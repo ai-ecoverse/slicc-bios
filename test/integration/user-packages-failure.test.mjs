@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { after, test } from 'node:test';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { createNodeKernel, fetchTransport, memoryRoot } from '@ai-ecoverse/slicc-kernel/node';
+import { packTar, unpackTar } from 'modern-tar';
+import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
+import { text, write } from '../../src/seed/update.js';
+import { createUserPackages } from '../../src/seed/user.js';
+
+const REGISTRY = 'https://registry.npmjs.org/';
+const PUBLISHED = '2026-01-01T00:00:00.000Z';
+const MANIFEST = 'opt/user/package.json';
+const BASE = ['@ai-ecoverse/wasi-pnpm', '@ai-ecoverse/wasm-coreutils'];
+
+const locked = JSON.parse(
+  await readFile(new URL('../../src/packages/package-lock.json', import.meta.url), 'utf8')
+).packages;
+const base = [];
+for (const name of BASE) {
+  const path = `node_modules/${name}`;
+  const files = await unpackTar(gunzipSync(await download(locked[path].resolved)));
+  for (const { header, data } of files)
+    if (data) base.push([header.name.replace(/^package/, path), data]);
+}
+
+async function release(name, dependencies = {}) {
+  const body = JSON.stringify({ name, version: '1.0.0', dependencies });
+  const header = { name: 'package/package.json', size: body.length, type: 'file', mode: 0o644 };
+  const tarball = gzipSync(await packTar([{ header, body }]));
+  const integrity = `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
+  const dist = { tarball: `${REGISTRY}${name}/-/${name}-1.0.0.tgz`, integrity };
+  const versions = { '1.0.0': { name, version: '1.0.0', dependencies, dist } };
+  const time = { created: PUBLISHED, modified: PUBLISHED, '1.0.0': PUBLISHED };
+  return { tarball, doc: { name, 'dist-tags': { latest: '1.0.0' }, versions, time } };
+}
+
+const RELEASES = {
+  good: await release('good'),
+  gone: await release('gone'),
+  lost: await release('lost'),
+  parent: await release('parent', { gone: '^1.0.0' }),
+};
+
+const kernels = [];
+after(() => Promise.all(kernels.map((kernel) => kernel.terminate())));
+
+async function world(dependencies, npm = {}, prepare = async () => {}) {
+  const root = memoryRoot();
+  const downloads = [];
+  const answer = async (url) => {
+    if (npm.offline) throw new TypeError('Failed to fetch');
+    const [name, file] = decodeURIComponent(new URL(url).pathname.slice(1)).split('/-/');
+    const missing = file ? npm.withoutTarball : npm.without;
+    if (missing?.includes(name)) return Response.json({ error: 'Not found' }, { status: 404 });
+    if (file) downloads.push(name);
+    return file ? new Response(RELEASES[name].tarball) : Response.json(RELEASES[name].doc);
+  };
+  for (const [path, data] of base) await write(root, path, data);
+  await write(root, MANIFEST, JSON.stringify({ name: 'mine', private: true, dependencies }));
+  const kernel = await createNodeKernel({
+    root,
+    users: 'off',
+    network: { transport: fetchTransport({ fetch: answer }) },
+  });
+  kernels.push(kernel);
+  const once = { pnpm_config_fetch_retries: '0' };
+  const yours = createUserPackages({
+    root,
+    kernel: () => ({
+      run: (argv, options) => kernel.run(argv, { ...options, env: { ...options.env, ...once } }),
+    }),
+    projects: {},
+    strict: () => true,
+    notices: { show() {} },
+  });
+  const terminal = async (...argv) => {
+    const { status, stdout, stderr } = await kernel.run(['pnpm', ...argv], {
+      cwd: '/opt/user',
+      env: { HOME: '/home', PNPM_HOME: '/usr/local/share/pnpm' },
+    });
+    assert.equal(status, 0, stdout + stderr);
+  };
+  await prepare({ root, terminal });
+  await yours.tidy();
+  return {
+    root,
+    downloads,
+    tidy: yours.tidy,
+    npm,
+    act: yours.act,
+    rows: async () =>
+      Object.fromEntries(
+        (await yours.rows()).map(({ package: name, state, error, actions }) => [
+          name,
+          { state, error, actions },
+        ])
+      ),
+    wanted: async () => Object.keys(JSON.parse(await text(root, MANIFEST)).dependencies),
+  };
+}
+
+const installed = { state: 'installed', error: null, actions: ['remove'] };
+const failed = (error) => ({ state: 'failed', error, actions: ['retry', 'remove'] });
+const waits = (name) => failed(`Waits for ${name}, which SLICC couldn't install.`);
+const absent = (name, what = `${name}@^1.0.0`) =>
+  failed(
+    `SLICC couldn't install ${name}: the registry doesn't have ${what}. Remove it, or Retry later.`
+  );
+
+test('a package the registry no longer has is named on its own row, the others wait for it, and removing it installs them and clears their errors', async () => {
+  const { root, act, rows } = await world(
+    { good: '^1.0.0', gone: '^1.0.0' },
+    { without: ['gone'] }
+  );
+  assert.deepEqual(await rows(), { good: waits('gone'), gone: absent('gone') });
+  await act('good', 'retry');
+  assert.deepEqual(await rows(), { good: waits('gone'), gone: absent('gone') });
+  await act('gone', 'remove');
+  assert.deepEqual(await rows(), { good: installed });
+  const manifest = JSON.parse(await text(root, MANIFEST));
+  manifest.dependencies.lost = '^1.0.0';
+  await write(root, MANIFEST, JSON.stringify(manifest));
+  assert.deepEqual(await rows(), {
+    good: installed,
+    lost: failed('Not installed in /opt/user yet. Retry installs it.'),
+  });
+});
+
+test('a version or a download the registry doesn’t have is named the same way, and Retry installs everything once it is there', async () => {
+  const version = await world({ good: '^1.0.0', gone: '^9.0.0' });
+  assert.deepEqual(await version.rows(), {
+    good: waits('gone'),
+    gone: absent('gone', 'gone@^9.0.0'),
+  });
+  const { npm, act, rows } = await world(
+    { good: '^1.0.0', gone: '^1.0.0' },
+    { withoutTarball: ['gone'] }
+  );
+  assert.deepEqual((await rows()).gone, absent('gone', 'gone'));
+  npm.withoutTarball = [];
+  await act('gone', 'retry');
+  assert.deepEqual(await rows(), { good: installed, gone: installed });
+});
+
+test('a package that needs one the registry doesn’t have carries the error, since it is the one to remove', async () => {
+  const { act, rows } = await world({ good: '^1.0.0', parent: '^1.0.0' }, { without: ['gone'] });
+  assert.deepEqual(await rows(), {
+    good: waits('parent'),
+    parent: absent('parent', 'gone@^1.0.0, which it needs'),
+  });
+  await act('parent', 'remove');
+  assert.deepEqual(await rows(), { good: installed });
+});
+
+test('with two packages gone, removing one says it goes with the other, and removing the other takes both out', async () => {
+  const { act, rows, wanted } = await world(
+    { good: '^1.0.0', gone: '^1.0.0', lost: '^1.0.0' },
+    { without: ['gone', 'lost'] }
+  );
+  await act('gone', 'remove');
+  assert.deepEqual(await rows(), {
+    good: waits('lost'),
+    gone: failed(
+      "Not removed yet, because SLICC couldn't install lost: the registry doesn't have lost@^1.0.0. Remove lost, and SLICC removes this too."
+    ),
+    lost: absent('lost'),
+  });
+  await act('lost', 'remove');
+  assert.deepEqual(await rows(), { good: installed });
+  assert.deepEqual(await wanted(), ['good']);
+});
+
+test('without a network no package is blamed', async () => {
+  const { npm, act, rows } = await world({ good: '^1.0.0', gone: '^1.0.0' }, { offline: true });
+  const { good, gone } = await rows();
+  assert.deepEqual(good, gone);
+  assert.equal(good.state, 'failed');
+  assert.match(good.error, /Failed to fetch metadata from .*ECONNREFUSED/);
+  await act('gone', 'remove');
+  assert.deepEqual(await rows(), { good, gone });
+  npm.offline = false;
+  await act('good', 'retry');
+  assert.deepEqual(await rows(), { good: installed, gone: installed });
+});
+
+const STORED = 'opt/user/node_modules/.modules.yaml';
+const SHARED = '/usr/local/share/pnpm/store/';
+const OWN_STORE = 'storeDir: ./mine\n';
+const WORKSPACE = 'opt/user/pnpm-workspace.yaml';
+
+const storeOf = async (root) => /"?storeDir"?: "?([^",\n]+)/.exec(await text(root, STORED))?.[1];
+
+test('SLICC installs in /opt/user from its package store, whatever store pnpm-workspace.yaml names', async () => {
+  const { root, act, rows } = await world({ good: '^1.0.0', lost: '^1.0.0' }, {}, ({ root }) =>
+    write(root, WORKSPACE, OWN_STORE)
+  );
+  assert.deepEqual(await rows(), { good: installed, lost: installed });
+  assert.ok((await storeOf(root)).startsWith(SHARED), await storeOf(root));
+  await act('lost', 'remove');
+  assert.deepEqual(await rows(), { good: installed });
+  const names = [];
+  const folder = await (await root.getDirectoryHandle('opt')).getDirectoryHandle('user');
+  for await (const [name] of folder.entries()) names.push(name);
+  assert.ok(!names.includes('mine'), names.join());
+});
+
+test('packages pnpm installed in /opt/user before keep working and aren’t downloaded again', async () => {
+  const { root, downloads, tidy, rows } = await world(
+    { good: '^1.0.0' },
+    {},
+    async ({ root, terminal }) => {
+      await terminal('install');
+      assert.ok((await storeOf(root)).startsWith(SHARED), await storeOf(root));
+    }
+  );
+  assert.deepEqual(await rows(), { good: installed });
+  const manifest = JSON.parse(await text(root, MANIFEST));
+  manifest.dependencies.lost = '^1.0.0';
+  await write(root, MANIFEST, JSON.stringify(manifest));
+  await tidy();
+  assert.deepEqual(await rows(), { good: installed, lost: installed });
+  assert.deepEqual(downloads, ['good', 'lost']);
+});
+
+test('Remove still works on packages pnpm installed from another store', async () => {
+  const { root, act, rows } = await world(
+    { good: '^1.0.0', lost: '^1.0.0' },
+    {},
+    async ({ root, terminal }) => {
+      await write(root, WORKSPACE, OWN_STORE);
+      await terminal('install');
+    }
+  );
+  assert.match(await storeOf(root), /\/mine\//);
+  await act('lost', 'remove');
+  assert.deepEqual(await rows(), { good: installed });
+  assert.ok((await storeOf(root)).startsWith(SHARED), await storeOf(root));
+});

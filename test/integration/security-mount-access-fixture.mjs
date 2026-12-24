@@ -1,4 +1,5 @@
 import { attachKernel, createNodeKernel, serveHostfsPort } from '@ai-ecoverse/slicc-kernel/node';
+import { GUESTS, GUESTS_GID } from '../../src/seed/guests.js';
 import { createFolders, mountOpts } from '../../src/seed/mounts.js';
 import { agentTag } from '../../src/seed/tags.js';
 import { deviceGroups, joinCone, kernelSource } from '../../src/seed/users.js';
@@ -94,6 +95,7 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
   for (const name of ['cone', 'cone-2', 'scoop-a', 'ada']) await kernel.users.add({ name });
   await deviceGroups(kernel);
   await joinCone(kernel);
+  await kernel.groups.add(GUESTS, { gid: GUESTS_GID });
   const commands = Object.fromEntries(
     Object.keys(PROGRAMS).map((name) => [name, { abi: 'js', module: `${name}.mjs` }])
   );
