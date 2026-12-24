@@ -19,6 +19,22 @@ const LOCKFILE = {
 };
 const UNRESOLVED = 'Lockfile is up to date, resolution step is skipped';
 
+const OUTAGE =
+  /ERR_PNPM_(?:\w*NETWORK\w*|META_FETCH_FAIL|FETCH_(?:429|5\d\d))\b|\b(?:ECONN\w+|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)\b/;
+const ABSENT = /ERR_PNPM_FETCH_404|ERR_PNPM_NO_MATCHING_VERSION|returned HTTP 404 for/;
+const UNRESOLVABLE = /^Failed to resolve ((@?[^@\s]+)@.*)$/m;
+const NEEDED_BY = /^This error happened while installing the dependencies of (@?[^@\s]+)@/m;
+const TARBALL = /https?:\/\/\S+?\/((?:@[^/\s]+(?:\/|%2f))?[^/\s@]+)\/-\/[^/\s]+\.tgz/i;
+
+export function blamed(failure) {
+  if (OUTAGE.test(failure)) return null;
+  const absent = ABSENT.test(failure);
+  const [, spec, name] = UNRESOLVABLE.exec(failure) ?? [];
+  if (spec) return { name: NEEDED_BY.exec(failure)?.[1] ?? name, spec, absent };
+  const tarball = TARBALL.exec(failure)?.[1].replace(/%2f/i, '/');
+  return tarball ? { name: tarball, spec: tarball, absent } : null;
+}
+
 const tail = (text) => text.slice(-KEPT);
 const sum = (items, key) => items.reduce((total, item) => total + item[key], 0);
 
