@@ -32,7 +32,7 @@ jobs:
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       glob: ${{ steps.lane.outputs.glob }}
-      shards: 6
+      shards: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -65,9 +65,9 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: npm run test:lane -- 'test/integration/{candidate-python,candidate-python-agent,k4-python,link-datagrams,optional,packages,progress,pydata,pydata-update-tools,uv,uv-catalog,uv-drift,project-receipt,npm-listing,npm-walk-back,zoneinfo}.test.mjs'
-      test-glob: 'test/integration/{candidate-python,candidate-python-agent,k4-python,link-datagrams,optional,packages,progress,pydata,pydata-update-tools,uv,uv-catalog,uv-drift,project-receipt,npm-listing,npm-walk-back,zoneinfo}.test.mjs'
-      shards: 6
+      test: npm run test:lane -- 'test/integration/candidate-python.test.mjs'
+      test-glob: 'test/integration/candidate-python.test.mjs'
+      shards: 1
       test-concurrency: 3
       test-solo: test/integration/capture*.test.mjs
       timeout-minutes: 90

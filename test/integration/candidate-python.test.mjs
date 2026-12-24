@@ -77,8 +77,6 @@ test(`Update moves Python ${PUBLISHED} to ${CANDIDATE}: a venv from before keeps
   const page = await start(t);
   await reaches(page, 'python', 'available');
   assert.equal((await act(page, 'python', 'install')).version, PUBLISHED);
-  const before = await session(page, PUBLISHED);
-  console.log(`candidate: wrong with ${PUBLISHED}: ${JSON.stringify(wrong(before))}`);
   const kept = await sh(
     page,
     'python3 -m venv kept && kept/bin/pip install -q --disable-pip-version-check six && kept/bin/python -c "import six; print(six.__version__)"'
@@ -90,6 +88,7 @@ test(`Update moves Python ${PUBLISHED} to ${CANDIDATE}: a venv from before keeps
   );
 
   registry.docs.clear();
+  assert.equal(await actPackage(page, 'python', 'refresh'), 'ok');
   await reaches(page, 'python', 'outdated');
   const updated = await act(page, 'python', 'update');
   assert.deepEqual([updated.version, updated.state], [CANDIDATE, 'installed']);
@@ -165,6 +164,7 @@ test(`uv next to Python ${CANDIDATE}: as published today, and once it asks for $
     return release.serve(url);
   };
   if (uv.state === 'installed') {
+    assert.equal(await actPackage(page, 'uv', 'refresh'), 'ok');
     await reaches(page, 'uv', 'outdated');
     await act(page, 'uv', 'update');
   } else await act(page, 'uv', 'install');
