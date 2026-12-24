@@ -1000,12 +1000,9 @@ function acceptOpen(link, meta, { seven, sevens, agent, kernel, cdpIn, changed }
   }
   if (meta.kind === 'mounts') {
     link.mounts = mountList(meta.mounts);
-    const checked = new Set(
-      link.mounts
-        .filter((mount) => grantCapabilities(mount.capabilities).checkedMkdir === true)
-        .map((mount) => mount.name)
-    );
-    for (const folder of link.folders) if (!checked.has(folder.name)) folder.retire();
+    for (const folder of link.folders)
+      if (!link.mounts.some((mount) => mount.name === folder.name && folder.keeps(mount)))
+        folder.retire();
     changed();
     return null;
   }
@@ -1275,9 +1272,40 @@ async function drain(stream) {
 const DIRECTORY_KEYS = 4096;
 const DIRECTORY_KEY_MAX = 1024;
 
+const CHECKED = { checkedMkdir: 'mkdir', checkedCreate: 'create' };
+
+const checkedNames = (capabilities) =>
+  Object.keys(CHECKED).filter((name) => capabilities[name] === true);
+
 function grantCapabilities(capabilities) {
-  const { checkedMkdir, ...rest } = capabilities;
-  return checkedMkdir === true ? { ...rest, checkedMkdir: true } : rest;
+  const { checkedMkdir: _, checkedCreate: __, ...rest } = capabilities;
+  return {
+    ...rest,
+    ...Object.fromEntries(checkedNames(capabilities).map((name) => [name, true])),
+  };
+}
+
+const CREATE_FIELDS = new Set([
+  'path',
+  'write',
+  'create',
+  'exclusive',
+  'truncate',
+  'owner',
+  'parent',
+]);
+
+const checkedCreate = (body) =>
+  body.write === true &&
+  body.create === true &&
+  body.exclusive === true &&
+  body.truncate === false &&
+  Object.keys(body).every((field) => CREATE_FIELDS.has(field));
+
+function checkOf(op, body) {
+  if (op === 'mkdir') return 'checkedMkdir';
+  const creates = op === 'open' && (body.parent !== undefined || (body.create && body.exclusive));
+  return creates ? 'checkedCreate' : null;
 }
 
 const parentPath = (path) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
@@ -1415,14 +1443,28 @@ function directoryKeys() {
 
 export function linkFs(session, { mount, readonly, token }) {
   let capabilities = grantCapabilities(mount.capabilities);
-  let keys = capabilities.checkedMkdir === true ? directoryKeys() : null;
-  let retired = false;
+  let keys = checkedNames(capabilities).length > 0 ? directoryKeys() : null;
+  let withdrawn = [];
+  const checkParent = (op, body) => {
+    const check = checkOf(op, body);
+    if (check === null) return;
+    const what = `checked ${CHECKED[check]}`;
+    if (withdrawn.includes(check))
+      throw failure(`ENOTSUP: ${body.path}: this folder's ${what} was withdrawn`);
+    if (body.parent === undefined) return;
+    if (capabilities[check] !== true)
+      throw failure(`ENOTSUP: ${body.path}: this folder has no ${what}`);
+    if (op === 'open' && !checkedCreate(body))
+      throw failure(`ENOTSUP: ${body.path}: only an exclusive create can name its parent`);
+    if (!keys.parent(body.path, body.parent))
+      throw failure(`ESTALE: ${body.path}: its parent was not looked up on this grant`);
+  };
   const open = (op, { parent, ...args }, shared = true) =>
     session
       .open(
         {
           ...args,
-          ...(op === 'mkdir' && parent !== undefined ? { parent } : {}),
+          ...((op === 'mkdir' || op === 'open') && parent !== undefined ? { parent } : {}),
           kind: 'fs',
           mount: mount.name,
           op,
@@ -1446,20 +1488,20 @@ export function linkFs(session, { mount, readonly, token }) {
     get gone() {
       return session.closed() !== null;
     },
+    keeps: (mount) => checkedNames(capabilities).every((name) => mount.capabilities[name] === true),
     retire() {
-      if (capabilities.checkedMkdir !== true) return;
-      capabilities = grantCapabilities({ ...capabilities, checkedMkdir: false });
+      const had = checkedNames(capabilities);
+      if (had.length === 0) return;
+      capabilities = grantCapabilities({
+        ...capabilities,
+        checkedMkdir: false,
+        checkedCreate: false,
+      });
       keys = null;
-      retired = true;
+      withdrawn = had;
     },
     async call(op, body = {}) {
-      if (op === 'mkdir' && retired)
-        throw failure(`ENOTSUP: ${body.path}: this folder's checked mkdir was withdrawn`);
-      if (op === 'mkdir' && body.parent !== undefined) {
-        if (!keys) throw failure(`ENOTSUP: ${body.path}: this folder has no checked mkdir`);
-        if (!keys.parent(body.path, body.parent))
-          throw failure(`ESTALE: ${body.path}: its parent was not looked up on this grant`);
-      }
+      checkParent(op, body);
       const answered = async () => {
         const stream = await open(op, body);
         return { stream, extra: await finish(stream) };

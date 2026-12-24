@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { folderHost, kernelOn, linkedNode } from './hostfs-checked-mkdir-fixture.mjs';
+
+const BOTH = { checkedMkdir: true, checkedCreate: true };
+const CONE = { uid: '1000', gid: '1000' };
+
+const nodeWith = async (t, folders) => {
+  const hosts = Object.fromEntries(
+    Object.keys(folders).map((name) => [name, folderHost({ mode: 0o40755 })])
+  );
+  for (const host of Object.values(hosts)) host.make('sub');
+  const mounts = Object.entries(folders).map(([name, capabilities]) => ({ name, capabilities }));
+  const node = linkedNode({ mounts, hosts });
+  await node.connect();
+  t.after(() => node.close());
+  return { node, hosts, mounts };
+};
+
+const request = (path, parent, more = {}) => ({
+  path,
+  write: true,
+  create: true,
+  exclusive: true,
+  truncate: false,
+  ...(parent === undefined ? {} : { parent }),
+  ...more,
+});
+
+const keyAt = async (transport, path) => (await transport.call('stat', { path })).directoryKey;
+
+const refuses = (transport, body, code) =>
+  assert.rejects(transport.call('open', body), { code }, JSON.stringify(body));
+
+const opens = (node) => node.calls.filter((c) => c.op === 'open');
+
+test('root creates files below the top level of a cone’s linked folder when the CLI offers checkedCreate, each bound to the parent the host keyed; without the offer it stays EACCES and no parent is sent (#3043)', async (t) => {
+  const { node, hosts } = await nodeWith(t, { proj: BOTH, legacy: { checkedMkdir: true } });
+  const { proj, legacy } = hosts;
+  const { create, mount } = await kernelOn(t, node);
+  await mount('node/proj', '/mnt/h', CONE);
+  await mount('node/legacy', '/mnt/l', CONE);
+
+  const key = proj.keyOf('sub');
+  assert.equal(await create('/mnt/h/sub/new.txt'), 'ok');
+  assert.equal(proj.text('sub/new.txt'), 'made');
+  assert.equal(await create('/mnt/h/top'), 'ok');
+  assert.deepEqual(node.creates('proj'), [
+    ['sub/new.txt', key],
+    ['top', proj.keyOf('')],
+  ]);
+
+  proj.put('sub/kept', 'keep me');
+  assert.equal(await create('/mnt/h/sub/kept'), 'EEXIST');
+  proj.before('sub/raced', () => proj.put('sub/raced', 'keep me'));
+  assert.equal(await create('/mnt/h/sub/raced'), 'EEXIST');
+  assert.deepEqual(node.creates('proj').at(-1), ['sub/raced', key]);
+  assert.equal(proj.text('sub/kept'), 'keep me');
+  assert.equal(proj.text('sub/raced'), 'keep me');
+
+  const before = opens(node).length;
+  proj.before('sub/late', () => proj.replace('sub'));
+  assert.equal(await create('/mnt/h/sub/late'), 'ESTALE');
+  const late = opens(node).slice(before);
+  assert.ok(late.length > 0);
+  assert.deepEqual(
+    late.filter((c) => c.path !== 'sub/late' || c.parent !== key),
+    []
+  );
+  assert.deepEqual(proj.list('sub'), []);
+  assert.deepEqual(proj.list('sub-old'), ['kept', 'new.txt', 'raced']);
+
+  assert.equal(await create('/mnt/l/sub/new.txt'), 'EACCES');
+  assert.deepEqual(legacy.list('sub'), []);
+  assert.equal(await create('/mnt/l/top'), 'ok');
+  assert.equal(await create('/mnt/l/sub/cone', { user: 'bob' }), 'ok');
+  assert.deepEqual(node.creates('legacy'), [
+    ['top', undefined],
+    ['sub/cone', undefined],
+  ]);
+  assert.equal(proj.held() + legacy.held(), 0);
+});
+
+test('a grant carries checkedCreate only when the CLI’s HELLO says exactly true, each checked capability on its own, and a folder without it refuses a parent with ENOTSUP and creates by path as before (#3043)', async (t) => {
+  const said = { yes: true, text: 'true', one: 1, object: {}, nothing: null, no: false };
+  const { node, hosts } = await nodeWith(t, {
+    ...Object.fromEntries(
+      Object.entries(said).map(([name, checkedCreate]) => [name, { checkedCreate, ranges: true }])
+    ),
+    mkdirs: { checkedMkdir: true, checkedCreate: 'true' },
+  });
+  for (const name of Object.keys(said)) {
+    const { grant, transport } = await node.grant(`node/${name}`);
+    const expected = { ranges: true, ...(name === 'yes' ? { checkedCreate: true } : {}) };
+    assert.deepEqual(grant.capabilities, expected, name);
+    assert.deepEqual(transport.capabilities, expected, name);
+    const key = hosts[name].keyOf('sub');
+    assert.equal(await keyAt(transport, 'sub'), name === 'yes' ? key : undefined, name);
+    if (name === 'yes') await transport.call('open', request('sub/x', key));
+    else await refuses(transport, request('sub/x', key), 'ENOTSUP');
+    await transport.call('open', request('sub/y'));
+    await assert.rejects(transport.call('mkdir', { path: 'sub/d', parent: key }), {
+      code: 'ENOTSUP',
+    });
+    await transport.call('mkdir', { path: 'sub/e' });
+    assert.deepEqual(
+      node.creates(name),
+      [...(name === 'yes' ? [['sub/x', key]] : []), ['sub/y', undefined]],
+      name
+    );
+  }
+
+  const { grant, transport } = await node.grant('node/mkdirs');
+  assert.deepEqual(grant.capabilities, { checkedMkdir: true });
+  const key = await keyAt(transport, 'sub');
+  await refuses(transport, request('sub/x', key), 'ENOTSUP');
+  await transport.call('mkdir', { path: 'sub/d', parent: key });
+  assert.deepEqual(node.creates('mkdirs'), []);
+});
+
+test('only the kernel’s checked create carries a parent to the CLI, owner included; any other open with one is ENOTSUP, a key not looked up on this grant for this parent is ESTALE, and neither is sent (#3043)', async (t) => {
+  const { node, hosts } = await nodeWith(t, { proj: BOTH, other: BOTH });
+  hosts.proj.make('a');
+  const { transport } = await node.grant('node/proj');
+  const { transport: again } = await node.grant('node/proj');
+  const { transport: foreign } = await node.grant('node/other');
+  const key = await keyAt(transport, 'sub');
+  for (const more of [
+    { write: false },
+    { create: false },
+    { exclusive: false },
+    { truncate: true },
+    { truncate: undefined },
+    { exclusive: 1 },
+    { ifMatch: 'etag' },
+    { mount: 'other' },
+  ])
+    await refuses(transport, request('sub/x', key, more), 'ENOTSUP');
+  await refuses(transport, { path: 'sub', parent: key }, 'ENOTSUP');
+
+  await refuses(again, request('sub/x', key), 'ESTALE');
+  await refuses(foreign, request('sub/x', key), 'ESTALE');
+  for (const path of ['a/x', 'sub/deeper/x', 'x'])
+    await refuses(transport, request(path, key), 'ESTALE');
+  for (const parent of ['d999', 42, null])
+    await refuses(transport, request('sub/x', parent), 'ESTALE');
+  hosts.proj.replace('sub');
+  const later = await keyAt(transport, 'sub');
+  assert.notEqual(later, key);
+  await refuses(transport, request('sub/x', key), 'ESTALE');
+  assert.deepEqual(opens(node), []);
+
+  const owner = { uid: 1000, gid: 1000, mode: 0o644 };
+  const answer = await transport.call('open', request('sub/x', later, { owner }));
+  assert.equal(answer.created, true);
+  assert.deepEqual(opens(node), [
+    { connection: 0, mount: 'proj', op: 'open', ...request('sub/x', later, { owner }) },
+  ]);
+});
+
+test('a live folder update that takes away the folder or either checked capability retires both on every grant that had it, so no exclusive create or mkdir falls back to a path, while existing files stay writable (#3043)', async (t) => {
+  const { node, hosts, mounts } = await nodeWith(t, {
+    create: BOTH,
+    mkdir: BOTH,
+    gone: BOTH,
+    steady: BOTH,
+    mkdirs: { checkedMkdir: true },
+    plain: {},
+  });
+  const { create, mount } = await kernelOn(t, node);
+  await mount('node/create', '/mnt/h', CONE);
+  assert.equal(await create('/mnt/h/sub/before'), 'ok');
+  const grants = {};
+  const keys = {};
+  for (const { name } of mounts) {
+    grants[name] = (await node.grant(`node/${name}`)).transport;
+    keys[name] = await keyAt(grants[name], 'sub');
+  }
+  await node.update([
+    { name: 'create', capabilities: { checkedMkdir: true, checkedCreate: 'true' } },
+    { name: 'mkdir', capabilities: { checkedCreate: true } },
+    ...mounts.slice(3),
+  ]);
+  const retired = ['create', 'mkdir', 'gone'];
+  for (const back of [false, true]) {
+    if (back) await node.update(mounts);
+    for (const name of retired) {
+      const transport = grants[name];
+      assert.deepEqual(transport.capabilities, {}, name);
+      assert.equal(await keyAt(transport, 'sub'), undefined, name);
+      for (const parent of [keys[name], undefined]) {
+        await refuses(transport, request('sub/x', parent), 'ENOTSUP');
+        await assert.rejects(transport.call('mkdir', { path: 'sub/d', parent }), {
+          code: 'ENOTSUP',
+        });
+      }
+    }
+  }
+  assert.equal(await create('/mnt/h/sub/after'), 'ENOTSUP');
+  assert.equal(await create('/mnt/h/sub/before', { exclusive: false }), 'ok');
+  assert.deepEqual(hosts.create.list('sub'), ['before']);
+  assert.deepEqual(hosts.mkdir.list('sub'), []);
+  assert.deepEqual(hosts.gone.list('sub'), []);
+
+  await grants.steady.call('open', request('sub/x', keys.steady));
+  await grants.mkdirs.call('mkdir', { path: 'sub/d', parent: keys.mkdirs });
+  await grants.mkdirs.call('open', request('sub/x'));
+  await grants.plain.call('open', request('sub/x'));
+  const { transport: fresh } = await node.grant('node/create');
+  await fresh.call('open', request('sub/x', await keyAt(fresh, 'sub')));
+  assert.deepEqual(
+    ['steady', 'mkdirs', 'plain', 'create'].map((name) => node.creates(name).at(-1)),
+    [
+      ['sub/x', keys.steady],
+      ['sub/x', undefined],
+      ['sub/x', undefined],
+      ['sub/x', hosts.create.keyOf('sub')],
+    ]
+  );
+});
