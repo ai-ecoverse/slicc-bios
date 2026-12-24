@@ -185,7 +185,7 @@ test('every py-* of the Python data tools is one PR, opened from the dependency 
   assert.equal(effective('@ai-ecoverse/wasm-bash', PINNED[0]).groupName, 'homescoop packages');
 });
 
-test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.1-11 and -12, wasm-bash without 5.3.0-26', () => {
+test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.1-11 and -12, wasm-bash without 5.3.0-26, slicc-agent below 10.16.0', () => {
   const holds = config.packageRules.filter(
     (rule) => 'allowedVersions' in rule || rule.enabled === false || 'ignoreVersions' in rule
   );
@@ -213,6 +213,12 @@ test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.
     refused('@ai-ecoverse/wasm-bash', ['5.3.0-25', '5.3.0-26', '5.3.0-27', '5.3.0-260']),
     [false, true, false, false]
   );
+  for (const update of ['patch', 'minor', 'major'])
+    assert.equal(
+      effective('@ai-ecoverse/slicc-agent', PINNED[1], update).allowedVersions,
+      '<10.16.0',
+      update
+    );
 });
 
 test('the slicc-shared-web npm package and the pipeline ref in ci.yml move together in one PR, so the harness and the pipeline stay one release', () => {
