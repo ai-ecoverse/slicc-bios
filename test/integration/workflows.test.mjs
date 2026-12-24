@@ -35,10 +35,11 @@ const secrets = ['AWS_BEARER_TOKEN_BEDROCK', 'PIPELINE_RELEASE_SECRET_1']
   .map((name) => `      ${name}: \${{ secrets.${name} }}\n`)
   .join('');
 
-test('CI uses the pinned shared pipeline; the cutover candidate, lease interop, vault drift, uv drift and the real-clock limits have independent workflows', async () => {
+test('CI uses the pinned shared pipeline; the cutover candidate, the dream check, lease interop, vault drift, uv drift and the real-clock limits have independent workflows', async () => {
   assert.deepEqual(await readdir(new URL('../../.github/workflows/', import.meta.url)), [
     'ci.yml',
     'cutover-candidate.yml',
+    'dream-check.yml',
     'lease-interop.yml',
     'real-clock.yml',
     'uv-drift.yml',

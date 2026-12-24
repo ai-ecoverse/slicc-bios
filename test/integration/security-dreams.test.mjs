@@ -189,6 +189,19 @@ test('SLICC refuses with EPERM any other way to add or connect a dream, never re
   for (const [what, call] of Object.entries(refusals))
     await assert.rejects(async () => call(), { code: 'EPERM', message: /^bios refuses / }, what);
   assert.deepEqual(await kernel.groups.list(), before);
+
+  await kernel.groups.add('helpers', { gid: 5000 });
+  for (const group of ['cone', 'sudo', 'dialout', 'helpers'])
+    await kernel.groups.addMember(group, NAME);
+  for (const { name, members } of await source.groups.list())
+    if (members.includes(NAME) && ![NAME, 'users'].includes(name))
+      await source.groups.removeMember(name, NAME);
+  assert.deepEqual(await groupsOf(kernel, NAME), ['users']);
+  await source.users.add(SPEC);
+  await kernel.groups.addMember('helpers', GUEST);
+  for (const group of ['helpers', 'cone', GUEST])
+    await assert.rejects(async () => source.groups.removeMember(group, GUEST), { code: 'EPERM' });
+  assert.deepEqual(await groupsOf(kernel, GUEST), ['helpers', 'users']);
   for (const users of ['off', 'report']) {
     const other = await guestKernel(t, { users });
     for (const options of [WORK, READS])

@@ -4,72 +4,16 @@ import { after } from 'node:test';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
 import { agentUp, connectAccount, listsAccount, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
-import { eventFrame, fakeLlm } from './fake-llm.mjs';
+import { answer } from './dreams-model.mjs';
+import { fakeLlm } from './fake-llm.mjs';
+
+export { bash, FILED, willDream } from './dreams-model.mjs';
 
 const KEY = 'dummy-bedrock-key-0000';
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
 const NPM = 'https://registry.npmjs.org/';
-export const FILED = 'Filed what the cone learned.';
-export const COPIES = '/var/lib/slicc/agent/dreams';
 
 export const keyOf = (root) => createHash('sha256').update(root).digest('hex').slice(0, 10);
-
-const reply = (blocks, stopReason) =>
-  Buffer.concat([
-    eventFrame('messageStart', { role: 'assistant' }),
-    ...blocks,
-    eventFrame('contentBlockStop', { contentBlockIndex: 0 }),
-    eventFrame('messageStop', { stopReason }),
-    eventFrame('metadata', {
-      usage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
-      metrics: { latencyMs: 1 },
-    }),
-  ]);
-
-const says = (text) =>
-  reply([eventFrame('contentBlockDelta', { contentBlockIndex: 0, delta: { text } })], 'end_turn');
-
-const uses = (toolUseId, { name, input }) =>
-  reply(
-    [
-      eventFrame('contentBlockStart', {
-        contentBlockIndex: 0,
-        start: { toolUse: { toolUseId, name } },
-      }),
-      eventFrame('contentBlockDelta', {
-        contentBlockIndex: 0,
-        delta: { toolUse: { input: JSON.stringify(input) } },
-      }),
-    ],
-    'tool_use'
-  );
-
-export const bash = (command) => ({ name: 'bash', input: { command } });
-
-const dreams = new Map();
-let made = 0;
-
-export function willDream(root, ...calls) {
-  const dream = { id: `dream-${++made}`, calls, results: [] };
-  dreams.set(root, dream);
-  return dream.results;
-}
-
-async function answer(body) {
-  const { messages = [] } = JSON.parse(body.toString());
-  const content = messages.at(-1)?.content ?? [];
-  const result = content.find((item) => item.toolResult)?.toolResult;
-  const said = content.map((item) => item.text ?? '').join(' ');
-  for (const [root, { id, calls, results }] of dreams) {
-    const asked = result?.toolUseId.startsWith(`${id}-`);
-    if (!asked && (result || !said.includes(`is a copy of ${root},`))) continue;
-    if (asked) results.push(result.content.map((item) => item.text ?? '').join(''));
-    const at = results.length;
-    await calls[at]?.first?.();
-    return at < calls.length ? uses(`${id}-${at}`, calls[at]) : says(FILED);
-  }
-  return says('Done.');
-}
 
 export const chrome = await launch({
   tools: false,
@@ -165,7 +109,9 @@ export async function ended(page, root, ms = 5 * 60 * 1000) {
       ms,
       async (root) => {
         const { stdout } = await window.sh('cd /home/cone && memory dreams', 'cone');
-        const lines = stdout.split('\n').filter((line) => line.includes(`\tkb ${root}\t`));
+        const lines = stdout
+          .split('\n')
+          .filter((line) => line.includes(`\tkb ${root}\t`) && !line.startsWith('saved\t'));
         return !lines.some((line) => /^(queued|running)\t/.test(line)) && lines[0];
       },
       root

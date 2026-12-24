@@ -222,6 +222,7 @@ export const layouts = {
   memory: { side: 'left', open: [] },
   monitor: { side: 'right', open: [] },
   network: { side: 'right', open: [] },
+  'guest-files': { side: 'right', open: [] },
   settings: { side: 'center', open: [] },
   support: { side: 'right', open: [] },
   updates: { side: 'center', open: [] },
