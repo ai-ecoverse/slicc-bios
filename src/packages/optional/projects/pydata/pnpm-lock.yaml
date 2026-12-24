@@ -21,8 +21,8 @@ importers:
         specifier: 3.0.6-9
         version: 3.0.6-9
       '@ai-ecoverse/py-scipy':
-        specifier: 1.18.1-5
-        version: 1.18.1-5
+        specifier: 1.18.1-6
+        version: 1.18.1-6
 
 packages:
 
@@ -59,8 +59,8 @@ packages:
   '@ai-ecoverse/py-python-dateutil@2.9.0-post0.5':
     resolution: {integrity: sha512-0iab5qUccPh8zBODCBuDlEUpYs8y+DhAs9a6Xccscpfq/Qd6uAAm8AnVEUtDextP27wMSBYsr4o9vss8nHSfUg==}
 
-  '@ai-ecoverse/py-scipy@1.18.1-5':
-    resolution: {integrity: sha512-k7jSzSSkdw+4Q0Oakgb03bh8kLGqRpN7kVoN/iJ8Intds4OHmr71toFInH0TJfXITh/bshh3rjZWivlasWWELA==}
+  '@ai-ecoverse/py-scipy@1.18.1-6':
+    resolution: {integrity: sha512-+cUVr2ne710Vr4ZKKu+ZgqO6zV7CdNY2wa8GpWWyfsWZz4BRR5bktgmbtJkRq/qpJWm70iwYlnkuTuUTUeI/UQ==}
 
   '@ai-ecoverse/py-six@1.17.0-5':
     resolution: {integrity: sha512-Bt/qpiRBFhq1Aco45vPk0byJjjSph4o4xK6sO+MHKeZLI0WynmEYts9KIPu6zA4AKkfqmIFPQa114/ClZYyUkA==}
@@ -110,7 +110,7 @@ snapshots:
     dependencies:
       '@ai-ecoverse/py-six': 1.17.0-5
 
-  '@ai-ecoverse/py-scipy@1.18.1-5':
+  '@ai-ecoverse/py-scipy@1.18.1-6':
     dependencies:
       '@ai-ecoverse/py-numpy': 2.5.4-7
 

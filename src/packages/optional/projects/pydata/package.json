@@ -7,6 +7,6 @@
     "@ai-ecoverse/py-matplotlib": "3.11.2-19",
     "@ai-ecoverse/py-numpy": "2.5.4-7",
     "@ai-ecoverse/py-pandas": "3.0.6-9",
-    "@ai-ecoverse/py-scipy": "1.18.1-5"
+    "@ai-ecoverse/py-scipy": "1.18.1-6"
   }
 }
