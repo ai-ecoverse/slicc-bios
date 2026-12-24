@@ -62,9 +62,9 @@
       "separateMajorMinor": false
     },
     {
-      "description": "Skipped: wasi-pnpm 12.9.1-11 and 12.9.1-12 are deprecated, since installs can fail with rename timeouts on OPFS (ai-ecoverse/homescoop#1128). Use 12.9.1-13 or later.",
+      "description": "Held at 12.9.1: seven moves to 12.29 after a stress run of the agent's installs. Also skipped: 12.9.1-11 and 12.9.1-12 are deprecated (ai-ecoverse/homescoop#1128).",
       "matchPackageNames": ["@ai-ecoverse/wasi-pnpm"],
-      "allowedVersions": "!/^12\\.9\\.1-1[12]$/"
+      "allowedVersions": "/^12\\.9\\.1-(\\d|1[03-9]|[2-9]\\d|\\d{3,})$/"
     },
     {
       "description": "Skipped: wasm-bash 5.3.0-26 raises its kernel floor from >=1.130.2 to >=1.206.2, so a tab that still runs an older kernel would lose every bash, the agent's shell included, when SLICC updates the base set in place (ai-ecoverse/slicc-bios#2876). Use 5.3.0-27 or later.",

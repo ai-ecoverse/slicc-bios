@@ -185,7 +185,7 @@ test('every py-* of the Python data tools is one PR, opened from the dependency 
   assert.equal(effective('@ai-ecoverse/wasm-bash', PINNED[0]).groupName, 'homescoop packages');
 });
 
-test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.1-11 and -12, wasm-bash without 5.3.0-26, slicc-agent below 10.16.0', () => {
+test('known breaks are holds with a reason and an issue: wasi-pnpm at 12.9.1 without -11 and -12, wasm-bash without 5.3.0-26, slicc-agent below 10.16.0', () => {
   const holds = config.packageRules.filter(
     (rule) => 'allowedVersions' in rule || rule.enabled === false || 'ignoreVersions' in rule
   );
@@ -196,8 +196,10 @@ test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.
       `${rule.matchPackageNames} names its issue`
     );
   const refused = (name, versions) => {
-    const [, pattern] = effective(name, PINNED[0]).allowedVersions.match(/^!\/(.+)\/$/);
-    return versions.map((version) => new RegExp(pattern).test(version));
+    const { allowedVersions } = effective(name, PINNED[0]);
+    const [, not, pattern] = allowedVersions.match(/^(!?)\/(.+)\/$/);
+    assert.doesNotMatch(pattern, /\(\?<?[=!]/, 'Renovate’s RE2 has no lookaround');
+    return versions.map((version) => new RegExp(pattern).test(version) === (not === '!'));
   };
   assert.deepEqual(
     refused('@ai-ecoverse/wasi-pnpm', [
@@ -205,9 +207,13 @@ test('known breaks are holds with a reason and an issue: wasi-pnpm without 12.9.
       '12.9.1-11',
       '12.9.1-12',
       '12.9.1-13',
+      '12.9.1-23',
+      '12.9.1-24',
       '12.9.1-111',
+      '12.29.0-1',
+      '12.30.0-1',
     ]),
-    [false, true, true, false, false]
+    [false, true, true, false, false, false, false, true, true]
   );
   assert.deepEqual(
     refused('@ai-ecoverse/wasm-bash', ['5.3.0-25', '5.3.0-26', '5.3.0-27', '5.3.0-260']),
