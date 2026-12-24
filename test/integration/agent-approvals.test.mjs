@@ -3,13 +3,14 @@ import { after, test } from 'node:test';
 import { agentUp, ready, run, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { startHub } from './fake-hub.mjs';
+import { TARBALL } from './wasi-pnpm-candidate.mjs';
 
 const OWN = 'own kernel approvals node';
 const OTHER = 'another device approvals node';
 const OWN_KERNEL = "a link from this SLICC's own kernel can't decide approvals";
 const COMMAND = /\/id -un$/;
 
-const chrome = await launch({ tools: false, intercept: [], agent: true, timeout: 120000 });
+const chrome = await launch({ tools: false, intercept: [TARBALL], agent: true, timeout: 120000 });
 const hub = await startHub();
 after(async () => {
   hub.close();

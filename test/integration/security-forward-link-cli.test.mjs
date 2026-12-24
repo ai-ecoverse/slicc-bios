@@ -12,6 +12,7 @@ import { launch } from './chrome.mjs';
 import { attach, CLI } from './cli.mjs';
 import { forwardPage } from './forward-page.mjs';
 import { realVault } from './real-vault.mjs';
+import { TARBALL } from './wasi-pnpm-candidate.mjs';
 
 const NAME = 'forward.link.test';
 const HOST = `https://${NAME}/`;
@@ -66,7 +67,7 @@ const listening = await new Promise((resolve) => {
 });
 after(() => site.close());
 
-const chrome = await launch({ vault: false, intercept: [] });
+const chrome = await launch({ vault: false, intercept: [TARBALL] });
 const vault = await realVault(new URL(chrome.url).origin, {
   version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
 });

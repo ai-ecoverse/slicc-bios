@@ -14,6 +14,7 @@ import { provider } from './native-jerk-provider.mjs';
 import { watcherState } from './native-watcher.mjs';
 import { realVault } from './real-vault.mjs';
 import { within } from './remote-cdp-waits.mjs';
+import { ownCandidate } from './wasi-pnpm-candidate.mjs';
 
 export const driver = fileURLToPath(import.meta.url);
 const releases = {
@@ -173,6 +174,7 @@ export async function nativeBrowser(
   const site = await setupStep('bios-site', () => serve({ aliases: [['/os/', 'src/seed/']] }));
   cleanup?.(site.close);
   const origin = new URL(site.url).origin;
+  await ownCandidate(site, origin);
   const vault = await setupStep('vault-site', () =>
     realVault(origin, {
       version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
