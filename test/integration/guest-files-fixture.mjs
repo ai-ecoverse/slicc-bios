@@ -286,6 +286,7 @@ export async function links(t, owner, dir) {
           state === 'connected' && folders?.some(({ source }) => source === 'ref-node/proj')
       )
   );
+  await model(owner, (network) => network.setExit({ kind: 'direct' }));
   return node;
 }
 

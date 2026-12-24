@@ -55,9 +55,8 @@ script(
 const texts = (files) =>
   Object.fromEntries(Object.entries(files).map(([path, { text }]) => [path, text]));
 
-test('the owner shares a copy of a folder with a guest, also of one a computer shares: the preview says what is copied and what stays out, nothing of the owner’s changes until it is accepted, and only the owner’s page can share', {
-  skip: !CLI,
-  timeout: 40 * 60 * 1000,
+test('the owner shares a copy of a folder with a guest: the preview says what is copied and what stays out, nothing of the owner’s changes until it is accepted, and only the owner’s page can share', {
+  timeout: 20 * 60 * 1000,
 }, async (t) => {
   const pair = await startShare(t, { make: MAKE_SITE });
   const { guest, owner } = pair;
@@ -131,6 +130,15 @@ test('the owner shares a copy of a folder with a guest, also of one a computer s
   await gone(owner, 'old.md');
   assert.deepEqual((await snapshot(owner, SITE)).files, taken);
 
+  for (const page of [owner, guest, follower]) assert.deepEqual(page.errors, []);
+});
+
+test('the owner shares a copy of a folder that a computer shares, and accepting a guest’s change writes it on that computer', {
+  skip: !CLI,
+  timeout: 20 * 60 * 1000,
+}, async (t) => {
+  const pair = await startShare(t, { make: 'true' });
+  const { guest, owner } = pair;
   const { dir } = await shares(t, owner);
   await mkdir(join(dir, 'docs'));
   await writeFile(join(dir, 'docs', 'plan.md'), 'The owner’s plan.\n');
@@ -143,6 +151,7 @@ test('the owner shares a copy of a folder with a guest, also of one a computer s
   assert.deepEqual([linked.count, linked.left, linked.linked, linked.error], [2, {}, true, '']);
   await sends(owner);
   await copyIs(owner, SHARED, 'ready');
+  const home = await homeOf(owner);
   assert.deepEqual(texts(await tree(owner, `${home}/proj`)), {
     'docs/plan.md': 'The owner’s plan.\n',
     'theirs.txt': 'from the host\n',
@@ -154,5 +163,5 @@ test('the owner shares a copy of a folder with a guest, also of one a computer s
   assert.equal(await readFile(join(dir, 'docs', 'plan.md'), 'utf8'), PLAN);
   assert.equal(await readFile(join(dir, 'theirs.txt'), 'utf8'), 'from the host\n');
 
-  for (const page of [owner, guest, follower]) assert.deepEqual(page.errors, []);
+  for (const page of [owner, guest]) assert.deepEqual(page.errors, []);
 });
