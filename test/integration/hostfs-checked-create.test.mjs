@@ -158,6 +158,48 @@ test('only the kernel’s checked create carries a parent to the CLI, owner incl
   ]);
 });
 
+test('a create carries the new file’s mode to the CLI unchanged, owner and parent included, and a checked create with any mode but an integer from 0 to 0o7777 is ENOTSUP and not sent', async (t) => {
+  const { node } = await nodeWith(t, { proj: BOTH, plain: {} });
+  const { transport } = await node.grant('node/proj');
+  const { transport: plain } = await node.grant('node/plain');
+  const parent = await keyAt(transport, 'sub');
+  const owner = { uid: 1000, gid: 1000, mode: 0o644 };
+  for (const mode of [
+    '384',
+    '0o600',
+    '',
+    -1,
+    0.5,
+    384.5,
+    0o10000,
+    NaN,
+    Infinity,
+    null,
+    true,
+    [384],
+  ])
+    await refuses(transport, request('sub/x', parent, { owner, mode }), 'ENOTSUP');
+  assert.deepEqual(opens(node), []);
+
+  const sent = [
+    ...[{ mode: 0 }, { mode: 0o600 }, { mode: 0o7777 }, {}].map((more, n) => [
+      transport,
+      'proj',
+      request(`sub/checked${n}`, parent, { owner, ...more }),
+    ]),
+    ...[{ mode: 0o600 }, {}].map((more, n) => [
+      plain,
+      'plain',
+      request(`sub/plain${n}`, undefined, { owner, ...more }),
+    ]),
+  ];
+  for (const [to, , body] of sent) assert.equal((await to.call('open', body)).created, true);
+  assert.deepEqual(
+    opens(node),
+    sent.map(([, mount, body]) => ({ connection: 0, mount, op: 'open', ...body }))
+  );
+});
+
 test('a live folder update that takes away the folder or either checked capability retires both on every grant that had it, so no exclusive create or mkdir falls back to a path, while existing files stay writable (#3043)', async (t) => {
   const { node, hosts, mounts } = await nodeWith(t, {
     create: BOTH,
