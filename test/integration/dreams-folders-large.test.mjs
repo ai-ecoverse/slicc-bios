@@ -40,14 +40,21 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
     ),
     call('cat d00/n00.md', 'the dream made its changes')
   );
+  const spent = () => times.slice(1).map(([what, at], before) => [what, at - times[before][1]]);
+  const told = () =>
+    spent()
+      .map(([what, ms]) => `${what}: ${Math.round(ms / 1000)} s`)
+      .join('; ');
   const reached = (what, look) =>
     seen(dir, what, look, STEP).catch(async (error) => {
-      const so = times.map(([step]) => step).join(', ');
       const listed = await sh(page, 'cd /home/cone && memory dreams', 'cone').catch(String);
-      throw new Error(`${error.message}; so far: ${so}; results: ${results}; dreams: ${listed}`);
+      throw new Error(
+        `${error.message}; so far: ${told()}; results: ${results}; dreams: ${listed}`
+      );
     });
   mark('asked');
   await dream(page, root, ['tee']);
+  await reached('the dream made its changes', () => times.length > 2);
   await reached('the hidden folder was there', ({ hidden }) => hidden);
   mark('the old notes are saved');
   await reached('a note was in place', ({ size }) => size('e29/n00.md') !== null);
@@ -56,8 +63,7 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
   mark('all notes are in place');
   const { state, note } = await ended(page, root, STEP);
   mark('the result is checked');
-  const took = times.slice(1).map(([what, at], before) => [what, at - times[before][1]]);
-  console.log(took.map(([what, ms]) => `${what}: ${Math.round(ms / 1000)} s`).join('; '));
+  console.log(told());
   assert.equal(state, 'done', note);
   assert.deepEqual(results, [
     'a new line\n'.repeat(EDITED.length),
@@ -68,5 +74,5 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
     'all changes are there'
   );
   assert.equal(Object.keys(await notesIn(dir)).length, FOLDERS * NOTES);
-  for (const [what, ms] of took) assert.ok(ms < STEP / 2, `${what}: ${ms} ms`);
+  for (const [what, ms] of spent()) assert.ok(ms < STEP / 2, `${what}: ${ms} ms`);
 });

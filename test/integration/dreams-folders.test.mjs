@@ -82,7 +82,7 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
   });
 
   await t.test(
-    'a dream neither sees nor changes hidden files, and an edited note keeps its mode',
+    'a dream neither sees nor changes hidden files, and edited notes keep their modes',
     async () => {
       const dir = join(notes, 'hidden');
       const root = `${ROOT}/hidden`;
@@ -91,10 +91,15 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
         '.obsidian/app.json': '{}\n',
         'sub/.keep': 'keep\n',
       };
-      await put(dir, { ...hidden, 'note.md': 'a note\n' });
-      await chmod(join(dir, 'note.md'), 0o640);
+      await put(dir, { ...hidden, 'mine.md': 'mine\n', 'note.md': 'a note\n' });
+      const modes = { 'mine.md': 0o600, 'note.md': 0o640 };
+      for (const [path, mode] of Object.entries(modes)) await chmod(join(dir, path), mode);
       for (const [command, text, said] of [
-        ['find . -name ".*" -type f; echo changed > note.md', 'changed\n', /^Filed/],
+        [
+          'find . -name ".*" -type f; echo changed > note.md; echo changed > mine.md',
+          'changed\n',
+          /^Filed/,
+        ],
         ['echo mine > .mine; echo again > note.md', 'changed\n', /\.mine\..*as before: note\.md/],
       ]) {
         const results = willDream(root, bash(command));
@@ -103,8 +108,9 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
         assert.equal(state, 'done', note);
         assert.match(note, said);
         assert.deepEqual(results, ['<empty>']);
-        assert.deepEqual(await filesIn(dir), { ...hidden, 'note.md': text });
-        assert.equal((await stat(join(dir, 'note.md'))).mode & 0o777, 0o640);
+        assert.deepEqual(await filesIn(dir), { ...hidden, 'mine.md': text, 'note.md': text });
+        for (const [path, mode] of Object.entries(modes))
+          assert.equal((await stat(join(dir, path))).mode & 0o777, mode, path);
       }
     }
   );
