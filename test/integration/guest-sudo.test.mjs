@@ -114,6 +114,7 @@ test('a seat the agent lists counts across a reload and an absent agent, until t
   assert.equal(await box.asks('cone-2', ['thrice']), 1);
   back.guests.set([]);
   await box.gone(ASKS);
+  await later.seats.admit({ id: 'nobody' });
   assert.equal(await box.asks('cone', ['thrice']), 1);
 });
 
