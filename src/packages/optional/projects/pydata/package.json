@@ -6,7 +6,7 @@
   "dependencies": {
     "@ai-ecoverse/py-matplotlib": "3.11.2-18",
     "@ai-ecoverse/py-numpy": "2.5.4-7",
-    "@ai-ecoverse/py-pandas": "3.0.6-7",
-    "@ai-ecoverse/py-scipy": "1.18.1-4"
+    "@ai-ecoverse/py-pandas": "3.0.6-8",
+    "@ai-ecoverse/py-scipy": "1.18.1-5"
   }
 }
