@@ -140,7 +140,7 @@ async function whole() {
     import('./sw/opfs.js'),
   ]);
   if (new URLSearchParams(location.search).has(RESTORE)) return false;
-  return usable({ ledger: await openIntegrity(), read: opfsReader() });
+  return usable({ ledger: await openIntegrity(), read: opfsReader(), exact: true });
 }
 
 async function orInstalled(name, error) {

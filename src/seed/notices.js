@@ -81,7 +81,7 @@ export const NO_ROOM = {
   id: 'storage-full',
   tone: 'warning',
   title: 'This browser’s storage is full',
-  body: 'SLICC can’t save anything until there’s room. Delete files you don’t need in the terminal or in Files, then reload.',
+  body: 'SLICC can’t save anything until you delete files you don’t need, in the terminal or in Files, and reload.',
   actions: [],
   session: true,
 };

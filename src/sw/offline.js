@@ -22,7 +22,7 @@ export function required(lock) {
   return found;
 }
 
-export async function usable({ ledger, read }) {
+export async function usable({ ledger, read, exact = false }) {
   const lock = await (await read(LOCKED)).text();
   const packages = required(lock);
   const kernel = packages.get(KERNEL)?.[0].version;
@@ -39,8 +39,11 @@ export async function usable({ ledger, read }) {
     if (!source) return false;
     const pinned = pins.some(({ integrity }) => integrity === source.integrity);
     if (!pinned && !(waiting.has(path) && (await accepted(path)))) return false;
-    for (const { path: at, size } of await ledger.files(path))
-      if ((await read(at)).size !== size) return false;
+    for (const { path: at, size, sha256: expected } of await ledger.files(path)) {
+      const file = await read(at);
+      if (file.size !== size) return false;
+      if (exact && (await sha256(await file.arrayBuffer())) !== expected) return false;
+    }
     return true;
   };
   const page = async () => {
