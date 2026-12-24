@@ -55,12 +55,20 @@ test(`bash ${CANDIDATE} shows the browser’s time zone in root’s terminal, a 
   await agentUp(page);
   await write(page, '/tmp/zone-probe.sh', `${SCRIPT}\n`);
   await typed(page, 'bash /tmp/zone-probe.sh > /tmp/zone-root 2>&1', 'root');
-  await typed(page, 'sudo -iu cone bash /tmp/zone-probe.sh > /tmp/zone-cone 2>&1', 'cone');
+  await typed(
+    page,
+    'sudo -u cone env HOME=/home/cone bash /tmp/zone-probe.sh > /tmp/zone-cone 2>&1',
+    'cone'
+  );
   const seen = {
     root: await read(page, '/tmp/zone-root'),
     cone: await read(page, '/tmp/zone-cone'),
   };
-  await typed(page, "PS1='<\\D{%Z}>'; HISTTIMEFORMAT='%Z '; history 2 | sed 's/^/h: /'", 'history');
+  await typed(
+    page,
+    "PS1='<\\t \\D{%H:%M %Z}>'; date '+now=%H:%M'; HISTTIMEFORMAT='%H:%M %Z '; history 2 | sed 's/^/h: /'",
+    'history'
+  );
   const shown = await shows(page, '<', 60000).then(() => screen(page));
   console.log(`candidate: zone, prompt and history in root’s terminal\n${shown}`);
   await listsAccount(page, 'amazon-bedrock');
@@ -89,6 +97,6 @@ test(`bash ${CANDIDATE} shows the browser’s time zone in root’s terminal, a 
   for (const [who, lines] of Object.entries(seen))
     console.log(`candidate: zone, ${who} (Chrome)\n${said(lines)}`);
   assert.deepEqual(seen, { root: WANTED, cone: WANTED, agent: WANTED });
-  assert.match(shown, /<JST>/);
-  assert.match(shown, /h: +\d+ +JST /);
+  assert.match(shown, /<\d\d:\d\d:\d\d \d\d:\d\d JST>/);
+  assert.match(shown, /h: +\d+ +\d\d:\d\d JST /);
 });
