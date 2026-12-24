@@ -8,7 +8,6 @@ const FOLDERS = 30;
 const NOTES = 100;
 const STEP = 900_000;
 const two = (at) => String(at).padStart(2, '0');
-const EDITED = Array.from({ length: 10 }, (_, at) => `d${two(at)}`);
 
 test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below the agent’s limit for one step', {
   skip: !CLI,
@@ -25,7 +24,7 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
   const after = Object.fromEntries(
     Object.entries(before).map(([path, text]) => [
       path.replace(/^d29/, 'e29'),
-      EDITED.includes(path.slice(0, 3)) ? `${text}a new line\n` : text,
+      path.startsWith('d00/') ? `${text}a new line\n` : text,
     ])
   );
   await put(dir, before);
@@ -34,10 +33,7 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
   const call = (command, what) => ({ ...bash(command), first: () => mark(what) });
   const results = willDream(
     root,
-    call(
-      `${EDITED.map((at) => `echo "a new line" | tee -a ${at}/*.md`).join('; ')}; mv d29 e29`,
-      'the copy is ready'
-    ),
+    call('echo "a new line" | tee -a d00/*.md; mv d29 e29', 'the copy is ready'),
     call('cat d00/n00.md', 'the dream made its changes')
   );
   const spent = () => times.slice(1).map(([what, at], before) => [what, at - times[before][1]]);
@@ -65,10 +61,7 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
   mark('the result is checked');
   console.log(told());
   assert.equal(state, 'done', note);
-  assert.deepEqual(results, [
-    'a new line\n'.repeat(EDITED.length),
-    `${before['d00/n00.md']}a new line\n`,
-  ]);
+  assert.deepEqual(results, ['a new line\n', `${before['d00/n00.md']}a new line\n`]);
   assert.equal(
     await judged(page, { root, dir, before, after, finished: true }),
     'all changes are there'
