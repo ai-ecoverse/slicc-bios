@@ -19,6 +19,24 @@ import {
   version,
 } from './update-fixture.mjs';
 
+async function newerTool(page) {
+  const tools = JSON.parse(
+    await readFile(new URL('../../src/packages/tools.json', import.meta.url), 'utf8')
+  );
+  const rows = await page.evaluate(() =>
+    document
+      .querySelector('slicc-app')
+      .model.updates.packages()
+      .map(({ id, version }) => [id, version])
+  );
+  const installed = new Map(rows);
+  return (url) =>
+    Object.entries(tools).some(([name, { id }]) => {
+      const start = `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-`;
+      return url.startsWith(start) && url !== `${start}${installed.get(`tools:${id}`)}.tgz`;
+    });
+}
+
 async function updated(page) {
   deploy();
   chrome.cdn.requests.length = 0;
@@ -156,15 +174,16 @@ test('updates a running install from a bumped lockfile', async (t) => {
   });
 
   await t.test(
-    'reloads onto the new version through the BIOS without downloading it again',
+    'reloads onto the new version through the BIOS, and downloads nothing again; only a base tool npm has a newer release of may come',
     async () => {
+      const newer = await newerTool(page);
       chrome.cdn.requests.length = 0;
       const bios = await watch(page);
       await reload(page);
       await eventually(() => assert.deepEqual(bios.states(), booted));
       assert.equal(bios.texts('packages').at(-1), `0/${installable} downloaded from npm, 0B`);
       assert.deepEqual(
-        chrome.cdn.requests.filter((url) => url.endsWith('.tgz')),
+        chrome.cdn.requests.filter((url) => url.endsWith('.tgz') && !newer(url)),
         []
       );
       assert.equal(await version(page), SHIPPED);

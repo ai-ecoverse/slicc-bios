@@ -50,7 +50,10 @@ test('a dream over 3,000 notes in a folder of the real slicc CLI stays far below
   console.log(took.map(([what, ms]) => `${what}: ${Math.round(ms / 1000)} s`).join('; '));
   assert.equal(state, 'done', note);
   assert.deepEqual(results, ['a new line\n', `${before['d00/n00.md']}a new line\n`]);
-  assert.equal(await judged(page, { root, dir, before, after }), 'all changes are there');
+  assert.equal(
+    await judged(page, { root, dir, before, after, finished: true }),
+    'all changes are there'
+  );
   assert.equal(Object.keys(await notesIn(dir)).length, FOLDERS * NOTES);
   for (const [what, ms] of took) assert.ok(ms < STEP / 2, `${what}: ${ms} ms`);
 });

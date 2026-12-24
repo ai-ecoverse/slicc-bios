@@ -66,7 +66,7 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
       assert.equal(state, 'done', `${note} ${JSON.stringify(results)}`);
       assert.deepEqual(await filesIn(dir), after);
       assert.equal(progress(dir).hidden, null);
-      await judged(page, { root, dir, before: files, after });
+      await judged(page, { root, dir, before: files, after, finished: true });
     });
 
   await t.test('a note that moves to a name someone else takes meanwhile stays', async () => {
@@ -126,8 +126,9 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
       const away = await ended(page, root, 60_000).catch(() => null);
       await shared.link();
       const { state, note } = away ?? (await ended(page, root));
-      const tidy = await tidied(dir);
-      const got = await judged(page, { root, dir, before, after });
+      const tidy = await tidied(page, { root, dir });
+      const finished = state === 'done';
+      const got = await judged(page, { root, dir, before, after, finished });
       console.log(
         `the dream ended ${away ? 'without' : 'with'} the link: ${state}, ${got}, nothing hidden ${tidy} s later: ${note}`
       );

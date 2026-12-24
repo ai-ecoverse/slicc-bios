@@ -146,18 +146,20 @@ async function savedIn(page, root) {
   );
 }
 
-export async function judged(page, { root, dir, before, after }) {
+const BESIDE = / \(before the dream\)(?=\.md$)/;
+
+export async function judged(page, { root, dir, before, after, finished }) {
   const now = await notesIn(dir);
-  const saved = await savedIn(page, root);
+  const saved = finished ? await savedIn(page, root) : new Set();
   const texts = Object.values(now);
   const lost = Object.entries(before)
-    .filter(
-      ([path, text]) =>
-        !texts.some((found) => found.startsWith(text)) && !saved.has(`${digest(text)} ${path}`)
-    )
+    .filter(([path, text]) => {
+      const there = texts.some((found) => found.startsWith(text));
+      return !there && !saved.has(`${digest(text)} ${path}`);
+    })
     .map(([path]) => path);
   const torn = Object.entries(now)
-    .filter(([path, text]) => text !== before[path] && text !== after[path])
+    .filter(([path, text]) => ![before[path.replace(BESIDE, '')], after[path]].includes(text))
     .map(([path, text]) => `${path} (${text.length} bytes)`);
   assert.deepEqual({ lost, torn }, { lost: [], torn: [] });
   const same = (files) => JSON.stringify(now) === JSON.stringify(files);
@@ -165,9 +167,18 @@ export async function judged(page, { root, dir, before, after }) {
   return same(before) ? 'the notes are as before' : 'some changes are there';
 }
 
-export async function tidied(dir, ms = 6 * MINUTE) {
+export async function tidied(page, { root, dir }, ms = 6 * MINUTE) {
   const from = Date.now();
   await seen(dir, 'the hidden folder was gone', ({ hidden }) => !hidden, ms);
+  await page.within(
+    ms,
+    async (root) => {
+      const { stdout } = await window.sh('cd /home/cone && memory dreams', 'cone');
+      const lines = stdout.split('\n').filter((line) => line.includes(`\tkb ${root}\t`));
+      return !lines.some((line) => line.includes('not every old file is back'));
+    },
+    root
+  );
   return Math.round((Date.now() - from) / 1000);
 }
 

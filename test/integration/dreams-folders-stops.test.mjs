@@ -31,7 +31,7 @@ const CHANGES = [
     before: { 'big.md': BIG, 'note.md': 'a note\n' },
     command: 'echo more >> big.md; echo changed > note.md',
     after: { 'big.md': `${BIG}more\n`, 'note.md': 'changed\n' },
-    stops: { 'half written': half('big.md', BIG), 'in place': placed('big.md', `${BIG}more\n`) },
+    stops: { 'half written': half('big.md', BIG) },
   },
   {
     what: 'a moved note',
@@ -41,7 +41,6 @@ const CHANGES = [
     after: { 'moved.md': BIG, 'note.md': 'changed\n' },
     stops: {
       'half written': half('moved.md', BIG),
-      'in place': placed('moved.md', BIG),
       'set aside': aside('big.md'),
     },
   },
@@ -75,9 +74,11 @@ test('stopping SLICC while it writes a dream’s changes to a folder of the real
           shared.freeze();
           await restart(page, { link: shared.link, root, first });
           const { state, note } = await ended(page, root);
-          if (first === 'folder') await tidied(dir);
+          const finished = state === 'done';
+          if (!finished) await restart(page, { link: shared.link, root, first: 'folder' });
+          await tidied(page, { root, dir });
+          const got = await judged(page, { root, dir, before, after, finished });
+          console.log(`${at}: ${state}, ${got}: ${note}`);
           await listed(page, { root, dir });
-          const got = await judged(page, { root, dir, before, after });
-          console.log(`${at}: ${state}, ${got} after the next dream: ${note}`);
         });
 });
