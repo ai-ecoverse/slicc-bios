@@ -72,8 +72,9 @@ const OVER = 50_000_000;
 const NOTICE = 'This browser’s storage is full';
 const STALE_MS = 2 * 60 * 1000;
 
-async function filled(t) {
+async function filled(t, served = {}) {
   const page = await chrome.page(t);
+  for (const [path, body] of Object.entries(served)) chrome.overrides.set(path, body);
   await page.init('() => { globalThis.sliccKernelDebug = true; }');
   await page.goto('/');
   await ready(page, undefined, { tools: false });
@@ -137,9 +138,8 @@ test('when SLICC starts but has no room to write its files, a notice says so and
   const writes = 'export async function installProfile(root, { text, write }) {\n';
   assert.equal(profile.split(writes).length, 2, 'profile.js exports installProfile');
   const refused = "  throw Object.assign(new Error('ENOSPC: modeled'), { code: 'ENOSPC' });\n";
-  t.after(() => chrome.overrides.delete('/seed/profile.js'));
-  chrome.overrides.set('/seed/profile.js', profile.replace(writes, writes + refused));
-  const { page, run } = await filled(t);
+  const served = { '/seed/profile.js': profile.replace(writes, writes + refused) };
+  const { page, run } = await filled(t, served);
   await page.until(told, NOTICE);
   assert.equal(await run('echo big > /root/big && rm /root/big'), 0);
   chrome.overrides.delete('/seed/profile.js');
