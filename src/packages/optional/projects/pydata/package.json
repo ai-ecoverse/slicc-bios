@@ -4,9 +4,9 @@
   "private": true,
   "description": "Python data tools for SLICC's optional catalog: numpy, pandas, matplotlib and scipy, homescoop's attested cp315 CI builds for the catalog's wasix-python (its 3.15.3 range), installed into /opt/slicc/pydata. The catalog's own Python runs them, so wasix-python is overridden away here.",
   "dependencies": {
-    "@ai-ecoverse/py-matplotlib": "3.11.2-18",
+    "@ai-ecoverse/py-matplotlib": "3.11.2-19",
     "@ai-ecoverse/py-numpy": "2.5.4-7",
-    "@ai-ecoverse/py-pandas": "3.0.6-8",
+    "@ai-ecoverse/py-pandas": "3.0.6-9",
     "@ai-ecoverse/py-scipy": "1.18.1-5"
   }
 }
