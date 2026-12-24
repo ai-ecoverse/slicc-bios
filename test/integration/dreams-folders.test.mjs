@@ -102,7 +102,7 @@ test('a dream over a folder that the real slicc CLI shares writes its changes ba
         const { state, note } = await ended(page, root);
         assert.equal(state, 'done', note);
         assert.match(note, said);
-        assert.deepEqual(results, ['']);
+        assert.deepEqual(results, ['<empty>']);
         assert.deepEqual(await filesIn(dir), { ...hidden, 'note.md': text });
         assert.equal((await stat(join(dir, 'note.md'))).mode & 0o777, 0o640);
       }

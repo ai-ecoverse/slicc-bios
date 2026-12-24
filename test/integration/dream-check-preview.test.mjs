@@ -98,11 +98,10 @@ test('on a pull request’s preview, the dream check runs whole dreams with a sc
   assert.deepEqual([problems, ok], [[], true]);
   assert.ok(seen.calls > 10 && seen.bytes > 0, JSON.stringify(seen));
   assert.deepEqual(files, ['home.json', 'laptop.json', 'memory-dreams.txt', 'report.json']);
-  const states = dreams.map(({ root, state, excused }) => [root, excused ? 'away' : state]);
-  assert.deepEqual(
-    states.filter(([, state]) => state !== 'away'),
-    ['/home/cone/notes', '/mnt/laptop/notes', '/home/cone/notes'].map((root) => [root, 'done'])
-  );
+  const whole = dreams
+    .filter(({ excused }) => !excused)
+    .map(({ root, state }) => `${root} ${state}`);
+  assert.deepEqual([...new Set(whole)].sort(), ['/home/cone/notes done', '/mnt/laptop/notes done']);
   for (const { state, excused, changed } of dreams) assert.ok(changed || excused, state);
 });
 

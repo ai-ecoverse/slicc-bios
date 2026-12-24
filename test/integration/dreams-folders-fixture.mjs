@@ -109,7 +109,10 @@ export async function restart(page, { link, root, first }) {
   await page.reload();
   await ready(page, undefined, { tools: !hold });
   if (hold) await page.until(() => typeof window.startAgent === 'function');
-  else await agentUp(page);
+  else {
+    await agentUp(page);
+    await ended(page, root);
+  }
   await link();
   await readable(page, root);
   if (!hold) return;

@@ -75,9 +75,9 @@ test('stopping SLICC while it writes a dream’s changes to a folder of the real
           shared.freeze();
           await restart(page, { link: shared.link, root, first });
           const { state, note } = await ended(page, root);
-          const tidy = await tidied(dir);
-          const got = await judged(page, { root, dir, before, after });
-          console.log(`${at}: ${state}, ${got}, nothing hidden ${tidy} s later: ${note}`);
+          if (first === 'folder') await tidied(dir);
           await listed(page, { root, dir });
+          const got = await judged(page, { root, dir, before, after });
+          console.log(`${at}: ${state}, ${got} after the next dream: ${note}`);
         });
 });

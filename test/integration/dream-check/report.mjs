@@ -44,7 +44,7 @@ export function summary({
 }) {
   const rows = dreams.map(
     ({ root, state, seconds, excused, changed, added, lost }) =>
-      `| ${root} | ${state}${excused ? ', the folder was away' : ''} | ${seconds} s | ${changed} | ${added} | ${lost} |`
+      `| ${root} | ${state}${excused ? ', interrupted' : ''} | ${seconds} s | ${changed} | ${added} | ${lost} |`
   );
   return [
     alarm(keyTrouble),

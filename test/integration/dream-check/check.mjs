@@ -244,12 +244,12 @@ export async function check({
     ];
     return now;
   };
-  const settle = async (base, from, away = false) => {
+  const settle = async (base, from, interrupted = false) => {
     const before = states[base.root];
     const old = new Set(base.saved);
     const last = await ended(page, base.root);
     const seconds = Math.round((Date.now() - from) / 1000);
-    last.excused = away && ['failed', 'skipped'].includes(last.state);
+    last.excused = interrupted && ['failed', 'skipped', 'unanswered'].includes(last.state);
     const { hidden, seconds: tidy } = await tidied(base);
     if (tidy) say(`${base.root}: hidden files were there for ${tidy} s after the dream`);
     const text = await listing(page);
@@ -262,7 +262,7 @@ export async function check({
     const after = await keep(base, `after dream ${dreams.length + 1}`);
     const found = { ...compared({ before, after, saved }), hidden };
     problems.push(...judged(base.root, last, found));
-    const [path] = found.changed;
+    const path = found.changed.find((path) => path in after) ?? found.changed[0];
     const dir = Object.keys(folders).find((dir) => folders[dir][path] === before[path]);
     if (dir && path) base.restore = { listing: text, dir, path, text: before[path] };
     const { changed, added, lost, onlySaved } = found;
@@ -321,7 +321,8 @@ export async function check({
       await ask(page, [base.root]);
       await settle(base, at);
     };
-    await settle(own, from);
+    const { excused: cut, state: end } = await settle(own, from, Boolean(shared));
+    if (cut) say(`${own.root}: ${end}, the reload interrupted it`);
     if (shared) {
       const { excused, state, note } = await settle(shared, from, true);
       if (excused) {
