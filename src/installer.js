@@ -893,7 +893,7 @@ self.onconnect = ({ ports: [port] }) => {
     try {
       const reply = await answer.promise.then(
         (result) => ({ result }),
-        (error) => ({ error: error.message })
+        ({ message, name }) => ({ error: message, name })
       );
       await announce();
       if (running.has(key)) {
