@@ -36,6 +36,7 @@ const SYSTEM = [
   '/usr',
   '/var',
 ];
+export const WATCHED = ['/', '/etc', '/opt', '/var', '/var/lib', ...STATE];
 const LATER = { uid: null, gids: [GUESTS_GID] };
 const TURNS = 2;
 const SET_ID = 0o6000;
@@ -116,7 +117,7 @@ async function look(fs, path, { mounts, passed }) {
   const pass = passed.includes(path) ? 0o1 : 0;
   const named = pass || path === '/home' || path === HOMES || CLOSED.includes(path);
   if (stat?.isSymbolicLink) return named ? behind(fs, path, pass) : null;
-  const file = stat?.isFile && STATE.some((folder) => path.startsWith(`${folder}/`));
+  const file = stat?.isFile && ['/', ...STATE].includes(foldersOf(path).at(-1));
   if (!stat?.isDirectory && !file) return null;
   const on = mounts.filter(({ target }) => path === target || path.startsWith(`${target}/`));
   if (on.some(({ type }) => type !== 'tmpfs')) return null;
@@ -147,7 +148,7 @@ const closable =
     if (!owners.get(uid)?.concat(groupOf(path)).includes(gid)) return false;
     if (path === HOMES) return true;
     const group = (mode >> 3) & 0o7;
-    return group === (mode & 0o7) || (gid === GUESTS_GID && group <= 0o1);
+    return [0, mode & 0o7].includes(group) || (gid === GUESTS_GID && group === 0o1);
   };
 
 function closedMode({ path, pass }, mode) {
@@ -182,7 +183,8 @@ function advice({ path, pass, stat }, guest) {
   if (PRIVATE.includes(path)) return 'chmod 700';
   if (stat.uid === guest.uid) return 'chown root';
   if (guest.gids.includes(stat.gid)) return `chmod g-${rights}`;
-  return stat.gid === 0 ? `chgrp ${GUESTS} and then chmod g-${rights}` : `chmod o-${rights}`;
+  if (stat.gid === 0) return `chgrp ${GUESTS} and then chmod g-${rights}`;
+  return stat.mode & 0o070 ? `chmod o-${rights}` : 'chmod g=o,o=';
 }
 
 function openLine(place, guests, why) {
@@ -214,16 +216,26 @@ async function closeAll(kernel, fs, { guests, owners, passed }) {
   }
 }
 
-export async function closeFolders(kernel, fs, { user = null, elsewhere = false } = {}) {
+async function sought(kernel, { user = null, elsewhere = false }) {
   const { guests, owners } = await guestsOf(kernel).catch((error) => {
     throw refusal(`SLICC can't keep guests to their own folder: ${error.message}`);
   });
   const passed = passedOf(kernel, guests, elsewhere);
-  if (user === null) return closeAll(kernel, fs, { guests: [...guests, LATER], owners, passed });
+  if (user === null) return { guests: [...guests, LATER], owners, passed };
   const guest = guests.find(({ name }) => name === user);
   if (!guest) throw Object.assign(new Error(`no user ${user}`), { code: 'ENOENT' });
-  await closeAll(kernel, fs, { guests: [guest], owners, passed });
-  return { ...guest, homePassed: passed.includes('/home') };
+  return { guests: [guest], owners, passed };
+}
+
+export async function closeFolders(kernel, fs, options = {}) {
+  const found = await sought(kernel, options);
+  await closeAll(kernel, fs, found);
+  return { ...found.guests[0], homePassed: found.passed.includes('/home') };
+}
+
+export async function anyOpen(kernel, fs, options) {
+  const { guests, passed } = await sought(kernel, options);
+  return (await lookAll(kernel, fs, passed)).some(openTo(guests));
 }
 
 export async function closeAtStart(kernel, attach, { elsewhere, warn = console.warn } = {}) {

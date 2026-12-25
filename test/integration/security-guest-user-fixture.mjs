@@ -91,6 +91,18 @@ const PROGRAMS = {
   return 0;
 }
 `,
+  keeps: `export default async function (ctx) {
+  const [, path, stop] = ctx.argv;
+  let last = null;
+  for (let tries = 1; !(await ctx.fs.exists(stop)); tries += 1) {
+    const said = await ctx.fs.readFile(path).then(() => 'read', (error) => error.code);
+    if (said !== last) await ctx.write(1, JSON.stringify({ said, tries, at: Date.now() }) + '\\n');
+    last = said;
+    await new Promise((next) => setTimeout(next));
+  }
+  return 0;
+}
+`,
   variable: `export default async function (ctx) {
   await ctx.write(1, ctx.env[ctx.argv[1]] ?? 'unset');
   return 0;
