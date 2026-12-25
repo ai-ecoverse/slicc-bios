@@ -1057,11 +1057,9 @@ export function describe(listed, panel, running, installs = [], insecure = [], f
   const swap = misfit && !!listed.offered && listed.offered !== version;
   const entry = swap ? listed : held(listed, version);
   const behind = (offered, at) => !entry.retired && !!offered && compare(offered, at) > 0;
-  const older =
-    swap ||
-    (version !== null && behind(entry.offered, version)) ||
-    insecure.some((install) => behind(listed.offered, install.version));
-  const outdated = moved ?? older;
+  const older = version !== null && behind(entry.offered, version);
+  const outdated =
+    swap || (moved ?? older) || insecure.some((install) => behind(listed.offered, install.version));
   const base = {
     id: entry.id,
     package: entry.package,
