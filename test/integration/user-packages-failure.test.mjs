@@ -14,6 +14,7 @@ import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harne
 import { closeAtStart, GUESTS_GID } from '../../src/seed/guest-folders.js';
 import { text, write } from '../../src/seed/update.js';
 import { createUserPackages } from '../../src/seed/user.js';
+import { eventually } from './bios.mjs';
 
 const REGISTRY = 'https://registry.npmjs.org/';
 const PUBLISHED = '2026-01-01T00:00:00.000Z';
@@ -74,9 +75,13 @@ const optional = (root, names) =>
 async function world(dependencies, npm = {}, prepare = async () => {}, users = 'off') {
   const root = memoryRoot();
   const downloads = [];
+  const asked = new Set();
+  const others = () =>
+    assert.ok(asked.size > 1, `pnpm asked the registry only for ${[...asked].join()}`);
   const answer = async (url) => {
     const [name, file] = decodeURIComponent(new URL(url).pathname.slice(1)).split('/-/');
-    if (npm.last === name) await new Promise((resolve) => setTimeout(resolve, 300));
+    asked.add(name);
+    if (npm.last === name) await eventually(others);
     if (npm.offline) throw new TypeError('Failed to fetch');
     if (npm.status) return new Response('', { status: npm.status });
     const missing = file ? npm.withoutTarball : npm.without;
@@ -115,6 +120,7 @@ async function world(dependencies, npm = {}, prepare = async () => {}, users = '
     root,
     run: (...argv) => kernel.run(argv, { cwd: '/opt/user' }),
     downloads,
+    others,
     tidy: yours.tidy,
     npm,
     act: yours.act,
@@ -202,10 +208,11 @@ test('with two packages gone, removing one says it goes with the other, and remo
 
 for (const last of ['good', 'gone'])
   test(`without a network no package is blamed or named, also when pnpm hears about ${last} last`, async () => {
-    const { npm, act, rows } = await world(
+    const { npm, act, rows, others } = await world(
       { good: '^1.0.0', gone: '^1.0.0' },
       { offline: true, last }
     );
+    others();
     const away = failed(
       "SLICC couldn't reach the package registry (ECONNREFUSED). Retry, or check the network."
     );
