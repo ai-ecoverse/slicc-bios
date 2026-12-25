@@ -1,5 +1,6 @@
+import { importers, stored } from './layer.js';
 import { PNPM_IDLE } from './limits.js';
-import { FOLDER } from './runtimes.js';
+import { FOLDER, packages } from './runtimes.js';
 import { pnpm, readable, remove, text, write } from './update.js';
 
 export const WORKSPACE =
@@ -26,13 +27,42 @@ export function manifest(dependencies) {
   return `${JSON.stringify({ name: 'slicc-runtimes', private: true, dependencies: sorted }, null, 2)}\n`;
 }
 
-export async function listed(root) {
-  const deps = parse(await text(root, MANIFEST))?.dependencies;
-  return deps && typeof deps === 'object' ? deps : {};
+const LOST = `SLICC can't read /${MANIFEST}, its list of installed runtimes, or tell from the runtimes themselves which are installed. So it changed nothing. Retry later.`;
+
+const lost = () => Object.assign(new Error(LOST), { plain: LOST });
+
+function locked(lock) {
+  if (lock.includes('\0')) return null;
+  if (/^importers:\n\n {2}\.: \{\}$/m.test(lock)) return {};
+  return /^snapshots:$/m.test(lock) ? (importers(lock).dependencies ?? null) : null;
+}
+
+async function present(root) {
+  const found = {};
+  const needed = new Set();
+  for (const name of await packages(root)) {
+    const { value } = await stored(root, `${FOLDER}/node_modules/${name}/package.json`);
+    if (value?.name !== name || typeof value.version !== 'string') throw lost();
+    found[name] = value.version;
+    for (const dependency of Object.keys(value.dependencies ?? {})) needed.add(dependency);
+  }
+  if (!Object.keys(found).length) throw lost();
+  return Object.fromEntries(Object.entries(found).filter(([name]) => !needed.has(name)));
+}
+
+async function listed(root) {
+  const list = await stored(root, MANIFEST);
+  const deps = list.value?.dependencies;
+  if (deps && typeof deps === 'object') return { deps, body: list.text };
+  if (!list.lost && !list.value) return { deps: {}, body: null };
+  const lock = await stored(root, LOCK);
+  const rebuilt = locked(lock.text ?? '') ?? (await present(root));
+  return { deps: rebuilt, body: manifest(rebuilt) };
 }
 
 export async function runtimeVersion(root, name) {
-  if (!Object.hasOwn(await listed(root), name)) return null;
+  const { deps } = await listed(root).catch(() => ({ deps: {} }));
+  if (!Object.hasOwn(deps, name)) return null;
   const found = parse(await text(root, `${FOLDER}/node_modules/${name}/package.json`));
   return found?.name === name && typeof found.version === 'string' ? found.version : null;
 }
@@ -43,9 +73,10 @@ async function put(root, path, body) {
 }
 
 export async function changeRuntimes({ root, kernel, report, set, gate }) {
-  const before = [await text(root, MANIFEST), await text(root, LOCK)];
+  const list = await listed(root);
+  const before = [list.body, await text(root, LOCK)];
   const back = () => Promise.all([put(root, MANIFEST, before[0]), put(root, LOCK, before[1])]);
-  const deps = { ...(await listed(root)) };
+  const deps = { ...list.deps };
   for (const [name, version] of Object.entries(set)) {
     if (version === null) delete deps[name];
     else deps[name] = version;

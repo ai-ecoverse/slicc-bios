@@ -40,7 +40,7 @@ async function names(root, path) {
   return found.sort();
 }
 
-async function packages(root) {
+export async function packages(root) {
   const top = `${FOLDER}/node_modules`;
   const found = [];
   for (const name of await names(root, top)) {
