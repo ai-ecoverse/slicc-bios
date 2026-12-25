@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { agentUp, ready, run, shows } from './bios.mjs';
+import { TARBALL } from './candidate.mjs';
 import { launch } from './chrome.mjs';
 import { startHub } from './fake-hub.mjs';
 
@@ -9,7 +10,7 @@ const OTHER = 'another device approvals node';
 const OWN_KERNEL = "a link from this SLICC's own kernel can't decide approvals";
 const COMMAND = /\/id -un$/;
 
-const chrome = await launch({ tools: false, intercept: [], agent: true, timeout: 120000 });
+const chrome = await launch({ tools: false, intercept: [TARBALL], agent: true, timeout: 120000 });
 const hub = await startHub();
 after(async () => {
   hub.close();

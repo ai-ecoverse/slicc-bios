@@ -11,7 +11,7 @@ export const REGISTRY = `https://${HOST}/`;
 export const XXD = '@ai-ecoverse/wasm-xxd';
 const TODAY = new Date().toISOString();
 
-export const npm = { latest: {}, today: false, preflights: [], sent: [] };
+export const npm = { latest: {}, today: false, preflights: [], sent: [], maxAge: 300 };
 
 async function packument(name, version) {
   const doc = JSON.parse(await download(`${REGISTRY}${name}`));
@@ -51,7 +51,7 @@ const server = createServer(async (request, response) => {
       ...cors,
       etag,
       vary: 'accept-encoding, accept',
-      'cache-control': 'public, max-age=300',
+      'cache-control': `public, max-age=${npm.maxAge}`,
       'last-modified': new Date().toUTCString(),
     };
     const known = headers['if-none-match'] === etag;

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@ai-ecoverse/slicc-shared-web/harness';
 import { chromium } from 'playwright-core';
 import manifest from '../../package.json' with { type: 'json' };
+import { ownCandidate } from './candidate.mjs';
 import { devtools } from './chrome.mjs';
 import { fetchReleaseBytes } from './extension-download.mjs';
 import { provider } from './native-jerk-provider.mjs';
@@ -173,6 +174,7 @@ export async function nativeBrowser(
   const site = await setupStep('bios-site', () => serve({ aliases: [['/os/', 'src/seed/']] }));
   cleanup?.(site.close);
   const origin = new URL(site.url).origin;
+  await ownCandidate(site, origin);
   const vault = await setupStep('vault-site', () =>
     realVault(origin, {
       version: manifest.devDependencies['@ai-ecoverse/slicc-vault'],
