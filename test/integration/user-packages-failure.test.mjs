@@ -321,7 +321,7 @@ test('installing keeps your packages readable for cones and closed to guests', a
     const { root, act, run, rows } = await world(
       { good: '^1.0.0' },
       {},
-      ({ kernel }) => closes && closeAtStart(kernel, attachKernel, assert.fail),
+      ({ kernel }) => closes && closeAtStart(kernel, attachKernel, { warn: assert.fail }),
       'enforce'
     );
     assert.equal(await seen(run, '/opt/user'), top);

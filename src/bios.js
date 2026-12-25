@@ -265,6 +265,12 @@ async function installSeed({ files, sources }) {
   return `os/{${files.join(',')}} ${size(seeded.bytes)}${fixed(seeded.repaired)}`;
 }
 
+const SHARED = {
+  'kernel-worker-policy.js': '../sw/kernel-worker-policy.js',
+  'semver.js': '../sw/semver.js',
+  'seven-rule.js': '../sw/seven-rule.js',
+};
+
 await step('seed', async () => {
   const files = [
     'activate.js',
@@ -311,6 +317,7 @@ await step('seed', async () => {
     'guard-startup.js',
     'guard-worlds.js',
     'guest-folders.js',
+    'guest-homes.js',
     'guests.js',
     'handoff.js',
     'held.js',
@@ -410,14 +417,7 @@ await step('seed', async () => {
     'vault.js',
     'writers.js',
   ];
-  return installSeed({
-    files,
-    sources: {
-      'kernel-worker-policy.js': '../sw/kernel-worker-policy.js',
-      'semver.js': '../sw/semver.js',
-      'seven-rule.js': '../sw/seven-rule.js',
-    },
-  });
+  return installSeed({ files, sources: SHARED });
 });
 
 const root = new URL('/', import.meta.url);

@@ -1,4 +1,5 @@
 import { closeFolders, GUESTS, ownTmp, temporary } from './guest-folders.js';
+import { checkHome, checkMoved, homesElsewhere, newHome } from './guest-homes.js';
 import { foldersOf, openFolder, supportOf } from './mount-access.js';
 import { agentTag } from './tags.js';
 
@@ -13,11 +14,14 @@ const OFFLINE = 'connect-network-false';
 const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
 const READING = { readonly: true, spawn: false, sudo: false };
 const QUOTA = 'user-quota';
+const CLOSED_CHECK = 'guests-closed';
 export const MOST_STORED = 2 * 1024 ** 3;
 export const LEAST_STORED = 100 * 1024 ** 2;
 const FREE_SHARE = 1 / 4;
 const PATIENCE = 3000;
 const CHMOD_PATIENCE = 30_000;
+const STILL_IN_HOME =
+  "SLICC hasn't moved the guests' folders out of /home yet. Update SLICC, then reload it.";
 const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
 
 const FIELDS = {
@@ -231,6 +235,7 @@ export function guestUsers({
   requests,
   attach,
   privileged,
+  agent = null,
   now = Date.now,
   estimate = async () => navigator.storage.estimate(),
   least = LEAST_STORED,
@@ -246,6 +251,7 @@ export function guestUsers({
     patience,
     warn,
   });
+  const elsewhere = homesElsewhere(kernel, agent);
   let root = null;
   const files = async () => {
     root ??= kernel.connect({ ...READING, tag: agentTag('root') }).then(attach);
@@ -274,6 +280,30 @@ export function guestUsers({
     return cone;
   };
 
+  async function settled(user) {
+    checkMoved(kernel);
+    await demoteGuests(kernel, privileged, [user]);
+    const fs = await files();
+    const guest = await closeFolders(kernel, fs, { user, elsewhere });
+    await checkHome(kernel, fs, guest, elsewhere);
+    const open = await openFolder(kernel, fs, user);
+    if (open) throw failure('ENOTSUP', open);
+    return { fs, guest };
+  }
+
+  async function closed(user) {
+    if (!guestAgent(user))
+      throw refused(`the folders of ${user}: only a guest is kept out of them`);
+    ready(user);
+    try {
+      const { guest } = await within(settled(user), patience, 'looking at the folders');
+      return guest.homePassed ? { closed: false, why: STILL_IN_HOME } : { closed: true, why: null };
+    } catch ({ code, message }) {
+      const why = code === 'ENOTSUP' ? message : `SLICC couldn't check the folders: ${message}.`;
+      return { closed: false, why };
+    }
+  }
+
   async function read(user, agentId, options) {
     const key = READS.exec(agentId)?.[1];
     if (!key || !CONE.test(user) || !same(options, READING))
@@ -294,11 +324,7 @@ export function guestUsers({
     await seated(key);
     await limitStorage(user);
     await seated(key);
-    await demoteGuests(kernel, privileged, [user]);
-    const fs = await files();
-    const guest = await closeFolders(kernel, fs, user);
-    const open = await openFolder(kernel, fs, user);
-    if (open) throw failure('ENOTSUP', open);
+    const { fs, guest } = await settled(user);
     const offline = supports(OFFLINE);
     const own = {
       user,
@@ -321,7 +347,8 @@ export function guestUsers({
   }
 
   return {
-    supports,
+    supports: (name) => (name === CLOSED_CHECK ? kernel.users?.mode === 'enforce' : supports(name)),
+    closed,
     connect: async ({ user, agentId, ...options }) =>
       (RESERVED.test(user) ? work : read)(user, agentId, given(options)),
     ...(supports(QUOTA) && {
@@ -334,7 +361,11 @@ export function guestUsers({
       if (!guestAgent(name) || !same(given(fields), ACCOUNT))
         throw refused(`the kernel user ${name}: a guest is guest-<10 hex digits>, home 0700`);
       ready(name);
-      await kernel.users.add({ name, ...ACCOUNT });
+      checkMoved(kernel);
+      const known = (await kernel.users.list()).find((user) => user.name === name);
+      if (known) await checkHome(kernel, await files(), known, elsewhere);
+      const home = elsewhere && !known ? await newHome(kernel, attach, name) : undefined;
+      await kernel.users.add({ name, ...ACCOUNT, ...(home && { home }) });
       await demoteGuests(kernel, privileged, [name]);
       await joinGuests(kernel, name, warn);
       await limitStorage(name);

@@ -344,7 +344,7 @@ async function launch(kernel, mine, { at, reload }, { vault = chatVault, request
   const loading = watchLoad(() => new Worker(agentWorker, { type: 'module', name: 'slicc-agent' }));
   const started = await startAgent({
     worker: live(mine, vaultWorker(loading.create, takes ? vault : null)),
-    kernel: kernelSource(kernel, requests, attachKernel),
+    kernel: kernelSource(kernel, requests, attachKernel, { agent: at }),
     held: true,
   });
   if (mine.stale) {

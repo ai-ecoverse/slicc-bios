@@ -121,7 +121,7 @@ test('a chgrp that fails at the start is on the console, and without enforced ke
     const kernel = await createNodeKernel({ users });
     t.after(() => kernel.terminate());
     const warned = [];
-    await closeAtStart(kernel, attachKernel, (line) => warned.push(line));
+    await closeAtStart(kernel, attachKernel, { warn: (line) => warned.push(line) });
     assert.equal(warned.length, lines, `${users}: ${warned}`);
     for (const line of warned)
       assert.match(line, /^guests: Guests could open \/dev\/shm, because .*chgrp/);

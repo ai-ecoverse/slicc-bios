@@ -256,11 +256,11 @@ export async function guestDoes({ guest, owner }, words, answer) {
 export async function homeOf(owner) {
   const user = await owner.evaluate(() =>
     window.kernel(async ({ fs }) =>
-      (await fs.readdir('/home')).find((name) => name.startsWith('guest-'))
+      (await fs.readdir('/var/guests')).find((name) => name.startsWith('guest-'))
     )
   );
   assert.ok(user, 'the guest has no home folder');
-  return `/home/${user}`;
+  return `/var/guests/${user}`;
 }
 
 export async function links(t, owner, dir) {

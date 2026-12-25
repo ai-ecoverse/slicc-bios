@@ -82,6 +82,8 @@ export const startingLine = (from) =>
 
 export const LAUNCHING = 'SLICC is starting its agent.';
 
+export const MOVING = 'SLICC is moving guests’ folders.';
+
 export const RELOAD_FIRST = 'Reload this tab to reach the new agent.';
 
 function lines(initial = null) {
