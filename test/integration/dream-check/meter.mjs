@@ -4,20 +4,26 @@ export const LIMITS = {
   short: { calls: 50, bytes: 8_000_000 },
 };
 export const BROKEN = 5;
+export const ANSWER = 10_000;
 const BEDROCK = 'https://bedrock';
 
-const total = (sizes) => sizes.reduce((sum, size) => sum + size, 0);
-
-async function sizeOf(cdp, { request, networkId }, sessionId) {
+async function bodyOf(cdp, { request, networkId }, sessionId) {
   const { postDataEntries: entries = [], postData, hasPostData } = request;
   if (entries.length && entries.every(({ bytes }) => bytes))
-    return total(entries.map(({ bytes }) => Buffer.byteLength(bytes, 'base64')));
-  if (typeof postData === 'string') return Buffer.byteLength(postData);
-  if (!hasPostData) return 0;
+    return Buffer.concat(entries.map(({ bytes }) => Buffer.from(bytes, 'base64')));
+  if (typeof postData === 'string') return Buffer.from(postData);
+  if (!hasPostData) return Buffer.alloc(0);
   const found = await cdp
     .send('Network.getRequestPostData', { requestId: networkId }, sessionId)
     .catch(() => null);
-  return found && Buffer.byteLength(found.postData, found.base64Encoded ? 'base64' : 'utf8');
+  return found && Buffer.from(found.postData, found.base64Encoded ? 'base64' : 'utf8');
+}
+
+function shortened(body) {
+  const asked = JSON.parse(body);
+  const { maxTokens = ANSWER } = asked.inferenceConfig ?? {};
+  asked.inferenceConfig = { ...asked.inferenceConfig, maxTokens: Math.min(maxTokens, ANSWER) };
+  return Buffer.from(JSON.stringify(asked)).toString('base64');
 }
 
 const modelOf = (url) => decodeURIComponent(new URL(url).pathname.split('/')[2] ?? '');
@@ -29,7 +35,8 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
   let why = null;
-  const pass = ({ requestId }) => cdp.send('Fetch.continueRequest', { requestId });
+  const pass = ({ requestId }, more = {}) =>
+    cdp.send('Fetch.continueRequest', { requestId, ...more });
   const stop = (reason) => {
     why ??= reason;
     stopped.reject(new Error(why));
@@ -61,14 +68,15 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
     const ours = request.url.startsWith(BEDROCK);
     if (ours && (responseStatusCode || responseErrorReason)) return answered(event);
     if (ours && request.method === 'POST') {
-      const size = await sizeOf(cdp, params, sessions.get(networkId));
-      const reason = refusal(modelOf(request.url), size);
+      const body = await bodyOf(cdp, params, sessions.get(networkId));
+      const reason = refusal(modelOf(request.url), body?.length ?? null);
       if (reason) {
         stop(reason);
         return cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
       }
       seen.calls += 1;
-      seen.bytes += size;
+      seen.bytes += body.length;
+      if (!forward) return pass(params, { postData: shortened(body) });
     }
     return forward ? forward(event) : pass(params);
   };

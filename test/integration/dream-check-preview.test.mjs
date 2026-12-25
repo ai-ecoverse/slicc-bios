@@ -89,7 +89,7 @@ test('on a pull request’s preview, the dream check seals its key, asks the con
   assert.deepEqual(
     dreams.map(({ root, state, excused, changed, lost }) => [root, state, excused, changed, lost]),
     [
-      ['/home/cone/notes', 'failed', false, 0, 0],
+      ['/home/cone/notes', 'failed', true, 0, 0],
       ['/mnt/laptop/notes', 'failed', true, 0, 0],
       ['/mnt/laptop/notes', 'failed', false, 0, 0],
       ['/home/cone/notes', 'failed', false, 0, 0],
