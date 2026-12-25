@@ -75,8 +75,10 @@ async function world(dependencies, npm = {}, prepare = async () => {}, users = '
   const root = memoryRoot();
   const downloads = [];
   const answer = async (url) => {
-    if (npm.offline) throw new TypeError('Failed to fetch');
     const [name, file] = decodeURIComponent(new URL(url).pathname.slice(1)).split('/-/');
+    if (npm.last === name) await new Promise((resolve) => setTimeout(resolve, 300));
+    if (npm.offline) throw new TypeError('Failed to fetch');
+    if (npm.status) return new Response('', { status: npm.status });
     const missing = file ? npm.withoutTarball : npm.without;
     if (missing?.includes(name)) return Response.json({ error: 'Not found' }, { status: 404 });
     if (file) downloads.push(name);
@@ -198,15 +200,28 @@ test('with two packages gone, removing one says it goes with the other, and remo
   assert.deepEqual(await wanted(), ['good']);
 });
 
-test('without a network no package is blamed', async () => {
-  const { npm, act, rows } = await world({ good: '^1.0.0', gone: '^1.0.0' }, { offline: true });
-  const { good, gone } = await rows();
-  assert.deepEqual(good, gone);
-  assert.equal(good.state, 'failed');
-  assert.match(good.error, /Failed to fetch metadata from .*ECONNREFUSED/);
-  await act('gone', 'remove');
-  assert.deepEqual(await rows(), { good, gone });
-  npm.offline = false;
+for (const last of ['good', 'gone'])
+  test(`without a network no package is blamed or named, also when pnpm hears about ${last} last`, async () => {
+    const { npm, act, rows } = await world(
+      { good: '^1.0.0', gone: '^1.0.0' },
+      { offline: true, last }
+    );
+    const away = failed(
+      "SLICC couldn't reach the package registry (ECONNREFUSED). Retry, or check the network."
+    );
+    assert.deepEqual(await rows(), { good: away, gone: away });
+    await act('gone', 'remove');
+    assert.deepEqual(await rows(), { good: away, gone: away });
+    npm.offline = false;
+    await act('good', 'retry');
+    assert.deepEqual(await rows(), { good: installed, gone: installed });
+  });
+
+test('a registry that answers 503 is named, not a package', async () => {
+  const { npm, act, rows } = await world({ good: '^1.0.0', gone: '^1.0.0' }, { status: 503 });
+  const busy = failed("The package registry couldn't answer (503). Retry later.");
+  assert.deepEqual(await rows(), { good: busy, gone: busy });
+  npm.status = 0;
   await act('good', 'retry');
   assert.deepEqual(await rows(), { good: installed, gone: installed });
 });

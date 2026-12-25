@@ -1,6 +1,6 @@
 import { GUESTS_GID } from './guest-folders.js';
 import { edit, entries, FIELDS, leave, readLayer, stored, unfinished } from './layer.js';
-import { blamed, follow, REPORTER } from './pnpm-events.js';
+import { blamed, follow, outage, REPORTER } from './pnpm-events.js';
 import { fence, makeDir, STORE, text, write } from './update.js';
 
 export const folder = 'opt/user';
@@ -57,7 +57,18 @@ function reasonOf(failure, blame) {
   return `the registry doesn't have ${blame.spec}${own(blame.name, blame) ? '' : ', which it needs'}`;
 }
 
+function unreached(failure) {
+  const found = outage(failure);
+  if (!found) return null;
+  console.warn(`your packages: ${firstLine(failure)}`);
+  const { status, code } = found;
+  if (status) return `The package registry couldn't answer (${status}). Retry later.`;
+  return `SLICC couldn't reach the package registry${code ? ` (${code})` : ''}. Retry, or check the network.`;
+}
+
 function explained(failure, names) {
+  const away = unreached(failure);
+  if (away) return { name: null, error: away, others: away };
   const blame = blamed(failure);
   if (blame && names.has(blame.name)) {
     const { name } = blame;
