@@ -203,7 +203,7 @@ test('a folder under /mnt is open to agents only, and SLICC says where to mount 
   );
   const mounted = await said(
     page,
-    'mkdir -p /tmp/picked /mnt/x /srv/x; echo hello > /tmp/picked/a.txt; mount -t fsa none /mnt/x; echo x=$?; mount -t fsa none /srv/x 2> /dev/null; echo srv=$?; ln -s /srv/x /mnt/way; for at in /mnt/../srv/x /mnt/way /srv/x/ x; do (cd /srv && mount -t fsa none $at 2> /dev/null); echo to-$?; done; mount -t fsa -o umask=007 none /mnt/way; echo shut=$?',
+    'mkdir -p /tmp/picked /mnt/x /usr/srv/x; echo hello > /tmp/picked/a.txt; mount -t fsa none /mnt/x; echo x=$?; mount -t fsa none /usr/srv/x 2> /dev/null; echo srv=$?; ln -s /usr/srv/x /mnt/way; for at in /mnt/../usr/srv/x /mnt/way /usr/srv/x/ x; do (cd /usr/srv && mount -t fsa none $at 2> /dev/null); echo to-$?; done; mount -t fsa -o umask=007 none /mnt/way; echo shut=$?',
     'mounted'
   );
   assert.match(mounted, /x=0 srv=[1-9]\d* (to-[1-9]\d* ){4}shut=0/);
@@ -213,13 +213,13 @@ test('a folder under /mnt is open to agents only, and SLICC says where to mount 
       .model.notices.list()
       .some(({ body }) =>
         body.startsWith(
-          'Every user could open the folder at /srv/x. Mount it under /mnt, which only agents can open'
+          'Every user could open the folder at /usr/srv/x. Mount it under /mnt, which only agents can open'
         )
       )
   );
   await page.until(() => {
     const { files } = document.querySelector('slicc-app').model;
-    return files.needsFolder().includes('/mnt/x') && files.mounts().includes('/srv/x');
+    return files.needsFolder().includes('/mnt/x') && files.mounts().includes('/usr/srv/x');
   });
   assert.equal(
     await page.evaluate(() =>

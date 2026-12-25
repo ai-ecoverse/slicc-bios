@@ -123,6 +123,38 @@ test('root, cones, scoops and the owner’s own users can do in every folder wha
   assert.deepEqual(await everybody(kernel), before);
 });
 
+test('a folder that SLICC doesn’t know in /opt, /var, /var/lib or /var/guests is closed to guests, and only to them, and so is a file in /var/guests', async (t) => {
+  const { kernel, client, files, guest, stat } = await started(t);
+  const made = ['/opt/other', '/var/cache', '/var/lib/other'];
+  const inside = ['/var/guests/before', '/var/guests/note'];
+  const programs = ['/opt/agent', '/opt/slicc'];
+  const kept = ['/opt', '/var', '/var/lib', ...programs];
+  await files(
+    ...[...made, inside[0], ...programs].flatMap((path) => folder(path)),
+    ...folder('/var/tmp', 0o1777),
+    ['writeFile', inside[1], 'text', { mode: 0o644 }]
+  );
+  const before = await Promise.all(kept.map(stat));
+  const paths = [...made, '/var/tmp'];
+  const all = async () => {
+    const got = {};
+    for (const [who, user] of Object.entries(NOBODY)) got[who] = await rights(kernel, user, paths);
+    return got;
+  };
+  const could = await all();
+  assert.equal(could.cone['/var/tmp'], 'ok ok ok');
+
+  assert.deepEqual(await guest(...paths, inside[0]), each([...paths, inside[0]], DENIED));
+  for (const path of [...made, inside[0]]) assert.deepEqual(await stat(path), closed, path);
+  assert.deepEqual(await stat('/var/tmp'), [0, GUESTS_GID, '1707']);
+  assert.deepEqual(await stat(inside[1]), [0, GUESTS_GID, '604']);
+  assert.deepEqual(await all(), could);
+  assert.deepEqual(await Promise.all(kept.map(stat)), before);
+  assert.deepEqual(await guest(...programs), each(programs, 'ok ok EACCES'));
+  const work = await client(WORK);
+  await assert.rejects(work.fs.readText(inside[1]), { code: 'EACCES' });
+});
+
 test('folders that are closed to guests stay exactly as they are, and so does everything below the agent’s requests', async (t) => {
   const { kernel, files, guest, stat } = await started(t);
   const users = await kernel.users.list();

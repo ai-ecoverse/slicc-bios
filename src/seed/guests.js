@@ -1,5 +1,6 @@
-import { closeFolders, GUESTS, ownTmp, temporary } from './guest-folders.js';
+import { anyOpen, closeFolders, GUESTS, ownTmp, temporary } from './guest-folders.js';
 import { checkHome, checkMoved, homesElsewhere, newHome } from './guest-homes.js';
+import { guestWatch } from './guest-watch.js';
 import { foldersOf, openFolder, supportOf } from './mount-access.js';
 import { agentTag } from './tags.js';
 
@@ -88,13 +89,23 @@ const launching =
     return { ...call, options: { ...call.options, env } };
   };
 
-function filtered(kernelPort, agentId, calls, { check, launch = (call) => call } = {}) {
+function filtered(
+  kernelPort,
+  agentId,
+  calls,
+  { check, launch = (call) => call, opened = () => () => {} } = {}
+) {
   const { port1: near, port2: far } = new MessageChannel();
   const refuse = (data, error) => near.postMessage(answerTo(data, error));
   const close = () => {
+    left();
     near.close();
     kernelPort.close();
   };
+  const left = opened((bye) => {
+    near.postMessage({ bye });
+    close();
+  });
   let leaving = null;
   near.addEventListener('message', ({ data }) => {
     const call = launch(passed(data, calls));
@@ -252,9 +263,15 @@ export function guestUsers({
     warn,
   });
   const elsewhere = homesElsewhere(kernel, agent);
+  const check = (user) => within(settled(user), CHMOD_PATIENCE, 'looking at the folders');
+  const isOpen = async (user) => anyOpen(kernel, await files(), { user, elsewhere });
+  const watch = guestWatch({ kernel, attach, isOpen, check, warn });
   let root = null;
   const files = async () => {
-    root ??= kernel.connect({ ...READING, tag: agentTag('root') }).then(attach);
+    root ??= kernel
+      .connect({ ...READING, tag: agentTag('root') })
+      .then(attach)
+      .then(watch.follow);
     const mine = root;
     const forget = () => {
       if (root === mine) root = null;
@@ -275,7 +292,10 @@ export function guestUsers({
   const seated = async (key) => {
     const cone = await files()
       .then((fs) => seatOf(fs, key, now()))
-      .catch(() => null);
+      .catch((error) => {
+        if (error.code === 'ENOTSUP') throw error;
+        return null;
+      });
     if (cone === null) throw failure('ESTALE', `the seat of guest-${key} has ended`);
     return cone;
   };
@@ -296,7 +316,8 @@ export function guestUsers({
       throw refused(`the folders of ${user}: only a guest is kept out of them`);
     ready(user);
     try {
-      const { guest } = await within(settled(user), patience, 'looking at the folders');
+      const looking = Promise.resolve(watch.idle()).then(() => settled(user));
+      const { guest } = await within(looking, patience, 'looking at the folders');
       return guest.homePassed ? { closed: false, why: STILL_IN_HOME } : { closed: true, why: null };
     } catch ({ code, message }) {
       const why = code === 'ENOTSUP' ? message : `SLICC couldn't check the folders: ${message}.`;
@@ -324,6 +345,10 @@ export function guestUsers({
     await seated(key);
     await limitStorage(user);
     await seated(key);
+    return watch.guard(user, (opened) => connected(user, agentId, opened));
+  }
+
+  async function connected(user, agentId, opened) {
     const { fs, guest } = await settled(user);
     const offline = supports(OFFLINE);
     const own = {
@@ -340,10 +365,10 @@ export function guestUsers({
         await client.close({ kill: true }).catch(() => undefined);
       }
     });
-    await seated(key);
+    await seated(USER.exec(user)[1]);
     const port = await kernel.connect({ ...own, ...(requests ? { requests } : {}) });
     const launch = launching({ offline, home: guest.home, tmp });
-    return filtered(port, agentId, CALLS.work, { launch });
+    return filtered(port, agentId, CALLS.work, { launch, opened });
   }
 
   return {

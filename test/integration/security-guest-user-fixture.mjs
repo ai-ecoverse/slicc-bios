@@ -43,6 +43,11 @@ const PROGRAMS = {
   }
 }
 `,
+  chmods: `export default async function (ctx) {
+  await ctx.write(1, 'started');
+  for (;;) for (const mode of [0o711, 0o700]) await ctx.fs.chmod(ctx.argv[1], mode);
+}
+`,
   leave: `export default async function (ctx) {
   await ctx.spawn({ argv: ['stay'], env: ctx.env });
   return 0;
@@ -88,6 +93,18 @@ const PROGRAMS = {
     out[at] = said.join(' ');
   }
   await ctx.write(1, JSON.stringify(out));
+  return 0;
+}
+`,
+  keeps: `export default async function (ctx) {
+  const [, path, stop] = ctx.argv;
+  let last = null;
+  for (let tries = 1; !(await ctx.fs.exists(stop)); tries += 1) {
+    const said = await ctx.fs.readFile(path).then(() => 'read', (error) => error.code);
+    if (said !== last) await ctx.write(1, JSON.stringify({ said, tries, at: Date.now() }) + '\\n');
+    last = said;
+    await new Promise((next) => setTimeout(next));
+  }
   return 0;
 }
 `,

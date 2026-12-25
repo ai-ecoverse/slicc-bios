@@ -3,6 +3,7 @@ import {
   closeHomes,
   GUESTS,
   HOMES,
+  homeOf,
   homesSettled,
   inHome,
   isHomes,
@@ -20,12 +21,13 @@ export const READS_HOMES = '10.16.8';
 const NEEDED = ['users-home', 'users-set-home'];
 const OTHERS_WRITE = 0o022;
 const HOME_MODE = 0o700;
+const EMPTY = ['/run', '/srv'];
 const STILL_MOVING = "SLICC is still moving the guests' folders. Try again in a moment.";
 const failures = new WeakMap();
 const moving = new WeakSet();
 const holds = new WeakMap();
 
-const placesOf = (name) => ({ before: `/home/${name}`, now: `${HOMES}/${name}` });
+const placesOf = (name) => ({ before: `/home/${name}`, now: homeOf(name) });
 const markOf = (name) => `/var/lib/slicc/moving-${name}`;
 
 export function homesElsewhere(kernel, agent) {
@@ -174,10 +176,18 @@ const settleAll = (kernel, attach, { elsewhere, warn }) =>
     warn(`guests: ${why}`);
   });
 
+async function makeEmpty(kernel, attach, warn) {
+  const make = ({ mkdir }) => Promise.all(EMPTY.map((path) => mkdir(path)));
+  await asRoot(kernel, attach, make).catch(({ message }) =>
+    warn(`guests: SLICC couldn't make ${EMPTY.join(' and ')}: ${message}`)
+  );
+}
+
 export async function guestsAtStart(kernel, attach, { agent = null, warn = console.warn } = {}) {
   const enforced = kernel.users?.mode === 'enforce';
   const elsewhere = enforced && homesElsewhere(kernel, agent);
-  await closeAtStart(kernel, attach, { elsewhere, warn });
+  if (enforced) await makeEmpty(kernel, attach, warn);
+  await closeAtStart(kernel, attach, { elsewhere: elsewhere || agent === null, warn });
   if (!enforced) return { moved: Promise.resolve() };
   holds.delete(kernel);
   moving.add(kernel);

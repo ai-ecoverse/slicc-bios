@@ -5,7 +5,15 @@ import { GUESTS_GID } from '../../src/seed/guest-folders.js';
 import { READS_HOMES } from '../../src/seed/guest-homes.js';
 import { homeSkips, kernelSource } from '../../src/seed/users.js';
 import { BEFORE, exists, NOW, OLDER, refuses, started } from './security-guest-homes-fixture.mjs';
-import { GUEST, OTHER, READING, SEATS, SPEC, WORK } from './security-guest-user-fixture.mjs';
+import {
+  GUEST,
+  guestKernel,
+  OTHER,
+  READING,
+  SEATS,
+  SPEC,
+  WORK,
+} from './security-guest-user-fixture.mjs';
 
 const CLOSED = { closed: true, why: null };
 const NOT_MOVED = {
@@ -190,6 +198,33 @@ test('nothing moves without a kernel and an agent that know where a guest’s fo
     assert.deepEqual(await stat('/home'), [0, GUESTS_GID, '715'], what);
     assert.equal((await source.users.add({ ...SPEC, name: OTHER })).home, `/home/${OTHER}`, what);
     assert.deepEqual(await source.guests.closed(GUEST), NOT_MOVED, what);
+  }
+});
+
+test('when the first start has no agent and no guest, /home is closed to guests from then on, unless the agent that comes keeps them there', async (t) => {
+  for (const [agent, home, mode] of [
+    [READS_HOMES, NOW, '705'],
+    [OLDER, BEFORE, '715'],
+  ]) {
+    const { kernel, requests, seat, rootClient } = await guestKernel(t, {
+      prepare: (kernel) => kernel.users.remove(GUEST),
+      storage: { warn: assert.fail },
+    });
+    const stat = async (path) => {
+      const { uid, gid, mode } = await rootClient.fs.lstat(path);
+      return [uid, gid, (mode & 0o7777).toString(8)];
+    };
+    assert.deepEqual(await stat('/home'), [0, GUESTS_GID, '705'], agent);
+    const source = kernelSource(kernel, requests, attachKernel, { agent, warn: assert.fail });
+    await seat();
+    assert.equal((await source.users.add(SPEC)).home, home, agent);
+    const guest = await attachKernel(await source.connect(WORK));
+    await guest.fs.writeFile(`${home}/a.txt`, 'mine');
+    assert.deepEqual(await stat('/home'), [0, GUESTS_GID, mode], agent);
+    if (agent === OLDER) continue;
+    await rootClient.fs.writeFile('/home/note', 'text', { mode: 0o644 });
+    await assert.rejects(guest.fs.readText('/home/note'), { code: 'EACCES' });
+    assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
   }
 });
 

@@ -60,6 +60,30 @@ async function asGuest({ user, agentId, seat, kernelModule, agent }) {
   for (const folder of ['/tmp', '/home', '/var/guests', '/var/log', '/var/lib/slicc/agent'])
     said.outside.push(await failed(guest.fs.readdir(folder)));
   said.theirs = await failed(reads.fs.readFile(`${home}/note`));
+
+  const until = async (check) => {
+    const from = performance.now();
+    while (!(await check()) && performance.now() - from < 20_000)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return Math.round(performance.now() - from);
+  };
+  const loop =
+    'echo on; n=0; until [ -e ~/stop ]; do { read -r x < /late/x; } 2>/dev/null && n=$((n + 1)); done; echo $n';
+  let read = '';
+  const looping = await guest.spawn(['bash', '-c', loop], {
+    cwd: home,
+    onStdout: (bytes) => {
+      read += new TextDecoder().decode(bytes);
+    },
+  });
+  await until(() => read.includes('on'));
+  const moved = 'mkdir /usr/late && echo x > /usr/late/x && mv /usr/late /late';
+  said.moved = await root.run(['bash', '-c', moved], { cwd: '/' });
+  said.lateMs = await until(async () => ((await root.fs.stat('/late')).mode & 0o7777) === 0o705);
+  said.late = await failed(guest.fs.readFile('/late/x'));
+  await guest.fs.writeFile(`${home}/stop`, '');
+  await looping.ended;
+  said.lateReads = read.trim().split('\n').at(-1);
   for (const each of [guest, reads]) await each.close();
   return said;
 }
@@ -105,5 +129,8 @@ test('in the page, a guest’s programs run as their own kernel user without sud
   );
   assert.deepEqual(said.outside, Array(5).fill('EACCES'));
   assert.deepEqual([said.mine, said.stored, said.theirs], ['mine', 'EPERM', 'EACCES']);
+  assert.equal(said.moved.status, 0, said.moved.stderr);
+  console.log(`a folder moved into /: ${said.lateReads} reads, closed after ${said.lateMs} ms`);
+  assert.equal(said.late, 'EACCES', `${said.lateReads} reads in ${said.lateMs} ms`);
   assert.deepEqual(page.errors, []);
 });
