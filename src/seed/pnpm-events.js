@@ -26,6 +26,13 @@ const UNRESOLVABLE = /^Failed to resolve ((@?[^@\s]+)@.*)$/m;
 const NEEDED_BY = /^This error happened while installing the dependencies of (@?[^@\s]+)@/m;
 const TARBALL = /https?:\/\/\S+?\/((?:@[^/\s]+(?:\/|%2f))?[^/\s@]+)\/-\/[^/\s]+\.tgz/i;
 
+export function outage(failure) {
+  if (!OUTAGE.test(failure)) return null;
+  const status = /ERR_PNPM_FETCH_(429|5\d\d)\b/.exec(failure)?.[1] ?? null;
+  const code = /\b(?:ECONN\w+|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)\b/.exec(failure)?.[0] ?? null;
+  return { status, code };
+}
+
 export function blamed(failure) {
   if (OUTAGE.test(failure)) return null;
   const absent = ABSENT.test(failure);

@@ -58,13 +58,14 @@ export async function run({
   const work = workDir();
   const temporary = env.TMPDIR;
   const started = new Date().toISOString();
-  let seen = { calls: 0, bytes: 0, statuses: {} };
+  let seen = { calls: 0, bytes: 0, statuses: {}, cut: 0, unread: 0 };
   let chrome = null;
+  let metered = null;
   mkdirSync(work, { recursive: true });
   env.TMPDIR = work;
   try {
     chrome = await launch({ coverage: [], extension: false, headless: true, profile: false });
-    const metered = await meter(chrome.cdp, { limits, ...(await intercepted(chrome.cdp)) });
+    metered = await meter(chrome.cdp, { limits, ...(await intercepted(chrome.cdp)) });
     seen = metered.seen;
     const opened = await tab(chrome);
     const checking = check({
@@ -83,6 +84,7 @@ export async function run({
   } catch (error) {
     report.problems.push(guard.clean(String(error.message)));
   } finally {
+    await metered?.read();
     await chrome?.close().catch(() => {});
     if (temporary === undefined) delete env.TMPDIR;
     else env.TMPDIR = temporary;

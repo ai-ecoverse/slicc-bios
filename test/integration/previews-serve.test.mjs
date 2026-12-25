@@ -4,30 +4,12 @@ import { actPackage, boot, ready, run, shows } from './bios.mjs';
 import { offered } from './catalog.mjs';
 import { launch } from './chrome.mjs';
 import { startServeHub } from './fake-serve-hub.mjs';
+import { written } from './written.mjs';
 
 const chrome = await launch({ tools: false, timeout: 120000 });
 after(() => chrome.close());
 
 const SERVE = '@ai-ecoverse/slicc-serve';
-
-const home = (page, name) =>
-  page.evaluate(async (name) => {
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return dir.getFileHandle(name).then(
-      async (handle) => (await handle.getFile()).text(),
-      () => null
-    );
-  }, name);
-
-async function until(check, what, ms = 60000) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    assert.ok(Date.now() < deadline, `${what} not within ${ms} ms`);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-}
 
 test('serve from the catalog: its kernel server answers the serve hub over full HTTP with ranges, binary files, 404s and a body over 25 MiB', async (t) => {
   const hub = await startServeHub();
@@ -47,7 +29,7 @@ test('serve from the catalog: its kernel server answers the serve hub over full 
   const version = await offered(SERVE);
   await run(page, 'serve --version > /home/serve.version');
   assert.match(
-    await until(() => home(page, 'serve.version'), 'serve --version'),
+    await written(page, 'home/serve.version', 60000),
     new RegExp(version.replaceAll('.', '\\.'))
   );
 
@@ -57,7 +39,7 @@ test('serve from the catalog: its kernel server answers the serve hub over full 
   );
   await shows(page, 'site-ready');
   await run(page, '(serve --local /home/site > /home/serve.url 2>&1 &)');
-  const local = (await until(() => home(page, 'serve.url'), 'serve --local')).trim();
+  const local = (await written(page, 'home/serve.url', 60000)).trim();
   const port = Number(/^http:\/\/(\d+)\.kernel\.localhost/.exec(local)?.[1]);
   assert.ok(port > 0, local);
 
@@ -65,9 +47,7 @@ test('serve from the catalog: its kernel server answers the serve hub over full 
     page,
     `{ exec 3<>/dev/embedder; printf '%s\\n' '{"kind":"serve.publish","port":${port},"root":"~/site"}' >&3; head -n1 <&3 > /home/pub.json; cat <&3 > /dev/null; } &`
   );
-  const { previewToken, url } = JSON.parse(
-    await until(() => home(page, 'pub.json'), 'the publish')
-  );
+  const { previewToken, url } = JSON.parse(await written(page, 'home/pub.json', 60000));
   assert.equal(url, `http://${previewToken}.localhost:${hub.port}/`);
   assert.deepEqual(hub.mints.at(-1).entry, '/');
 

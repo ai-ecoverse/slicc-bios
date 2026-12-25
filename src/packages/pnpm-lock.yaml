@@ -21,11 +21,11 @@ importers:
         specifier: 1.7.3
         version: 1.7.3
       '@ai-ecoverse/slicc-kernel':
-        specifier: 1.222.8
-        version: 1.222.8
+        specifier: 1.223.1
+        version: 1.223.1
       '@ai-ecoverse/slicc-spectrum':
-        specifier: 2.41.0
-        version: 2.41.0
+        specifier: 2.41.1
+        version: 2.41.1
       '@ai-ecoverse/slicc-webcomponents':
         specifier: 1.1.1
         version: 1.1.1
@@ -36,8 +36,8 @@ importers:
         specifier: 12.30.1-1
         version: 12.30.1-1
       '@ai-ecoverse/wasm-bash':
-        specifier: 5.3.0-29
-        version: 5.3.0-29
+        specifier: 5.3.0-30
+        version: 5.3.0-30
       '@ai-ecoverse/wasm-coreutils':
         specifier: 9.12.0-20
         version: 9.12.0-20
@@ -73,8 +73,8 @@ packages:
     resolution: {integrity: sha512-JoxyyTRhoFI0Uw4VCaRQ20Np7VnZuWWlBsTI5B4FTfhyqsQ8vbgTNkCeTw9EZ0sSFS6iD/h5dbEY0VHeGRQGGw==}
     engines: {node: '>=24', slicc-kernel: '>=1.183.0'}
 
-  '@ai-ecoverse/slicc-kernel@1.222.8':
-    resolution: {integrity: sha512-f3zfT44zFyBU4pqNrj/D0fhy/PUKMbhrmzdlvKwe/Ata+ksF2jtDfpcKvP0G8BOJDFsRwaR+XvQtQAC/em1rWg==}
+  '@ai-ecoverse/slicc-kernel@1.223.1':
+    resolution: {integrity: sha512-T4fzsTGO54A6hkN0CmXbVv1ZwBBtojU9NbEpaW/uERxXqgjREduSbfyOlQTuW9OZ2jSxnMfNLllXE/dX8d4SIQ==}
     engines: {node: '>=26.12.1'}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
@@ -120,8 +120,8 @@ packages:
       webgpu:
         optional: true
 
-  '@ai-ecoverse/slicc-spectrum@2.41.0':
-    resolution: {integrity: sha512-uH4vrQyAbFC0HOomzdrQpng3jUQ/sH9kpLo7sskefp2o4v4ukgFiovyoWgErhmfqq60FBmNBl4V2BcVcL2V9YA==}
+  '@ai-ecoverse/slicc-spectrum@2.41.1':
+    resolution: {integrity: sha512-bbMsblSG7fS80Q4jtaOgv2tgLGlpcHxhu4i8JLyR6AbeTUsWJznhQMv0FhWzw+jn7rDvdSl0SCbKUiuX+Tcppg==}
     engines: {node: '>=24'}
 
   '@ai-ecoverse/slicc-webcomponents@1.1.1':
@@ -136,8 +136,8 @@ packages:
     resolution: {integrity: sha512-GW8KkF3joA3RGt3t5hweJYlnoGcNlcVWtwBXF36MFRf9QGU3aF1W0pGFCLTYqeVmQ35/Wqf6MhVoLBEMj4thFA==}
     engines: {slicc-kernel: '>=1.7.2'}
 
-  '@ai-ecoverse/wasm-bash@5.3.0-29':
-    resolution: {integrity: sha512-zYmY8TaVyBBFaoAIzM3wBwPQSREW56thGOLDnQONR73FibNcvWx6OxHq2Ob66n0HqfcBGwBkMacx3iwE4/naRw==}
+  '@ai-ecoverse/wasm-bash@5.3.0-30':
+    resolution: {integrity: sha512-IRboPZObeAg67Ao2W1ddz0yuWN/tSJYxv0UqZuyqN7lv8itIAzvC0NJBs0tF8Ksrnm/ZP7eDy3IX5ziTZ2mTcg==}
     engines: {slicc-kernel: '>=1.130.2'}
 
   '@ai-ecoverse/wasm-coreutils@9.12.0-20':
@@ -286,7 +286,7 @@ snapshots:
     dependencies:
       esptool-js: 0.7.1
 
-  '@ai-ecoverse/slicc-kernel@1.222.8': {}
+  '@ai-ecoverse/slicc-kernel@1.223.1': {}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
     dependencies:
@@ -304,7 +304,7 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@ai-ecoverse/slicc-spectrum@2.41.0': {}
+  '@ai-ecoverse/slicc-spectrum@2.41.1': {}
 
   '@ai-ecoverse/slicc-webcomponents@1.1.1': {}
 
@@ -312,7 +312,7 @@ snapshots:
 
   '@ai-ecoverse/wasi-pnpm@12.30.1-1': {}
 
-  '@ai-ecoverse/wasm-bash@5.3.0-29': {}
+  '@ai-ecoverse/wasm-bash@5.3.0-30': {}
 
   '@ai-ecoverse/wasm-coreutils@9.12.0-20': {}
 

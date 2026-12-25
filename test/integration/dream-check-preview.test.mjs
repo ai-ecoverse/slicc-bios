@@ -96,7 +96,9 @@ test('on a pull request’s preview, the dream check runs whole dreams with a sc
     intercepted: scripted,
   });
   assert.deepEqual([problems, ok], [[], true]);
-  assert.ok(seen.calls > 10 && seen.bytes > 0, JSON.stringify(seen));
+  const why = JSON.stringify(seen);
+  assert.ok(seen.calls > 10 && seen.bytes > 0, why);
+  assert.ok(seen.cut === 0 && seen.unread <= 1, why);
   assert.deepEqual(files, ['home.json', 'laptop.json', 'memory-dreams.txt', 'report.json']);
   const whole = dreams
     .filter(({ excused }) => !excused)

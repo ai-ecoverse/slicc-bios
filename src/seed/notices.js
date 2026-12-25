@@ -77,10 +77,21 @@ export function agentInstalling(from, to) {
   };
 }
 
+export const NO_ROOM = {
+  id: 'storage-full',
+  tone: 'warning',
+  title: 'This browser’s storage is full',
+  body: 'SLICC can’t save anything until you delete files you don’t need, in the terminal or in Files, and reload.',
+  actions: [],
+  session: true,
+};
+
 export const startingLine = (from) =>
   from ? 'SLICC is updating its agent.' : 'SLICC is installing its agent.';
 
 export const LAUNCHING = 'SLICC is starting its agent.';
+
+export const MOVING = 'SLICC is moving guests’ folders.';
 
 export const RELOAD_FIRST = 'Reload this tab to reach the new agent.';
 

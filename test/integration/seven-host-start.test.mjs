@@ -258,6 +258,33 @@ for (const [entry, label, modules, failed, logged] of [
   });
 }
 
+test('start(): when the browser’s storage is full, SLICC says so at once, without a trip through the BIOS, and starts again once there is room', async (t) => {
+  t.mock.method(console, 'warn', assert.fail);
+  t.mock.method(console, 'error', () => {});
+  const href = 'https://seven.sliccy.ai/os/';
+  const full =
+    'p: This browser’s storage is full, so SLICC can’t start. Your files are still here. Make room outside SLICC, for example by deleting files on this device, then reload.';
+  for (const error of [
+    Object.assign(new Error('ENOSPC: tmp'), { code: 'ENOSPC' }),
+    new DOMException('The operation failed.', 'QuotaExceededError'),
+  ]) {
+    const trip = memory();
+    const options = { storage: () => trip, go: assert.fail };
+    const { shown: page } = await boot(href, { ...options, os: () => Promise.reject(error) });
+    assert.deepEqual(page.text, [full], error.name);
+    assert.deepEqual(trip.keys(), []);
+    assert.equal((await boot(href, options)).shown, null);
+  }
+  const { shown: page } = await boot(href, {
+    storage: () => memory({ 'slicc-os.uncontrolled': 'os:os.js' }),
+    os: () => Promise.reject(new DOMException('The operation failed.', 'QuotaExceededError')),
+    full: () => Promise.reject(new TypeError('no module')),
+  });
+  assert.deepEqual(page.text, [
+    'p: SLICC stopped while starting: QuotaExceededError: The operation failed.',
+  ]);
+});
+
 test('start(): a follower that fails to import keeps its follow link for the restore, though the page already took it from the address', async (t) => {
   t.mock.method(console, 'warn', () => {});
   const here = new URL(

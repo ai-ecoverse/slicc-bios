@@ -4,6 +4,7 @@ import { after, test } from 'node:test';
 import { boot, ready, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { startServeHub } from './fake-serve-hub.mjs';
+import { textOf, written } from './written.mjs';
 
 const chrome = await launch({ tools: false });
 const debug = () => {
@@ -35,30 +36,12 @@ async function install(page) {
   }, files);
 }
 
-const read = (page, name) =>
-  page.evaluate(async (name) => {
-    try {
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-      return { text: await (await (await dir.getFileHandle(name)).getFile()).text() };
-    } catch (error) {
-      return { text: null, error: error.name === 'NotFoundError' ? null : error.name };
-    }
-  }, name);
+const home = (page, name) => textOf(page, `home/${name}`);
 
-const home = async (page, name) => (await read(page, name)).text;
-
-async function homeFile(page, name, ms = 60000) {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const { text, error } = await read(page, name);
-    if (text) return text;
-    assert.ok(
-      Date.now() < deadline,
-      `no /home/${name} within ${ms} ms${error ? ` (reading it failed with ${error})` : ''}; the terminal shows: ${(await screen(page)).slice(-600)}`
-    );
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-}
+const homeFile = (page, name, ms = 60000) =>
+  written(page, `home/${name}`, ms).catch(async (error) => {
+    throw new Error(`${error.message}\nthe terminal shows: ${(await screen(page)).slice(-600)}`);
+  });
 
 async function until(check, what, ms = 30000) {
   const deadline = Date.now() + ms;

@@ -54,9 +54,26 @@ const facts = (name, at, { job, shed }) => [
   `- The spare parts for ${name} are on shelf ${at + 2} in ${shed}.`,
 ];
 
-export function notes(theme) {
-  const { kinds, job, shed } = THEMES[theme];
+function days(count, { kinds, job, shed }) {
+  const [things, places, tools, people] = Object.values(kinds);
   const files = {};
+  for (let at = 0; at < count; at += 1) {
+    const day = String(at + 1).padStart(3, '0');
+    const [thing, place, tool, person] = [things, places, tools, people].map(
+      (names, by) => names[(at * (by + 1) + by) % names.length]
+    );
+    files[`days/day-${day}.md`] = note('day', `Day ${day}`, [
+      `- ${person} did the ${job} on day ${day} and began at the ${place}.`,
+      `- ${thing} took ${(at % 9) + 2} minutes longer than on day ${at}.`,
+      `- The ${tool} went back to ${shed} at ${(at % 12) + 8} o'clock.`,
+    ]);
+  }
+  return files;
+}
+
+export function notes(theme, count = 0) {
+  const { kinds, job, shed } = THEMES[theme];
+  const files = days(count, THEMES[theme]);
   for (const [kind, names] of Object.entries(kinds))
     for (const [at, name] of names.entries())
       files[`${kind}/${name.toLowerCase()}.md`] = note(kind, name, facts(name, at, { job, shed }));

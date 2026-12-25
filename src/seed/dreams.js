@@ -8,7 +8,9 @@ import {
   launching,
   OFFLINE,
   READING,
+  readable,
   refused,
+  rootFiles,
   same,
   WORK,
 } from './guests.js';
@@ -43,7 +45,8 @@ const within = (options, wanted) =>
     ([key, value]) => Object.hasOwn(wanted, key) && wanted[key] === value
   );
 
-export function dreamUsers({ kernel, privileged, ready, files, readable }) {
+export function dreamUsers({ kernel, attach, privileged, ready }) {
+  const files = rootFiles(kernel, attach);
   const able = (who) => ready(who, [OFFLINE]);
 
   async function read(user, agentId, options) {
@@ -51,7 +54,8 @@ export function dreamUsers({ kernel, privileged, ready, files, readable }) {
       throw refused(`${agentId} as the kernel user ${user}`);
     able(agentId);
     const port = await kernel.connect({ user, tag: agentTag(agentId), ...READING });
-    return filtered(port, agentId, CALLS.reads, { check: readable });
+    const check = async (path) => readable(kernel, await files(), path, 'a dream');
+    return filtered(port, agentId, CALLS.reads, { check });
   }
 
   async function work(user, agentId, options) {

@@ -183,9 +183,6 @@ export async function place(owner, folder) {
 export const placed = (owner, folder) =>
   owner.within(60000, (at) => !!window.deep(`.place[data-place="${at}"]`), folder);
 
-export const touch = (owner, path) =>
-  owner.evaluate((at) => window.kernel(({ fs }) => fs.writeFile(at, '')), path);
-
 export const hasNone = async (page) =>
   assert.deepEqual(await page.evaluate(() => window.guestFilesHere()), {
     model: false,
@@ -256,11 +253,11 @@ export async function guestDoes({ guest, owner }, words, answer) {
 export async function homeOf(owner) {
   const user = await owner.evaluate(() =>
     window.kernel(async ({ fs }) =>
-      (await fs.readdir('/home')).find((name) => name.startsWith('guest-'))
+      (await fs.readdir('/var/guests')).find((name) => name.startsWith('guest-'))
     )
   );
   assert.ok(user, 'the guest has no home folder');
-  return `/home/${user}`;
+  return `/var/guests/${user}`;
 }
 
 export async function links(t, owner, dir) {

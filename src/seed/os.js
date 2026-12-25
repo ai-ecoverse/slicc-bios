@@ -43,7 +43,8 @@ import { firmware, linkOsRelease, releaseOf } from './firmware.js';
 import { certificate, deviceName, dropCertificate, hubClient } from './follow.js';
 import { createFollowers } from './followers.js';
 import { createForwarder, createScrubForwarder } from './forward.js';
-import { closeAtStart } from './guest-folders.js';
+import { fullStorage } from './full.js';
+import { guestsAtStart, untilMoved } from './guest-homes.js';
 import { clearHandOff } from './handoff.js';
 import { guardOf, sweep, watchOpened, watchSignIns } from './held.js';
 import { instanceName } from './inventory.js';
@@ -52,6 +53,7 @@ import { change, userRows } from './layer.js';
 import { certificateKey, createLeaders, proxyOf } from './leaders.js';
 import { facadeLeases } from './lease-facade.js';
 import { installLeaseCommand, leaseRequests } from './lease-job.js';
+import { GUESTS_MOVE_MS, GUESTS_MOVE_SHOWN } from './limits.js';
 import { createLinks, installLocal, labelStore, trustHostKey } from './link.js';
 import { createLive } from './live.js';
 import { serveLoopback } from './loopback.js';
@@ -63,7 +65,9 @@ import {
   heldAgent,
   holdComposer,
   LAUNCHING,
+  MOVING,
   mirrorHold,
+  NO_ROOM,
   reportRepairs,
   reportStopped,
   startingLine,
@@ -783,9 +787,16 @@ async function started(chat, lock) {
   return chat;
 }
 
+let guestsMoved = null;
+
 async function launch() {
   try {
     await toolsSettled();
+    await untilMoved(guestsMoved, composer, {
+      shown: GUESTS_MOVE_SHOWN,
+      most: GUESTS_MOVE_MS,
+      line: MOVING,
+    });
     const up = await whileStarting(async () => {
       owner = await keyed(startChat(kernel, { requests }));
       return agentAttached(owner, announce(await agentVersion()));
@@ -1132,8 +1143,18 @@ function mountRefused(target, body) {
 async function setUpUsers(kernel) {
   const cone = await addCone(kernel);
   await deviceGroups(kernel).catch((error) => console.warn(`device groups: ${error.message}`));
-  await closeAtStart(kernel, attachKernel);
+  ({ moved: guestsMoved } = await guestsAtStart(kernel, attachKernel, {
+    agent: await agentVersion(),
+  }));
   return cone;
+}
+
+async function installProfiles() {
+  await installProfile(root, { text, write }).catch((error) => {
+    if (fullStorage(error)) notices.show(NO_ROOM, () => {});
+    console.warn(`login profile: ${error.message}`);
+  });
+  await installLeaseCommand(root, kernel, write);
 }
 
 async function own() {
@@ -1232,9 +1253,7 @@ async function own() {
       busy: (path) => installing(kernel, path),
     }).catch((error) => console.warn(`protect watch: ${error.message}`));
   }
-  await installProfile(root, { text, write })
-    .catch((error) => console.warn(`login profile: ${error.message}`))
-    .then(() => installLeaseCommand(root, kernel, write));
+  await installProfiles();
   if (mode !== 'off') {
     await installCommand(root, kernel, write).catch((error) =>
       console.warn(`slicc-denials: ${error.message}`)

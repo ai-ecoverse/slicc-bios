@@ -56,7 +56,14 @@ let deployed = '';
 
 let manifest = '';
 
-export const shared = { lock: 'fixture\n', base: '', faults: [], late: null, armed: [] };
+export const shared = {
+  lock: 'fixture\n',
+  base: '',
+  faults: [],
+  late: null,
+  armed: [],
+  served: {},
+};
 
 export const fetched = [];
 
@@ -68,7 +75,7 @@ globalThis.fetch = async (input) => {
     ? shared.lock
     : url.endsWith('/package.json')
       ? manifest
-      : 'fixture\n';
+      : (shared.served[url.split('/').pop()] ?? 'fixture\n');
   const body = url === FROM ? deployed : (tarballs.get(url) ?? (project ? file : null));
   const response = new Response(body, { status: body === null ? 404 : 200 });
   Object.defineProperty(response, 'type', { value: 'cors' });
@@ -235,8 +242,12 @@ function deploy(pkg) {
   });
 }
 
-export async function run(pkg, ...refusals) {
+export function run(pkg, ...refusals) {
   deploy(pkg);
+  return call('packages', { from: FROM, base: shared.base }, ...refusals);
+}
+
+export async function call(asked, args, ...refusals) {
   shared.faults = refusals.map(([op, path, name = 'QuotaExceededError']) => ({ op, path, name }));
   fetched.length = 0;
   writes.length = 0;
@@ -244,14 +255,14 @@ export async function run(pkg, ...refusals) {
   const messages = [];
   const port = { postMessage: (message) => messages.push(message) };
   self.onconnect({ ports: [port] });
-  await port.onmessage({
-    data: { id: 1, op: 'packages', args: { from: FROM, base: shared.base } },
-  });
+  await port.onmessage({ data: { id: 1, op: asked, args } });
   assert.deepEqual(shared.faults, [], 'the run reached every refusal');
-  const { result, error } = messages.find((message) => 'result' in message || 'error' in message);
+  const answer = messages.find((message) => 'result' in message || 'error' in message);
+  const { result, error, name } = answer;
   return {
     result,
     error,
+    name,
     tarballs: fetched.filter((url) => url.endsWith('.tgz')),
     receipts: writes.filter((path) => path.startsWith('var/lib/bios/')),
     stamped: stamped.filter((path) => path.startsWith(`/${TARGET}/`)).length,

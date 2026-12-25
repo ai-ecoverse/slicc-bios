@@ -16,7 +16,7 @@ import {
 const EIGHT = '8.13.0';
 const LABEL = 'Anna';
 const REFUSED = 'This guest link isn’t valid any more.';
-const CONNECTING = 'Connecting to the host…';
+const CONNECTING = ['Connecting to the host…', 'Couldn’t connect to the host. Trying again…'];
 
 function deep() {
   window.deep = (...path) => {
@@ -106,7 +106,7 @@ test('a guest on the pinned 10.x agent who opens a seat link of a SLICC on the g
         const chat = document.querySelector('slicc-chat');
         if (chat && !chat.hidden) return { said: null, chat: true };
         const said = state && !state.hidden ? state.textContent : '';
-        return said && said !== connecting ? { said, chat: false } : null;
+        return said && !connecting.includes(said) ? { said, chat: false } : null;
       },
       CONNECTING
     )

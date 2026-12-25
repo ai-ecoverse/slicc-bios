@@ -1,5 +1,5 @@
 const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.7/dist/web/index.js';
-const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.222.8/dist/index.js';
+const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.223.1/dist/index.js';
 const ASKER = new URL('seed/writers.js', self.location.href).href;
 const INTEGRITY = new URL('sw/integrity.js', self.location.href).href;
 const IMPORT = 60000;
@@ -893,7 +893,7 @@ self.onconnect = ({ ports: [port] }) => {
     try {
       const reply = await answer.promise.then(
         (result) => ({ result }),
-        (error) => ({ error: error.message })
+        ({ message, name }) => ({ error: message, name })
       );
       await announce();
       if (running.has(key)) {

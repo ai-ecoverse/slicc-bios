@@ -1,6 +1,6 @@
 import { GUESTS_GID } from './guest-folders.js';
-import { edit, entries, FIELDS, readLayer, unfinished } from './layer.js';
-import { blamed, follow, REPORTER } from './pnpm-events.js';
+import { edit, entries, FIELDS, leave, readLayer, stored, unfinished } from './layer.js';
+import { blamed, follow, outage, REPORTER } from './pnpm-events.js';
 import { fence, makeDir, STORE, text, write } from './update.js';
 
 export const folder = 'opt/user';
@@ -57,7 +57,18 @@ function reasonOf(failure, blame) {
   return `the registry doesn't have ${blame.spec}${own(blame.name, blame) ? '' : ', which it needs'}`;
 }
 
+function unreached(failure) {
+  const found = outage(failure);
+  if (!found) return null;
+  console.warn(`your packages: ${firstLine(failure)}`);
+  const { status, code } = found;
+  if (status) return `The package registry couldn't answer (${status}). Retry later.`;
+  return `SLICC couldn't reach the package registry${code ? ` (${code})` : ''}. Retry, or check the network.`;
+}
+
 function explained(failure, names) {
+  const away = unreached(failure);
+  if (away) return { name: null, error: away, others: away };
   const blame = blamed(failure);
   if (blame && names.has(blame.name)) {
     const { name } = blame;
@@ -101,21 +112,27 @@ export function droppedNotice() {
 const directory = (root, path) => makeDir(root, path);
 
 export async function ensure(root) {
-  if ((await text(root, `${folder}/package.json`)) === null)
-    await write(root, `${folder}/package.json`, json(MANIFEST));
+  const { text: manifest, lost } = await stored(root, `${folder}/package.json`);
+  if (manifest === null && !lost) await write(root, `${folder}/package.json`, json(MANIFEST));
   await fence(root, `/${folder}`);
   await directory(root, HOME.slice(1));
 }
 
 export async function adopt(root, project, { move, strict }) {
-  if (await unfinished(root, project)) return { moved: [], pins: [], adds: [] };
-  const layer = readLayer(await text(root, `${project.state}/user.json`));
+  const nothing = { moved: [], pins: [], adds: [] };
+  if (await unfinished(root, project)) return nothing;
+  const paths = [`${project.state}/user.json`, `${folder}/package.json`];
+  const [user, own] = await Promise.all(paths.map((path) => stored(root, path)));
+  if (user.lost) leave(paths[0]);
+  if (own.lost) leave(paths[1]);
+  if (user.lost || own.lost) return nothing;
+  const layer = readLayer(user.text);
   const added = Object.keys(layer.add);
   const moved = move ? added : [];
   const pins = strict ? Object.keys(layer.pin) : [];
   const adds = strict && !move ? added : [];
   if (moved.length) {
-    const manifest = parse(await text(root, `${folder}/package.json`)) ?? structuredClone(MANIFEST);
+    const manifest = own.value ?? structuredClone(MANIFEST);
     const have = entries(manifest);
     for (const name of moved.filter((name) => !have.has(name))) {
       const { spec, field } = layer.add[name];

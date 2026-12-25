@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after } from 'node:test';
 import { ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { textOf } from './written.mjs';
 
 export const chrome = await launch();
 
@@ -9,19 +10,7 @@ after(() => chrome.close());
 
 export const rootShell = ['slicc:/home# '];
 
-export async function read(page, path) {
-  return page.evaluate(async (path) => {
-    let dir = await navigator.storage.getDirectory();
-    const names = path.split('/');
-    const name = names.pop();
-    try {
-      for (const part of names) dir = await dir.getDirectoryHandle(part);
-      return await (await (await dir.getFileHandle(name)).getFile()).text();
-    } catch {
-      return '';
-    }
-  }, path);
-}
+export const read = async (page, path) => (await textOf(page, path)) ?? '';
 
 export async function bootIn(page, mode) {
   await page.goto(`/#users=${mode}`);

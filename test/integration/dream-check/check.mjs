@@ -17,6 +17,7 @@ import { compared, hash, isHidden, notes, restoring, savedFolders } from './note
 
 const MINUTE = 60_000;
 const BEDROCK = 'amazon-bedrock';
+const DAYS = 500;
 const HOME = { name: 'home', root: '/home/cone/notes', theme: 'garden' };
 const LAPTOP = { name: 'laptop', root: '/mnt/laptop/notes', theme: 'harbour' };
 const TOLD = [
@@ -27,7 +28,8 @@ const TOLD = [
 const LIST = [
   'shopt -s globstar nullglob dotglob',
   'for file in **; do',
-  `  [ -f "$file" ] && [ ! -L "$file" ] && printf '%s\\t%s\\n' "$file" "$(base64 -w0 < "$file")"`,
+  '  [ -f "$file" ] && [ ! -L "$file" ] || continue',
+  `  text=; IFS= read -r -d '' text < "$file"; printf '%s\\0%s\\0' "$file" "$text"`,
   'done',
   'exit 0',
 ].join('\n');
@@ -53,13 +55,9 @@ async function sh(page, command, user = null) {
   return ran.stdout;
 }
 
-const decoded = (listed) =>
+const listed = (told) =>
   Object.fromEntries(
-    listed
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => line.split('\t'))
-      .map(([path, text]) => [path, Buffer.from(text, 'base64').toString()])
+    [...told.matchAll(/([^\0]+)\0([^\0]*)\0/g)].map(([, path, text]) => [path, text])
   );
 
 async function onDisk(dir) {
@@ -72,7 +70,7 @@ async function onDisk(dir) {
 
 const NAMES = `shopt -s globstar nullglob dotglob; for path in **; do echo "$path"; done`;
 
-const inPage = async (page, dir) => decoded(await sh(page, `cd -- '${dir}' && {\n${LIST}\n}`));
+const inPage = async (page, dir) => listed(await sh(page, `cd -- '${dir}' && {\n${LIST}\n}`));
 
 async function up(page, { address, commit, say }) {
   await page.within(
@@ -130,11 +128,15 @@ async function laptop(page, files) {
 }
 
 async function home(page, files) {
-  const lines = Object.entries(files).map(([path, text]) => {
-    const file = `${HOME.root}/${path}`;
-    return `mkdir -p '${dirname(file)}' && echo ${Buffer.from(text).toString('base64')} | base64 -d > '${file}'`;
-  });
-  await sh(page, `set -e\n${lines.join('\n')}`, 'cone');
+  const quoted = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
+  const all = Object.entries(files).map(([path, text]) => [`${HOME.root}/${path}`, text]);
+  const dirs = [...new Set(all.map(([file]) => quoted(dirname(file))))];
+  await sh(page, `mkdir -p ${dirs.join(' ')}`, 'cone');
+  for (let at = 0; at < all.length; at += 90) {
+    const some = all.slice(at, at + 90);
+    const lines = some.map(([file, text]) => `printf '%s' ${quoted(text)} > ${quoted(file)}`);
+    await sh(page, `set -e\n${lines.join('\n')}`, 'cone');
+  }
   const names = async () => (await sh(page, `cd ${HOME.root} && ${NAMES}`)).split('\n');
   return { names, files: () => inPage(page, HOME.root) };
 }
@@ -289,7 +291,8 @@ export async function check({
     );
   await page.goto(address);
   await up(page, known);
-  bases.push({ ...HOME, saved: [], ...(await home(page, notes(HOME.theme))) });
+  const days = kind === 'long' ? DAYS : 0;
+  bases.push({ ...HOME, saved: [], ...(await home(page, notes(HOME.theme, days))) });
   if (kind === 'long')
     bases.push({ ...LAPTOP, saved: [], ...(await laptop(page, notes(LAPTOP.theme))) });
   try {

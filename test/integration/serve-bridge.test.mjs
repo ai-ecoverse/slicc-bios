@@ -4,6 +4,7 @@ import { actPackage, boot, ready, run } from './bios.mjs';
 import { debuggerUrl, devtools, launch } from './chrome.mjs';
 import { extensionOver } from './fake-extension.mjs';
 import { startServeHub } from './fake-serve-hub.mjs';
+import { textOf, written } from './written.mjs';
 
 const chrome = await launch({ extension: false, timeout: 120000 });
 const { port: devtoolsPort } = await devtools(chrome);
@@ -15,14 +16,7 @@ const SITE = `<!doctype html><html><head><title>Shop</title></head><body>
 <input id="name" aria-label="Name">
 </body></html>`;
 
-const home = (page, name) =>
-  page.evaluate(async (name) => {
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('home');
-    return dir.getFileHandle(name).then(
-      async (handle) => (await handle.getFile()).text(),
-      () => null
-    );
-  }, name);
+const home = (page, name) => textOf(page, `home/${name}`);
 
 async function until(check, what, ms = 60000) {
   const deadline = Date.now() + ms;
@@ -42,7 +36,7 @@ const lines = async (page, name) =>
 
 async function shell(page, name, command) {
   await run(page, `{ ${command}; } > /home/${name} 2>&1; echo "${name}-$?" >> /home/${name}.done`);
-  await until(() => home(page, `${name}.done`), name, 120000);
+  await written(page, `home/${name}.done`, 120000);
   return (await home(page, name)) ?? '';
 }
 
@@ -84,7 +78,7 @@ async function seven(t, { extension = false } = {}) {
     await file.close();
   }, SITE);
   await run(page, '(serve --local /home/site > /home/serve.url 2>&1 &)');
-  const local = (await until(() => home(page, 'serve.url'), 'serve --local')).trim();
+  const local = (await written(page, 'home/serve.url', 60000)).trim();
   const port = Number(/^http:\/\/(\d+)\.kernel\.localhost/.exec(local)?.[1]);
   assert.ok(port > 0, local);
 

@@ -172,6 +172,8 @@ test('a data tools receipt that is empty, cut short, names no version or can’t
     assert.equal(refreshed, 'listed', name);
     assert.deepEqual(row('pydata'), expected, name);
     assert.equal(row('olddata'), undefined, name);
+    const kinds = new Set(packages.list().map(({ kind }) => kind));
+    assert.deepEqual(kinds, new Set([undefined, 'project', 'runtime']), name);
     assert.deepEqual(ops, ordinary, name);
     assert.deepEqual(kept(), before, name);
   }
@@ -287,15 +289,15 @@ test('installing the data tools next to an outdated Python runs pnpm add -g for 
     emit: () => {},
   });
   const row = (id) => {
-    const { state, version, offered } = packages.list().find((one) => one.id === id);
-    return [id, state, version, offered];
+    const { kind, state, version, offered } = packages.list().find((one) => one.id === id);
+    return [id, kind, state, version, offered];
   };
   await packages.refresh();
   assert.deepEqual(
     [row('python'), row('pydata')],
     [
-      ['python', 'outdated', BY_HAND, OFFERED],
-      ['pydata', 'available', null, project.version],
+      ['python', undefined, 'outdated', BY_HAND, OFFERED],
+      ['pydata', 'project', 'available', null, project.version],
     ]
   );
   await packages.act('pydata', 'install');
@@ -307,8 +309,8 @@ test('installing the data tools next to an outdated Python runs pnpm add -g for 
   assert.deepEqual(
     [row('python'), row('pydata')],
     [
-      ['python', 'installed', OFFERED, OFFERED],
-      ['pydata', 'installed', project.version, project.version],
+      ['python', undefined, 'installed', OFFERED, OFFERED],
+      ['pydata', 'project', 'installed', project.version, project.version],
     ]
   );
   assert.equal(

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import { actPackage, boot, run, screen, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
@@ -10,6 +11,7 @@ const RUN = 5 * 60 * 1000;
 const REMOVE = 5 * 60 * 1000;
 const PTH = 'opt/slicc/python/slicc-pydata.pth';
 const RECEIPT = 'var/lib/slicc/optional/pydata/package.json';
+const LOCK = 'opt/slicc/pydata/pnpm-lock.yaml';
 
 const SCRIPT = [
   'import sys',
@@ -173,7 +175,7 @@ describe('Python data tools are back as attested builds: they install as one pro
     await shows(page, 'checked 42');
     const text = await screen(page);
     assert.match(text, /unreadable 0 0/);
-    assert.match(text, /numpy \[2\.5\.4-\d+ \]/);
+    assert.match(text, /numpy \[2\.5\.5-\d+ \]/);
     assert.match(text, /python \[0\]/);
     assert.ok(text.includes(`pythons [${python.offered} ]`), text);
     await shots(page, 'pydata-after');
@@ -188,7 +190,7 @@ describe('Python data tools are back as attested builds: they install as one pro
     const text = await screen(page);
     assert.match(text, /pydata exit 40/, text);
     assert.match(text, /python 3\.15/);
-    assert.match(text, /numpy 2\.5\.4 True/);
+    assert.match(text, /numpy 2\.5\.5 True/);
     assert.match(text, /pandas 3\.0\.6/);
     assert.match(text, /matplotlib 3\.11\.2/);
     assert.match(text, /pillow 13\.0\.0/);
@@ -197,30 +199,54 @@ describe('Python data tools are back as attested builds: they install as one pro
     await page.screenshot(new URL('pydata-terminal-light.png', page.dir));
   });
 
-  test('an install of the Python 3.14 data tools (2026.10.19) shows as outdated, with Update', async () => {
-    const receipt = await file(page, RECEIPT, null);
-    const current = JSON.parse(receipt).version;
-    await file(page, RECEIPT, receipt.replace(`"version":"${current}"`, '"version":"2026.10.19"'));
+  const becomes = async (state) => {
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await page.until(
-      () =>
+      (state) =>
         document
           .querySelector('slicc-app')
           .model.updates.packages()
-          .find((item) => item.id === 'pydata').state === 'outdated'
+          .find((item) => item.id === 'pydata').state === state,
+      state
     );
-    const outdated = await row(page, 'pydata');
+    return row(page, 'pydata');
+  };
+
+  test('an install of the Python 3.14 data tools (2026.10.19), from before the receipt kept the lockfile, shows as outdated, with Update', async () => {
+    const receipt = await file(page, RECEIPT, null);
+    const { lock, ...old } = JSON.parse(receipt);
+    assert.match(lock, /^[0-9a-f]{64}$/);
+    await file(page, RECEIPT, JSON.stringify({ ...old, version: '2026.10.19' }));
+    const outdated = await becomes('outdated');
     assert.equal(outdated.version, '2026.10.19');
     assert.deepEqual(outdated.actions, ['update', 'remove']);
     await file(page, RECEIPT, receipt);
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.until(
+    await becomes('installed');
+  });
+
+  test('an install with another lockfile under the same number shows that number once, with Update', async () => {
+    const receipt = await file(page, RECEIPT, null);
+    const shipped = await file(page, LOCK, null);
+    const other = `${shipped}\n`;
+    const lock = createHash('sha256').update(other).digest('hex');
+    await file(page, LOCK, other);
+    await file(page, RECEIPT, JSON.stringify({ ...JSON.parse(receipt), lock }));
+    const outdated = await becomes('outdated');
+    assert.equal(outdated.version, outdated.offered);
+    assert.deepEqual(outdated.actions, ['update', 'remove']);
+    await shots(page, 'pydata-same-number');
+    const shown = await page.evaluate(
       () =>
         document
           .querySelector('slicc-app')
-          .model.updates.packages()
-          .find((item) => item.id === 'pydata').state === 'installed'
+          .dock.content('updates')
+          .shadowRoot.querySelector('li[data-id="pydata"]').textContent
     );
+    assert.ok(shown.includes(outdated.version), shown);
+    assert.doesNotMatch(shown, /→/);
+    await file(page, LOCK, shipped);
+    await file(page, RECEIPT, receipt);
+    await becomes('installed');
   });
 
   test('without Python they warn, and they remove cleanly', async () => {

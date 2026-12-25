@@ -1,4 +1,6 @@
-import { closeFolders, GUESTS, ownTmp, temporary } from './guest-folders.js';
+import { anyOpen, closeFolders, GUESTS, ownTmp, temporary } from './guest-folders.js';
+import { checkHome, checkMoved, homesElsewhere, newHome } from './guest-homes.js';
+import { guestWatch } from './guest-watch.js';
 import { foldersOf, openFolder, supportOf } from './mount-access.js';
 import { agentTag } from './tags.js';
 
@@ -13,11 +15,14 @@ export const OFFLINE = 'connect-network-false';
 const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
 export const READING = { readonly: true, spawn: false, sudo: false };
 const QUOTA = 'user-quota';
+const CLOSED_CHECK = 'guests-closed';
 export const MOST_STORED = 2 * 1024 ** 3;
 export const LEAST_STORED = 100 * 1024 ** 2;
 const FREE_SHARE = 1 / 4;
 const PATIENCE = 3000;
 const CHMOD_PATIENCE = 30_000;
+const STILL_IN_HOME =
+  "SLICC hasn't moved the guests' folders out of /home yet. Update SLICC, then reload it.";
 const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
 
 const FIELDS = {
@@ -88,13 +93,23 @@ export const launching =
     return { ...call, options: { ...call.options, env } };
   };
 
-export function filtered(kernelPort, agentId, calls, { check, launch = (call) => call } = {}) {
+export function filtered(
+  kernelPort,
+  agentId,
+  calls,
+  { check, launch = (call) => call, opened = () => () => {} } = {}
+) {
   const { port1: near, port2: far } = new MessageChannel();
   const refuse = (data, error) => near.postMessage(answerTo(data, error));
   const close = () => {
+    left();
     near.close();
     kernelPort.close();
   };
+  const left = opened((bye) => {
+    near.postMessage({ bye });
+    close();
+  });
   let leaving = null;
   near.addEventListener('message', ({ data }) => {
     const call = launch(passed(data, calls));
@@ -134,9 +149,10 @@ async function seatOf(fs, key, now) {
   return v === 1 && live && CONE.test(cone) ? cone : null;
 }
 
-const closed = (path) => failure('EACCES', `${path}: a guest or a dream could change this folder`);
+const closed = (path, who) =>
+  failure('EACCES', `${path}: SLICC reads no file in this folder for ${who}`);
 
-async function readable(kernel, fs, path) {
+export async function readable(kernel, fs, path, who = 'a guest') {
   if (typeof path !== 'string' || (await fs.realpath(path)) !== path)
     throw failure('EACCES', `${path}: not a resolved path`);
   const mounts = (await kernel.mounts()).filter(({ type }) => type !== 'tmpfs');
@@ -148,7 +164,7 @@ async function readable(kernel, fs, path) {
   for (const folder of foldersOf(path)) {
     const { uid, gid, mode } = await fs.lstat(folder);
     if (uids.includes(uid) || mode & 0o002 || (mode & 0o020 && gids.includes(gid)))
-      throw closed(path);
+      throw closed(path, who);
   }
   if (!(await fs.lstat(path)).isFile) throw failure('EACCES', `${path}: not a regular file`);
 }
@@ -229,11 +245,29 @@ function storageLimits({ users, supported, estimate, least, patience, warn }) {
   };
 }
 
+export function rootFiles(kernel, attach) {
+  let root = null;
+  return async () => {
+    root ??= kernel.connect({ ...READING, tag: agentTag('root') }).then(attach);
+    const mine = root;
+    const forget = () => {
+      if (root === mine) root = null;
+    };
+    const client = await mine.catch((error) => {
+      forget();
+      throw error;
+    });
+    void client.closed.then(forget);
+    return client.fs;
+  };
+}
+
 export function guestUsers({
   kernel,
   requests,
   attach,
   privileged,
+  agent = null,
   now = Date.now,
   estimate = async () => navigator.storage.estimate(),
   least = LEAST_STORED,
@@ -249,34 +283,52 @@ export function guestUsers({
     patience,
     warn,
   });
-  let root = null;
-  const files = async () => {
-    root ??= kernel.connect({ ...READING, tag: agentTag('root') }).then(attach);
-    const mine = root;
-    const forget = () => {
-      if (root === mine) root = null;
-    };
-    const client = await mine.catch((error) => {
-      forget();
-      throw error;
-    });
-    void client.closed.then(forget);
-    return client.fs;
-  };
+  const elsewhere = homesElsewhere(kernel, agent);
+  const check = (user) => within(settled(user), CHMOD_PATIENCE, 'looking at the folders');
+  const isOpen = async (user) => anyOpen(kernel, await files(), { user, elsewhere });
+  const watch = guestWatch({ kernel, attach, isOpen, check, warn });
+  const files = rootFiles(kernel, async (port) => watch.follow(await attach(port)));
   const ready = (who, more = []) => {
     if (kernel.users?.mode !== 'enforce')
       throw refused(`${who}, because kernel users aren't 'enforce'`);
     const missing = [...NEEDED, ...more].filter((name) => !supports(name));
     if (missing.length) throw failure('ENOSYS', `${who}: this kernel has no ${missing.join(', ')}`);
   };
-  const open = async (path) => readable(kernel, await files(), path);
   const seated = async (key) => {
     const cone = await files()
       .then((fs) => seatOf(fs, key, now()))
-      .catch(() => null);
+      .catch((error) => {
+        if (error.code === 'ENOTSUP') throw error;
+        return null;
+      });
     if (cone === null) throw failure('ESTALE', `the seat of guest-${key} has ended`);
     return cone;
   };
+
+  async function settled(user) {
+    checkMoved(kernel);
+    await demote(kernel, privileged, [user]);
+    const fs = await files();
+    const guest = await closeFolders(kernel, fs, { user, elsewhere });
+    await checkHome(kernel, fs, guest, elsewhere);
+    const open = await openFolder(kernel, fs, user);
+    if (open) throw failure('ENOTSUP', open);
+    return { fs, guest };
+  }
+
+  async function closed(user) {
+    if (!guestAgent(user))
+      throw refused(`the folders of ${user}: only a guest is kept out of them`);
+    ready(user);
+    try {
+      const looking = Promise.resolve(watch.idle()).then(() => settled(user));
+      const { guest } = await within(looking, patience, 'looking at the folders');
+      return guest.homePassed ? { closed: false, why: STILL_IN_HOME } : { closed: true, why: null };
+    } catch ({ code, message }) {
+      const why = code === 'ENOTSUP' ? message : `SLICC couldn't check the folders: ${message}.`;
+      return { closed: false, why };
+    }
+  }
 
   async function read(user, agentId, options) {
     const key = READS.exec(agentId)?.[1];
@@ -286,7 +338,7 @@ export function guestUsers({
     if ((await seated(key)) !== user) throw refused(`${agentId} the files of ${user}`);
     const port = await kernel.connect({ user, tag: agentTag(agentId), ...READING });
     return filtered(port, agentId, CALLS.reads, {
-      check: open,
+      check: async (path) => readable(kernel, await files(), path),
     });
   }
 
@@ -298,11 +350,11 @@ export function guestUsers({
     await seated(key);
     await limitStorage(user);
     await seated(key);
-    await demote(kernel, privileged, [user]);
-    const fs = await files();
-    const guest = await closeFolders(kernel, fs, user);
-    const folder = await openFolder(kernel, fs, user);
-    if (folder) throw failure('ENOTSUP', folder);
+    return watch.guard(user, (opened) => connected(user, agentId, opened));
+  }
+
+  async function connected(user, agentId, opened) {
+    const { fs, guest } = await settled(user);
     const offline = supports(OFFLINE);
     const own = {
       user,
@@ -318,17 +370,16 @@ export function guestUsers({
         await client.close({ kill: true }).catch(() => undefined);
       }
     });
-    await seated(key);
+    await seated(USER.exec(user)[1]);
     const port = await kernel.connect({ ...own, ...(requests ? { requests } : {}) });
     const launch = launching({ offline, home: guest.home, tmp });
-    return filtered(port, agentId, CALLS.work, { launch });
+    return filtered(port, agentId, CALLS.work, { launch, opened });
   }
 
   return {
-    supports,
+    supports: (name) => (name === CLOSED_CHECK ? kernel.users?.mode === 'enforce' : supports(name)),
+    closed,
     ready,
-    files,
-    readable: open,
     connect: async ({ user, agentId, ...options }) =>
       (guestAgent(user) ? work : read)(user, agentId, given(options)),
     ...(supports(QUOTA) && {
@@ -341,7 +392,11 @@ export function guestUsers({
       if (!guestAgent(name) || !same(given(fields), ACCOUNT))
         throw refused(`the kernel user ${name}: a guest is guest-<10 hex digits>, home 0700`);
       ready(name);
-      await kernel.users.add({ name, ...ACCOUNT });
+      checkMoved(kernel);
+      const known = (await kernel.users.list()).find((user) => user.name === name);
+      if (known) await checkHome(kernel, await files(), known, elsewhere);
+      const home = elsewhere && !known ? await newHome(kernel, attach, name) : undefined;
+      await kernel.users.add({ name, ...ACCOUNT, ...(home && { home }) });
       await demote(kernel, privileged, [name]);
       await joinGuests(kernel, name, warn);
       await limitStorage(name);

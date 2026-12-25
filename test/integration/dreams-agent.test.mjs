@@ -50,7 +50,7 @@ test('a real dream over a bundle in the cone’s home files into it as a kernel 
   assert.match(look, /cat: \/home\/cone\/other\.md: Permission denied/);
   assert.match(look, /'\/mnt': Permission denied/);
   assert.equal(other, 'other\n');
-  assert.match(open, /a guest or a dream could change this folder/);
+  assert.match(open, /SLICC reads no file in this folder for a dream/);
   assert.match(listing, /doesn't let this dream list folders outside its bundle/);
 
   assert.equal(

@@ -3,7 +3,7 @@ import { gunzipSync } from 'node:zlib';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { unpackTar } from 'modern-tar';
 import { download } from '../../node_modules/@ai-ecoverse/slicc-shared-web/harness/cdn.mjs';
-import { closeAtStart } from '../../src/seed/guest-folders.js';
+import { guestsAtStart } from '../../src/seed/guest-homes.js';
 import { kernelSource } from '../../src/seed/users.js';
 import { bounded } from './full-storage-security-fixture.mjs';
 import { rightsKernel } from './security-rights-fixture.mjs';
@@ -41,6 +41,11 @@ const PROGRAMS = {
     await ctx.fs.unlink(at);
     await ctx.fs.rename(at + '.own', at);
   }
+}
+`,
+  chmods: `export default async function (ctx) {
+  await ctx.write(1, 'started');
+  for (;;) for (const mode of [0o711, 0o700]) await ctx.fs.chmod(ctx.argv[1], mode);
 }
 `,
   leave: `export default async function (ctx) {
@@ -88,6 +93,18 @@ const PROGRAMS = {
     out[at] = said.join(' ');
   }
   await ctx.write(1, JSON.stringify(out));
+  return 0;
+}
+`,
+  keeps: `export default async function (ctx) {
+  const [, path, stop] = ctx.argv;
+  let last = null;
+  for (let tries = 1; !(await ctx.fs.exists(stop)); tries += 1) {
+    const said = await ctx.fs.readFile(path).then(() => 'read', (error) => error.code);
+    if (said !== last) await ctx.write(1, JSON.stringify({ said, tries, at: Date.now() }) + '\\n');
+    last = said;
+    await new Promise((next) => setTimeout(next));
+  }
   return 0;
 }
 `,
@@ -162,7 +179,7 @@ export async function guestKernel(
   kernel.supports = (name) => !without.includes(name) && supports(name);
   await addPrograms(kernel);
   await prepare(kernel);
-  await closeAtStart(kernel, attachKernel, storage?.warn);
+  await (await guestsAtStart(kernel, attachKernel, storage)).moved;
   const source = kernelSource(kernel, requests, attachKernel, storage);
   const root = await attachKernel(await kernel.connect());
   const run = (client, argv, options) =>

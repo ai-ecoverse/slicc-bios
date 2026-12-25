@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import { READS_HOMES } from '../../src/seed/guest-homes.js';
 import { ready, toolsSettled } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
@@ -11,11 +12,11 @@ const GUEST = `guest-${KEY}`;
 const AGENT = `guest:${KEY}`;
 const SEAT = `/var/lib/slicc/agent/guests/${KEY}.json`;
 
-async function asGuest({ user, agentId, seat, kernelModule }) {
+async function asGuest({ user, agentId, seat, kernelModule, agent }) {
   const root = await globalThis.sliccKernelClient();
   const { kernelSource } = await import('/os/users.js');
   const { attachKernel } = await import(kernelModule);
-  const source = kernelSource(window.probeKernel, undefined, attachKernel);
+  const source = kernelSource(window.probeKernel, undefined, attachKernel, { agent });
   const client = async (options) => attachKernel(await source.connect(options));
   const failed = (call) =>
     call.then(
@@ -56,9 +57,33 @@ async function asGuest({ user, agentId, seat, kernelModule }) {
   said.stored = await failed(reads.fs.writeFile('/home/cone/mine.md', 'x'));
   said.temporary = await run('f=$(mktemp) && echo "${f%/*}"');
   said.outside = [];
-  for (const folder of ['/tmp', '/home', '/var/log', '/var/lib/slicc/agent'])
+  for (const folder of ['/tmp', '/home', '/var/guests', '/var/log', '/var/lib/slicc/agent'])
     said.outside.push(await failed(guest.fs.readdir(folder)));
   said.theirs = await failed(reads.fs.readFile(`${home}/note`));
+
+  const until = async (check) => {
+    const from = performance.now();
+    while (!(await check()) && performance.now() - from < 20_000)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return Math.round(performance.now() - from);
+  };
+  const loop =
+    'echo on; n=0; until [ -e ~/stop ]; do { read -r x < /late/x; } 2>/dev/null && n=$((n + 1)); done; echo $n';
+  let read = '';
+  const looping = await guest.spawn(['bash', '-c', loop], {
+    cwd: home,
+    onStdout: (bytes) => {
+      read += new TextDecoder().decode(bytes);
+    },
+  });
+  await until(() => read.includes('on'));
+  const moved = 'mkdir /usr/late && echo x > /usr/late/x && mv /usr/late /late';
+  said.moved = await root.run(['bash', '-c', moved], { cwd: '/' });
+  said.lateMs = await until(async () => ((await root.fs.stat('/late')).mode & 0o7777) === 0o705);
+  said.late = await failed(guest.fs.readFile('/late/x'));
+  await guest.fs.writeFile(`${home}/stop`, '');
+  await looping.ended;
+  said.lateReads = read.trim().split('\n').at(-1);
   for (const each of [guest, reads]) await each.close();
   return said;
 }
@@ -82,10 +107,11 @@ test('in the page, a guest’s programs run as their own kernel user without sud
     agentId: AGENT,
     seat: SEAT,
     kernelModule: '/node_modules/@ai-ecoverse/slicc-kernel/dist/index.js',
+    agent: READS_HOMES,
   });
   assert.equal(said.noSeat, 'ESTALE');
   assert.equal(said.wrote.status, 0, said.wrote.stderr);
-  assert.equal(said.home, `/home/${GUEST}`);
+  assert.equal(said.home, `/var/guests/${GUEST}`);
   assert.deepEqual([said.who.stdout, said.who.stderr], [`${GUEST}\n700\n600\n`, '']);
   assert.notEqual(said.sudo.status, 0);
   assert.equal(said.offline, true);
@@ -97,8 +123,14 @@ test('in the page, a guest’s programs run as their own kernel user without sud
   assert.ok(said.pnpmSeconds < 30, `pnpm gave up after ${said.pnpmSeconds} s`);
   assert.equal(said.note, 'hi\n');
   assert.equal(said.port, 'EPERM');
-  assert.deepEqual([said.temporary.stdout, said.temporary.stderr], [`/home/${GUEST}/tmp\n`, '']);
-  assert.deepEqual(said.outside, ['EACCES', 'EACCES', 'EACCES', 'EACCES']);
+  assert.deepEqual(
+    [said.temporary.stdout, said.temporary.stderr],
+    [`/var/guests/${GUEST}/tmp\n`, '']
+  );
+  assert.deepEqual(said.outside, Array(5).fill('EACCES'));
   assert.deepEqual([said.mine, said.stored, said.theirs], ['mine', 'EPERM', 'EACCES']);
+  assert.equal(said.moved.status, 0, said.moved.stderr);
+  console.log(`a folder moved into /: ${said.lateReads} reads, closed after ${said.lateMs} ms`);
+  assert.equal(said.late, 'EACCES', `${said.lateReads} reads in ${said.lateMs} ms`);
   assert.deepEqual(page.errors, []);
 });
