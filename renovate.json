@@ -38,7 +38,7 @@
       "schedule": ["* 0-5 * * *"]
     },
     {
-      "description": "Python's packages move as one: every py-* of the Python data tools (src/packages/optional/projects/pydata) is a build for one Python ABI, the one the catalog's python range (src/packages/optional/catalog.json, the upstream X.Y.Z with homescoop's -N ignored) offers, and seven never mixes two Pythons' builds. bios takes them by hand, in one PR that also bumps the project's version so installs show Update and moves the catalog's python range when the ABI moves, so Renovate lists the group on the dependency dashboard and opens its one PR only when it is ticked there.",
+      "description": "Python's packages move as one: every py-* of the Python data tools (src/packages/optional/projects/pydata) is a build for one Python ABI, the one the catalog's python range (src/packages/optional/catalog.json, the upstream X.Y.Z with homescoop's -N ignored) offers, and seven never mixes two Pythons' builds. bios takes them by hand, in one PR that also moves the catalog's python range when the ABI moves (installs show Update once the lockfile differs, whatever the project's version), so Renovate lists the group on the dependency dashboard and opens its one PR only when it is ticked there.",
       "matchFileNames": ["src/packages/optional/projects/pydata/package.json"],
       "matchPackageNames": ["@ai-ecoverse/wasix-python", "@ai-ecoverse/py-*"],
       "groupName": "python and py-*",

@@ -1,6 +1,9 @@
+import { digest } from './beta.js';
+import { compare } from './packages.js';
 import { fetchText, pnpm, readable, remove, text, write } from './update.js';
 
-export const FILES = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
+const LOCK = 'pnpm-lock.yaml';
+export const FILES = ['package.json', LOCK, 'pnpm-workspace.yaml'];
 
 export const folder = (id) => `opt/slicc/${id}`;
 export const receipt = (id) => `var/lib/slicc/optional/${id}/package.json`;
@@ -35,6 +38,21 @@ export async function projectVersion(root, id) {
   const { version } = JSON.parse(data) ?? {};
   if (typeof version !== 'string' || !version) throw new Error(`${receipt(id)} names no version`);
   return version;
+}
+
+export async function projectBehind(root, id, { version, files }) {
+  const kept = JSON.parse((await text(root, receipt(id))) ?? '{}');
+  const own = await text(root, `${folder(id)}/${LOCK}`);
+  if (own === null) return null;
+  const [mine, shipped] = [await digest(own), await digest(files[LOCK])];
+  if (kept.lock) {
+    const untouched = [kept.lock, kept.trying].includes(mine);
+    const due = Boolean(kept.trying) || kept.lock !== shipped;
+    return untouched && due && compare(version, kept.version) >= 0;
+  }
+  if (kept.version !== version || mine !== shipped) return null;
+  await write(root, receipt(id), `${JSON.stringify({ ...kept, lock: shipped })}\n`);
+  return false;
 }
 
 async function handle(dir, path, create = false) {
@@ -85,6 +103,9 @@ export async function writePth(root, id) {
 const removeIn = (root, path) => remove(root, path);
 
 export async function installProject({ root, kernel, id, project, report, to }) {
+  const lock = await digest(project.files[LOCK]);
+  const kept = JSON.parse((await text(root, receipt(id))) ?? 'null');
+  if (kept) await write(root, receipt(id), `${JSON.stringify({ ...kept, trying: lock })}\n`);
   for (const name of FILES) await write(root, `${folder(id)}/${name}`, project.files[name]);
   await pnpm(kernel, `/${folder(id)}`, report, to);
   await readable(kernel, `/${folder(id)}`);
@@ -93,7 +114,7 @@ export async function installProject({ root, kernel, id, project, report, to }) 
   await write(
     root,
     receipt(id),
-    `${JSON.stringify({ name: project.name, version: project.version, pth })}\n`
+    `${JSON.stringify({ name: project.name, version: project.version, pth, lock })}\n`
   );
 }
 

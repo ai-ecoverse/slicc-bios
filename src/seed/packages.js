@@ -6,6 +6,7 @@ import {
   loadProject,
   movePth,
   normalizeProject,
+  projectBehind,
   projectVersion,
   receipt,
   removeProject,
@@ -1049,16 +1050,18 @@ function held(entry, version) {
   };
 }
 
-export function describe(listed, panel, running, installs = [], insecure = [], misfit = false) {
+export function describe(listed, panel, running, installs = [], insecure = [], fit = {}) {
+  const { misfit = false, behind: moved = null } = fit;
   const theirs = panel === null && installs.length > 0;
   const version = theirs ? newest(installs) : panel;
   const swap = misfit && !!listed.offered && listed.offered !== version;
   const entry = swap ? listed : held(listed, version);
   const behind = (offered, at) => !entry.retired && !!offered && compare(offered, at) > 0;
-  const outdated =
+  const older =
     swap ||
     (version !== null && behind(entry.offered, version)) ||
     insecure.some((install) => behind(listed.offered, install.version));
+  const outdated = moved ?? older;
   const base = {
     id: entry.id,
     package: entry.package,
@@ -1099,6 +1102,7 @@ export function describe(listed, panel, running, installs = [], insecure = [], m
 async function panelVersions({ root, kernel, entries, retired, found }) {
   const installed = new Map();
   const unknown = new Set();
+  const late = new Map();
   const receipted = (entry) =>
     projectVersion(root, entry.id).catch(() => {
       unknown.add(entry.package);
@@ -1113,6 +1117,7 @@ async function panelVersions({ root, kernel, entries, retired, found }) {
     if (version) installed.set(entry.package, version);
     if (version) await movePth(root, entry.id);
     if (version) await normalizeProject(root, kernel, entry.id);
+    if (version) late.set(entry.package, await projectBehind(root, entry.id, entry.project));
   }
   for (const entry of retired.filter((entry) => entry.kind === 'project')) {
     const version = await receipted(entry);
@@ -1123,7 +1128,7 @@ async function panelVersions({ root, kernel, entries, retired, found }) {
     if (version) installed.set(entry.package, version);
     else installed.delete(entry.package);
   }
-  return { installed, unknown, linux: await linuxOf(root) };
+  return { installed, unknown, late, linux: await linuxOf(root) };
 }
 
 export function installsOf(entry, { installed, owned, global }) {
@@ -1511,7 +1516,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
   const { retired = [], npm } = catalog;
   const { state, ready, check, follow } = npmListing({ catalog, root, changed: () => changed() });
   const live = new Map();
-  let [installed, owned, unknown, linux] = [new Map(), new Map(), new Set(), NONE];
+  let [installed, owned, unknown, linux, late] = [new Map(), new Map(), new Set(), NONE, new Map()];
   const users = Boolean(kernel?.users) && kernel.users.mode !== 'off';
   const present = (name) => installed.has(name) || owned.has(name) || unknown.has(name);
 
@@ -1527,7 +1532,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
       shown(entry, live.get(entry.id), unknown.has(entry.package)),
       installs(entry),
       security.insecure(entry),
-      misfits(linux).has(entry.package)
+      { misfit: misfits(linux).has(entry.package), behind: late.get(entry.package) }
     );
     const warnings =
       described.version === null ? [] : [security.line(entry), ...missing(entry)].filter(Boolean);
@@ -1549,7 +1554,7 @@ export function createPackages({ catalog, root, kernel, ask, emit, global = GLOB
     const found = await globals(root, global);
     owned = byUser(users ? await userGlobals(root) : []);
     const from = { root, kernel, entries: state.entries, retired, found };
-    ({ installed, unknown, linux } = await panelVersions(from));
+    ({ installed, unknown, late, linux } = await panelVersions(from));
     follow(linux);
     changed();
     return found;
