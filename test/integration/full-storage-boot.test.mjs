@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
+import { GUESTS_GID } from '../../src/seed/guest-folders.js';
 import { eventually, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 
@@ -71,6 +72,7 @@ test('with localStorage full before the first boot, the owner tab keeps no sudo 
 const OVER = 50_000_000;
 const NOTICE = 'This browser’s storage is full';
 const STALE_MS = 2 * 60 * 1000;
+const CHANGES_MODE = 'm=$(stat -c %a /root/full); chmod $((m ^ 1)) /root/full';
 
 async function filled(t, served = {}) {
   const page = await chrome.page(t);
@@ -94,7 +96,7 @@ async function filled(t, served = {}) {
       await quota(usage - OVER);
       await page.within(
         STALE_MS,
-        `async () => (await (${root})('m=$(stat -c %a /root/full); chmod $((m ^ 1)) /root/full')) !== 0`
+        `async () => (await (${root})(${JSON.stringify(CHANGES_MODE)})) !== 0`
       );
     },
   };
@@ -107,6 +109,25 @@ async function root(line) {
   return status;
 }
 
+const PLACES =
+  '/ /dev/shm /etc /etc/group /etc/passwd /etc/sudoers /etc/sudoers.d /home /home/cone /mnt /opt /root /root/kept /run /srv /tmp /var /var/lib /var/lib/slicc /var/log /var/spool/cron /var/spool/cron/crontabs';
+
+async function rights(places) {
+  const client = await globalThis.sliccKernelClient();
+  const said = async (line, user) => {
+    const { stdout, stderr } = await client.run(['bash', '-c', line], { cwd: '/', user });
+    return (stdout + stderr).trim().split('\n');
+  };
+  try {
+    return {
+      places: await said(`stat -c '%n %a %u:%g' ${places}`, 'root'),
+      cone: await said('umask; ls /root; cat /root/kept; ls -d /tmp ~', 'cone'),
+    };
+  } finally {
+    await client.close();
+  }
+}
+
 const FULL =
   'This browser’s storage is full, so SLICC can’t start. Your files are still here. Make room outside SLICC, for example by deleting files on this device, then reload.';
 const told = (title) =>
@@ -115,21 +136,36 @@ const told = (title) =>
     ?.model?.notices?.list()
     .some((notice) => notice.title === title);
 
-test('when the browser’s storage is full, the BIOS goes on to the installed version, whose page says that SLICC can’t start and what to do, and it starts once there is room', async (t) => {
+test('when the browser’s storage is full, SLICC starts the installed version from its address and after a reload, every folder keeps its rights, a notice says so and root can delete files, and the notice is gone after a start with room', async (t) => {
   const { page, run, room, full } = await filled(t);
-  assert.equal(await run('echo kept > /root/kept; : > /root/full'), 0);
+  const big = 'for n in 1 2; do head -c 1000000 /dev/zero > /root/$n; done';
+  assert.equal(await run(`${big}; echo kept > /root/kept; : > /root/full`), 0);
+  await page.reload();
+  await ready(page, undefined, { tools: false });
+  assert.equal(await run('true'), 0);
+  const before = await page.evaluate(rights, PLACES);
+  t.diagnostic(JSON.stringify(before));
+  const listed = before.places.join('\n');
+  assert.ok(before.places.includes(`/tmp 1707 0:${GUESTS_GID}`), listed);
+  assert.ok(!listed.includes('stat:'), listed);
+  assert.equal(before.cone[0], '0077');
   await full();
-  for (const start of [() => page.goto('/'), () => page.reload()]) {
+  for (const [n, start] of [
+    [1, () => page.goto('/')],
+    [2, () => page.reload()],
+  ]) {
     await start();
-    const said = await page.until(
-      () => location.pathname === '/os/' && document.querySelector('[data-refused] p')?.textContent
-    );
-    assert.equal(said, FULL);
+    await ready(page, undefined, { tools: false });
+    await page.until(told, NOTICE);
+    assert.notEqual(await run(CHANGES_MODE), 0, 'the browser stores metadata again');
+    assert.deepEqual(await page.evaluate(rights, PLACES), before);
+    assert.equal(await run(`rm /root/${n} && [ ! -e /root/${n} ]`), 0);
   }
   await room();
   await page.goto('/');
   await ready(page, undefined, { tools: false });
-  assert.equal(await run('[ "$(cat /root/kept)" = kept ] && echo new > /root/new'), 0);
+  const after = '[ ! -e /root/1 ] && [ ! -e /root/2 ] && [ "$(cat /root/kept)" = kept ]';
+  assert.equal(await run(`${after} && echo new > /root/new`), 0);
   assert.ok(!(await page.evaluate(told, NOTICE)));
 });
 
