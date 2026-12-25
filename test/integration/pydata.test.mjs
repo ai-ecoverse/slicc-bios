@@ -173,7 +173,7 @@ describe('Python data tools are back as attested builds: they install as one pro
     await shows(page, 'checked 42');
     const text = await screen(page);
     assert.match(text, /unreadable 0 0/);
-    assert.match(text, /numpy \[2\.5\.4-\d+ \]/);
+    assert.match(text, /numpy \[2\.5\.5-\d+ \]/);
     assert.match(text, /python \[0\]/);
     assert.ok(text.includes(`pythons [${python.offered} ]`), text);
     await shots(page, 'pydata-after');
@@ -188,7 +188,7 @@ describe('Python data tools are back as attested builds: they install as one pro
     const text = await screen(page);
     assert.match(text, /pydata exit 40/, text);
     assert.match(text, /python 3\.15/);
-    assert.match(text, /numpy 2\.5\.4 True/);
+    assert.match(text, /numpy 2\.5\.5 True/);
     assert.match(text, /pandas 3\.0\.6/);
     assert.match(text, /matplotlib 3\.11\.2/);
     assert.match(text, /pillow 13\.0\.0/);

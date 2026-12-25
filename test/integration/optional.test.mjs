@@ -263,7 +263,7 @@ test('Python data tools are homescoop’s attested CI builds for the catalog’s
     '@ai-ecoverse/py-pandas',
     '@ai-ecoverse/py-scipy',
   ]);
-  assert.match(manifest.dependencies['@ai-ecoverse/py-numpy'], /^2\.5\.4-\d+$/);
+  assert.match(manifest.dependencies['@ai-ecoverse/py-numpy'], /^2\.5\.5-\d+$/);
   assert.match(manifest.dependencies['@ai-ecoverse/py-pandas'], /^3\.0\.\d+-\d+$/);
   assert.equal(catalog['@ai-ecoverse/wasix-python'].range, '3.15.3');
   assert.equal(catalog['@ai-ecoverse/wasix-python'].abi, 'cp315');
