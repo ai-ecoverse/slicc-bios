@@ -1019,7 +1019,7 @@ const failedRow = (entry, action, error, log) => ({
   log: [log, error.log, error.message].filter(Boolean).join('\n'),
 });
 
-const OPTIONAL = ['notes', 'unpacked', 'registry', 'withheld', 'newer'];
+const OPTIONAL = ['kind', 'notes', 'unpacked', 'registry', 'withheld', 'newer'];
 
 function fields(entry) {
   const found = {};
