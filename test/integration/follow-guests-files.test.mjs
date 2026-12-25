@@ -2,8 +2,17 @@ import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { compare } from '../../src/seed/semver.js';
 import { CLI } from './cli.mjs';
-import { script, startPair, watchOnly } from './follow-guests-fixture.mjs';
+import {
+  asGuest,
+  LEAVE,
+  LEFT,
+  onlyRuns,
+  script,
+  startPair,
+  watchOnly,
+} from './follow-guests-fixture.mjs';
 import {
   accept as accepts,
   controls,
@@ -24,7 +33,6 @@ import {
   SHARED,
   shares,
   shot,
-  touch,
   tree,
   views,
 } from './guest-files-fixture.mjs';
@@ -51,16 +59,17 @@ const FILES = {
 const MAKE = [
   'cd ~ && mkdir -p ideas skills/tidy',
   ...Object.entries(FILES).map(([path, text]) => `printf %s ${quoted(text)} > ${path}`),
-  '(',
-  'until [ -e .link ]; do sleep 0.2; done',
-  'rm later.md; ln -s /home/cone/gift.txt later.md',
-  'until [ -e .change ]; do sleep 0.2; done',
-  `printf %s ${quoted(SECOND)} > draft.md`,
-  ') > /dev/null 2>&1 & disown',
+  LEAVE,
   'id -un',
 ].join('\n');
 
 script('Make some files', 'guest-make', MAKE, 'Done making.');
+
+const agent = JSON.parse(
+  await readFile(new URL('../../src/packages/agent/package.json', import.meta.url), 'utf8')
+).dependencies['@ai-ecoverse/slicc-agent'];
+
+const ENDS_PROGRAMS = compare(agent, '10.16.11') >= 0;
 
 const open = (owner, path, text = FILES[path]) => opens(owner, path, text);
 
@@ -93,6 +102,8 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   await invites({ guest, owner });
   await guestDoes({ guest, owner }, 'Make some files', 'Done making.');
   const home = await homeOf(owner);
+  const user = home.split('/').at(-1);
+  await onlyRuns(owner, user, ENDS_PROGRAMS ? [] : LEFT);
   await press(owner, '[data-surface="guest-files"]');
   await owner.within(
     60000,
@@ -146,13 +157,7 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   assert.deepEqual(await tree(owner, FOLDER), kept(taken));
 
   await open(owner, 'later.md');
-  await touch(owner, `${home}/.link`);
-  await owner.within(
-    30000,
-    (path) =>
-      window.kernel(async ({ fs }) => (await fs.lstat(path).catch(() => null))?.isSymbolicLink),
-    `${home}/later.md`
-  );
+  await asGuest(owner, user, 'rm later.md && ln -s /home/cone/gift.txt later.md');
   await press(owner, '.foot [data-action="accept"]');
   await views(owner, 'later.md', CHANGED);
   await owner.within(60000, () => !!window.deep('li[data-path="later.md"][data-blocked="link"]'));
@@ -173,13 +178,7 @@ test('the owner opens the files a guest made and accepts them into a folder, als
 
   await open(owner, 'draft.md');
   await views(owner, 'draft.md', OWN.trim());
-  await touch(owner, `${home}/.change`);
-  await owner.within(
-    30000,
-    (path, text) => window.kernel(async ({ fs }) => (await fs.readText(path)) === text),
-    `${home}/draft.md`,
-    SECOND
-  );
+  await asGuest(owner, user, `printf %s ${quoted(SECOND)} > draft.md`);
   await doubleClick(owner, '.foot [data-action="accept"]');
   await views(owner, 'draft.md', CHANGED);
   await views(owner, 'draft.md', SECOND.trim());
