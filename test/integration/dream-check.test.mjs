@@ -165,13 +165,17 @@ test('a dream check whose key is in a file keeps nothing and says that the key h
     commit: BUILD,
     kind: 'short',
     model: MODEL,
-    seen: { calls: 3, bytes: 9 },
+    seen: { calls: 3, bytes: 9, cut: 0, unread: 0 },
     limits: LIMITS.short,
     dreams: [],
     problems: [],
   };
   assert.doesNotMatch(summary({ ...facts, keyTrouble: [] }), new RegExp(REPLACE));
   assert.match(summary({ ...facts, keyTrouble: [] }), /: passed\n/);
+  assert.doesNotMatch(summary({ ...facts, keyTrouble: [] }), /answer/);
+  const cut = summary({ ...facts, seen: { ...facts.seen, cut: 1, unread: 2 }, keyTrouble: [] });
+  assert.match(cut, /\n\*\*1 answer of the model reached the check's limit of 10000 tokens/);
+  assert.match(cut, /\nWhether the limit cut off 2 answers is unknown\.\n/);
   const said = summary({ ...facts, keyTrouble: ['It was in a file.'] });
   assert.ok(said.startsWith(alarm(['It was in a file.'])), said);
   assert.match(said, new RegExp(`^## ${REPLACE}\n[^]*: failed\n`));
@@ -180,15 +184,25 @@ test('a dream check whose key is in a file keeps nothing and says that the key h
 function browser() {
   const sent = [];
   const bodies = [];
+  const answers = new Map();
   let hear;
   return {
     sent,
     bodies,
+    ended: (requestId, answer) => {
+      answers.set(requestId, answer);
+      hear({ method: 'Network.loadingFinished', params: { requestId }, sessionId: 'worker' });
+    },
     cdp: {
       on: (listener) => {
         hear = listener;
       },
       send: async (method, params) => {
+        if (method === 'Network.getResponseBody') {
+          const body = answers.get(params.requestId);
+          if (body === null) throw new Error('No data found');
+          return { body: Buffer.from(body).toString('base64'), base64Encoded: true };
+        }
         sent.push([method.replace('Fetch.', ''), params.requestId ?? null]);
         if (params.postData) bodies.push(JSON.parse(Buffer.from(params.postData, 'base64')));
         if (method === 'Network.getRequestPostData') throw new Error('no body');
@@ -206,14 +220,16 @@ function browser() {
 }
 
 async function metered(limits = { calls: 2, bytes: 10 }) {
-  const { sent, bodies, cdp, paused } = browser();
-  const { seen, stopped } = await meter(cdp, { limits });
+  const { sent, bodies, cdp, paused, ended } = browser();
+  const { seen, read, stopped } = await meter(cdp, { limits });
   assert.equal(sent.shift()[0], 'enable');
   return {
     sent,
     bodies,
     seen,
+    read,
     paused,
+    ended,
     why: () => stopped.then(assert.fail, ({ message }) => message),
   };
 }
@@ -261,6 +277,22 @@ test('the dream check lets no answer get longer than its limit', async () => {
   assert.equal(seen.calls, 3);
 });
 
+test('the dream check counts the answers that its limit cut off', async () => {
+  const { paused, ended, read, seen } = await metered({ calls: 5, bytes: 1000 });
+  const end = (reason) => `\0\u0001{"p":"ab","stopReason":"${reason}"}\0`;
+  const answers = [end('end_turn'), end('max_tokens'), end('tool_use'), end('max_tokens'), null];
+  for (const [at, answer] of answers.entries()) {
+    await paused(`fetch-${at}`, { networkId: `net-${at}` });
+    ended(`net-${at}`, answer);
+    ended(`net-${at}`, answer);
+  }
+  await paused('too many', { networkId: 'blocked' });
+  ended('blocked', end('max_tokens'));
+  ended('somebody else’s', end('max_tokens'));
+  await read();
+  assert.deepEqual([seen.cut, seen.unread], [2, 1]);
+});
+
 test('the dream check stops when Bedrock refuses a call, and after five busy or broken answers', async () => {
   const { sent, seen, paused, why } = await metered();
   await paused('1', { responseStatusCode: 200 });
@@ -272,7 +304,13 @@ test('the dream check stops when Bedrock refuses a call, and after five busy or 
     sent.map(([method]) => method),
     [...Array(4).fill('continueRequest'), 'failRequest']
   );
-  assert.deepEqual(seen, { calls: 1, bytes: 2, statuses: { 200: 1, 403: 1, 429: 1 } });
+  assert.deepEqual(seen, {
+    calls: 1,
+    bytes: 2,
+    statuses: { 200: 1, 403: 1, 429: 1 },
+    cut: 0,
+    unread: 0,
+  });
   assert.equal(await why(), 'Bedrock answered 403');
 
   const busy = await metered();

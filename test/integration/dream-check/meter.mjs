@@ -26,12 +26,17 @@ function shortened(body) {
   return Buffer.from(JSON.stringify(asked)).toString('base64');
 }
 
+const CUT = /"stopReason"\s*:\s*"max_tokens"/;
+const READING = 10_000;
+
 const modelOf = (url) => decodeURIComponent(new URL(url).pathname.split('/')[2] ?? '');
 
 export async function meter(cdp, { limits, model = MODEL, hosts = [], forward }) {
-  const seen = { calls: 0, bytes: 0, statuses: {} };
+  const seen = { calls: 0, bytes: 0, statuses: {}, cut: 0, unread: 0 };
   let broken = 0;
   const sessions = new Map();
+  const asked = new Set();
+  const reading = new Set();
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
   let why = null;
@@ -49,6 +54,24 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
     if (seen.calls + 1 > limits.calls) return `the limit of ${limits.calls} model calls`;
     if (seen.bytes + size > limits.bytes) return `the limit of ${limits.bytes} bytes of requests`;
     return null;
+  };
+
+  const readEnd = async (requestId, sessionId) => {
+    const { body, base64Encoded } = await cdp
+      .send('Network.getResponseBody', { requestId }, sessionId)
+      .catch(() => ({ body: '' }));
+    if (!body) seen.unread += 1;
+    else if (CUT.test(base64Encoded ? Buffer.from(body, 'base64').toString('latin1') : body))
+      seen.cut += 1;
+  };
+
+  const read = async () => {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(resolve, READING);
+    });
+    await Promise.race([Promise.all(reading), late]);
+    clearTimeout(timer);
   };
 
   const answered = (event) => {
@@ -74,6 +97,7 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
         stop(reason);
         return cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
       }
+      asked.add(networkId);
       seen.calls += 1;
       seen.bytes += body.length;
       if (!forward) return pass(params, { postData: shortened(body) });
@@ -85,11 +109,13 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
     const { method, params, sessionId } = event;
     if (method === 'Network.requestWillBeSent' && sessionId)
       sessions.set(params.requestId, sessionId);
+    if (method === 'Network.loadingFinished' && asked.delete(params.requestId))
+      reading.add(readEnd(params.requestId, sessionId));
     if (method === 'Fetch.requestPaused') void paused(event).catch(() => {});
   });
   const patterns = [BEDROCK, ...hosts].map((host) => ({ urlPattern: `${host}*` }));
   await cdp.send('Fetch.enable', {
     patterns: [...patterns, { urlPattern: `${BEDROCK}*`, requestStage: 'Response' }],
   });
-  return { seen, stopped: stopped.promise };
+  return { seen, read, stopped: stopped.promise };
 }

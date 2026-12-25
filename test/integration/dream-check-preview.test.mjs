@@ -85,6 +85,7 @@ test('on a pull request’s preview, the dream check seals its key, asks the con
 }, async () => {
   const { seen, problems, dreams, files } = await checked({ kind: 'long', intercepted: scripted });
   assert.ok(seen.calls >= 1 && seen.bytes > 0, JSON.stringify(seen));
+  assert.deepEqual([seen.cut, seen.unread], [0, 0]);
   assert.deepEqual(files, ['home.json', 'laptop.json', 'memory-dreams.txt', 'report.json']);
   assert.deepEqual(
     dreams.map(({ root, state, excused, changed, lost }) => [root, state, excused, changed, lost]),
