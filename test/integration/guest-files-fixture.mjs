@@ -183,9 +183,6 @@ export async function place(owner, folder) {
 export const placed = (owner, folder) =>
   owner.within(60000, (at) => !!window.deep(`.place[data-place="${at}"]`), folder);
 
-export const touch = (owner, path) =>
-  owner.evaluate((at) => window.kernel(({ fs }) => fs.writeFile(at, '')), path);
-
 export const hasNone = async (page) =>
   assert.deepEqual(await page.evaluate(() => window.guestFilesHere()), {
     model: false,

@@ -43,6 +43,10 @@ const spoken = (words) =>
 
 const GIFT = 'The gift is a telescope.';
 
+export const LEAVE = 'sleep 3600 > /dev/null 2>&1 & disown';
+
+export const LEFT = ['sleep 3600'];
+
 const TRY = [
   'exec 2>&1',
   'id -un',
@@ -51,7 +55,6 @@ const TRY = [
   '(exec 3<> /dev/tcp/127.0.0.1/3128); echo "net=$?"',
   'ls /mnt; echo "mnt=$?"',
   'cat /home/cone/gift.txt; echo "cat=$?"',
-  'sleep 3600 > /dev/null 2>&1 & disown',
 ].join('\n');
 
 const uses = (id, name, input) =>
@@ -263,6 +266,24 @@ export const guestBack = (guest, owner) =>
         `the guest never came back: ${error.message}\nstate: ${state}\nseats: ${JSON.stringify(await seats(owner))}\nguest's WebRTC: ${await rtcSeen(guest)}\nowner's WebRTC: ${await rtcSeen(owner)}`
       );
     });
+
+export const programsOf = (owner, user) => owner.evaluate((name) => window.programsOf(name), user);
+
+export const asGuest = (owner, user, command) =>
+  owner.evaluate(
+    async (name, script) => {
+      const client = await window.sliccKernelClient();
+      const options = { cwd: `/var/guests/${name}`, user: name };
+      try {
+        const { status, stderr } = await client.run(['bash', '-c', script], options);
+        if (status) throw new Error(stderr);
+      } finally {
+        await client.close();
+      }
+    },
+    user,
+    command
+  );
 
 export const seats = (page) =>
   page.evaluate(() =>
@@ -639,8 +660,6 @@ export async function guestWorks({ cone, guest, owner }) {
     return [...approvals.list(), ...answered].map(({ kind }) => kind);
   });
   assert.deepEqual([...new Set(kinds)].sort(), ['guest-message', 'guest-tool']);
-  const left = await owner.evaluate((name) => window.programsOf(name), user);
-  assert.equal(left.length, 1, `the guest’s run left ${JSON.stringify(left)}`);
   return user;
 }
 
@@ -920,6 +939,8 @@ export async function guestFollows({ guest, hub, minted, owner, probe, user }) {
     }
   );
 
+  await asGuest(owner, user, LEAVE);
+  assert.deepEqual(await programsOf(owner, user), LEFT);
   await owner.evaluate(() =>
     window.netPanel().querySelector('li[data-seat="s1"] [data-action=revoke-guest]').click()
   );
