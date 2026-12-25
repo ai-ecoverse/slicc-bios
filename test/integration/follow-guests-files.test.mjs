@@ -8,7 +8,7 @@ import {
   asGuest,
   LEAVE,
   LEFT,
-  programsOf,
+  onlyRuns,
   script,
   startPair,
   watchOnly,
@@ -103,15 +103,7 @@ test('the owner opens the files a guest made and accepts them into a folder, als
   await guestDoes({ guest, owner }, 'Make some files', 'Done making.');
   const home = await homeOf(owner);
   const user = home.split('/').at(-1);
-  const left = ENDS_PROGRAMS ? [] : LEFT;
-  await owner
-    .within(
-      20000,
-      async (name, wanted) => (await window.programsOf(name)).join() === wanted,
-      user,
-      left.join()
-    )
-    .catch(async () => assert.deepEqual(await programsOf(owner, user), left, 'after 20 s'));
+  await onlyRuns(owner, user, ENDS_PROGRAMS ? [] : LEFT);
   await press(owner, '[data-surface="guest-files"]');
   await owner.within(
     60000,
