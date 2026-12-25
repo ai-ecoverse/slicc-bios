@@ -84,12 +84,14 @@ test('on a pull request’s preview, the dream check seals its key, asks the con
   timeout: 40 * 60 * 1000,
 }, async () => {
   const { seen, problems, dreams, files } = await checked({ kind: 'long', intercepted: scripted });
-  assert.ok(seen.calls >= 1 && seen.bytes > 0, JSON.stringify(seen));
+  const why = JSON.stringify([seen, problems]);
+  assert.ok(seen.calls >= 1 && seen.bytes > 0, why);
+  assert.ok(seen.cut === 0 && seen.unread <= 1, why);
   assert.deepEqual(files, ['home.json', 'laptop.json', 'memory-dreams.txt', 'report.json']);
   assert.deepEqual(
     dreams.map(({ root, state, excused, changed, lost }) => [root, state, excused, changed, lost]),
     [
-      ['/home/cone/notes', 'failed', false, 0, 0],
+      ['/home/cone/notes', 'failed', true, 0, 0],
       ['/mnt/laptop/notes', 'failed', true, 0, 0],
       ['/mnt/laptop/notes', 'failed', false, 0, 0],
       ['/home/cone/notes', 'failed', false, 0, 0],

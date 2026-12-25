@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
+import { ANSWER } from './meter.mjs';
 
 export const FOLDER = 'dream-check-report';
 export const REPLACE = 'The Bedrock key has to be replaced';
@@ -28,6 +29,18 @@ export function tell(text, { file = env.GITHUB_STEP_SUMMARY, log = console.log }
   if (file) appendFileSync(file, `${text}\n`);
 }
 
+const answers = (count) => (count === 1 ? '1 answer' : `${count} answers`);
+
+const ends = ({ cut, unread }) => [
+  ...(cut
+    ? [
+        `**${answers(cut)} of the model reached the check's limit of ${ANSWER} tokens and was cut off there.** A dream that failed or stopped half way can come from that.`,
+        '',
+      ]
+    : []),
+  ...(unread ? [`Whether the limit cut off ${answers(unread)} is unknown.`, ''] : []),
+];
+
 export const alarm = (reasons) =>
   reasons.length ? `## ${REPLACE}\n\n${reasons.map((reason) => `- ${reason}\n`).join('')}` : '';
 
@@ -44,7 +57,7 @@ export function summary({
 }) {
   const rows = dreams.map(
     ({ root, state, seconds, excused, changed, added, lost }) =>
-      `| ${root} | ${state}${excused ? ', the folder was away' : ''} | ${seconds} s | ${changed} | ${added} | ${lost} |`
+      `| ${root} | ${state}${excused ? ', interrupted' : ''} | ${seconds} s | ${changed} | ${added} | ${lost} |`
   );
   return [
     alarm(keyTrouble),
@@ -52,6 +65,7 @@ export function summary({
     '',
     `${address} at ${commit}, ${kind}: ${seen.calls} of at most ${limits.calls} model calls, ${seen.bytes} of at most ${limits.bytes} bytes of requests.`,
     '',
+    ...ends(seen),
     ...(rows.length
       ? [
           '| Knowledge base | Dream | Time | Notes changed or removed | Notes added | Lines lost |',
