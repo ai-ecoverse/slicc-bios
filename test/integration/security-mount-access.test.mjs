@@ -141,6 +141,20 @@ test('with a guest user, a program mounts a folder where only agents can open it
   await assert.rejects(folders.mountLinked('laptop/docs'), /because \/mnt is open to them/);
 });
 
+test('a folder can be mounted in /srv too, because guests can’t open it there', async (t) => {
+  const { folders, source, files, refused, guest, look, user, through, share } = await computer(t);
+  await source.users.add(SPEC);
+  await files(['mkdir', '/srv/docs', { recursive: true }]);
+  const client = await guest();
+  const asked = { op: 'mount', pid: 7, ...HOSTFS, target: '/srv/docs' };
+  assert.equal(await folders.options.processMounts(asked), true);
+  assert.deepEqual(refused, []);
+  await share('/srv/docs');
+  assert.deepEqual(await look(through(client), '/srv/docs'), CLOSED);
+  assert.equal((await look(user('cone'), '/srv/docs')).read, 'linked');
+  await (await guest()).close();
+});
+
 test('a mount that is still on its way counts like one that is there', async (t) => {
   const { kernel, folders, source, guest } = await computer(t);
   const spec = { ...HOSTFS, target: '/usr/srv/docs' };

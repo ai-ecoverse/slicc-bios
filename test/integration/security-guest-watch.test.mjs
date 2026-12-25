@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { GUESTS_GID } from '../../src/seed/guest-folders.js';
+import { READS_HOMES } from '../../src/seed/guest-homes.js';
 import { kernelSource } from '../../src/seed/users.js';
 import { eventually } from './bios.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
@@ -20,7 +21,7 @@ const OTHER_WORK = { ...WORK, user: OTHER, agentId: `guest:${OTHER.slice('guest-
 const CLOSED = [0, GUESTS_GID, '705'];
 
 function watching() {
-  const seen = { change: (change) => change, clients: [], refuse: null, ps: null };
+  const seen = { change: (change) => change, clients: [], refuse: null, ps: null, looks: 0 };
   return {
     seen,
     async attach(port) {
@@ -34,21 +35,29 @@ function watching() {
         if (seen.ps) throw new Error(seen.ps);
         return client.ps();
       };
-      return { ...client, ps, fs: { ...client.fs, watch } };
+      const readdir = (path) => {
+        if (path === '/') seen.looks += 1;
+        return client.fs.readdir(path);
+      };
+      return { ...client, ps, fs: { ...client.fs, watch, readdir } };
     },
   };
 }
 
-async function started(t) {
+async function started(t, { agent } = {}) {
   const made = await guestKernel(t);
   const { kernel, requests, rootClient, seat } = made;
   for (const { user } of [WORK, OTHER_WORK]) {
     await seat({}, `${SEATS}/${user.slice('guest-'.length)}.json`);
-    await kernel.users.add({ ...SPEC, name: user });
+    if (!agent) await kernel.users.add({ ...SPEC, name: user });
   }
   const { seen, attach } = watching();
   const warned = [];
-  const source = kernelSource(kernel, requests, attach, { warn: (line) => warned.push(line) });
+  const source = kernelSource(kernel, requests, attach, {
+    agent,
+    warn: (line) => warned.push(line),
+  });
+  if (agent) for (const name of [GUEST, OTHER]) await source.users.add({ ...SPEC, name });
   const client = async (options = WORK) => attachKernel(await source.connect(options));
   const stat = async (path) => {
     const { uid, gid, mode } = await rootClient.fs.lstat(path);
@@ -122,6 +131,45 @@ test('a folder that root makes in / while a guest’s program runs is closed to 
     t.diagnostic(`${path}: ${tries} reads until it was closed, ${ended.at - at} ms after root`);
   }
   assert.deepEqual(await stat('/late'), CLOSED);
+  assert.deepEqual(warned, []);
+});
+
+test('a new folder in /opt, /var, /var/lib or /var/guests is closed to a guest’s program that runs, and so is a file in /var/guests', async (t) => {
+  const { files, client, keeps, stat, warned } = await started(t);
+  const guest = await client();
+  await files(['mkdir', '/var/guests', {}]);
+  const paths = ['/opt/late', '/var/tmp', '/var/lib/late', '/var/guests/late'];
+  const loops = [];
+  for (const path of paths) loops.push(await keeps(guest, `${path}/x`));
+  const note = await keeps(guest, '/var/guests/note');
+  await files(...paths.flatMap((path) => folder(path)));
+  await files(['writeFile', '/var/guests/note', 'text', { mode: 0o644 }]);
+  for (const loop of [...loops, note]) await loop.last('EACCES');
+  for (const path of paths) assert.deepEqual(await stat(path), CLOSED, path);
+  assert.deepEqual(await stat('/var/guests/note'), [0, GUESTS_GID, '604']);
+  for (const loop of [...loops, note]) once(await loop.stop());
+  assert.deepEqual(warned, []);
+});
+
+test('a guest that keeps changing its own folder doesn’t make SLICC look at every folder again, and new ones are still closed', async (t) => {
+  const made = await started(t, { agent: READS_HOMES });
+  const { files, client, seen, source, stat, warned } = made;
+  const home = `/var/guests/${OTHER}`;
+  let changes = 0;
+  seen.change = (change) => {
+    if (change.paths?.join() === home) changes += 1;
+    return change;
+  };
+  const busy = await client(OTHER_WORK);
+  await source.guests.closed(OTHER);
+  await busy.spawn(['chmods', home], { cwd: '/' });
+  await eventually(() => assert.ok(changes > 10, `${changes} changes`));
+  const [looks, from] = [seen.looks, changes];
+  await eventually(() => assert.ok(changes > from + 300, `${changes - from} changes`));
+  assert.equal(seen.looks, looks);
+  await files(...folder('/late'));
+  await eventually(async () => assert.deepEqual(await stat('/late'), CLOSED));
+  await client();
   assert.deepEqual(warned, []);
 });
 

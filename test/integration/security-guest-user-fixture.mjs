@@ -43,6 +43,11 @@ const PROGRAMS = {
   }
 }
 `,
+  chmods: `export default async function (ctx) {
+  await ctx.write(1, 'started');
+  for (;;) for (const mode of [0o711, 0o700]) await ctx.fs.chmod(ctx.argv[1], mode);
+}
+`,
   leave: `export default async function (ctx) {
   await ctx.spawn({ argv: ['stay'], env: ctx.env });
   return 0;

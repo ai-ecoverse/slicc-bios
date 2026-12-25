@@ -3,6 +3,7 @@ import {
   closeHomes,
   GUESTS,
   HOMES,
+  homeOf,
   homesSettled,
   inHome,
   isHomes,
@@ -26,7 +27,7 @@ const failures = new WeakMap();
 const moving = new WeakSet();
 const holds = new WeakMap();
 
-const placesOf = (name) => ({ before: `/home/${name}`, now: `${HOMES}/${name}` });
+const placesOf = (name) => ({ before: `/home/${name}`, now: homeOf(name) });
 const markOf = (name) => `/var/lib/slicc/moving-${name}`;
 
 export function homesElsewhere(kernel, agent) {
@@ -186,7 +187,7 @@ export async function guestsAtStart(kernel, attach, { agent = null, warn = conso
   const enforced = kernel.users?.mode === 'enforce';
   const elsewhere = enforced && homesElsewhere(kernel, agent);
   if (enforced) await makeEmpty(kernel, attach, warn);
-  await closeAtStart(kernel, attach, { elsewhere, warn });
+  await closeAtStart(kernel, attach, { elsewhere: elsewhere || agent === null, warn });
   if (!enforced) return { moved: Promise.resolve() };
   holds.delete(kernel);
   moving.add(kernel);

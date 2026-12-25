@@ -1,4 +1,4 @@
-import { WATCHED } from './guest-folders.js';
+import { homeOf, WATCHED } from './guest-folders.js';
 import { agentTag } from './tags.js';
 
 const CONTROL = { spawn: false, sudo: false };
@@ -96,8 +96,9 @@ export function guestWatch({ kernel, attach, isOpen, check, warn }) {
     working = null;
   }
 
-  function change() {
-    if (latest.get(kernel) !== guests) return;
+  function change({ paths }) {
+    const homes = [...guests.keys()].map(homeOf);
+    if (latest.get(kernel) !== guests || paths?.every((path) => homes.includes(path))) return;
     changed = true;
     working ??= checkAll();
   }
