@@ -267,7 +267,18 @@ export const guestBack = (guest, owner) =>
       );
     });
 
-export const programsOf = (owner, user) => owner.evaluate((name) => window.programsOf(name), user);
+export const onlyRuns = (owner, user, wanted) =>
+  owner
+    .within(
+      20000,
+      async (name, programs) => (await window.programsOf(name)).join() === programs,
+      user,
+      wanted.join()
+    )
+    .catch(async () => {
+      const programs = await owner.evaluate((name) => window.programsOf(name), user);
+      assert.deepEqual(programs, wanted, `the programs of ${user} after 20 s`);
+    });
 
 export const asGuest = (owner, user, command) =>
   owner.evaluate(
@@ -940,7 +951,7 @@ export async function guestFollows({ guest, hub, minted, owner, probe, user }) {
   );
 
   await asGuest(owner, user, LEAVE);
-  assert.deepEqual(await programsOf(owner, user), LEFT);
+  await onlyRuns(owner, user, LEFT);
   await owner.evaluate(() =>
     window.netPanel().querySelector('li[data-seat="s1"] [data-action=revoke-guest]').click()
   );
