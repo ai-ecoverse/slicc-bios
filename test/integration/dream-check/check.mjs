@@ -128,12 +128,15 @@ async function laptop(page, files) {
 }
 
 async function home(page, files) {
-  const lines = Object.entries(files).map(([path, text]) => {
-    const file = `${HOME.root}/${path}`;
-    return `mkdir -p '${dirname(file)}' && echo ${Buffer.from(text).toString('base64')} | base64 -d > '${file}'`;
-  });
-  for (let at = 0; at < lines.length; at += 90)
-    await sh(page, `set -e\n${lines.slice(at, at + 90).join('\n')}`, 'cone');
+  const quoted = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
+  const all = Object.entries(files).map(([path, text]) => [`${HOME.root}/${path}`, text]);
+  const dirs = [...new Set(all.map(([file]) => quoted(dirname(file))))];
+  await sh(page, `mkdir -p ${dirs.join(' ')}`, 'cone');
+  for (let at = 0; at < all.length; at += 90) {
+    const some = all.slice(at, at + 90);
+    const lines = some.map(([file, text]) => `printf '%s' ${quoted(text)} > ${quoted(file)}`);
+    await sh(page, `set -e\n${lines.join('\n')}`, 'cone');
+  }
   const names = async () => (await sh(page, `cd ${HOME.root} && ${NAMES}`)).split('\n');
   return { names, files: () => inPage(page, HOME.root) };
 }

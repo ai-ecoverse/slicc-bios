@@ -249,7 +249,8 @@ test('the dream check counts model calls and their size, and blocks every reques
   assert.equal(await calls.why(), 'the limit of 2 model calls');
 
   for (const [asked, why] of [
-    [{ body: 'eleven char' }, 'the limit of 10 bytes of requests'],
+    [{ body: '"eleven ch"' }, 'the limit of 10 bytes of requests'],
+    [{ body: 'no json' }, "a request isn't JSON"],
     [{ body: null }, 'the size of a request is unknown'],
     [{ model: 'another' }, `a request asked for the model another, not ${MODEL}`],
   ]) {
@@ -278,7 +279,7 @@ test('the dream check lets no answer get longer than its limit', async () => {
 });
 
 test('the dream check counts the answers that its limit cut off', async () => {
-  const { paused, ended, read, seen } = await metered({ calls: 5, bytes: 1000 });
+  const { paused, ended, read, seen } = await metered({ calls: 6, bytes: 1000 });
   const end = (reason) => `\0\u0001{"p":"ab","stopReason":"${reason}"}\0`;
   const answers = [end('end_turn'), end('max_tokens'), end('tool_use'), end('max_tokens'), null];
   for (const [at, answer] of answers.entries()) {
@@ -286,11 +287,12 @@ test('the dream check counts the answers that its limit cut off', async () => {
     ended(`net-${at}`, answer);
     ended(`net-${at}`, answer);
   }
+  await paused('open', { networkId: 'never ends' });
   await paused('too many', { networkId: 'blocked' });
   ended('blocked', end('max_tokens'));
   ended('somebody else’s', end('max_tokens'));
   await read();
-  assert.deepEqual([seen.cut, seen.unread], [2, 1]);
+  assert.deepEqual([seen.cut, seen.unread], [2, 2]);
 });
 
 test('the dream check stops when Bedrock refuses a call, and after five busy or broken answers', async () => {

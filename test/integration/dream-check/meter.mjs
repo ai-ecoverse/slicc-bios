@@ -19,8 +19,15 @@ async function bodyOf(cdp, { request, networkId }, sessionId) {
   return found && Buffer.from(found.postData, found.base64Encoded ? 'base64' : 'utf8');
 }
 
-function shortened(body) {
-  const asked = JSON.parse(body);
+function parsed(body) {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
+
+function shortened(asked) {
   const { maxTokens = ANSWER } = asked.inferenceConfig ?? {};
   asked.inferenceConfig = { ...asked.inferenceConfig, maxTokens: Math.min(maxTokens, ANSWER) };
   return Buffer.from(JSON.stringify(asked)).toString('base64');
@@ -37,6 +44,7 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
   const sessions = new Map();
   const asked = new Set();
   const reading = new Set();
+  let known = 0;
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
   let why = null;
@@ -47,10 +55,11 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
     stopped.reject(new Error(why));
   };
 
-  const refusal = (asked, size) => {
+  const refusal = (asked, size, readable) => {
     if (why) return why;
     if (asked !== model) return `a request asked for the model ${asked}, not ${model}`;
     if (size === null) return 'the size of a request is unknown';
+    if (!readable) return "a request isn't JSON";
     if (seen.calls + 1 > limits.calls) return `the limit of ${limits.calls} model calls`;
     if (seen.bytes + size > limits.bytes) return `the limit of ${limits.bytes} bytes of requests`;
     return null;
@@ -60,8 +69,9 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
     const { body, base64Encoded } = await cdp
       .send('Network.getResponseBody', { requestId }, sessionId)
       .catch(() => ({ body: '' }));
-    if (!body) seen.unread += 1;
-    else if (CUT.test(base64Encoded ? Buffer.from(body, 'base64').toString('latin1') : body))
+    if (!body) return;
+    known += 1;
+    if (CUT.test(base64Encoded ? Buffer.from(body, 'base64').toString('latin1') : body))
       seen.cut += 1;
   };
 
@@ -72,6 +82,7 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
     });
     await Promise.race([Promise.all(reading), late]);
     clearTimeout(timer);
+    seen.unread = seen.calls - known;
   };
 
   const answered = (event) => {
@@ -92,7 +103,8 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
     if (ours && (responseStatusCode || responseErrorReason)) return answered(event);
     if (ours && request.method === 'POST') {
       const body = await bodyOf(cdp, params, sessions.get(networkId));
-      const reason = refusal(modelOf(request.url), body?.length ?? null);
+      const call = body && parsed(body);
+      const reason = refusal(modelOf(request.url), body?.length ?? null, call !== null);
       if (reason) {
         stop(reason);
         return cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
@@ -100,7 +112,7 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
       asked.add(networkId);
       seen.calls += 1;
       seen.bytes += body.length;
-      if (!forward) return pass(params, { postData: shortened(body) });
+      if (!forward) return pass(params, { postData: shortened(call) });
     }
     return forward ? forward(event) : pass(params);
   };
