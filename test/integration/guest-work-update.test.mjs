@@ -20,9 +20,9 @@ import {
 } from './guest-work-fixture.mjs';
 
 const BEFORE = {
-  version: '10.16.14',
+  version: '10.16.15',
   integrity:
-    'sha512-9h1IDXmtvbDsAOiVXMlUHHyKU4l/oWxzNCIo0+QvPqTeX0TvTmb1w3ZKX4f5hdODA4IuQ78aHujKtVIBUMpmBQ==',
+    'sha512-bsdJfRVKssTEFkOOnkETMAbDDGWtQEQ6r5S6t0aErssw3nWfcZoC0Fcl94Bt8sVx943edvsaQoJpII/dXQHY5g==',
 };
 const AT = '/packages/agent';
 const NAME = '@ai-ecoverse/slicc-agent';
