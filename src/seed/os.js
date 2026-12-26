@@ -142,6 +142,7 @@ import {
   createOs,
   createTabs,
   followKernel,
+  giving,
   joinSwitchboard,
   localBoard,
   supported,
@@ -698,15 +699,11 @@ async function followerShell(link, meta, stream) {
   }
 }
 
-async function give(from, names) {
-  return {
-    kernel: names.includes('kernel')
-      ? await kernel.connect({ tag: terminalTag(from), requests: 'attach' })
-      : null,
-    agent: names.includes('agent') && owner ? await owner.port() : null,
-    os: names.includes('os') ? serving.open() : null,
-  };
-}
+const give = giving({
+  kernel: (from) => kernel.connect({ tag: terminalTag(from), requests: 'attach' }),
+  agent: () => owner?.port() ?? null,
+  os: () => serving.open(),
+});
 
 function announce(agentAt) {
   mine = { ...mine, agent: agentAt, run: mine.run + 1 };
