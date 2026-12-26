@@ -13,6 +13,7 @@ import { memoryStorage } from './crest-folders-fixture.mjs';
 import { PEOPLE, rightsKernel } from './security-rights-fixture.mjs';
 
 const FORBIDDEN = "SLICC doesn't let this user do that";
+const NO_DREAM = "A dream can't do that in SLICC.";
 const NO_GUEST = "Programs a guest starts can't do that in SLICC.";
 const NO_INTERNET = "Programs a guest starts can't go online in SLICC.";
 const CAPTURES = ['capture.screen', 'capture.camera', 'audio.record'];
@@ -62,7 +63,8 @@ function expected(who, kinds) {
         kinds.filter((kind) => CAPTURES.includes(kind)).map((kind) => [kind, /^answered$/])
       ),
     };
-  return refusals([...asked, ...Object.keys(ONLINE)], FORBIDDEN);
+  const why = who === 'a dream' ? NO_DREAM : FORBIDDEN;
+  return refusals([...asked, ...Object.keys(ONLINE)], why);
 }
 
 async function gets(run, who, kinds, want) {
@@ -75,7 +77,7 @@ async function gets(run, who, kinds, want) {
     assert.match(got[what], pattern, `${what} for ${who}`);
 }
 
-test('root, cones, scoops and other users get everything SLICC offers a program, an agent process SLICC can’t identify gets only the network, a guest’s program gets only captures, and a reserved name or tag gets nothing', async (t) => {
+test('root, cones, scoops and other users get everything SLICC offers a program, an agent process SLICC can’t identify gets only the network, a guest’s program gets only captures, and a dream, a reserved name or a wrong tag gets nothing', async (t) => {
   const kinds = RIGHTS.root.may.requests;
   for (const kind of [...Object.keys(KINDS), ...Object.keys(LEASE_KINDS)])
     assert.ok(kinds.includes(kind), kind);
@@ -144,7 +146,7 @@ test('UDP and a program’s mounts go by the caller the kernel names', async (t)
     assert.deepEqual(await Promise.all(mounts), Array(4).fill(free), who);
     if (free) (await opened).close();
     else {
-      const message = CAPTURING.includes(who) ? NO_INTERNET : FORBIDDEN;
+      const message = { 'a guest': NO_INTERNET, 'a dream': NO_DREAM }[who] ?? FORBIDDEN;
       await assert.rejects(opened, { code: 'ENETUNREACH', message }, who);
     }
   }

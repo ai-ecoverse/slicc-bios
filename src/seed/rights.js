@@ -1,3 +1,4 @@
+import { dreamAgent } from './dreams.js';
 import { guestAgent, RESERVED } from './guests.js';
 import { agentsIn, labelsOf } from './tags.js';
 import { agentFor, connectionLabel, UNIDENTIFIED, userOf } from './users.js';
@@ -54,6 +55,7 @@ export const RIGHTS = {
     refusal: "Programs a guest starts can't do that in SLICC.",
     offline: "Programs a guest starts can't go online in SLICC.",
   },
+  dream: { may: {}, refusal: "A dream can't do that in SLICC." },
   reserved: { may: {} },
 };
 
@@ -66,9 +68,11 @@ const NETWORK = ['http', 'dial', 'udp', 'websocket'];
 function setApart(user, stamp) {
   const agents = agentsIn(stamp);
   if (!RESERVED.test(user) && !agents.some((id) => /^(dream|guest):/.test(id))) return null;
-  const own = guestAgent(user);
+  const dream = dreamAgent(user);
+  const own = dream ?? guestAgent(user);
   const fits = own && agents.length > 0 && agents.every((id) => id === own) && labelsOf(stamp);
-  return fits ? 'guest' : 'reserved';
+  if (!fits) return 'reserved';
+  return dream ? 'dream' : 'guest';
 }
 
 function kindOf(stamp) {

@@ -313,6 +313,7 @@ await step('seed', async () => {
     'clipboard.js',
     'cutover.js',
     'denials.js',
+    'dreams.js',
     'durable.js',
     'entry.js',
     'exits.js',
