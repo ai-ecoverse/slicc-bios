@@ -4,11 +4,11 @@
   "description": "Packages the BIOS installs from npm into OPFS, pinned by package-lock.json and pnpm-lock.yaml",
   "dependencies": {
     "@ai-ecoverse/slicc-audio": "1.2.1",
-    "@ai-ecoverse/slicc-browsers": "1.85.1",
+    "@ai-ecoverse/slicc-browsers": "1.85.2",
     "@ai-ecoverse/slicc-capture": "1.5.2",
     "@ai-ecoverse/slicc-devices": "1.7.3",
     "@ai-ecoverse/slicc-kernel": "1.224.1",
-    "@ai-ecoverse/slicc-spectrum": "2.41.1",
+    "@ai-ecoverse/slicc-spectrum": "2.41.3",
     "@ai-ecoverse/slicc-webcomponents": "1.1.1",
     "@ai-ecoverse/wasi-fnox": "1.54.0-1",
     "@ai-ecoverse/wasi-pnpm": "12.31.0-1",

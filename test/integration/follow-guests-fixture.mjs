@@ -92,12 +92,36 @@ export function script(words, id, command, answer) {
   NEXT[id] = () => spoken(answer);
 }
 
+export function plan(words, id, steps, answer) {
+  const step = (at) => (at < steps.length ? uses(`${id}-${at}`, ...steps[at]) : spoken(answer));
+  scripts.set(words, () => step(0));
+  for (const at of steps.keys()) NEXT[`${id}-${at}`] = () => step(at + 1);
+}
+
+const LABELS = [
+  ['Give this chat a title', 'Street party on 14 June'],
+  ['Label this group', 'Working in the guest’s folder'],
+  ['edit: ', 'Correcting the lemonade'],
+  ['write: {"content":"Item,', 'Writing the shopping list'],
+  ['write: {"path":"shopping', 'Writing the shopping list'],
+  ['write: ', 'Writing it down'],
+  ['budget.md', 'Reading the budget'],
+  ['shopping-list.csv', 'Reading the list once more'],
+  ['read: ', 'Reading it once more'],
+];
+
+function labelled({ content }) {
+  const text = content.map((item) => item.text ?? '').join(' ');
+  return LABELS.find(([words]) => text.includes(words))?.[1];
+}
+
 const lastTurn = (body) => {
   try {
     const sent = JSON.parse(body.toString());
+    const from = sent.messages.findLastIndex(({ role }) => role === 'assistant') + 1;
     return {
       tools: !!sent.toolConfig?.tools?.length,
-      content: sent.messages?.at(-1)?.content ?? [],
+      content: sent.messages.slice(from).flatMap(({ content }) => content),
     };
   } catch {
     return { tools: false, content: [] };
@@ -134,6 +158,8 @@ const llm = await fakeLlm(owners.cdp, {
       return { status: 404, headers: [], body: Buffer.alloc(0) };
     asked.push(body.toString());
     const turn = lastTurn(body);
+    const label = turn.tools ? null : labelled(turn);
+    if (label) return { status: 200, headers: EVENTS, body: spoken(label) };
     const says = (text) => turn.content.some((item) => item.text?.includes(text));
     const result = turn.content.find((item) => item.toolResult)?.toolResult?.toolUseId;
     if (NEXT[result]) return { status: 200, headers: EVENTS, body: NEXT[result]() };
@@ -204,7 +230,7 @@ export function deep() {
   };
 }
 
-export async function startPair(t, { init } = {}) {
+export async function startPair(t, { init, files = {}, prepare } = {}) {
   const hub = await startHub();
   t.after(() => hub.close());
   const owner = await owners.page(t);
@@ -216,10 +242,12 @@ export async function startPair(t, { init } = {}) {
     globalThis.sliccKernelDebug = true;
   });
   if (init) await owner.init(init);
+  for (const [path, body] of Object.entries(files)) owners.overrides.set(path, body);
   await guest.init(deep);
   await owner.goto('/');
   await ready(owner);
   await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
+  await prepare?.(owner);
   await owner.reload();
   await ready(owner);
   await guest.goto('/');

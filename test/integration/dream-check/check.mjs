@@ -13,7 +13,17 @@ import {
 import { attach, CLI } from '../cli.mjs';
 import { buildOf, LIVE, servedCommit } from './address.mjs';
 import { MODEL } from './meter.mjs';
-import { compared, hash, isHidden, notes, restoring, savedFolders } from './notes.mjs';
+import {
+  compared,
+  hash,
+  isHidden,
+  misplaced,
+  notes,
+  placed,
+  restoring,
+  SAID,
+  savedFolders,
+} from './notes.mjs';
 
 const MINUTE = 60_000;
 const BEDROCK = 'amazon-bedrock';
@@ -22,8 +32,7 @@ const HOME = { name: 'home', root: '/home/cone/notes', theme: 'garden' };
 const LAPTOP = { name: 'laptop', root: '/mnt/laptop/notes', theme: 'harbour' };
 const TOLD = [
   'I only tell you a few things, so answer with one word and use no tool.',
-  'The tomato moved from the north bed to the glasshouse this week.',
-  'Hedda now answers the phone until ten.',
+  ...SAID.map(({ text }) => text),
 ].join(' ');
 const LIST = [
   'shopt -s globstar nullglob dotglob',
@@ -232,7 +241,7 @@ export async function check({
   say,
   report,
 }) {
-  const { problems, dreams, files } = report;
+  const { problems, dreams, facts, files } = report;
   const origin = new URL(address).origin;
   const known = { address, commit, say };
   const states = {};
@@ -273,6 +282,13 @@ export async function check({
     say(`${base.root}: ${last.state} after ${seconds} s, ${JSON.stringify(counts)}`);
     return last;
   };
+  const place = (base) => {
+    const { state } = dreams.findLast(({ root }) => root === base.root);
+    if (state !== 'done') return;
+    const found = placed({ before: base.first, after: states[base.root] });
+    problems.push(...misplaced(base.root, base.theme, found));
+    for (const { text, paths } of found) facts.push({ root: base.root, text, paths });
+  };
   const restore = async (base) => {
     const { listing: text, dir, path, text: old } = base.restore ?? {};
     const command = dir && restoring(text, { dir, root: base.root, path });
@@ -296,7 +312,7 @@ export async function check({
   if (kind === 'long')
     bases.push({ ...LAPTOP, saved: [], ...(await laptop(page, notes(LAPTOP.theme))) });
   try {
-    for (const base of bases) await keep(base, 'before');
+    for (const base of bases) base.first = await keep(base, 'before');
     await listsAccount(page, BEDROCK);
     await up(page, known);
     await connectAccount(page, BEDROCK, key);
@@ -334,6 +350,7 @@ export async function check({
       }
       await again(own);
     }
+    for (const base of bases) place(base);
     for (const base of bases) await restore(base);
   } finally {
     for (const base of bases) base.end?.();

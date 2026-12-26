@@ -12,8 +12,8 @@ importers:
         specifier: 1.2.1
         version: 1.2.1
       '@ai-ecoverse/slicc-browsers':
-        specifier: 1.85.1
-        version: 1.85.1(ws@8.22.0)
+        specifier: 1.85.2
+        version: 1.85.2(ws@8.22.0)
       '@ai-ecoverse/slicc-capture':
         specifier: 1.5.2
         version: 1.5.2
@@ -24,8 +24,8 @@ importers:
         specifier: 1.224.1
         version: 1.224.1
       '@ai-ecoverse/slicc-spectrum':
-        specifier: 2.41.1
-        version: 2.41.1
+        specifier: 2.41.3
+        version: 2.41.3
       '@ai-ecoverse/slicc-webcomponents':
         specifier: 1.1.1
         version: 1.1.1
@@ -55,8 +55,8 @@ packages:
     engines: {node: '>=24', slicc-kernel: '>=1.153.0'}
     hasBin: true
 
-  '@ai-ecoverse/slicc-browsers@1.85.1':
-    resolution: {integrity: sha512-2J9FN1/Uu4v7vyMndqy1QaHQYEUPfxnvjcvq2LtjJjT5imr304IzSnsCN9J6jkidRtiLEWtzFp3S8EaeywQg8g==}
+  '@ai-ecoverse/slicc-browsers@1.85.2':
+    resolution: {integrity: sha512-o4gvkX+o9Ui3oCiYrDuXXjocyNX5NZhWI58VTXk0YP0vgAINDKR4ZXFDIEEswmsDxuw85wwiEGc5drHsopr79A==}
     engines: {node: '>=24.20'}
     peerDependencies:
       ws: ^8.0.0
@@ -120,8 +120,8 @@ packages:
       webgpu:
         optional: true
 
-  '@ai-ecoverse/slicc-spectrum@2.41.1':
-    resolution: {integrity: sha512-bbMsblSG7fS80Q4jtaOgv2tgLGlpcHxhu4i8JLyR6AbeTUsWJznhQMv0FhWzw+jn7rDvdSl0SCbKUiuX+Tcppg==}
+  '@ai-ecoverse/slicc-spectrum@2.41.3':
+    resolution: {integrity: sha512-2rgbo1Q29oR5CHMTXP42o5j24G0AfJl4rpJh+VhGsyDFT9pUQf7yrNR3bnaXc3OLBDvPiWS9e5+nu+tmXpP1OQ==}
     engines: {node: '>=24'}
 
   '@ai-ecoverse/slicc-webcomponents@1.1.1':
@@ -276,7 +276,7 @@ snapshots:
       - utf-8-validate
       - webgpu
 
-  '@ai-ecoverse/slicc-browsers@1.85.1(ws@8.22.0)':
+  '@ai-ecoverse/slicc-browsers@1.85.2(ws@8.22.0)':
     optionalDependencies:
       ws: 8.22.0
 
@@ -304,7 +304,7 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@ai-ecoverse/slicc-spectrum@2.41.1': {}
+  '@ai-ecoverse/slicc-spectrum@2.41.3': {}
 
   '@ai-ecoverse/slicc-webcomponents@1.1.1': {}
 
