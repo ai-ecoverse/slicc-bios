@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { launch } from '@ai-ecoverse/slicc-shared-web/harness';
 import { page } from '../../../node_modules/@ai-ecoverse/slicc-shared-web/harness/page.mjs';
 import { check } from './check.mjs';
-import { LIMITS, MODEL, meter } from './meter.mjs';
+import { LIMITS, MODEL, meter, unseen } from './meter.mjs';
 import { FOLDER, publish, removed, summary, tell, workDir } from './report.mjs';
 import { secret } from './secret.mjs';
 
@@ -58,7 +58,7 @@ export async function run({
   const work = workDir();
   const temporary = env.TMPDIR;
   const started = new Date().toISOString();
-  let seen = { calls: 0, bytes: 0, statuses: {}, cut: 0, unread: 0 };
+  let seen = unseen();
   let chrome = null;
   let metered = null;
   mkdirSync(work, { recursive: true });
