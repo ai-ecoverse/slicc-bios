@@ -9,6 +9,7 @@ import { bounded } from './full-storage-security-fixture.mjs';
 import {
   GUEST,
   guestKernel,
+  NO_LISTS,
   OTHER,
   SEAT,
   SEATS,
@@ -45,7 +46,7 @@ function watching() {
 }
 
 async function started(t, { agent } = {}) {
-  const made = await guestKernel(t);
+  const made = await guestKernel(t, { without: NO_LISTS });
   const { kernel, requests, rootClient, seat } = made;
   for (const { user } of [WORK, OTHER_WORK]) {
     await seat({}, `${SEATS}/${user.slice('guest-'.length)}.json`);

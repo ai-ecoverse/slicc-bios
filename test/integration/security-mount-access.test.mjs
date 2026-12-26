@@ -8,31 +8,38 @@ import { memoryStorage } from './crest-folders-fixture.mjs';
 import { computer, GUEST, SPEC, USERS, WORK } from './security-mount-access-fixture.mjs';
 
 const CLOSED = { read: 'EACCES', list: 'EACCES', cd: 'EACCES', write: 'EACCES', change: 'EACCES' };
+const GONE = Object.fromEntries(Object.keys(CLOSED).map((name) => [name, 'ENOENT']));
+const KERNELS = {
+  'a kernel that limits a connection to folders': [true, GONE],
+  'an earlier kernel': [false, CLOSED],
+};
 const under = (target) => ({
   code: 'ENOTSUP',
   message: `Every user could open the folder at ${target}. Mount it under /mnt, which only agents can open.`,
 });
 
-test('a folder mounted under /mnt is open to agents only', async (t) => {
-  const { files, look, user, guest, through, source, share } = await computer(t, {
-    modes: { file: 0o666, folder: 0o777 },
-  });
-  await source.users.add(SPEC);
-  await share('/mnt/laptop/docs');
-  const client = await guest();
-  await files(['mkdir', '/usr/way', {}], ['symlink', '/mnt/laptop/docs', '/usr/way/docs']);
-  for (const folder of ['/mnt/laptop/docs', '/mnt/laptop/docs/deep', '/usr/way/docs']) {
-    assert.deepEqual(await look(through(client), folder), CLOSED, folder);
-    assert.deepEqual(await look(user('ada'), folder), CLOSED, folder);
-    for (const name of ['cone', 'cone-2', 'scoop-a']) {
-      const { list, ...got } = await look(user(name), folder);
-      const read = folder.endsWith('deep') ? 'deep' : 'linked';
-      assert.ok(list.includes('a.txt'), `${name}: ${list}`);
-      assert.deepEqual(got, { read, cd: '0', write: 'written', change: 'written' }, name);
-      await files(['writeFile', `${folder}/a.txt`, read]);
+for (const [name, [lists, closed]] of Object.entries(KERNELS))
+  test(`a folder mounted under /mnt is open to agents only, with ${name}`, async (t) => {
+    const { files, look, user, guest, through, source, share } = await computer(t, {
+      modes: { file: 0o666, folder: 0o777 },
+      lists,
+    });
+    await source.users.add(SPEC);
+    await share('/mnt/laptop/docs');
+    const client = await guest();
+    await files(['mkdir', '/usr/way', {}], ['symlink', '/mnt/laptop/docs', '/usr/way/docs']);
+    for (const folder of ['/mnt/laptop/docs', '/mnt/laptop/docs/deep', '/usr/way/docs']) {
+      assert.deepEqual(await look(through(client), folder), closed, folder);
+      assert.deepEqual(await look(user('ada'), folder), CLOSED, folder);
+      for (const name of ['cone', 'cone-2', 'scoop-a']) {
+        const { list, ...got } = await look(user(name), folder);
+        const read = folder.endsWith('deep') ? 'deep' : 'linked';
+        assert.ok(list.includes('a.txt'), `${name}: ${list}`);
+        assert.deepEqual(got, { read, cd: '0', write: 'written', change: 'written' }, name);
+        await files(['writeFile', `${folder}/a.txt`, read]);
+      }
     }
-  }
-});
+  });
 
 test('a computer’s file modes still decide what agents may do in its folder', async (t) => {
   const { look, user, share } = await computer(t);

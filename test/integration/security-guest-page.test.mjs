@@ -42,6 +42,7 @@ async function asGuest({ user, agentId, seat, kernelModule, agent }) {
   said.who = await run('id -un && echo hi > ~/note && stat -c %a ~ ~/note');
   said.sudo = await run('sudo -n true');
   said.offline = window.probeKernel.supports('connect-network-false');
+  said.lists = window.probeKernel.supports('connect-folders');
   said.web = await run('curl -sS -w " %{http_code}" https://example.com/');
   said.stores = await window.probeKernel.users.quota(user);
   const start = performance.now();
@@ -63,12 +64,11 @@ async function asGuest({ user, agentId, seat, kernelModule, agent }) {
 
   const until = async (check) => {
     const from = performance.now();
-    while (!(await check()) && performance.now() - from < 20_000)
+    while (!check() && performance.now() - from < 20_000)
       await new Promise((resolve) => setTimeout(resolve, 10));
-    return Math.round(performance.now() - from);
   };
   const loop =
-    'echo on; n=0; until [ -e ~/stop ]; do { read -r x < /late/x; } 2>/dev/null && n=$((n + 1)); done; echo $n';
+    'echo on; n=0; last=; while :; do [ -e ~/stop ] && last=1; { read -r x < /late/x; } 2>/dev/null && n=$((n + 1)); [ -n "$last" ] && break; done; echo $n';
   let read = '';
   const looping = await guest.spawn(['bash', '-c', loop], {
     cwd: home,
@@ -79,7 +79,7 @@ async function asGuest({ user, agentId, seat, kernelModule, agent }) {
   await until(() => read.includes('on'));
   const moved = 'mkdir /usr/late && echo x > /usr/late/x && mv /usr/late /late';
   said.moved = await root.run(['bash', '-c', moved], { cwd: '/' });
-  said.lateMs = await until(async () => ((await root.fs.stat('/late')).mode & 0o7777) === 0o705);
+  said.lateMode = (await root.fs.stat('/late')).mode & 0o7777;
   said.late = await failed(guest.fs.readFile('/late/x'));
   await guest.fs.writeFile(`${home}/stop`, '');
   await looping.ended;
@@ -127,10 +127,10 @@ test('in the page, a guest’s programs run as their own kernel user without sud
     [said.temporary.stdout, said.temporary.stderr],
     [`/var/guests/${GUEST}/tmp\n`, '']
   );
-  assert.deepEqual(said.outside, Array(5).fill('EACCES'));
+  assert.deepEqual(said.outside, ['ENOENT', 'ENOENT', 'EACCES', 'ENOENT', 'EACCES']);
   assert.deepEqual([said.mine, said.stored, said.theirs], ['mine', 'EPERM', 'EACCES']);
   assert.equal(said.moved.status, 0, said.moved.stderr);
-  console.log(`a folder moved into /: ${said.lateReads} reads, closed after ${said.lateMs} ms`);
-  assert.equal(said.late, 'EACCES', `${said.lateReads} reads in ${said.lateMs} ms`);
+  assert.equal(said.lists, true);
+  assert.deepEqual([said.late, said.lateReads, said.lateMode], ['ENOENT', '0', 0o755]);
   assert.deepEqual(page.errors, []);
 });

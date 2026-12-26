@@ -603,8 +603,8 @@ const LIMITS = [
   /sudo is turned off for this connection\nsudo=[1-9]/,
   /crontab: not allowed[^\n]*\ncrontab=[1-9]/,
   /3128: Network unreachable\nnet=[1-9]/,
-  /'\/mnt': Permission denied\nmnt=[1-9]/,
-  /gift\.txt: Permission denied\ncat=[1-9]/,
+  /'\/mnt': No such file or directory\nmnt=[1-9]/,
+  /gift\.txt: No such file or directory\ncat=[1-9]/,
 ];
 
 export async function guestWorks({ cone, guest, owner }) {
