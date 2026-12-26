@@ -470,6 +470,39 @@ export async function guardHost(
     const linkBindingRecorder = new Function(`return (${sources.bindingProof})`)();
     const attachRecorder = new Function(`return (${sources.attach})`)();
     const { guardProtected } = await import(new URL('guard.js', location.href).href);
+    const { Startup } = await import(new URL('guard-startup.js', location.href).href);
+    const wrap = (method, describe) => {
+      const real = Startup.prototype[method];
+      Startup.prototype[method] = function (...args) {
+        const out = real.apply(this, args);
+        const said = describe.call(this, out, ...args);
+        if (said) globalThis.guardProbe?.(`${method} ${JSON.stringify(said)}`);
+        return out;
+      };
+    };
+    wrap('observed', function (out, session, params) {
+      const doc = this.live
+        .get(this.g.guardians.get(session?.targetId))
+        ?.get(params.executionContextId);
+      return {
+        out: Boolean(out),
+        session: Boolean(session),
+        doc: Boolean(doc),
+        receipt: Boolean(session?.startup?.bindings.get(params.name)?.copies.get(doc)),
+        published: Boolean(doc) && session?.published?.get(doc.ctx.id) === doc.ctx.uniqueId,
+        ctx: params.executionContextId,
+      };
+    });
+    wrap('event', (out, session, message, at) => ({ out: Boolean(out), at: Boolean(at) }));
+    wrap('published', (out, session, { method, params }) =>
+      method === 'Runtime.executionContextCreated'
+        ? {
+            ctx: params.context.id,
+            name: params.context.name,
+            main: params.context.auxData?.isDefault,
+          }
+        : null
+    );
     const { devtoolsConnection, extensionConnection } = await import(
       new URL('cdp.js', location.href).href
     );
@@ -533,7 +566,11 @@ export async function guardHost(
             ])
           );
         const p = message.params ?? {};
-        if (/^(?:Page.loadEventFired|Runtime.bindingCalled)$/.test(message.method))
+        if (
+          /^(?:Page.loadEventFired|Runtime.bindingCalled|Runtime.executionContextCreated)$/.test(
+            message.method
+          )
+        )
           void window.guardTransport(JSON.stringify([row, { probe: message.method }]));
         const hop =
           (message.method === 'Network.responseReceivedExtraInfo' &&
@@ -768,6 +805,9 @@ export async function guardHost(
           capture,
           history && path === 'link' ? linkBindingRecorder() : undefined
         );
+        globalThis.guardProbe = (said) => {
+          void window.guardTransport(JSON.stringify([row, { probe: `guard ${said}` }]));
+        };
         const { tabs, route, frames } = path === 'link' ? link : routes[path]();
         void window.guardFrames(
           JSON.stringify([
@@ -1523,7 +1563,7 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         const rows = [];
         const binding = rest.filter((v) => v.id === 'E2.binding');
         const { spawn } = await import('node:child_process');
-        for (const burners of [0, 8]) {
+        for (const burners of [24, 60]) {
           process.stdout.write(`PROBE burners ${burners}\n`);
           const busy = Array.from({ length: burners }, () =>
             spawn(process.execPath, ['-e', 'for (;;) {}'])
