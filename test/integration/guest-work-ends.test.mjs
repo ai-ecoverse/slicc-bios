@@ -29,7 +29,7 @@ const ENDS = {
 };
 const AFTER = 'The rain plan is ready.';
 const CRASHED =
-  "SLICC ended while one of this guest's programs was running, so each step needs approval again.";
+  "SLICC stopped unexpectedly while one of this guest's programs was running, so each step needs approval again.";
 
 for (const [name, [words, answer]] of Object.entries(ENDS))
   plan(
