@@ -15,8 +15,8 @@ importers:
         specifier: 1.85.1
         version: 1.85.1(ws@8.22.0)
       '@ai-ecoverse/slicc-capture':
-        specifier: 1.5.1
-        version: 1.5.1
+        specifier: 1.5.2
+        version: 1.5.2
       '@ai-ecoverse/slicc-devices':
         specifier: 1.7.3
         version: 1.7.3
@@ -64,8 +64,8 @@ packages:
       ws:
         optional: true
 
-  '@ai-ecoverse/slicc-capture@1.5.1':
-    resolution: {integrity: sha512-4uGXN3YJ2LRWGW+94B8oKmpECsNtL4/ln6hrNdZROHBi/T/k74PCzmeUhsbjd2kLDJC7QINHO5FxF5dbSw3mnA==}
+  '@ai-ecoverse/slicc-capture@1.5.2':
+    resolution: {integrity: sha512-RbuiP8h85+CJnGQ69ca7k7o6IPDicj4frtlDabwAmXUn/1t95wk/f9HiIzPWoxZxrHXnOkm15yyhomCeOt3Efw==}
     engines: {node: '>=24', slicc-kernel: '>=1.153.0'}
     hasBin: true
 
@@ -280,7 +280,7 @@ snapshots:
     optionalDependencies:
       ws: 8.22.0
 
-  '@ai-ecoverse/slicc-capture@1.5.1': {}
+  '@ai-ecoverse/slicc-capture@1.5.2': {}
 
   '@ai-ecoverse/slicc-devices@1.7.3':
     dependencies:
