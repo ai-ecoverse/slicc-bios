@@ -1,4 +1,4 @@
-import { asksForDream, dreamAgent, dreamsOpen, dreamUsers, isDream } from './dreams.js';
+import { asksForDream, dreamAgent, dreamUsers, isDream } from './dreams.js';
 import { asksForGuest, demote, guestAgent, guestUsers, RESERVED, refused } from './guests.js';
 import { production } from './site.js';
 import { agentTag, tagsOf } from './tags.js';
@@ -93,9 +93,7 @@ function spec({ name, home, groups: asked = [], umask, homeGroup, homeMode }) {
 export function kernelSource(kernel, requests, attach, options = {}) {
   const guests = guestUsers({ kernel, requests, attach, privileged, ...options });
   const { supports, closed } = guests;
-  const dreams = dreamsOpen
-    ? dreamUsers({ kernel, attach, privileged, ready: guests.ready })
-    : null;
+  const dreams = dreamUsers({ kernel, attach, privileged, ready: guests.ready });
   const bound = requests ? { requests } : {};
   const connect = (options) => {
     if (options === undefined || options === null || !('user' in options))
@@ -104,7 +102,7 @@ export function kernelSource(kernel, requests, attach, options = {}) {
     if (typeof user !== 'string')
       throw refused(`${agentId ?? 'an agent'} as a kernel user that isn't a name`);
     if (asksForGuest(options)) return guests.connect(options);
-    if (dreams && asksForDream(options)) return dreams.connect(options);
+    if (asksForDream(options)) return dreams.connect(options);
     if (RESERVED.test(user) || !agentId || agentFor(user) !== agentId) {
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     }
@@ -125,8 +123,7 @@ export function kernelSource(kernel, requests, attach, options = {}) {
     users: {
       mode: users.mode,
       add: async (asked) => {
-        if (RESERVED.test(asked.name))
-          return (dreams && isDream(asked.name) ? dreams : guests).add(asked);
+        if (RESERVED.test(asked.name)) return (isDream(asked.name) ? dreams : guests).add(asked);
         const added = await users.add(spec(asked));
         await shareMounts(asked.name);
         return added;

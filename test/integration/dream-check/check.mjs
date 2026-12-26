@@ -11,7 +11,7 @@ import {
   vaultReady,
 } from '../bios.mjs';
 import { attach, CLI } from '../cli.mjs';
-import { buildOf, LIVE, servedCommit } from './address.mjs';
+import { buildOf, servedCommit } from './address.mjs';
 import { MODEL } from './meter.mjs';
 import {
   compared,
@@ -242,7 +242,6 @@ export async function check({
   report,
 }) {
   const { problems, dreams, facts, files } = report;
-  const origin = new URL(address).origin;
   const known = { address, commit, say };
   const states = {};
   const bases = [];
@@ -301,10 +300,6 @@ export async function check({
   };
 
   await page.init(helpers);
-  if (LIVE.includes(address))
-    await page.init(
-      `() => { if (location.origin === ${JSON.stringify(origin)}) localStorage.setItem('slicc-os.dreams', 'check'); }`
-    );
   await page.goto(address);
   await up(page, known);
   const days = kind === 'long' ? DAYS : 0;

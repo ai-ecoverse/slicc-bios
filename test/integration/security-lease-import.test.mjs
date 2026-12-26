@@ -42,7 +42,7 @@ const adjacency = {
   rights: 'dreams guests tags users',
   secrets: 'rights tags users',
   users: 'dreams guests site tags',
-  dreams: 'guests mount-access site tags',
+  dreams: 'guests mount-access tags',
   guests: 'guest-folders guest-homes guest-list guest-watch mount-access tags',
   'guest-list': 'guest-folders guest-homes mount-access',
   'guest-watch': 'guest-folders tags',
