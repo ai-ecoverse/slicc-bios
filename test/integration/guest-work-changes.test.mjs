@@ -124,7 +124,7 @@ test('work without asking ends for a request once the owner joins it, from the n
     state: 'held',
     on: true,
     disabled: false,
-    text: 'Your guest policy doesn’t allow work without asking.'.replace('’', "'"),
+    text: "Paused. Your guest policy doesn't allow work without asking.",
     again: null,
   });
   await shot(owner, 'row-policy', { show: 'network', target: 'section[data-guests]' });

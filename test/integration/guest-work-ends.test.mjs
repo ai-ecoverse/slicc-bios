@@ -123,7 +123,7 @@ async function agrees(t, owner, name) {
     state: 'held',
     on: true,
     disabled: false,
-    text: CRASHED,
+    text: `Paused. ${CRASHED}`,
     again: 'Go on without asking',
   });
   await shot(owner, `row-held-${name}`, { show: 'network', target: 'section[data-guests]' });
