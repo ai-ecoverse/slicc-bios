@@ -368,6 +368,7 @@ export async function guardHost(
   await seven.expose('guardEvent', ([row, text]) => rows.get(row)?.push(JSON.parse(text)));
   await seven.expose('guardTransport', ([row, message]) => {
     const record = rows.get(row);
+    if (message.probe) return record?.push({ method: `raw ${message.probe}` });
     if (record?.clientEvents) message.clientIndex = record.clientEvents.length;
     record?.transportEvents.push(message);
   });
@@ -532,6 +533,8 @@ export async function guardHost(
             ])
           );
         const p = message.params ?? {};
+        if (/^(?:Page.loadEventFired|Runtime.bindingCalled)$/.test(message.method))
+          void window.guardTransport(JSON.stringify([row, { probe: message.method }]));
         const hop =
           (message.method === 'Network.responseReceivedExtraInfo' &&
             p.statusCode >= 300 &&
@@ -1028,6 +1031,8 @@ export async function guardHost(
       },
       send: async (method, params = {}, sessionId) => {
         const sent = Date.now();
+        if (method === 'Target.disposeBrowserContext')
+          await new Promise((resolve) => setTimeout(resolve, 3000));
         const answer = await seven.evaluate(
           ([row, method, params, sessionId, wait]) =>
             window.guards.send(row, method, params, sessionId ?? undefined, wait),
@@ -1516,8 +1521,24 @@ export function shared(path, { variants, except = [], group, part = [1, 1] }, te
         );
         const rest = selection.vectors.filter((v) => !history.includes(v) && !touched.includes(v));
         const rows = [];
+        const binding = rest.filter((v) => v.id === 'E2.binding');
+        const { spawn } = await import('node:child_process');
+        for (const burners of [0, 8]) {
+          process.stdout.write(`PROBE burners ${burners}\n`);
+          const busy = Array.from({ length: burners }, () =>
+            spawn(process.execPath, ['-e', 'for (;;) {}'])
+          );
+          for (let i = 0; i < 40 && binding.length; i++) {
+            commands.clear();
+            await execute(
+              { ...selection, vectors: binding },
+              { ...options, parallel: width, capabilities: declared }
+            );
+          }
+          for (const child of busy) child.kill();
+        }
         for (const [vectors, capabilities] of [
-          [rest, declared],
+          [binding, declared],
           [history, { ...declared, clientStartupScripts: true }],
           [touched, { ...declared, touchedTabsStayOrdinary: true }],
         ]) {
