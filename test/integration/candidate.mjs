@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import manifest from '../../package.json' with { type: 'json' };
 
 const NAME = '@ai-ecoverse/slicc-agent';
-const BASE = '10.16.15';
+const BASE = '10.16.18';
 const VERSION = manifest.devDependencies[NAME];
 const REGISTRY = `https://registry.npmjs.org/${NAME}`;
 const FILE = new URL(`fixtures/candidate/slicc-agent-${VERSION}.tgz`, import.meta.url);
