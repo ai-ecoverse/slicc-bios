@@ -44,6 +44,9 @@ async function asked(without) {
     work: await said(() => source.connect({ user: LEFT, agentId: LEFT.replace('-', ':') })),
     reads: await said(() => source.connect({ user: 'cone', agentId: `dream:${ID}:reads` })),
     guest: await said(() => source.users.add(SPEC)),
+    noAgent: await said(() => source.connect({ user: LEFT, agentId: null })),
+    noAgentId: await said(() => source.connect({ user: LEFT })),
+    noAgentAsRoot: await said(() => source.connect({ user: 'root', agentId: null })),
   };
 }
 

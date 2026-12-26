@@ -105,7 +105,7 @@ export function kernelSource(kernel, requests, attach, options = {}) {
       throw refused(`${agentId ?? 'an agent'} as a kernel user that isn't a name`);
     if (asksForGuest(options)) return guests.connect(options);
     if (dreams && asksForDream(options)) return dreams.connect(options);
-    if (agentFor(user) !== agentId) {
+    if (RESERVED.test(user) || !agentId || agentFor(user) !== agentId) {
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
     }
     return kernel.connect({ user, tag: agentTag(agentId), ...bound });

@@ -11,6 +11,11 @@ const REFUSED = {
   work: 'dream:abcdef0123 as the kernel user dream-abcdef0123',
   reads: 'dream:0123456789:reads as the kernel user cone',
 };
+const UNNAMED = {
+  noAgent: 'an agent as the kernel user dream-abcdef0123',
+  noAgentId: 'an agent as the kernel user dream-abcdef0123',
+  noAgentAsRoot: 'an agent as the kernel user root',
+};
 const SAME = 'slicc-agent warns a cone once for each text, so the text stays the released one';
 
 async function at(page) {
@@ -38,6 +43,9 @@ for (const [what, page, open] of [
       } else
         for (const said of [full, lacking])
           assert.equal(said[call], `EPERM: bios refuses ${text}`, SAME);
+    for (const [call, text] of Object.entries(UNNAMED))
+      for (const said of [full, lacking])
+        assert.equal(said[call], `EPERM: bios refuses ${text}`, call);
     for (const { groups, guest } of [full, lacking])
       assert.deepEqual([groups, guest], [['users'], 'yes']);
     assert.ok(reads <= 1, `storage was read ${reads} times`);
