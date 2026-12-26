@@ -65,9 +65,9 @@ jobs:
       PIPELINE_RELEASE_SECRET_1: ${{ secrets.PIPELINE_RELEASE_SECRET_1 }}
     with:
       node-version: ">=26.13.0 <27"
-      test: npm run test:lane -- 'test/integration/{guest-work,guest-work-changes,guest-work-ends,guest-work-update}.test.mjs'
-      test-glob: test/integration/{guest-work,guest-work-changes,guest-work-ends,guest-work-update}.test.mjs
-      shards: 4
+      test: npm run test:lane -- 'test/integration/{guest-work,guest-work-changes,guest-work-ends,guest-work-reasons,guest-work-update}.test.mjs'
+      test-glob: test/integration/{guest-work,guest-work-changes,guest-work-ends,guest-work-reasons,guest-work-update}.test.mjs
+      shards: 5
       test-concurrency: 3
       test-solo: test/integration/capture*.test.mjs
       timeout-minutes: 90

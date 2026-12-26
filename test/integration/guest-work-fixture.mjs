@@ -100,8 +100,9 @@ export async function invites({ guest, owner }, { work = true, shots } = {}) {
   return { offered, chosen };
 }
 
-export async function pair(t, options = {}) {
-  const pages = await startPair(t, { ...options, init: marks });
+export async function pair(t, { hooks, before, ...options } = {}) {
+  const scripts = [before, hooks, marks].filter(Boolean).map((script) => `(${script})();`);
+  const pages = await startPair(t, { ...options, init: `() => { ${scripts.join('\n')} }` });
   await pages.guest.init(marks);
   return pages;
 }
