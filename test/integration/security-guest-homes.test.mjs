@@ -8,6 +8,7 @@ import { BEFORE, exists, NOW, OLDER, refuses, started } from './security-guest-h
 import {
   GUEST,
   guestKernel,
+  NO_LISTS,
   OTHER,
   READING,
   SEATS,
@@ -48,8 +49,8 @@ test('at a start, a guest’s folder moves from /home to /var/guests with everyt
   assert.equal((await run(guest, ['variable', 'TMPDIR'])).stdout, `${NOW}/tmp`);
   const rights = JSON.parse((await run(guest, ['rights', '/home', '/var/guests'])).stdout);
   assert.deepEqual(rights, {
-    '/home': 'EACCES EACCES EACCES',
-    '/var/guests': 'EACCES ENOENT EACCES',
+    '/home': 'ENOENT ENOENT ENOENT',
+    '/var/guests': 'EACCES ENOENT ENOENT',
   });
   assert.deepEqual(await next.source.guests.closed(GUEST), CLOSED);
 
@@ -223,7 +224,7 @@ test('when the first start has no agent and no guest, /home is closed to guests 
     assert.deepEqual(await stat('/home'), [0, GUESTS_GID, mode], agent);
     if (agent === OLDER) continue;
     await rootClient.fs.writeFile('/home/note', 'text', { mode: 0o644 });
-    await assert.rejects(guest.fs.readText('/home/note'), { code: 'EACCES' });
+    await assert.rejects(guest.fs.readText('/home/note'), { code: 'ENOENT' });
     assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
   }
 });
@@ -254,11 +255,12 @@ test('an agent that is updated while SLICC runs keeps the folders where they are
   await source.connect({ ...WORK, user: OTHER, agentId: `guest:${key}` });
   assert.equal((await account()).home, BEFORE);
   assert.deepEqual(await stat('/home'), [0, GUESTS_GID, '715']);
-  assert.deepEqual(await source.guests.closed(OTHER), NOT_MOVED);
+  assert.deepEqual(await source.guests.closed(GUEST), NOT_MOVED);
+  assert.deepEqual(await source.guests.closed(OTHER), CLOSED);
 });
 
-test('SLICC tells the agent whether everything is closed to a guest, closes what is new, and answers for guests only', async (t) => {
-  const { files, restart, stat, kernel } = await started(t);
+test('SLICC tells the agent whether everything is closed to a guest, closes what is new on a kernel without lists, and answers for guests only', async (t) => {
+  const { files, restart, stat, kernel } = await started(t, { without: NO_LISTS });
   const { source } = await restart();
   assert.equal(source.supports('guests-closed'), true);
   assert.deepEqual(await source.guests.closed(GUEST), CLOSED);

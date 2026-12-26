@@ -41,6 +41,9 @@ const ends = ({ cut, unread }) => [
   ...(unread ? [`Whether the limit cut off ${answers(unread)} is unknown.`, ''] : []),
 ];
 
+const used = ({ calls, counted, tokens: { input, cacheRead, cacheWrite, output } }) =>
+  `Tokens of ${counted} of ${calls} answers: ${input} input, ${cacheRead} read from the cache, ${cacheWrite} written to it, ${output} output.`;
+
 export const alarm = (reasons) =>
   reasons.length ? `## ${REPLACE}\n\n${reasons.map((reason) => `- ${reason}\n`).join('')}` : '';
 
@@ -64,6 +67,8 @@ export function summary({
     `## Dreams with ${model}: ${problems.length || keyTrouble.length ? 'failed' : 'passed'}`,
     '',
     `${address} at ${commit}, ${kind}: ${seen.calls} of at most ${limits.calls} model calls, ${seen.bytes} of at most ${limits.bytes} bytes of requests.`,
+    '',
+    used(seen),
     '',
     ...ends(seen),
     ...(rows.length

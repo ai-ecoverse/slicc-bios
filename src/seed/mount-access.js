@@ -81,12 +81,14 @@ async function seen(kernel, isUser) {
   return { mounts, uids: users.map(({ uid }) => uid), gids, shared };
 }
 
-export async function openFolder(kernel, fs, user) {
+export async function openFolder(kernel, fs, user, near = null) {
   const coming = [...(expected.get(kernel) ?? [])];
   const found = await seen(kernel, (name) => name === user);
   for (const folder of [...coming, ...found.mounts])
-    if (folder.type !== 'tmpfs' && (await reachable(kernel, fs, folder, found)))
-      return openLine(kernel, await resolved(fs, folder.target));
+    if (folder.type !== 'tmpfs' && (near?.(folder) ?? true))
+      if (await reachable(kernel, fs, folder, found))
+        return openLine(kernel, await resolved(fs, folder.target));
+  if (near) return null;
   const mnt = await fs.exists('/mnt');
   return mnt && (await reachable(kernel, fs, { target: '/mnt/folder' }, found)) ? MNT_LINE : null;
 }

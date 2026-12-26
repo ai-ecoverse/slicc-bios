@@ -245,7 +245,7 @@ test('when SLICC can’t check the folders at a start, no guest connects', async
   const why = "SLICC couldn't check the guests' folders (no answer). Reload SLICC to try again.";
   const { client, warned } = await restart(READS_HOMES, { attach });
   assert.deepEqual(warned, [
-    "guests: SLICC couldn't make /run and /srv: no answer",
+    "guests: SLICC couldn't make /run, /srv and /etc/mtab: no answer",
     `guests: ${why}`,
   ]);
   await refuses(client(), why);

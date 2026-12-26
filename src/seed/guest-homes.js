@@ -7,6 +7,8 @@ import {
   homesSettled,
   inHome,
   isHomes,
+  LISTS,
+  MTAB,
   permissions,
   refusal,
   settleHomes,
@@ -41,9 +43,15 @@ async function lookAt(fs, name) {
   return { before, now, was, is };
 }
 
-function conflictOf({ name, uid, home }, { before, now, was, is }) {
-  if (![before, now].includes(home))
-    return `${name} has its home in ${shown(home)}, where SLICC keeps no guest's folder.`;
+export function oddHome({ name, home }) {
+  if (Object.values(placesOf(name)).includes(home)) return null;
+  return `${name} has its home in ${shown(home)}, where SLICC keeps no guest's folder.`;
+}
+
+function conflictOf(guest, { before, now, was, is }) {
+  const { name, uid } = guest;
+  const odd = oddHome(guest);
+  if (odd) return odd;
   if (was && is)
     return `The files of ${name} are in ${before} and in ${now}. Look into both, keep the folder with the newer files, remove the other one and reload SLICC.`;
   if (!was && !is)
@@ -176,10 +184,18 @@ const settleAll = (kernel, attach, { elsewhere, warn }) =>
     warn(`guests: ${why}`);
   });
 
+async function linkMounts(kernel, fs) {
+  if (kernel.supports?.(LISTS) !== true || (await statOf(fs, MTAB))) return;
+  await fs.symlink('/proc/mounts', MTAB);
+}
+
 async function makeEmpty(kernel, attach, warn) {
-  const make = ({ mkdir }) => Promise.all(EMPTY.map((path) => mkdir(path)));
+  const make = async (fs) => {
+    await Promise.all(EMPTY.map((path) => fs.mkdir(path)));
+    await linkMounts(kernel, fs);
+  };
   await asRoot(kernel, attach, make).catch(({ message }) =>
-    warn(`guests: SLICC couldn't make ${EMPTY.join(' and ')}: ${message}`)
+    warn(`guests: SLICC couldn't make ${EMPTY.join(', ')} and ${MTAB}: ${message}`)
   );
 }
 
@@ -221,15 +237,16 @@ export function checkMoved(kernel) {
   if (holds.has(kernel)) throw refusal(holds.get(kernel));
 }
 
-export async function checkHome(kernel, fs, guest, elsewhere) {
-  const { name, home } = guest;
+export function checkRecord(kernel, { name, home }, elsewhere) {
   const failed = failures.get(kernel)?.get(name);
   if (failed) throw refusal(failed);
-  if (!elsewhere) {
-    if (home.startsWith(`${HOMES}/`)) throw refusal(olderAgent(name));
-    return;
-  }
-  if (inHome(home) && !homesSettled(kernel)) return;
+  if (!elsewhere && home.startsWith(`${HOMES}/`)) throw refusal(olderAgent(name));
+}
+
+export async function checkHome(kernel, fs, guest, elsewhere) {
+  const { name, home } = guest;
+  checkRecord(kernel, guest, elsewhere);
+  if (!elsewhere || (inHome(home) && !homesSettled(kernel))) return;
   await checkParents(fs);
   const seen = await lookAt(fs, name);
   const why = conflictOf(guest, seen);

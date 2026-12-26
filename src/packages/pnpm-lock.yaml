@@ -21,8 +21,8 @@ importers:
         specifier: 1.7.3
         version: 1.7.3
       '@ai-ecoverse/slicc-kernel':
-        specifier: 1.223.1
-        version: 1.223.1
+        specifier: 1.224.0
+        version: 1.224.0
       '@ai-ecoverse/slicc-spectrum':
         specifier: 2.41.1
         version: 2.41.1
@@ -30,8 +30,8 @@ importers:
         specifier: 1.1.1
         version: 1.1.1
       '@ai-ecoverse/wasi-fnox':
-        specifier: 1.53.0-2
-        version: 1.53.0-2
+        specifier: 1.54.0-1
+        version: 1.54.0-1
       '@ai-ecoverse/wasi-pnpm':
         specifier: 12.30.1-1
         version: 12.30.1-1
@@ -73,8 +73,8 @@ packages:
     resolution: {integrity: sha512-JoxyyTRhoFI0Uw4VCaRQ20Np7VnZuWWlBsTI5B4FTfhyqsQ8vbgTNkCeTw9EZ0sSFS6iD/h5dbEY0VHeGRQGGw==}
     engines: {node: '>=24', slicc-kernel: '>=1.183.0'}
 
-  '@ai-ecoverse/slicc-kernel@1.223.1':
-    resolution: {integrity: sha512-T4fzsTGO54A6hkN0CmXbVv1ZwBBtojU9NbEpaW/uERxXqgjREduSbfyOlQTuW9OZ2jSxnMfNLllXE/dX8d4SIQ==}
+  '@ai-ecoverse/slicc-kernel@1.224.0':
+    resolution: {integrity: sha512-rT2PVubaSEolo8KIm4/9mmm/JaxZsTcv/o53L3+Coi2g/BzNeZtdqLiK1qTNOmmTyVeg9JyaLhQCkEyjDE3kFQ==}
     engines: {node: '>=26.12.1'}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
@@ -128,8 +128,8 @@ packages:
     resolution: {integrity: sha512-jfrWJvayXRgBAW/rn9eiAcaVTJpweulU5QQ5SogAf8aX1ewbn3EvN7DB2lQ5LA1wEp4oGhf+8DpyX+UmKeTJpQ==}
     engines: {node: '>=24'}
 
-  '@ai-ecoverse/wasi-fnox@1.53.0-2':
-    resolution: {integrity: sha512-uPi9Wclb0/k0ceVX4M2oveRK38NOCaqZUPpQovgH6Dm6A/aDFYUHl8PQjPk0F8v2pU3XVV9yqi4CcuuP6cwhWA==}
+  '@ai-ecoverse/wasi-fnox@1.54.0-1':
+    resolution: {integrity: sha512-QKH0ZI8kUVOBayUakLRdHeZ5Ba6I/orLuw37FiW6o96+8uPT+2Jlwvd35U0vGFxC3RxF5WtBRbBVKlsWevu2pg==}
     engines: {slicc-kernel: '>=1.175.0'}
 
   '@ai-ecoverse/wasi-pnpm@12.30.1-1':
@@ -286,7 +286,7 @@ snapshots:
     dependencies:
       esptool-js: 0.7.1
 
-  '@ai-ecoverse/slicc-kernel@1.223.1': {}
+  '@ai-ecoverse/slicc-kernel@1.224.0': {}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
     dependencies:
@@ -308,7 +308,7 @@ snapshots:
 
   '@ai-ecoverse/slicc-webcomponents@1.1.1': {}
 
-  '@ai-ecoverse/wasi-fnox@1.53.0-2': {}
+  '@ai-ecoverse/wasi-fnox@1.54.0-1': {}
 
   '@ai-ecoverse/wasi-pnpm@12.30.1-1': {}
 

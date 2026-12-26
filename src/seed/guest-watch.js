@@ -1,4 +1,4 @@
-import { homeOf, WATCHED } from './guest-folders.js';
+import { anyOpen, closeFolders, homeOf, WATCHED } from './guest-folders.js';
 import { agentTag } from './tags.js';
 
 const CONTROL = { spawn: false, sudo: false };
@@ -12,11 +12,12 @@ const latest = new WeakMap();
 const refusal = (message) => Object.assign(new Error(message), { code: 'ENOTSUP' });
 const round = () => new Promise((resolve) => setTimeout(resolve, ROUND_MS));
 
-export function guestWatch({ kernel, attach, isOpen, check, warn }) {
+export function guestWatch({ kernel, attach, files, elsewhere, check, warn }) {
   const guests = new Map();
   let control = null;
   let changed = false;
   let working = null;
+  const isOpen = async (user) => anyOpen(kernel, await files(), { user, elsewhere });
 
   async function signal(name, uids, skipped) {
     const rows = (await control.ps()).filter(
@@ -104,7 +105,13 @@ export function guestWatch({ kernel, attach, isOpen, check, warn }) {
   }
 
   return {
-    idle: () => working,
+    options: () => ({}),
+    near: () => null,
+    close: (fs, user) => closeFolders(kernel, fs, { user, elsewhere }),
+    async look(user) {
+      await working;
+      return (await check(user)).guest;
+    },
     async follow(client) {
       try {
         control = await attach(await kernel.connect({ tag: agentTag('root'), ...CONTROL }));

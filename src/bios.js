@@ -340,6 +340,7 @@ await step('seed', async () => {
     'guard-worlds.js',
     'guest-folders.js',
     'guest-homes.js',
+    'guest-list.js',
     'guest-watch.js',
     'guests.js',
     'handoff.js',

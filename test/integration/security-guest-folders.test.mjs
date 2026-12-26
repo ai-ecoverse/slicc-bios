@@ -4,7 +4,7 @@ import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { closeAtStart, GUESTS_GID } from '../../src/seed/guest-folders.js';
 import { kernelSource } from '../../src/seed/users.js';
 import { bounded } from './full-storage-security-fixture.mjs';
-import { GUEST, guestKernel, SPEC, WORK } from './security-guest-user-fixture.mjs';
+import { GUEST, guestKernel, NO_LISTS, SPEC, WORK } from './security-guest-user-fixture.mjs';
 
 const STATE = '/var/lib/slicc';
 const AGENT = `${STATE}/agent`;
@@ -54,6 +54,7 @@ async function everybody(kernel) {
 async function started(t, prepare = async () => {}) {
   const warned = [];
   const made = await guestKernel(t, {
+    without: NO_LISTS,
     storage: { warn: (line) => warned.push(line) },
     async prepare(kernel) {
       const { status, stderr } = await kernel.run(['files', JSON.stringify(layout)], { cwd: '/' });
