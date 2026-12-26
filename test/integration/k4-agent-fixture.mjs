@@ -51,6 +51,12 @@ function answer(body) {
   if (result === 'grant-1') return text('The harbor token reached the command.');
   if (sent.toolConfig?.tools?.length && said.includes('Use the harbor token'))
     return bash('grant-1', 'printenv HARBOR_TOKEN; printf "%s" "$HARBOR_TOKEN" | wc -c');
+  if (result === 'python-1') return text('Python came through.');
+  if (sent.toolConfig?.tools?.length && said.includes('Run the Python script'))
+    return bash(
+      'python-1',
+      'cd && bash /tmp/python-steps.sh > /tmp/python-agent 2>&1; tail -5 /tmp/python-agent'
+    );
   if (result === 'bytes-1') return text('The output came through.');
   if (sent.toolConfig?.tools?.length && said.includes('Show the bytes'))
     return bash(
