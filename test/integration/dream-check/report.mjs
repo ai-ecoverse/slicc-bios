@@ -55,12 +55,16 @@ export function summary({
   seen,
   limits,
   dreams,
+  told = [],
   problems,
   keyTrouble,
 }) {
   const rows = dreams.map(
     ({ root, state, seconds, excused, changed, added, lost }) =>
       `| ${root} | ${state}${excused ? ', interrupted' : ''} | ${seconds} s | ${changed} | ${added} | ${lost} |`
+  );
+  const places = told.map(
+    ({ root, text, paths }) => `| ${text} | ${root} | ${paths.join(', ') || 'nowhere'} |`
   );
   return [
     alarm(keyTrouble),
@@ -78,6 +82,9 @@ export function summary({
           ...rows,
           '',
         ]
+      : []),
+    ...(places.length
+      ? ['| Told | Knowledge base | Where it is |', '| --- | --- | --- |', ...places, '']
       : []),
     ...problems.map((problem) => `- ${problem.split('\n')[0]}`),
   ].join('\n');

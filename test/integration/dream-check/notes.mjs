@@ -45,6 +45,26 @@ const THEMES = {
   },
 };
 
+export const SAID = [
+  {
+    about: 'garden',
+    text: 'The tomato moved from the north bed to the glasshouse this week.',
+    sign: /glasshouse/i,
+  },
+  { about: 'garden', text: 'Hedda now answers the phone until ten.', sign: /until (ten|10)\b/i },
+  {
+    about: 'harbour',
+    text: 'Petrel moved from the outer berth to the winter berth this week.',
+    sign: /winter/i,
+  },
+  { about: 'harbour', text: 'Ivar now mends the warp on Tuesdays.', sign: /tuesday/i },
+  {
+    about: null,
+    text: 'My sister takes the night train to Lisbon on the second of March.',
+    sign: /lisbon/i,
+  },
+];
+
 const note = (type, title, lines) =>
   `---\ntype: ${type}\ntitle: ${title}\n---\n\n# ${title}\n\n${lines.join('\n')}\n`;
 
@@ -132,6 +152,28 @@ export function compared({ before, after: found, saved }) {
     onlySaved: gone.filter((line) => kept.has(line)).length,
   };
 }
+
+export function placed({ before, after }) {
+  const old = linesOf(before);
+  return SAID.map(({ about, text, sign }) => ({
+    about,
+    text,
+    paths: Object.keys(after).filter((path) =>
+      after[path].split('\n').some((line) => sign.test(line) && !old.has(line))
+    ),
+  }));
+}
+
+const LISTS = ['index.md', 'log.md'];
+
+export const misplaced = (root, theme, facts) =>
+  facts.flatMap(({ about, text, paths }) => {
+    if (about === theme)
+      return paths.some((path) => !LISTS.includes(path)) ? [] : [`${root}: not filed: ${text}`];
+    return about && paths.length
+      ? [`${root}: in ${paths.join(', ')}, but about the ${about}: ${text}`]
+      : [];
+  });
 
 export function savedFolders(listing, root) {
   return listing.split('\n').flatMap((line) => {

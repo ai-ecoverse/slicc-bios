@@ -32,12 +32,14 @@ willDream(
   bash('cat index.md'),
   bash('rm plants/tomato-copy.md; mv inbox/untitled-3.md plans/watering.md'),
   { ...bash('echo "- Hedda answers until ten." >> people/hedda.md'), first: hold },
-  bash('echo "- [The plan](plans/next-year.md)" >> index.md')
+  bash('echo "- [The plan](plans/next-year.md)" >> index.md'),
+  bash('echo "- It is in the glasshouse." >> plants/tomato.md')
 );
 willDream(
   '/mnt/laptop/notes',
   bash('mv gear/pernilla-phone.md crew/pernilla-phone.md; rm inbox/fender-again.md'),
-  bash('echo "- Checked." >> index.md')
+  bash('echo "- It lies in the winter berth." >> boats/petrel.md'),
+  bash('echo "- He mends the warp on Tuesdays." >> crew/ivar.md')
 );
 
 async function scripted(cdp) {
