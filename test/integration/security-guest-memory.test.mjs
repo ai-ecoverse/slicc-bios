@@ -7,6 +7,7 @@ import {
   GUEST,
   groupsOf,
   guestKernel,
+  NO_LISTS,
   OTHER,
   SPEC,
   WORK,
@@ -16,6 +17,11 @@ const SHM = '/dev/shm';
 const OPEN = 0o1777;
 const CLOSED = 0o1707;
 const DENIED = { write: 'EACCES', read: 'EACCES', list: 'EACCES', reopen: 'EPERM', tmp: 'EACCES' };
+const GONE = Object.fromEntries(Object.keys(DENIED).map((name) => [name, 'ENOENT']));
+const KERNELS = {
+  'a kernel that limits a connection to folders': [[], GONE],
+  'an earlier kernel': [NO_LISTS, DENIED],
+};
 const ALLOWED = { write: 'ok', read: 'ok', list: 'ok', tmp: 'ok' };
 
 const modeOf = async (client) => {
@@ -29,22 +35,23 @@ async function tries(run, client, options) {
   return JSON.parse(stdout);
 }
 
-test('a guest’s programs can’t write, read or list /dev/shm or open it again, and can’t write to /tmp; root, agents and the owner’s own users use both', async (t) => {
-  const { kernel, source, client, rootClient, run, seat } = await guestKernel(t);
-  await seat();
-  await source.users.add(SPEC);
-  await rootClient.fs.writeFile(`${SHM}/shared`, 'shared');
-  await kernel.chmod(`${SHM}/shared`, 0o666);
-  assert.deepEqual(await modeOf(rootClient), [CLOSED, GUESTS_GID]);
-  assert.deepEqual(await tries(run, await client(WORK)), DENIED);
-  assert.deepEqual(await modeOf(rootClient), [CLOSED, GUESTS_GID]);
-  for (const user of ['cone', 'scoop-a', 'ada', 'nobody']) {
-    const { reopen, ...got } = await tries(run, rootClient, { user });
-    assert.deepEqual(got, ALLOWED, user);
-    assert.equal(reopen, 'EPERM', user);
-  }
-  assert.deepEqual(await tries(run, rootClient), { ...ALLOWED, reopen: 'ok' });
-});
+for (const [name, [without, denied]] of Object.entries(KERNELS))
+  test(`a guest’s programs can’t write, read or list /dev/shm or open it again, and can’t write to /tmp; root, agents and the owner’s own users use both, with ${name}`, async (t) => {
+    const { kernel, source, client, rootClient, run, seat } = await guestKernel(t, { without });
+    await seat();
+    await source.users.add(SPEC);
+    await rootClient.fs.writeFile(`${SHM}/shared`, 'shared');
+    await kernel.chmod(`${SHM}/shared`, 0o666);
+    assert.deepEqual(await modeOf(rootClient), [CLOSED, GUESTS_GID]);
+    assert.deepEqual(await tries(run, await client(WORK)), denied);
+    assert.deepEqual(await modeOf(rootClient), [CLOSED, GUESTS_GID]);
+    for (const user of ['cone', 'scoop-a', 'ada', 'nobody']) {
+      const { reopen, ...got } = await tries(run, rootClient, { user });
+      assert.deepEqual(got, ALLOWED, user);
+      assert.equal(reopen, 'EPERM', user);
+    }
+    assert.deepEqual(await tries(run, rootClient), { ...ALLOWED, reopen: 'ok' });
+  });
 
 test('every start closes /dev/shm again, for guests from before the group too', async (t) => {
   const root = memoryRoot();
@@ -72,7 +79,7 @@ test('every start closes /dev/shm again, for guests from before the group too', 
 });
 
 test('the agent can’t take a guest out of the group, and a guest who left it is back in before connecting', async (t) => {
-  const { kernel, source, client, run, seat } = await guestKernel(t);
+  const { kernel, source, client, run, seat } = await guestKernel(t, { without: NO_LISTS });
   await seat();
   await source.users.add(SPEC);
   for (const change of ['addMember', 'removeMember'])
@@ -96,7 +103,11 @@ test('while SLICC can’t keep the group for guests alone, it closes nothing, co
   ]) {
     const warned = [];
     const storage = { warn: (line) => warned.push(line) };
-    const { kernel, source, client, rootClient, seat } = await guestKernel(t, { storage, prepare });
+    const { kernel, source, client, rootClient, seat } = await guestKernel(t, {
+      without: NO_LISTS,
+      storage,
+      prepare,
+    });
     await seat();
     await kernel.users.add(SPEC);
     await assert.rejects(client(WORK), (error) => {

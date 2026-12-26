@@ -25,6 +25,7 @@ export const READING = {
 export const SEATS = '/var/lib/slicc/agent/guests';
 export const SEAT = `${SEATS}/${KEY}.json`;
 export const KINDS = ['open.url', 'capture.screen'];
+export const NO_LISTS = ['connect-folders'];
 
 const PROGRAMS = {
   files: `export default async function (ctx) {
@@ -105,6 +106,31 @@ const PROGRAMS = {
     last = said;
     await new Promise((next) => setTimeout(next));
   }
+  return 0;
+}
+`,
+  seeks: `export default async function (ctx) {
+  const [, last, ...paths] = ctx.argv;
+  const read = (at) =>
+    ctx.fs.readFile(at).catch((error) => {
+      if (error.code !== 'EISDIR') throw error;
+      return ctx.fs.readdir(at);
+    });
+  const tries = [(at) => ctx.fs.lstat(at), read];
+  const said = Object.fromEntries(paths.map((at) => [at, []]));
+  let rounds = 0;
+  for (let done = false; !done; rounds += 1) {
+    done = await ctx.fs.exists(last);
+    for (const at of paths) {
+      const codes = [];
+      for (const attempt of tries)
+        codes.push(await attempt(at).then(() => 'ok', (error) => error.code ?? String(error)));
+      if (!said[at].includes(codes.join(' '))) said[at].push(codes.join(' '));
+    }
+    if (rounds === 0) await ctx.write(2, 'started');
+    await new Promise((next) => setTimeout(next));
+  }
+  await ctx.write(1, JSON.stringify({ rounds, said }));
   return 0;
 }
 `,

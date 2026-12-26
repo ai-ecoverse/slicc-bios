@@ -54,7 +54,10 @@ const PROGRAMS = {
 `,
 };
 
-export async function computer(t, { storage = memoryStorage(), modes, noOther = false } = {}) {
+export async function computer(
+  t,
+  { storage = memoryStorage(), modes, noOther = false, lists = false } = {}
+) {
   const shares = new Map();
   const refused = [];
   const said = [];
@@ -88,10 +91,11 @@ export async function computer(t, { storage = memoryStorage(), modes, noOther = 
   });
   const real = await createNodeKernel({ users: 'enforce', ...folders.options });
   t.after(() => real.terminate());
+  const shown = { 'mount-noother': noOther, 'connect-folders': lists };
   const kernel = {
     ...real,
     insert: async () => {},
-    supports: (name) => (name === 'mount-noother' ? noOther : real.supports(name)),
+    supports: (name) => shown[name] !== false && real.supports(name),
   };
   for (const name of ['cone', 'cone-2', 'scoop-a', 'ada']) await kernel.users.add({ name });
   await deviceGroups(kernel);
