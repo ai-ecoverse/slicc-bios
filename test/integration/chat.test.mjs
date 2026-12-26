@@ -207,7 +207,7 @@ test('chat in seven answers through the agent worker, Bedrock and the page fetch
         }
         assert.match(
           refusedCapture.text,
-          /user cancelled, permission denied, or the surface is protected/
+          /screencapture: the request to capture the screen was dismissed/
         );
         assert.match(refusedCapture.text, new RegExp(`agent ${name} 1`));
         assert.deepEqual(await page.evaluate(() => window.displayOpened), []);

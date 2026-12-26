@@ -114,6 +114,7 @@ test('each switch refuses its kind before the agent is asked, ends a live captur
   );
   await shoot(page, 'capture-switches', { show: 'settings', target: '[data-section="switches"]' });
   await run(page, 'screencapture -x /tmp/still-off.png; echo "still off $?"');
+  await shows(page, "screencapture: screen capture is off in SLICC's settings");
   await shows(page, 'still off 1');
   assert.deepEqual(page.errors, []);
 });
