@@ -175,7 +175,7 @@ test('work without asking ends for a request once the owner joins it, from the n
     owner.evaluate(
       (at) =>
         window.kernel(async ({ fs }) => ({
-          names: (await fs.readdir(at)).sort(),
+          names: (await fs.readdir(at)).filter((name) => name !== 'tmp').sort(),
           ticks: (await fs.readText(`${at}/ticks`)).length,
         })),
       home

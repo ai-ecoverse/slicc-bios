@@ -100,12 +100,14 @@ export function plan(words, id, steps, answer) {
 
 const LABELS = [
   ['Give this chat a title', 'Street party on 14 June'],
-  ['write: ', 'Writing the shopping list'],
+  ['Label this group', 'Working in the guest’s folder'],
   ['edit: ', 'Correcting the lemonade'],
-  ['codemode: ', 'Checking that drinks are on the list'],
-  ['bash: ', 'Adding up the prices'],
+  ['write: {"content":"Item,', 'Writing the shopping list'],
+  ['write: {"path":"shopping', 'Writing the shopping list'],
+  ['write: ', 'Writing it down'],
   ['budget.md', 'Reading the budget'],
-  ['read: ', 'Reading the list once more'],
+  ['shopping-list.csv', 'Reading the list once more'],
+  ['read: ', 'Reading it once more'],
 ];
 
 function labelled({ content }) {
