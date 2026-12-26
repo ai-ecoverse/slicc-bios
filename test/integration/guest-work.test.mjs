@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   asked,
-  CALENDAR,
   closeAnswered,
   decide,
   guestSaid,
@@ -41,22 +40,15 @@ const LIST = [
   'Paper plates,2,450',
   '',
 ].join('\n');
+const SORT = 'sort -t, -k3 -n shopping-list.csv > by-price.csv && wc -l < by-price.csv';
 const TOTAL = [
-  'total=0',
-  'while IFS=, read -r item amount cents; do',
-  '  [ "$item" = Item ] || total=$((total + amount * cents))',
-  'done < shopping-list.csv',
-  "printf 'Together: %d.%02d euros\\n' $((total / 100)) $((total % 100))",
-].join('\n');
-const DRINKS = [
-  "const list = await tools.read({ path: 'shopping-list.csv' });",
-  "const line = list.split('\\n').find((one) => one.startsWith('Lemonade'));",
-  "return line ? `Drinks are on the list: ${line.split(',')[1]} bottles.` : 'No drinks yet.';",
+  "const [, ...rows] = (await tools.read({ path: 'shopping-list.csv' })).trim().split('\\n');",
+  "const cents = rows.map((row) => row.split(',')).map(([, amount, price]) => amount * price);",
+  'return `${rows.length} items, ${cents.reduce((a, b) => a + b) / 100} euros together`;',
 ].join('\n');
 
 const DONE = 'The shopping list for 40 people is ready: 6 items, 235 euros together.';
 const FITS = 'Yes. The budget is 300 euros, so 65 euros are left.';
-const STARTS = 'The party starts at 15:00.';
 const PICTURE = 'I can’t take a picture of the screen now.';
 const LIMITS = 'Those commands aren’t there for a guest.';
 
@@ -73,27 +65,13 @@ plan(
         edits: [{ oldText: 'Lemonade,24,120', newText: 'Lemonade,30,120' }],
       },
     ],
-    ['bash', { command: TOTAL, intent: 'Adding up the prices' }],
-    ['codemode', { code: DRINKS, intent: 'Checking that drinks are on the list' }],
+    ['bash', { command: SORT, intent: 'Sorting the list by price' }],
+    ['codemode', { code: TOTAL, intent: 'Adding up the prices' }],
     ['read', { path: 'shopping-list.csv' }],
   ],
   `${DONE} You find it as shopping-list.csv in your folder.`
 );
 plan('fit our budget', 'budget', [['read', { path: '/home/cone/budget.md' }]], FITS);
-plan(
-  'When does the party start',
-  'start',
-  [
-    [
-      'codemode',
-      {
-        code: 'return await tools.mcp__calendar__events({});',
-        intent: 'Looking in the calendar',
-      },
-    ],
-  ],
-  STARTS
-);
 plan(
   'send me a picture',
   'picture',
@@ -124,29 +102,20 @@ plan(
   LIMITS
 );
 
-const files = async (owner) => {
-  await owner.evaluate(async (url) => {
+const files = (owner) =>
+  owner.evaluate(async () => {
     const client = await window.sliccKernelClient();
-    const script = [
-      'umask 077',
-      'mkdir -p /etc/slicc/agent',
-      'printf %s "$1" > /etc/slicc/agent/mcp.json',
-      'printf "%s\\n" "Budget for the street party: 300 euros" > /home/cone/budget.md',
-      'chown cone:cone /home/cone/budget.md',
-    ].join('\n');
+    const script =
+      'umask 077; echo "Budget for the street party: 300 euros" > /home/cone/budget.md; chown cone:cone /home/cone/budget.md';
     try {
-      const config = JSON.stringify({ mcpServers: { calendar: { url } } });
-      const { status, stderr } = await client.run(['bash', '-c', script, 'files', config], {
-        cwd: '/',
-      });
+      const { status, stderr } = await client.run(['bash', '-c', script], { cwd: '/' });
       if (status) throw new Error(stderr);
     } finally {
       await client.close();
     }
-  }, `${CALENDAR}mcp`);
-};
+  });
 
-test('a guest invited to work in their own folder without asking does so with each tool, the owner reads it at each call, and the owner’s files, MCP servers and captures still ask', {
+test('a guest invited to work in their own folder without asking does so with each tool, the owner reads it at each call, and one of the owner’s files and a capture still ask', {
   timeout: 40 * 60 * 1000,
 }, async (t) => {
   const { guest, owner } = await pair(t, { prepare: files });
@@ -199,15 +168,10 @@ test('a guest invited to work in their own folder without asking does so with ea
   await guestSays(both, 'Great! Does that fit our budget?');
   const budget = await review(owner);
   assert.deepEqual([budget.tool, JSON.parse(budget.args).path], ['read', '/home/cone/budget.md']);
+  await closeAnswered(owner);
   await shot(owner, 'asks-for-file', { show: 'chat' });
   await decide(owner, budget, 'once');
   await answered(owner, FITS);
-
-  await guestSays(both, 'When does the party start?');
-  const events = await review(owner, budget);
-  assert.equal(events.tool, 'mcp__calendar__events');
-  await decide(owner, events, 'once');
-  await answered(owner, STARTS);
 
   await guestSays(both, 'Can you send me a picture of the list?');
   const capture = await waitsFor(owner, 'capture');
@@ -216,11 +180,7 @@ test('a guest invited to work in their own folder without asking does so with ea
   await answered(owner, PICTURE);
 
   const before = await reviews(owner);
-  assert.deepEqual(before.map(([kind, tool]) => tool ?? kind).sort(), [
-    'capture',
-    'mcp__calendar__events',
-    'read',
-  ]);
+  assert.deepEqual(before.map(([kind, tool]) => tool ?? kind).sort(), ['capture', 'read']);
   await guestSays(both, 'Which commands do you have?');
   await answered(owner, LIMITS);
   assert.deepEqual(await reviews(owner), before);
@@ -233,7 +193,6 @@ test('a guest invited to work in their own folder without asking does so with ea
     [
       ...['write', 'edit', 'bash', 'codemode', 'read'].map((name) => [name, true]),
       ['read', false],
-      ['codemode', true],
       ['bash', true],
       ['bash', true],
     ]

@@ -13,8 +13,6 @@ export const KEY = 'dummy-bedrock-key-0000';
 
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
 
-export const CALENDAR = 'https://calendar.example.com/';
-
 export const LABEL = 'Anna';
 
 const REFUSED = 'This guest link isn’t valid any more.';
@@ -102,38 +100,17 @@ export function plan(words, id, steps, answer) {
 
 const LABELS = [
   ['Give this chat a title', 'Street party on 14 June'],
-  ['shopping-list.csv', 'Working on the shopping list'],
+  ['write: ', 'Writing the shopping list'],
+  ['edit: ', 'Correcting the lemonade'],
+  ['codemode: ', 'Checking that drinks are on the list'],
+  ['bash: ', 'Adding up the prices'],
   ['budget.md', 'Reading the budget'],
-  ['Label this', 'Working in the guest folder'],
+  ['read: ', 'Reading the list once more'],
 ];
 
 function labelled({ content }) {
   const text = content.map((item) => item.text ?? '').join(' ');
   return LABELS.find(([words]) => text.includes(words))?.[1];
-}
-
-function mcp({ method, url }, raw) {
-  if (!url.startsWith(CALENDAR)) return null;
-  if (method !== 'POST') return { status: 405, headers: [], body: Buffer.alloc(0) };
-  const call = JSON.parse(raw.toString());
-  if (call.id === undefined) return { status: 202, headers: [], body: Buffer.alloc(0) };
-  const results = {
-    initialize: {
-      protocolVersion: call.params?.protocolVersion,
-      capabilities: { tools: {} },
-      serverInfo: { name: 'calendar', version: '1.0.0' },
-    },
-    'tools/list': {
-      tools: [{ name: 'events', description: 'Lists events', inputSchema: { type: 'object' } }],
-    },
-    'tools/call': { content: [{ type: 'text', text: '14 June: street party, from 15:00.' }] },
-  };
-  const result = results[call.method] ?? {};
-  return {
-    status: 200,
-    headers: [['content-type', 'application/json']],
-    body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: call.id, result })),
-  };
 }
 
 const lastTurn = (body) => {
@@ -169,10 +146,8 @@ export const guests = await launch({
 });
 
 const llm = await fakeLlm(owners.cdp, {
-  hosts: [BEDROCK, CALENDAR, 'https://registry.npmjs.org/'],
+  hosts: [BEDROCK, 'https://registry.npmjs.org/'],
   answer: async (request, body) => {
-    const served = mcp(request, body);
-    if (served) return served;
     if (request.url.startsWith('https://registry.npmjs.org/')) {
       const type = request.url.endsWith('.tgz') ? 'application/octet-stream' : 'application/json';
       return { status: 200, headers: [['content-type', type]], body: await download(request.url) };

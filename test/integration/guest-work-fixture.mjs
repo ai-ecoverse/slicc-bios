@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { pressDeep } from './bios.mjs';
-import { decide, deep, joined, LABEL, startPair, waitsFor } from './follow-guests-fixture.mjs';
+import {
+  closeAnswered,
+  decide,
+  deep,
+  joined,
+  LABEL,
+  startPair,
+  waitsFor,
+} from './follow-guests-fixture.mjs';
 import { shoot } from './shots.mjs';
 
 export const ROW = 'li[data-seat]';
@@ -40,6 +48,7 @@ export function marks() {
 }
 
 export async function press(page, selector) {
+  await closeAnswered(page);
   await page.until((found) => {
     const button = window.deep(found);
     button?.scrollIntoView({ block: 'center' });
@@ -233,6 +242,7 @@ export const quiet = (owner) =>
 
 export async function shot(owner, name, options) {
   await quiet(owner);
+  await closeAnswered(owner);
   await shoot(owner, name, options);
 }
 

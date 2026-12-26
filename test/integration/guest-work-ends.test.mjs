@@ -98,6 +98,17 @@ async function settles(t, owner, name) {
   return asked;
 }
 
+const ended = (owner) =>
+  owner.evaluate(() => {
+    const { agent, guests, notices, updates } = window.chatModel();
+    return {
+      busy: agent.busy(agent.active()),
+      agent: updates.list().find(({ id }) => id === 'agent')?.state,
+      notices: notices.list().map(({ title }) => title),
+      work: guests.list()[0]?.work,
+    };
+  });
+
 async function begins(both, name) {
   await guestSays(both, `Please ${ENDS[name][0]} for us.`);
   await holds(both.owner, `${name}-start`);
@@ -147,6 +158,9 @@ test('a guest’s work without asking goes on after a reload and after the tab w
 
   await begins({ guest, owner }, 'worker');
   await owner.evaluate(() => window.agentWorkers.at(-1).terminate());
+  await owner.within(40000, (from) => Date.now() - from > 20000, Date.now());
+  t.diagnostic(`worker: the page 20 s after the end: ${JSON.stringify(await ended(owner))}`);
+  await shot(owner, 'worker-ended', { show: 'network', target: 'section[data-guests]' });
   await owner.reload();
   t.diagnostic(`worker: the row: ${JSON.stringify(await starts(owner, 'the agent again'))}`);
   assert.deepEqual(await settles(t, owner, 'worker'), ['write']);
@@ -160,9 +174,8 @@ test('a guest’s work without asking goes on after a reload and after the tab w
   ]);
 
   await begins({ guest, owner }, 'crash');
-  const third = await another(owner);
   await owner.send('Page.crash', {}, 5000).catch(() => undefined);
-  owner = third;
+  owner = await another(owner);
   await owner.goto('/');
   t.diagnostic(`crash: the row: ${JSON.stringify(await starts(owner, 'the agent once more'))}`);
   assert.deepEqual(await settles(t, owner, 'crash'), ['write']);
