@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { serve } from '@ai-ecoverse/slicc-shared-web/harness';
 import { chromium } from 'playwright-core';
 import manifest from '../../package.json' with { type: 'json' };
+import { TARBALL } from './candidate.mjs';
 import { devtools } from './chrome.mjs';
 import { fetchReleaseBytes } from './extension-download.mjs';
 import { provider } from './native-jerk-provider.mjs';
@@ -256,6 +257,13 @@ export async function nativeBrowser(
   const [context] = browser.contexts();
   const [page] = context?.pages() ?? [];
   requires(page, 'chrome-page');
+  await context.route(TARBALL, async (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      contentType: 'application/octet-stream',
+      body: Buffer.from(await (await fetch(TARBALL)).arrayBuffer()),
+    })
+  );
   await setupStep('bios-boot', async () => {
     await page.addInitScript(
       ({ origin, vault, tools }) => {

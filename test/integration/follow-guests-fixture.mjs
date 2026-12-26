@@ -13,6 +13,8 @@ export const KEY = 'dummy-bedrock-key-0000';
 
 const BEDROCK = 'https://bedrock-runtime.us-west-2.amazonaws.com/';
 
+export const CALENDAR = 'https://calendar.example.com/';
+
 export const LABEL = 'Anna';
 
 const REFUSED = 'This guest link isn’t valid any more.';
@@ -92,12 +94,55 @@ export function script(words, id, command, answer) {
   NEXT[id] = () => spoken(answer);
 }
 
+export function plan(words, id, steps, answer) {
+  const step = (at) => (at < steps.length ? uses(`${id}-${at}`, ...steps[at]) : spoken(answer));
+  scripts.set(words, () => step(0));
+  for (const at of steps.keys()) NEXT[`${id}-${at}`] = () => step(at + 1);
+}
+
+const LABELS = [
+  ['Give this chat a title', 'Street party on 14 June'],
+  ['shopping-list.csv', 'Working on the shopping list'],
+  ['budget.md', 'Reading the budget'],
+  ['Label this', 'Working in the guest folder'],
+];
+
+function labelled({ content }) {
+  const text = content.map((item) => item.text ?? '').join(' ');
+  return LABELS.find(([words]) => text.includes(words))?.[1];
+}
+
+function mcp({ method, url }, raw) {
+  if (!url.startsWith(CALENDAR)) return null;
+  if (method !== 'POST') return { status: 405, headers: [], body: Buffer.alloc(0) };
+  const call = JSON.parse(raw.toString());
+  if (call.id === undefined) return { status: 202, headers: [], body: Buffer.alloc(0) };
+  const results = {
+    initialize: {
+      protocolVersion: call.params?.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: 'calendar', version: '1.0.0' },
+    },
+    'tools/list': {
+      tools: [{ name: 'events', description: 'Lists events', inputSchema: { type: 'object' } }],
+    },
+    'tools/call': { content: [{ type: 'text', text: '14 June: street party, from 15:00.' }] },
+  };
+  const result = results[call.method] ?? {};
+  return {
+    status: 200,
+    headers: [['content-type', 'application/json']],
+    body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: call.id, result })),
+  };
+}
+
 const lastTurn = (body) => {
   try {
     const sent = JSON.parse(body.toString());
+    const from = sent.messages.findLastIndex(({ role }) => role === 'assistant') + 1;
     return {
       tools: !!sent.toolConfig?.tools?.length,
-      content: sent.messages?.at(-1)?.content ?? [],
+      content: sent.messages.slice(from).flatMap(({ content }) => content),
     };
   } catch {
     return { tools: false, content: [] };
@@ -124,8 +169,10 @@ export const guests = await launch({
 });
 
 const llm = await fakeLlm(owners.cdp, {
-  hosts: [BEDROCK, 'https://registry.npmjs.org/'],
+  hosts: [BEDROCK, CALENDAR, 'https://registry.npmjs.org/'],
   answer: async (request, body) => {
+    const served = mcp(request, body);
+    if (served) return served;
     if (request.url.startsWith('https://registry.npmjs.org/')) {
       const type = request.url.endsWith('.tgz') ? 'application/octet-stream' : 'application/json';
       return { status: 200, headers: [['content-type', type]], body: await download(request.url) };
@@ -134,6 +181,8 @@ const llm = await fakeLlm(owners.cdp, {
       return { status: 404, headers: [], body: Buffer.alloc(0) };
     asked.push(body.toString());
     const turn = lastTurn(body);
+    const label = turn.tools ? null : labelled(turn);
+    if (label) return { status: 200, headers: EVENTS, body: spoken(label) };
     const says = (text) => turn.content.some((item) => item.text?.includes(text));
     const result = turn.content.find((item) => item.toolResult)?.toolResult?.toolUseId;
     if (NEXT[result]) return { status: 200, headers: EVENTS, body: NEXT[result]() };
@@ -204,7 +253,7 @@ export function deep() {
   };
 }
 
-export async function startPair(t, { init } = {}) {
+export async function startPair(t, { init, files = {}, prepare } = {}) {
   const hub = await startHub();
   t.after(() => hub.close());
   const owner = await owners.page(t);
@@ -216,10 +265,12 @@ export async function startPair(t, { init } = {}) {
     globalThis.sliccKernelDebug = true;
   });
   if (init) await owner.init(init);
+  for (const [path, body] of Object.entries(files)) owners.overrides.set(path, body);
   await guest.init(deep);
   await owner.goto('/');
   await ready(owner);
   await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
+  await prepare?.(owner);
   await owner.reload();
   await ready(owner);
   await guest.goto('/');
