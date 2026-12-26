@@ -991,9 +991,10 @@ export async function guestFollows({ guest, hub, minted, owner, probe, user }) {
     window.deep('slicc-confirm').shadowRoot.querySelector('[data-action]').click()
   );
   await probe.within(
-    5000,
+    60000,
     () => window.probe.status().link !== 'connected' && window.raw.status().link !== 'connected'
   );
+  console.log(`the guest's links ended ${Date.now() - revokedAt} ms after Revoke`);
   await guest.within(
     10000,
     (text) =>

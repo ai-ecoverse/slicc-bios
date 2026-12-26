@@ -23,6 +23,8 @@ const NOTES = {
   music: ['which songs to play', 'We start with quiet songs.'],
   lamps: ['where the lamps go', 'The lamps go along the hedge.'],
   signs: ['what the signs say', 'The signs show the way to the food.'],
+  cups: ['how many cups we need', 'Sixty cups are enough.'],
+  games: ['which games to play', 'We play tug of war.'],
 };
 
 for (const [name, [words, answer]] of Object.entries(NOTES))
@@ -46,11 +48,13 @@ plan(
   'The list is sorted.'
 );
 
-const rooted = (owner, script) =>
-  owner.evaluate(
+const rooted = async (owner, script) => {
+  const { status, stderr } = await owner.evaluate(
     (text) => window.kernel((client) => client.run(['bash', '-c', text], { cwd: '/' })),
     script
   );
+  assert.equal(status, 0, stderr);
+};
 
 const asks = async (both, name) => {
   const { owner } = both;
@@ -76,13 +80,14 @@ const free = async (both, name) => {
   await works(both.owner, 'free');
 };
 
-test('the row of a guest on hold says why, and the work goes on by itself or with one click', {
+test('the row of a guest on hold says why, and the work goes on by itself', {
   timeout: 40 * 60 * 1000,
 }, async (t) => {
   const both = await pair(t, { hooks: kernelHooks });
   const { owner } = both;
   await invites(both);
 
+  await free(both, 'cups');
   await rooted(owner, 'chmod 1777 /dev/shm');
   assert.equal((await asks(both, 'tents')).again, null);
   await rooted(owner, 'chmod 1707 /dev/shm');
@@ -102,12 +107,26 @@ test('the row of a guest on hold says why, and the work goes on by itself or wit
   assert.equal((await asks(both, 'chairs')).again, null);
   await owner.evaluate(() => {
     window.kernelState.mounts = [];
+  });
+  await free(both, 'lamps');
+});
+
+test('the row says that SLICC got no answer or ended the programs, and one click lets the work go on', {
+  timeout: 40 * 60 * 1000,
+}, async (t) => {
+  const both = await pair(t, { hooks: kernelHooks });
+  const { owner } = both;
+  await invites(both);
+
+  await free(both, 'cups');
+  await owner.evaluate(() => {
     window.kernelState.busy = true;
   });
   assert.equal((await asks(both, 'music')).again, null);
   await owner.evaluate(() => {
     window.kernelState.busy = false;
   });
+  await free(both, 'games');
 
   await guestSays(both, 'Please draw the map.');
   const home = await holds(owner, 'map-start');
