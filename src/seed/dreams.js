@@ -15,24 +15,12 @@ import {
   WORK,
 } from './guests.js';
 import { openFolder } from './mount-access.js';
-import { production } from './site.js';
 import { agentTag } from './tags.js';
 
 const USER = /^dream-[0-9a-f]{10}$/;
 const READS = /^dream:[0-9a-f]{10}:reads$/;
 const ACCOUNT = { homeMode: 0o700, umask: 0o002 };
 const APART = { ...WORK, network: false };
-
-function opened() {
-  if (!production(globalThis.location?.hostname)) return true;
-  try {
-    return globalThis.localStorage.getItem('slicc-os.dreams') === 'check';
-  } catch {
-    return false;
-  }
-}
-
-export const dreamsOpen = opened();
 
 export const dreamAgent = (user) => (USER.test(user) ? user.replace('-', ':') : null);
 

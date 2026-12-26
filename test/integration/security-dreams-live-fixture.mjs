@@ -1,57 +1,22 @@
-const KEY = 'slicc-os.dreams';
-const [{ host, value = null, broken }] = process.argv.slice(2).map((each) => JSON.parse(each));
+globalThis.location = new URL(`https://${process.argv[2]}/os/`);
+Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null } });
 
-let kept = value;
-let reads = 0;
-const storage = {
-  getItem(key) {
-    if (key !== KEY) return null;
-    reads += 1;
-    if (broken === 'unreadable') throw new DOMException('no storage', 'SecurityError');
-    return kept;
-  },
-};
-Object.defineProperty(globalThis, 'localStorage', { value: broken === 'gone' ? null : storage });
-globalThis.location = new URL(`https://${host}/os/`);
+const { guestKernel } = await import('./security-guest-user-fixture.mjs');
 
-const { deviceGroups } = await import('../../src/seed/users.js');
-const { groupsOf, guestKernel, SPEC } = await import('./security-guest-user-fixture.mjs');
-kept = 'check';
-
-const ID = '0123456789';
-const NAME = `dream-${ID}`;
-const LEFT = 'dream-abcdef0123';
-const ACCOUNT = { homeMode: 0o700, umask: 0o002 };
+const KEY = '0123456789';
+const NAME = `dream-${KEY}`;
+const NOTE = '/home/cone/note.md';
 const after = [];
-const t = { after: (end) => after.push(end) };
-async function said(call) {
-  try {
-    await call();
-    return 'yes';
-  } catch ({ code, message }) {
-    return `${code}: ${message}`;
-  }
-}
+const { source, client, run } = await guestKernel({ after: (end) => after.push(end) });
 
-async function asked(without) {
-  const { kernel, source } = await guestKernel(t, { without });
-  await kernel.users.add({ name: LEFT, groups: ['sudo'], ...ACCOUNT });
-  await kernel.groups.addMember('cone', LEFT);
-  await deviceGroups(kernel);
-  return {
-    groups: await groupsOf(kernel, LEFT),
-    add: await said(() => source.users.add({ name: NAME, ...ACCOUNT })),
-    work: await said(() => source.connect({ user: LEFT, agentId: LEFT.replace('-', ':') })),
-    reads: await said(() => source.connect({ user: 'cone', agentId: `dream:${ID}:reads` })),
-    guest: await said(() => source.users.add(SPEC)),
-    noAgent: await said(() => source.connect({ user: LEFT, agentId: null })),
-    noAgentId: await said(() => source.connect({ user: LEFT })),
-    noAgentAsRoot: await said(() => source.connect({ user: 'root', agentId: null })),
-  };
-}
+const { name } = await source.users.add({ name: NAME, homeMode: 0o700, umask: 0o002 });
+const cone = await client({ user: 'cone', agentId: 'cone:cone' });
+await cone.fs.writeFile(NOTE, 'the cone’s note');
+const dream = await client({ user: NAME, agentId: `dream:${KEY}` });
+const { stdout } = await run(dream, ['who']);
+const reader = await client({ user: 'cone', agentId: `dream:${KEY}:reads` });
+const read = await reader.fs.readText(NOTE);
 
-const full = await asked([]);
-const lacking = await asked(['connect-network-false']);
-console.log(JSON.stringify({ full, lacking, reads }));
+console.log(JSON.stringify({ name, runs: stdout, read }));
 for (const end of after) await end();
 process.exit(0);
