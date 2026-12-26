@@ -1,5 +1,5 @@
 const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.7/dist/web/index.js';
-const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.224.2/dist/index.js';
+const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.224.3/dist/index.js';
 const ASKER = new URL('seed/writers.js', self.location.href).href;
 const INTEGRITY = new URL('sw/integrity.js', self.location.href).href;
 const IMPORT = 60000;
