@@ -14,7 +14,15 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { admitted, buildOf, servedCommit } from './dream-check/address.mjs';
 import { ANSWER, BROKEN, LIMITS, MODEL, meter, unseen } from './dream-check/meter.mjs';
-import { compared, notes, restoring, savedFolders } from './dream-check/notes.mjs';
+import {
+  compared,
+  misplaced,
+  notes,
+  placed,
+  restoring,
+  SAID,
+  savedFolders,
+} from './dream-check/notes.mjs';
 import { alarm, publish, REPLACE, removed, summary } from './dream-check/report.mjs';
 import { secret } from './dream-check/secret.mjs';
 
@@ -386,6 +394,56 @@ test('the dream check compares notes line by line with the folder and the saved 
     assert.equal(Object.keys(notes(theme, 500)).length, 540);
     assert.deepEqual(compared({ before: made, after: made, saved: {} }).changed, []);
   }
+});
+
+test('the dream check says where each thing it told the cone was filed, and which of them are in the wrong place', () => {
+  const [tomato, hedda, petrel, ivar, sister] = SAID.map(({ text }) => text);
+  const before = notes('garden', 40);
+  const nothing = placed({ before, after: before });
+  assert.deepEqual(
+    nothing.map(({ paths }) => paths),
+    [[], [], [], [], []]
+  );
+  assert.deepEqual(misplaced('/notes', 'garden', nothing), [
+    `/notes: not filed: ${tomato}`,
+    `/notes: not filed: ${hedda}`,
+  ]);
+
+  const after = {
+    ...before,
+    'plants/tomato.md': `${before['plants/tomato.md']}- It is in the glasshouse now.\n`,
+    'log.md': '- Hedda answers until ten.\n- Petrel is at the winter berth.\n- Off to Lisbon.\n',
+  };
+  const found = placed({ before, after });
+  assert.deepEqual(
+    found.map(({ text, paths }) => [text, paths]),
+    [
+      [tomato, ['plants/tomato.md']],
+      [hedda, ['log.md']],
+      [petrel, ['log.md']],
+      [ivar, []],
+      [sister, ['log.md']],
+    ]
+  );
+  assert.deepEqual(misplaced('/notes', 'garden', found), [
+    `/notes: not filed: ${hedda}`,
+    `/notes: in log.md, but about the harbour: ${petrel}`,
+  ]);
+  const told = found.map((fact) => ({ root: '/notes', ...fact }));
+  const said = summary({
+    address: PREVIEW,
+    commit: BUILD,
+    kind: 'long',
+    model: MODEL,
+    seen: unseen(),
+    limits: LIMITS.long,
+    dreams: [],
+    told,
+    problems: [],
+    keyTrouble: [],
+  });
+  assert.ok(said.includes(`\n| ${tomato} | /notes | plants/tomato.md |\n`), said);
+  assert.ok(said.includes(`\n| ${ivar} | /notes | nowhere |\n`), said);
 });
 
 test('the last step deletes the folder of the dream check with the browser’s profile', () => {

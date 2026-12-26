@@ -54,7 +54,7 @@ export async function run({
   };
   const limits = LIMITS[kind];
   if (!limits) throw new Error(`${kind} is neither long nor short`);
-  const report = { problems: [], dreams: [], files: {} };
+  const report = { problems: [], dreams: [], facts: [], files: {} };
   const work = workDir();
   const temporary = env.TMPDIR;
   const started = new Date().toISOString();
@@ -90,8 +90,9 @@ export async function run({
     else env.TMPDIR = temporary;
   }
   if (!(await removed(work))) keyTrouble.push('The browser’s profile couldn’t be deleted.');
-  const { problems, dreams, files } = report;
-  const facts = { address, commit, kind, model: MODEL, started, limits, seen, dreams, problems };
+  const { problems, dreams, facts: told, files } = report;
+  const ran = { address, commit, kind, model: MODEL, started, limits, seen };
+  const facts = { ...ran, dreams, told, problems };
   const texts = Object.fromEntries(
     Object.entries({ ...files, 'report.json': facts }).map(([name, value]) => [
       name,
