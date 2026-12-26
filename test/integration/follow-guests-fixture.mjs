@@ -92,6 +92,12 @@ export function script(words, id, command, answer) {
   NEXT[id] = () => spoken(answer);
 }
 
+export function plan(words, id, steps, answer) {
+  const step = (at) => (at < steps.length ? uses(`${id}-${at}`, ...steps[at]) : spoken(answer));
+  scripts.set(words, () => step(0));
+  for (const at of steps.keys()) NEXT[`${id}-${at}`] = () => step(at + 1);
+}
+
 const lastTurn = (body) => {
   try {
     const sent = JSON.parse(body.toString());
@@ -204,7 +210,7 @@ export function deep() {
   };
 }
 
-export async function startPair(t, { init } = {}) {
+export async function startPair(t, { init, files = {} } = {}) {
   const hub = await startHub();
   t.after(() => hub.close());
   const owner = await owners.page(t);
@@ -216,6 +222,7 @@ export async function startPair(t, { init } = {}) {
     globalThis.sliccKernelDebug = true;
   });
   if (init) await owner.init(init);
+  for (const [path, body] of Object.entries(files)) owners.overrides.set(path, body);
   await guest.init(deep);
   await owner.goto('/');
   await ready(owner);
