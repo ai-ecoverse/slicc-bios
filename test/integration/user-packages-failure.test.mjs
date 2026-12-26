@@ -78,10 +78,16 @@ async function world(dependencies, npm = {}, prepare = async () => {}, users = '
   const asked = new Set();
   const others = () =>
     assert.ok(asked.size > 1, `pnpm asked the registry only for ${[...asked].join()}`);
+  const first = Promise.withResolvers();
+  const inOrder = async (name) => {
+    await eventually(others);
+    if (name === npm.last) await first.promise;
+    else setImmediate(first.resolve);
+  };
   const answer = async (url) => {
     const [name, file] = decodeURIComponent(new URL(url).pathname.slice(1)).split('/-/');
     asked.add(name);
-    if (npm.last === name) await eventually(others);
+    if (npm.last) await inOrder(name);
     if (npm.offline) throw new TypeError('Failed to fetch');
     if (npm.status) return new Response('', { status: npm.status });
     const missing = file ? npm.withoutTarball : npm.without;
