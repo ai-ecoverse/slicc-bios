@@ -16,6 +16,8 @@ export const OFFLINE = 'connect-network-false';
 const NO_RETRIES = { pnpm_config_fetch_retries: '0' };
 export const READING = { readonly: true, spawn: false, sudo: false };
 const QUOTA = 'user-quota';
+const COUNTED = 'user-nproc';
+export const MOST_PROGRAMS = 32;
 const CLOSED_CHECK = 'guests-closed';
 export const MOST_STORED = 2 * 1024 ** 3;
 export const LEAST_STORED = 100 * 1024 ** 2;
@@ -205,26 +207,9 @@ async function shareFor(used, estimate) {
   return Math.min(MOST_STORED, Math.floor((Math.max(0, free) + used) * FREE_SHARE));
 }
 
-function storageLimits({ users, supported, estimate, least, patience, warn }) {
+function userLimit({ what, set, patience, warn }) {
   const setting = new Map();
-  let told = false;
-
-  async function set(user, late) {
-    if (late()) return;
-    const known = await users.quota(user);
-    if (late()) return;
-    if (!known) await users.setQuota(user, MOST_STORED);
-    const { limit, used } = known ?? (await users.quota(user));
-    const wanted = Math.max(used, least, await shareFor(used, estimate));
-    if (wanted !== limit && !late()) await users.setQuota(user, wanted);
-  }
-
   return async (user) => {
-    if (!supported) {
-      if (!told) warn('guests have no storage limit: this kernel has no user-quota');
-      told = true;
-      return;
-    }
     let late = false;
     let timer;
     const before = setting.get(user) ?? Promise.resolve();
@@ -239,11 +224,42 @@ function storageLimits({ users, supported, estimate, least, patience, warn }) {
     try {
       await Promise.race([mine, waited]);
     } catch (error) {
-      warn(`the storage limit of ${user} was not set: ${error.message}`);
+      warn(`${what} of ${user} was not set: ${error.message}`);
     } finally {
       clearTimeout(timer);
     }
   };
+}
+
+function storageLimits({ users, supported, estimate, least, patience, warn }) {
+  let told = false;
+
+  async function set(user, late) {
+    if (late()) return;
+    const known = await users.quota(user);
+    if (late()) return;
+    if (!known) await users.setQuota(user, MOST_STORED);
+    const { limit, used } = known ?? (await users.quota(user));
+    const wanted = Math.max(used, least, await shareFor(used, estimate));
+    if (wanted !== limit && !late()) await users.setQuota(user, wanted);
+  }
+
+  const limited = userLimit({ what: 'the storage limit', set, patience, warn });
+  return async (user) => {
+    if (supported) return limited(user);
+    if (!told) warn('guests have no storage limit: this kernel has no user-quota');
+    told = true;
+  };
+}
+
+function programLimits({ users, supported, most, patience, warn }) {
+  if (!supported) return async () => {};
+  async function set(user, late) {
+    if (late()) return;
+    const known = await users.nproc(user);
+    if (known?.limit !== most && !late()) await users.setNproc(user, most);
+  }
+  return userLimit({ what: 'the program limit', set, patience, warn });
 }
 
 export function rootFiles(kernel, attach) {
@@ -272,6 +288,7 @@ export function guestUsers({
   now = Date.now,
   estimate = async () => navigator.storage.estimate(),
   least = LEAST_STORED,
+  programs = MOST_PROGRAMS,
   patience = PATIENCE,
   warn = console.warn,
 }) {
@@ -284,6 +301,14 @@ export function guestUsers({
     patience,
     warn,
   });
+  const limitPrograms = programLimits({
+    users: kernel.users,
+    supported: supports(COUNTED),
+    most: programs,
+    patience,
+    warn,
+  });
+  const limit = (user) => Promise.all([limitStorage(user), limitPrograms(user)]);
   const elsewhere = homesElsewhere(kernel, agent);
   const check = (user) => within(settled(user), CHMOD_PATIENCE, 'looking at the folders');
   const files = rootFiles(kernel, async (port) => keeper.follow(await attach(port)));
@@ -355,7 +380,7 @@ export function guestUsers({
     ready(agentId);
     const key = USER.exec(user)[1];
     await seated(key);
-    await limitStorage(user);
+    await limit(user);
     await seated(key);
     return keeper.guard(user, (opened) => connected(user, agentId, opened));
   }
@@ -407,7 +432,7 @@ export function guestUsers({
       await kernel.users.add({ name, ...ACCOUNT, ...(home && { home }) });
       await demote(kernel, privileged, [name]);
       await joinGuests(kernel, name, warn);
-      await limitStorage(name);
+      await limit(name);
       return (await kernel.users.list()).find((user) => user.name === name);
     },
   };
