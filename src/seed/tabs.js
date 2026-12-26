@@ -80,6 +80,22 @@ function pick(given, names) {
   );
 }
 
+export function giving({ kernel, agent, os }) {
+  const agentPort = async () => {
+    try {
+      return await agent();
+    } catch (error) {
+      warned(`the agent gives no port: ${failure(error)}`);
+      return null;
+    }
+  };
+  return async (from, names) => ({
+    kernel: names.includes('kernel') ? await kernel(from) : null,
+    agent: names.includes('agent') ? await agentPort() : null,
+    os: names.includes('os') ? os() : null,
+  });
+}
+
 export function localBoard({ id = crypto.randomUUID(), versions = null } = {}) {
   const listeners = new Set();
   const holding = new Set();
