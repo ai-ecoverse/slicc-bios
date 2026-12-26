@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { agentUp, ready, run, shows } from './bios.mjs';
 import { standIn } from './camera-standin.mjs';
+import { TARBALL } from './candidate.mjs';
 import { launch } from './chrome.mjs';
 
-const chrome = await launch({ tools: false, agent: true, timeout: 60000, intercept: [] });
+const chrome = await launch({ tools: false, agent: true, timeout: 60000, intercept: [TARBALL] });
 after(() => chrome.close());
 const camera = await standIn(chrome);
 

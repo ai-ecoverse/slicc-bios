@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { CAP } from '../../src/seed/tools.js';
 import { agentUp, ready, toolsSettled } from './bios.mjs';
+import { TARBALL } from './candidate.mjs';
 import { launch } from './chrome.mjs';
 
 const listed = JSON.parse(
@@ -12,7 +13,7 @@ const ROUND_TWO = Object.values(listed)
   .filter((entry) => !entry.first)
   .map((entry) => `tools:${entry.id}`);
 
-const withAgent = await launch({ agent: true, intercept: [], timeout: 120000 });
+const withAgent = await launch({ agent: true, intercept: [TARBALL], timeout: 120000 });
 const without = await launch({ intercept: [], timeout: 120000 });
 after(() => Promise.all([withAgent.close(), without.close()]));
 
