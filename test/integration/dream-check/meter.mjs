@@ -34,12 +34,36 @@ function shortened(asked) {
 }
 
 const CUT = /"stopReason"\s*:\s*"max_tokens"/;
+const TOKENS = {
+  input: /"inputTokens"\s*:\s*(\d+)/,
+  cacheRead: /"cacheReadInputTokens"\s*:\s*(\d+)/,
+  cacheWrite: /"cacheWriteInputTokens"\s*:\s*(\d+)/,
+  output: /"outputTokens"\s*:\s*(\d+)/,
+};
 const READING = 10_000;
+
+export const unseen = () => ({
+  calls: 0,
+  bytes: 0,
+  statuses: {},
+  cut: 0,
+  unread: 0,
+  counted: 0,
+  tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+});
+
+function count(seen, answer) {
+  const [usage] = /"usage"\s*:\s*\{.*$/s.exec(answer) ?? [];
+  if (!usage) return;
+  seen.counted += 1;
+  for (const [kind, pattern] of Object.entries(TOKENS))
+    seen.tokens[kind] += Number(pattern.exec(usage)?.[1] ?? 0);
+}
 
 const modelOf = (url) => decodeURIComponent(new URL(url).pathname.split('/')[2] ?? '');
 
 export async function meter(cdp, { limits, model = MODEL, hosts = [], forward }) {
-  const seen = { calls: 0, bytes: 0, statuses: {}, cut: 0, unread: 0 };
+  const seen = unseen();
   let broken = 0;
   const sessions = new Map();
   const asked = new Set();
@@ -71,8 +95,9 @@ export async function meter(cdp, { limits, model = MODEL, hosts = [], forward })
       .catch(() => ({ body: '' }));
     if (!body) return;
     known += 1;
-    if (CUT.test(base64Encoded ? Buffer.from(body, 'base64').toString('latin1') : body))
-      seen.cut += 1;
+    const answer = base64Encoded ? Buffer.from(body, 'base64').toString('latin1') : body;
+    if (CUT.test(answer)) seen.cut += 1;
+    count(seen, answer);
   };
 
   const read = async () => {

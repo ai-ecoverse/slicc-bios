@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { admitted, buildOf, servedCommit } from './dream-check/address.mjs';
-import { ANSWER, BROKEN, LIMITS, MODEL, meter } from './dream-check/meter.mjs';
+import { ANSWER, BROKEN, LIMITS, MODEL, meter, unseen } from './dream-check/meter.mjs';
 import { compared, notes, restoring, savedFolders } from './dream-check/notes.mjs';
 import { alarm, publish, REPLACE, removed, summary } from './dream-check/report.mjs';
 import { secret } from './dream-check/secret.mjs';
@@ -165,14 +165,19 @@ test('a dream check whose key is in a file keeps nothing and says that the key h
     commit: BUILD,
     kind: 'short',
     model: MODEL,
-    seen: { calls: 3, bytes: 9, cut: 0, unread: 0 },
+    seen: { ...unseen(), calls: 3, bytes: 9 },
     limits: LIMITS.short,
     dreams: [],
     problems: [],
   };
   assert.doesNotMatch(summary({ ...facts, keyTrouble: [] }), new RegExp(REPLACE));
   assert.match(summary({ ...facts, keyTrouble: [] }), /: passed\n/);
-  assert.doesNotMatch(summary({ ...facts, keyTrouble: [] }), /answer/);
+  assert.doesNotMatch(summary({ ...facts, keyTrouble: [] }), /cut off/);
+  const tokens = { input: 5, cacheRead: 40, cacheWrite: 7, output: 9 };
+  assert.match(
+    summary({ ...facts, seen: { ...facts.seen, counted: 2, tokens }, keyTrouble: [] }),
+    /\nTokens of 2 of 3 answers: 5 input, 40 read from the cache, 7 written to it, 9 output\.\n/
+  );
   const cut = summary({ ...facts, seen: { ...facts.seen, cut: 1, unread: 2 }, keyTrouble: [] });
   assert.match(cut, /\n\*\*1 answer of the model reached the check's limit of 10000 tokens/);
   assert.match(cut, /\nWhether the limit cut off 2 answers is unknown\.\n/);
@@ -295,6 +300,27 @@ test('the dream check counts the answers that its limit cut off', async () => {
   assert.deepEqual([seen.cut, seen.unread], [2, 2]);
 });
 
+test('the dream check adds up the tokens that Bedrock names at the end of each answer', async () => {
+  const { paused, ended, read, seen } = await metered({ calls: 6, bytes: 1000 });
+  const text = '\0{"delta":{"text":"\\"usage\\":{\\"inputTokens\\":999}"}}\0';
+  const usage = (tokens) =>
+    `${text}{"metrics":{"latencyMs":3},"usage":${JSON.stringify(tokens)}}\0`;
+  const cached = { cacheReadInputTokens: 300, cacheWriteInputTokens: 20 };
+  const answers = [
+    usage({ inputTokens: 10, outputTokens: 4, totalTokens: 334, ...cached }),
+    usage({ inputTokens: 1, outputTokens: 2, totalTokens: 3 }),
+    text,
+    null,
+  ];
+  for (const [at, answer] of answers.entries()) {
+    await paused(`fetch-${at}`, { networkId: `net-${at}` });
+    ended(`net-${at}`, answer);
+  }
+  await read();
+  assert.deepEqual(seen.tokens, { input: 11, cacheRead: 300, cacheWrite: 20, output: 6 });
+  assert.deepEqual([seen.calls, seen.counted, seen.unread], [4, 2, 1]);
+});
+
 test('the dream check stops when Bedrock refuses a call, and after five busy or broken answers', async () => {
   const { sent, seen, paused, why } = await metered();
   await paused('1', { responseStatusCode: 200 });
@@ -306,13 +332,8 @@ test('the dream check stops when Bedrock refuses a call, and after five busy or 
     sent.map(([method]) => method),
     [...Array(4).fill('continueRequest'), 'failRequest']
   );
-  assert.deepEqual(seen, {
-    calls: 1,
-    bytes: 2,
-    statuses: { 200: 1, 403: 1, 429: 1 },
-    cut: 0,
-    unread: 0,
-  });
+  const statuses = { 200: 1, 403: 1, 429: 1 };
+  assert.deepEqual(seen, { ...unseen(), calls: 1, bytes: 2, statuses });
   assert.equal(await why(), 'Bedrock answered 403');
 
   const busy = await metered();
