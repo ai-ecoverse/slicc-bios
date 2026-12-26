@@ -34,6 +34,11 @@ export const PEOPLE = {
   'a cone without its tag': { user: 'cone' },
   'a scoop with its cone’s tag': { user: 'scoop-a', tag: agentTag('cone:cone') },
   'a guest': { user: 'guest-0123456789', tag: agentTag('guest:0123456789') },
+  'a dream': { user: 'dream-0123456789', tag: agentTag('dream:0123456789') },
+  'a dream with another dream’s tag': {
+    user: 'dream-0123456789',
+    tag: agentTag('dream:9876543210'),
+  },
   'the user guest-0123456789': { user: 'guest-0123456789' },
   'the user dream-notes as the agent': { user: 'dream-notes', tag: agentTag('root') },
   'a guest with another guest’s tag': {
