@@ -21,8 +21,8 @@ importers:
         specifier: 1.7.3
         version: 1.7.3
       '@ai-ecoverse/slicc-kernel':
-        specifier: 1.226.1
-        version: 1.226.1
+        specifier: 1.226.2
+        version: 1.226.2
       '@ai-ecoverse/slicc-spectrum':
         specifier: 2.41.3
         version: 2.41.3
@@ -73,8 +73,8 @@ packages:
     resolution: {integrity: sha512-JoxyyTRhoFI0Uw4VCaRQ20Np7VnZuWWlBsTI5B4FTfhyqsQ8vbgTNkCeTw9EZ0sSFS6iD/h5dbEY0VHeGRQGGw==}
     engines: {node: '>=24', slicc-kernel: '>=1.183.0'}
 
-  '@ai-ecoverse/slicc-kernel@1.226.1':
-    resolution: {integrity: sha512-3CYm58f8BHvzwDmm4Se6nqW/6dypUCBvp3i0zA9dTPlTa5mfao7Gk9N6ypQxIXm4PmRTQlr9L3ugm90QkJByeg==}
+  '@ai-ecoverse/slicc-kernel@1.226.2':
+    resolution: {integrity: sha512-PK5Qg8770uC+Ke0L5NvCxj4dHrORL6mNV3W4q+UKm8YAV9miTWbi2poqZV9bdN/oKSaoJ/7P5GKGJA7EMNk71A==}
     engines: {node: '>=26.12.1'}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
@@ -286,7 +286,7 @@ snapshots:
     dependencies:
       esptool-js: 0.7.1
 
-  '@ai-ecoverse/slicc-kernel@1.226.1': {}
+  '@ai-ecoverse/slicc-kernel@1.226.2': {}
 
   '@ai-ecoverse/slicc-ortllama@1.28.0':
     dependencies:
