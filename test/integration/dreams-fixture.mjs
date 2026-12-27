@@ -77,8 +77,9 @@ export async function sh(page, command, user) {
   return ran.stdout;
 }
 
-export async function dreamer(t, init) {
+export async function dreamer(t, init, configure) {
   const page = await chrome.page(t);
+  configure?.(chrome);
   await page.init(helpers);
   if (init) await page.init(init);
   await page.goto('/');

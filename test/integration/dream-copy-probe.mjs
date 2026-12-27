@@ -6,11 +6,24 @@ import { test } from 'node:test';
 import { agentUp, ready } from './bios.mjs';
 import { packFetch, usePack, VERSION } from './dream-copy-package.mjs';
 import { copyPort } from './dream-copy-port.mjs';
-import { bash, chrome, dream, dreamer, ended, keyOf, sh, willDream } from './dreams-fixture.mjs';
+import { bash, dream, dreamer, ended, keyOf, sh, willDream } from './dreams-fixture.mjs';
 import { CLI, laptop, put, ROOT, restart } from './dreams-folders-fixture.mjs';
 
-usePack(chrome);
 globalThis.fetch = packFetch(globalThis.fetch);
+
+async function withCandidate(t) {
+  const page = await dreamer(t, copyPort, usePack);
+  const version = await sh(
+    page,
+    'cat /opt/agent/node_modules/@ai-ecoverse/slicc-agent/package.json'
+  );
+  assert.equal(
+    JSON.parse(version).version,
+    VERSION,
+    'the candidate must be installed before testing any copy'
+  );
+  return page;
+}
 
 const MINUTE = 60_000;
 const BIG = 'p'.repeat((1 << 20) + 17);
@@ -189,7 +202,7 @@ export function lateCopies() {
   test('a delayed copy command from an interrupted run cannot supply notes for the next model request', {
     timeout: 40 * MINUTE,
   }, async (t) => {
-    const page = await dreamer(t, copyPort);
+    const page = await withCandidate(t);
     for (const n of [5, 12, 2])
       for (const when of n === 2 ? ['copying'] : ['copying', 'ready']) {
         await t.test(
@@ -250,12 +263,7 @@ export function stops(where, stages) {
   test(`${where}: the first request uses only a completed copy after interruption`, {
     timeout: 45 * MINUTE,
   }, async (t) => {
-    const page = await dreamer(t, copyPort);
-    const version = await sh(
-      page,
-      'cat /opt/agent/node_modules/@ai-ecoverse/slicc-agent/package.json'
-    );
-    assert.equal(JSON.parse(version).version, VERSION);
+    const page = await withCandidate(t);
     if (where === 'linked') assert.ok(CLI, 'the real slicc CLI is required');
     const shared = where === 'linked' ? await laptop(t, page) : null;
     if (shared)
