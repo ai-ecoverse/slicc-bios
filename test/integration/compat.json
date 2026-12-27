@@ -41,6 +41,14 @@
       "guards": null
     },
     {
+      "file": "test/integration/guest-asks.test.mjs",
+      "pinned": "slicc-agent 10.16.21",
+      "uses": ["fixtures/agent-10.16.21"],
+      "introduced": "2026-12-26",
+      "expires": "2027-01-26",
+      "guards": "each step of a guest invited before slicc-agent 10.17.0 still asks after the update, which everyone with such a guest goes through"
+    },
+    {
       "file": "test/integration/lease-interop/broker.test.mjs",
       "pinned": "the slicc-cli v1.73.0 lease broker",
       "uses": ["lease-interop/pins.json"],

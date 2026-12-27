@@ -259,10 +259,11 @@ test('an agent that is updated while SLICC runs keeps the folders where they are
   assert.deepEqual(await source.guests.closed(OTHER), CLOSED);
 });
 
-test('SLICC tells the agent whether everything is closed to a guest, closes what is new on a kernel without lists, and answers for guests only', async (t) => {
+test('SLICC doesn’t offer work without asking; it checks whether everything is closed to a guest, closes what is new on a kernel without lists, and answers for guests only', async (t) => {
   const { files, restart, stat, kernel } = await started(t, { without: NO_LISTS });
   const { source } = await restart();
-  assert.equal(source.supports('guests-closed'), true);
+  assert.equal(source.supports('guests-closed'), false);
+  assert.equal(source.supports('user-quota'), true);
   assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
   await files(['mkdir', '/new', {}], ['chmod', '/new', 0o755]);
   assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
