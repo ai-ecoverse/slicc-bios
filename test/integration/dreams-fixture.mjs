@@ -77,9 +77,10 @@ export async function sh(page, command, user) {
   return ran.stdout;
 }
 
-export async function dreamer(t) {
+export async function dreamer(t, init) {
   const page = await chrome.page(t);
   await page.init(helpers);
+  if (init) await page.init(init);
   await page.goto('/');
   await ready(page);
   await page.until(() => typeof globalThis.sliccKernelClient === 'function');
