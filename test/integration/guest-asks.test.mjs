@@ -50,6 +50,35 @@ async function pair(t, files) {
 const linked = (owner) =>
   owner.within(180000, () => window.chatModel().guests?.list()[0]?.connected === true);
 
+async function rejoins(guest, restart) {
+  await guest.evaluate(() => {
+    window.modelBefore = window.chatModel();
+  });
+  await restart();
+  const seen = () => {
+    const chat = document.querySelector('slicc-chat');
+    return {
+      chat: chat.hidden ? 'hidden' : 'shown',
+      connection: chat.model === window.modelBefore ? 'the one before the restart' : 'new',
+      seat: chat.model?.seat?.label ?? null,
+      says: document.querySelector('[data-seat-state]')?.textContent,
+    };
+  };
+  await guest
+    .within(
+      180000,
+      `(label) => {
+        const { chat, connection, seat } = (${seen})();
+        return chat === 'shown' && connection === 'new' && seat === label;
+      }`,
+      LABEL
+    )
+    .catch(async (error) => {
+      const state = JSON.stringify(await guest.evaluate(seen));
+      throw new Error(`the guest's page has no new connection, but ${state}: ${error.message}`);
+    });
+}
+
 const choice = (page, find) =>
   page.evaluate(
     `(() => { const root = (${find})(); const own = root?.querySelector('[data-action="guest-work"]'); return own ? { on: own.checked, disabled: own.disabled, text: root.querySelector('#guest-work-text, [data-work-text]')?.textContent.trim() } : null; })`
@@ -147,11 +176,13 @@ test('after the agent’s update, each step of a guest invited before it still a
       .find(({ id }) => id === 'agent');
     return agent?.state === 'ready' && agent.actions.includes('restart-agent');
   });
-  await owner.evaluate(() => {
-    void window.chatModel().updates.act('agent', 'restart-agent');
+  await rejoins(guest, async () => {
+    await owner.evaluate(() => {
+      void window.chatModel().updates.act('agent', 'restart-agent');
+    });
+    await owner.within(5 * 60 * 1000, () => !!window.chatModel().guests?.work);
+    await agentUp(owner, { label: 'the updated agent' });
   });
-  await owner.within(5 * 60 * 1000, () => !!window.chatModel().guests?.work);
-  await agentUp(owner, { label: 'the updated agent' });
   await linked(owner);
   await eachStepAsks(both, 'Please tell us how many cakes we need.', CAKES);
   const { on, disabled } = await inRow(owner);
