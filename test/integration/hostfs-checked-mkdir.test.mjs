@@ -222,7 +222,7 @@ test('a grant keeps the last 4096 parent keys it forwarded, so the oldest is ref
   );
 });
 
-test('mkdir -p and a mode on a linked folder reach the CLI as before, one mkdir per new directory, with only a checked parent added (#2117)', async (t) => {
+test('mkdir -p on a linked folder sends the CLI one mkdir per new directory, with its mode and a parent key only when supported (#2117)', async (t) => {
   const proj = folderHost({ mode: 0o40755 });
   const legacy = folderHost({ mode: 0o40755, keys: false });
   const node = linkedNode({ mounts: MOUNTS, hosts: { proj, legacy } });
@@ -247,10 +247,15 @@ test('mkdir -p and a mode on a linked folder reach the CLI as before, one mkdir 
         .filter((c) => c.op === 'mkdir' && c.mount === name)
         .map(({ connection: _, mount: __, ...call }) => call),
       [
-        { op: 'mkdir', path: 'a', ...(keyed ? { parent: host.keyOf('') } : {}) },
-        { op: 'mkdir', path: 'a/b', ...(keyed ? { parent: host.keyOf('a') } : {}) },
-        { op: 'mkdir', path: 'a/b/c', ...(keyed ? { parent: host.keyOf('a/b') } : {}) },
-        { op: 'mkdir', path: 'm', ...(keyed ? { parent: host.keyOf('') } : {}) },
+        { op: 'mkdir', path: 'a', mode: 0o755, ...(keyed ? { parent: host.keyOf('') } : {}) },
+        { op: 'mkdir', path: 'a/b', mode: 0o755, ...(keyed ? { parent: host.keyOf('a') } : {}) },
+        {
+          op: 'mkdir',
+          path: 'a/b/c',
+          mode: 0o750,
+          ...(keyed ? { parent: host.keyOf('a/b') } : {}),
+        },
+        { op: 'mkdir', path: 'm', mode: 0o700, ...(keyed ? { parent: host.keyOf('') } : {}) },
       ],
       name
     );
