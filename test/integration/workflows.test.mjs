@@ -39,7 +39,6 @@ test('CI uses the pinned shared pipeline; the cutover candidate, the dream check
   assert.deepEqual(await readdir(new URL('../../.github/workflows/', import.meta.url)), [
     'ci.yml',
     'cutover-candidate.yml',
-    'dream-check.yml',
     'lease-interop.yml',
     'real-clock.yml',
     'uv-drift.yml',
