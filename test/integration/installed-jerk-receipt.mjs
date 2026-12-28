@@ -14,7 +14,7 @@ const stages =
   /^(?:zip-verified|chrome=\d+(?:\.\d+){3}|extension-route|vault-ready|setup-(?:env-not-clear|installed|install-failed|watchdog|unavailable)|jerk-(?:1\.11\.6|wrong-image|wrong-version|watchdog|unavailable)|baseline-(?:answered|watchdog|unavailable)|(?:before|after)-(?:absent|present|unavailable)|create-(?:submitted|exit-zero|exit-nonzero|exit-timeout|state-rejected|watchdog|unavailable)|authorize|confirm|post-(?:ok|other|failed)|callback-get|canary-hit|guest-(?:answered|watchdog|unavailable)|tab-(?:open|closed|unseen)|child-launch-error|done|failed)$/;
 
 const setupFailure =
-  /^failed-(?:pin|extension-archive|extension-manifest|extension-load|bios-site|vault-site|provider-site|chrome-profile|chrome-start|devtools-endpoint|devtools-port|chrome-connect|chrome-version|chrome-page|bios-boot|extension-route|vault-ready|route-recheck)$/;
+  /^failed-(?:pin|extension-archive|extension-manifest|extension-load|bios-site|vault-site|provider-site|chrome-profile|chrome-start|devtools-endpoint|devtools-port|chrome-connect|chrome-version|chrome-page|bios-boot(?:: .{1,4000})?|extension-route|vault-ready|route-recheck)$/;
 
 function checkReceipt(seen, mode, t) {
   for (const prerequisite of ['zip-verified', 'extension-route', 'vault-ready', 'jerk-1.11.6'])

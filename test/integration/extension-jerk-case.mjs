@@ -11,6 +11,7 @@ import { exerciseReceipt, requires, SetupFailure, setupStep } from './jerk-recei
 import { provider } from './native-jerk-provider.mjs';
 import { display, front, stableExtension, unpacked } from './real-extension.mjs';
 import { realVault } from './real-vault.mjs';
+import { bounded } from './remote-cdp-waits.mjs';
 
 const host = 'receipt-fixture.sliccy.ai';
 const origin = `https://${host}`;
@@ -25,6 +26,54 @@ function extensionRoute(version) {
     peers.length === 0 &&
     document.querySelector('slicc-app')?.model?.network?.status().browser?.via === 'extension'
   );
+}
+
+const plain = (value) =>
+  String(value)
+    .slice(0, 4000)
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .replace(/<[!?/a-z].*/i, '[markup]')
+    .replace(/\/\/[^\s/@]*@/g, '//')
+    .replace(/(\/[^\s?#"'`)]*)[?#][^\s"'`)]*/g, '$1')
+    .replace(/\b(?:bearer|basic)\s+\S+/gi, '[redacted]')
+    .replace(
+      /((?:token|secret|password|api[-_]?key|authorization)\w*["']?\s*[:=]\s*)\S+/gi,
+      '$1[redacted]'
+    )
+    .replace(/[\w+=-]{32,}/g, '[redacted]')
+    .slice(0, 160);
+
+function bootWatch(page) {
+  const logs = [];
+  const errors = [];
+  const keep = (list, value) => {
+    list.push(plain(value));
+    if (list.length > 5) list.shift();
+  };
+  const onConsole = (message) => keep(logs, `${message.type()}: ${message.text()}`);
+  const onError = (error) => keep(errors, error?.message ?? error);
+  page.on('console', onConsole);
+  page.on('pageerror', onError);
+  return {
+    stop() {
+      page.off('console', onConsole);
+      page.off('pageerror', onError);
+    },
+    async describe(check) {
+      const state = await bounded(
+        page.evaluate(() => ({
+          client: typeof globalThis.sliccKernelClient === 'function',
+          pathname: location.pathname,
+        })),
+        5000,
+        'the page state'
+      ).catch((error) => error.message);
+      const seen = state?.pathname
+        ? `sliccKernelClient function=${state.client}; pathname=${plain(state.pathname)}`
+        : `sliccKernelClient and pathname unknown (${plain(state)})`;
+      return `check=${check}; url=${plain(page.url())}; ${seen}; console=[${logs.join(' | ')}]; page errors=[${errors.join(' | ')}]`;
+    },
+  };
 }
 
 async function exercise(home, mode, version, digest) {
@@ -101,26 +150,44 @@ async function exercise(home, mode, version, digest) {
   const [context] = browser.contexts();
   const [page] = context?.pages() ?? [];
   requires(page, 'chrome-page');
-  await setupStep('bios-boot', async () => {
-    await page.addInitScript(
-      ({ origin, vault }) => {
-        if (location.origin !== origin) return;
-        localStorage.setItem('slicc-os.vault-origin', vault);
-        globalThis.sliccKernelDebug = true;
-      },
-      { origin, vault: vault.origin }
-    );
-    await page.goto(origin, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(
-      () => location.pathname === '/os/' && typeof globalThis.sliccKernelClient === 'function',
-      null,
-      { timeout: 180000 }
-    );
-    requires(
-      ['/bios.js', '/seed/guard.js', '/seed/cdp.js'].every((path) => site.requests.includes(path)),
-      'bios-boot'
-    );
-  });
+  const boot = bootWatch(page);
+  let check = 'page setup';
+  let cause;
+  try {
+    await setupStep('bios-boot', async () => {
+      try {
+        await page.addInitScript(
+          ({ origin, vault }) => {
+            if (location.origin !== origin) return;
+            localStorage.setItem('slicc-os.vault-origin', vault);
+            globalThis.sliccKernelDebug = true;
+          },
+          { origin, vault: vault.origin }
+        );
+        check = 'page load';
+        await page.goto(origin, { waitUntil: 'domcontentloaded' });
+        check = '180s wait';
+        await page.waitForFunction(
+          () => location.pathname === '/os/' && typeof globalThis.sliccKernelClient === 'function',
+          null,
+          { timeout: 180000 }
+        );
+      } catch (error) {
+        cause = error;
+        throw error;
+      }
+      const missing = ['/bios.js', '/seed/guard.js', '/seed/cdp.js'].filter(
+        (path) => !site.requests.includes(path)
+      );
+      check = `missing from site.requests: ${missing.join(' ')}`;
+      requires(missing.length === 0, 'bios-boot');
+    });
+  } catch (error) {
+    error.detail = await boot.describe(cause ? `${check} (${plain(cause.message)})` : check);
+    throw error;
+  } finally {
+    boot.stop();
+  }
   await setupStep('extension-route', () =>
     page.waitForFunction(extensionRoute, version, { timeout: 90000 })
   );
@@ -141,6 +208,9 @@ async function exercise(home, mode, version, digest) {
 if (process.send && process.argv[1] === fileURLToPath(import.meta.url)) {
   exercise(...process.argv.slice(2)).then(
     () => mark('done'),
-    (error) => mark(error instanceof SetupFailure ? `failed-${error.stage}` : 'failed')
+    (error) => {
+      if (!(error instanceof SetupFailure)) return mark('failed');
+      mark(`failed-${error.stage}${error.detail ? `: ${error.detail}` : ''}`);
+    }
   );
 }
