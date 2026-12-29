@@ -14,6 +14,7 @@ import { pageRequests } from '../../src/seed/requests.js';
 import { createRuntimes, FOLDER, facades, PORTS } from '../../src/seed/runtimes.js';
 import { serialPorts } from '../../src/seed/serial.js';
 import { agentTag } from '../../src/seed/tags.js';
+import { MODULES } from '../../src/seed/user.js';
 import { addCone, deviceGroups } from '../../src/seed/users.js';
 import { sealedRelay } from '../../src/seed/vault.js';
 import { memoryFolder } from './fake-crest.mjs';
@@ -315,6 +316,7 @@ export async function rightsKernel(t, kinds, users = 'enforce') {
     requests,
     hostfs: linkedFolder,
     devices: devices(),
+    commands: { append: [MODULES] },
     cdp: browserHook(),
     facades: {
       ...facades([]),
