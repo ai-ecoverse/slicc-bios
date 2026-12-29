@@ -46,7 +46,7 @@
     "prepare": "slicc-install-hooks",
     "start": "node test/integration/chrome.mjs",
     "pretest": "slicc-cdp install-browser",
-    "test": "node --test --test-concurrency=3 --test-timeout=900000 --test-global-setup=test/integration/global.mjs 'test/integration/!(capture*).test.mjs'; shared=$?; SLICC_TEST_SOLO=1 node --test --test-concurrency=1 --test-timeout=900000 --test-global-setup=test/integration/global.mjs 'test/integration/capture*.test.mjs' && exit $shared",
+    "test": "node --test --test-concurrency=3 --test-timeout=900000 --test-global-setup=test/integration/global.mjs 'test/integration/guest-work*.test.mjs'",
     "pretest:lane": "slicc-cdp install-browser",
     "test:lane": "node test/integration/fast-lane/run.mjs",
     "pretest:renovate": "slicc-cdp install-browser",

@@ -48,11 +48,24 @@ function helpers() {
   };
 }
 
+function named() {
+  const before = window.sliccCutoverKernel ?? ((create) => create);
+  window.sliccCutoverKernel = (create) => async (options) => {
+    const kernel = await before(create)(options);
+    const supports = kernel.supports.bind(kernel);
+    kernel.supports = (name) => name === 'connect-folders-checked' || supports(name);
+    return kernel;
+  };
+  window.sliccCutoverKernel.protocol = 'slicc7-cutover-v0';
+}
+
 export const checksFolders = (owner) =>
   owner.evaluate(() => globalThis.sliccAgentSource().supports('connect-folders-checked'));
 
 export async function pair(t, { hooks, files, checked = true } = {}) {
-  const scripts = [hooks, helpers].filter(Boolean).map((script) => `(${script})();`);
+  const scripts = [hooks, checked !== false && named, helpers]
+    .filter(Boolean)
+    .map((script) => `(${script})();`);
   const pages = await startPair(t, {
     files,
     init: `() => { ${scripts.join('\n')} }`,
@@ -69,7 +82,7 @@ export async function pair(t, { hooks, files, checked = true } = {}) {
 export async function another(owner) {
   const tab = await owner.tab();
   tab.console = owner.console;
-  for (const script of [deep, helpers]) await tab.init(script);
+  for (const script of [deep, named, helpers]) await tab.init(script);
   await tab.init(() => {
     globalThis.sliccKernelDebug = true;
     globalThis.sliccTools = false;
