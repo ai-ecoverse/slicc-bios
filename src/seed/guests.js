@@ -19,7 +19,7 @@ const QUOTA = 'user-quota';
 const COUNTED = 'user-nproc';
 export const MOST_PROGRAMS = 32;
 const CLOSED_CHECK = 'guests-closed';
-const WORK_WITHOUT_ASKING = false;
+const CHECKED = 'connect-folders-checked';
 export const MOST_STORED = 2 * 1024 ** 3;
 export const LEAST_STORED = 100 * 1024 ** 2;
 const FREE_SHARE = 1 / 4;
@@ -413,7 +413,7 @@ export function guestUsers({
   return {
     supports: (name) =>
       name === CLOSED_CHECK
-        ? kernel.users?.mode === 'enforce' && WORK_WITHOUT_ASKING
+        ? kernel.users?.mode === 'enforce' && supports(CHECKED)
         : supports(name),
     closed,
     ready,
