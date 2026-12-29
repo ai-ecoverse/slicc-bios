@@ -107,6 +107,7 @@ test('the connection that reads a cone’s files for a dream resolves and reads 
     '/srv/bundle/a.txt',
     '/tmp/a.txt',
     '/home/cone/link.md',
+    '/home/cone',
   ])
     await assert.rejects(reads.fs.readFile(path), { code: 'EACCES' }, path);
   const options = { uid: String(uid), gid: String(gid) };
@@ -117,7 +118,6 @@ test('the connection that reads a cone’s files for a dream resolves and reads 
     'a program': () => run(reads, ['who']),
     'a terminal': () => reads.openTerminal(['who'], { cwd: '/' }),
     'the processes': () => reads.ps(),
-    'a listing': () => reads.fs.readdir('/home/cone'),
     'whether a file exists': () => reads.fs.exists(MINE),
     'a write': () => reads.fs.writeFile(MINE, 'x'),
     'a removal': () => reads.fs.rm(MINE),
@@ -127,6 +127,64 @@ test('the connection that reads a cone’s files for a dream resolves and reads 
   for (const [what, call] of Object.entries(refusals))
     await assert.rejects(call(), { code: 'EPERM', message: /^bios refuses dream:/ }, what);
   assert.equal(await cone.fs.readText(MINE), 'mine');
+  assert.deepEqual(seen.used, []);
+});
+
+test('a dream lists the folders its cone can list, by the rules for reading a file, and a refused one ends nothing', async (t) => {
+  const { kernel, source, client, cone, files, seen } = await dreaming(t);
+  await source.users.add(SPEC);
+  const users = new Map((await kernel.users.list()).map((user) => [user.name, user]));
+  const { uid, gid } = users.get('cone');
+  const folder = (path, owner, group, mode) => [
+    ['mkdir', path, { recursive: true }],
+    ['writeFile', `${path}/a.txt`, 'text', { mode: 0o644 }],
+    ['chown', path, owner, group],
+    ['chmod', path, mode],
+  ];
+  const refused = {
+    '/srv/dream': [users.get(NAME).uid, 0, 0o755],
+    '/srv/guest': [users.get(GUEST).uid, 0, 0o755],
+    '/srv/guest/deep': [uid, gid, 0o700],
+    '/srv/bundle': [uid, users.get(NAME).gid, 0o775],
+    '/srv/users': [0, 100, 0o775],
+    '/srv/open': [0, 0, 0o777],
+    '/tmp/cone': [uid, gid, 0o700],
+    '/srv/closed': [0, 0, 0o700],
+    '/srv/passed': [0, 0, 0o711],
+  };
+  await cone.fs.mkdir('/home/cone/kb/deep');
+  await cone.fs.writeFile('/home/cone/kb/a.md', 'a note');
+  await files(
+    ...Object.entries({ ...refused, '/srv/team': [0, gid, 0o775] }).flatMap(([path, rights]) =>
+      folder(path, ...rights)
+    ),
+    ['mkdir', '/mnt/laptop', { recursive: true }],
+    ['symlink', '/home/cone/kb', '/home/cone/linked']
+  );
+  const reads = await client(READS);
+  const lists = async () => {
+    assert.deepEqual((await reads.fs.readdir('/home/cone/kb')).sort(), ['a.md', 'deep']);
+    assert.deepEqual(await reads.fs.readdir('/home/cone/kb/deep'), []);
+  };
+  await lists();
+  assert.ok((await reads.fs.readdir('/home/cone')).includes('linked'));
+  assert.equal((await reads.fs.lstat('/home/cone/linked')).isSymbolicLink, true);
+  assert.ok((await reads.fs.readdir('/')).includes('home'));
+  assert.deepEqual(await reads.fs.readdir('/srv/team'), ['a.txt']);
+
+  const others = ['/tmp', '/dev', '/dev/shm', `/home/${NAME}`, `/home/${GUEST}`];
+  others.push('/home/cone/linked', '/home/cone/linked/deep', '/home/cone/kb/../kb', 'home/cone/kb');
+  for (const path of [...Object.keys(refused), ...others])
+    await assert.rejects(reads.fs.readdir(path), { code: 'EACCES' }, path);
+  for (const path of ['/proc', '/sys', '/home/cone/none'])
+    await assert.rejects(reads.fs.readdir(path), { code: 'ENOENT' }, path);
+
+  const options = { uid: String(uid), gid: String(gid) };
+  await kernel.mount({ ...FOLDER, target: '/mnt/laptop', options });
+  assert.equal((await reads.fs.stat('/mnt/laptop/a.txt')).size, 6);
+  await assert.rejects(reads.fs.readdir('/mnt/laptop'), { code: 'ENOTSUP' });
+  assert.deepEqual(await reads.fs.readdir('/mnt'), ['laptop']);
+  await lists();
   assert.deepEqual(seen.used, []);
 });
 

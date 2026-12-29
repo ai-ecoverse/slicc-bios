@@ -39,12 +39,15 @@ const FIELDS = {
   detach: ['kill'],
 };
 const PATHS = ['readFile', 'stat', 'lstat', 'realpath'];
+const CHECKED = ['readFile', 'readdir'];
+const SYSTEM = ['/dev', '/proc', '/sys'];
 export const CALLS = {
   work: {
     ops: Object.keys(FIELDS),
     files: [...PATHS, 'writeFile', 'mkdir', 'readdir', 'rm', 'rename', 'exists'],
   },
   reads: { ops: ['fs', 'detach'], files: PATHS },
+  lists: { ops: ['fs', 'detach'], files: [...PATHS, 'readdir'] },
 };
 
 export const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -122,8 +125,8 @@ export function filtered(
       if (data?.id === undefined && data?.nid === undefined) return;
       const named = data.op === 'fs' ? data.method : (data.op ?? data.net);
       refuse(data, refused(`${agentId} the call ${named}`));
-    } else if (check && call.method === 'readFile')
-      check(call.args?.[0]).then(
+    } else if (check && CHECKED.includes(call.method))
+      check(call.args?.[0], call.method).then(
         () => kernelPort.postMessage(call),
         (error) => refuse(call, error)
       );
@@ -156,21 +159,24 @@ async function seatOf(fs, key, now) {
 const closed = (path, who) =>
   failure('EACCES', `${path}: SLICC reads no file in this folder for ${who}`);
 
-export async function readable(kernel, fs, path, who = 'a guest') {
+export async function readable(kernel, fs, path, { who = 'a guest', listing = false } = {}) {
   if (typeof path !== 'string' || (await fs.realpath(path)) !== path)
     throw failure('EACCES', `${path}: not a resolved path`);
+  const under = (folder) => path === folder || path.startsWith(`${folder}/`);
   const mounts = (await kernel.mounts()).filter(({ type }) => type !== 'tmpfs');
-  if (mounts.some(({ target }) => path === target || path.startsWith(`${target}/`)))
+  if (mounts.some(({ target }) => under(target)))
     throw failure('ENOTSUP', `${path}: a mounted folder`);
+  if (listing && SYSTEM.some(under)) throw closed(path, who);
   const guests = (await kernel.users.list()).filter(({ name }) => RESERVED.test(name));
   const uids = guests.map(({ uid }) => uid);
   const gids = guests.flatMap(({ gid, groups }) => [gid, ...groups]);
-  for (const folder of foldersOf(path)) {
+  for (const folder of listing ? [...foldersOf(path), path] : foldersOf(path)) {
     const { uid, gid, mode } = await fs.lstat(folder);
     if (uids.includes(uid) || mode & 0o002 || (mode & 0o020 && gids.includes(gid)))
       throw closed(path, who);
   }
-  if (!(await fs.lstat(path)).isFile) throw failure('EACCES', `${path}: not a regular file`);
+  if (!listing && !(await fs.lstat(path)).isFile)
+    throw failure('EACCES', `${path}: not a regular file`);
 }
 
 export async function demote(kernel, privileged, names) {
