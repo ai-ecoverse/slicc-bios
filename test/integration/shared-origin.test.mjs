@@ -211,7 +211,7 @@ test('on a shared origin, a program shows a file in a tab of its own, outside th
   await allowed(page, 'shared 0');
   const found = await shownTab(chrome, 'shared.html');
   assert.ok(found.url.startsWith(`${origin}/__slicc/shown/`), found.url);
-  const tab = await attached(chrome, found);
+  const tab = await attached(t, chrome, found);
   await says(tab, 'Shared');
   assert.deepEqual(
     await tab.evaluate(() => {

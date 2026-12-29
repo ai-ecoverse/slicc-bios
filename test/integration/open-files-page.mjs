@@ -45,17 +45,25 @@ export async function press(page, which) {
     await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
 }
 
+function answered(text) {
+  if (window.findConfirm()) return 'asked';
+  const { dock } = document.querySelector('slicc-app');
+  const id = dock.api.panels.findLast((panel) => panel.id.startsWith('terminal:'))?.id;
+  return dock.content(id).screen.textContent.includes(text) && 'done';
+}
+
 export async function allowed(page, text, ms = 120000) {
-  const seen = await page.within(
-    ms,
-    (text) => {
-      if (window.findConfirm()) return 'asked';
-      const { dock } = document.querySelector('slicc-app');
-      const id = dock.api.panels.findLast((panel) => panel.id.startsWith('terminal:'))?.id;
-      return dock.content(id).screen.textContent.includes(text) && 'done';
-    },
-    text
-  );
+  const deadline = Date.now() + ms;
+  let seen = null;
+  while (!seen) {
+    if (await page.evaluate(() => document.visibilityState === 'hidden'))
+      await page.send('Page.bringToFront');
+    const left = Math.max(1, Math.min(2000, deadline - Date.now()));
+    seen = await page.within(left, answered, text).catch((error) => {
+      if (error.fatal || Date.now() >= deadline)
+        throw new Error(`neither a question nor ${text} came in ${ms} ms: ${error.message}`);
+    });
+  }
   if (seen === 'asked') await press(page, 'action');
   await shows(page, text);
 }
@@ -81,9 +89,12 @@ export async function shownTab(chrome, name, ms = 60000) {
   }
 }
 
-export async function attached(chrome, { targetId }) {
-  const { sessionId } = await chrome.cdp.send('Target.attachToTarget', { targetId, flatten: true });
-  const tab = drive(chrome.cdp, { sessionId, targetId }, { url: chrome.url }, 60000);
+export async function attached(t, chrome, { targetId }) {
+  const { send, on } = chrome.cdp;
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const cdp = { send, on, target: () => null };
+  const tab = drive(cdp, { sessionId, targetId }, { url: chrome.url }, 60000);
+  t.after(() => tab.dispose());
   await tab.send('Page.enable');
   await tab.send('Runtime.enable');
   return tab;

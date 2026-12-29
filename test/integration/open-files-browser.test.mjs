@@ -177,7 +177,7 @@ test('open shows a picture, a PDF and a sound', async (t) => {
   const show = async (name) => {
     await run(page, `bash open ${name}; echo "${name} $?"`);
     await allowed(page, `${name} 0`);
-    const tab = await attached(chrome, await shownTab(chrome, name));
+    const tab = await attached(t, chrome, await shownTab(chrome, name));
     await page.send('Page.bringToFront');
     return tab;
   };
@@ -219,7 +219,7 @@ test('a file of 100 MB plays with seeking, and downloads whole', {
   await shows(page, `size ${BIG}`);
   await run(page, 'bash open big.wav; echo "shown $?"');
   await allowed(page, 'shown 0', 5 * 60 * 1000);
-  const tab = await attached(chrome, await shownTab(chrome, 'big.wav'));
+  const tab = await attached(t, chrome, await shownTab(chrome, 'big.wav'));
   const played = await tab.until(async () => {
     const media = document.querySelector('video, audio');
     if (!media?.duration) return null;

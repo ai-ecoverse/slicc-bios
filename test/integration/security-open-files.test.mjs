@@ -113,7 +113,7 @@ test('a shown HTML file runs in an origin of its own and reaches nothing of SLIC
   const before = await workers();
   const found = await open(page, 'attack.html');
   assert.equal(found.canAccessOpener, false);
-  const tab = await attached(chrome, found);
+  const tab = await attached(t, chrome, found);
   const result = JSON.parse(await tab.until(() => document.documentElement.dataset.result));
   t.diagnostic(JSON.stringify(result));
   const { origin, opener, isolated, framedPage, framedFile, ...rest } = result;
@@ -139,7 +139,7 @@ test('a shown HTML file runs in an origin of its own and reaches nothing of SLIC
 test('SVG and XML scripts run in an origin of their own, and a page that claims to be text, a picture or a video runs none', async (t) => {
   const page = await seven(t);
   for (const name of ['evil.svg', 'evil.xml']) {
-    const tab = await attached(chrome, await open(page, name));
+    const tab = await attached(t, chrome, await open(page, name));
     const ran = await tab.until(() => {
       const { attributes } = document.documentElement;
       const storage = attributes['data-storage']?.value;
@@ -152,7 +152,7 @@ test('SVG and XML scripts run in an origin of their own, and a page that claims 
     ['page.png', 'image/png'],
     ['page.mp4', 'video/mp4'],
   ]) {
-    const tab = await attached(chrome, await open(page, name));
+    const tab = await attached(t, chrome, await open(page, name));
     const seen = await tab.until(
       () =>
         document.readyState === 'complete' && {
@@ -169,7 +169,7 @@ test('SVG and XML scripts run in an origin of their own, and a page that claims 
 test('a shown file’s address works for a reload, leads to no other file, and ends with the SLICC tab it came from', async (t) => {
   const page = await seven(t);
   const found = await open(page, 'attack.html');
-  const tab = await attached(chrome, found);
+  const tab = await attached(t, chrome, found);
   await tab.until(() => document.documentElement.dataset.result);
   await tab.reload();
   await tab.until(() => document.documentElement.dataset.result);

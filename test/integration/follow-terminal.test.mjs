@@ -332,11 +332,11 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
     page,
     `exec 3<>/dev/embedder; printf '{"kind":"open.file","name":"far.html","type":"text/html"}\\n<h1>Far away</h1>' >&3; cat <&3 > /home/far/shown; echo shown-$?`
   );
-  await shows(page, 'shown-0');
-  const tab = await attached(followers, await shownTab(followers, 'far.html'));
+  const tab = await attached(t, followers, await shownTab(followers, 'far.html'));
   await says(tab, 'Far away');
   assert.equal(await tab.evaluate(() => self.origin), 'null');
   await page.send('Page.bringToFront');
+  await shows(page, 'shown-0');
   assert.deepEqual(
     (await pages(owners.cdp)).filter(({ url }) => url.includes('/__slicc/shown/')),
     []
