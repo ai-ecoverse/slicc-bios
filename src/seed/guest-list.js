@@ -41,6 +41,14 @@ function foldersFor(guest) {
 const linksLine = (target) =>
   `The computer or program behind the folder at ${shown(target)} may follow links, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
 
+const namesLine = (target) =>
+  `SLICC's kernel checks owner and mode by name in the folder at ${shown(target)}, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
+
+const lineFor = ({ followsLinks, checksByName, target }) => {
+  if (followsLinks === true) return linksLine(target);
+  return checksByName === true ? namesLine(target) : null;
+};
+
 export function guestList({ kernel, files, elsewhere, warn }) {
   let told;
 
@@ -75,9 +83,8 @@ export function guestList({ kernel, files, elsewhere, warn }) {
       const listed = near(guest);
       const open = await openFolder(kernel, await files(), user, listed);
       if (open) throw refusal(open);
-      const follows = (mount) => mount.followsLinks === true && listed(mount);
-      const found = (await kernel.mounts()).find(follows);
-      if (found) throw refusal(linksLine(found.target));
+      const line = (await kernel.mounts()).filter(listed).map(lineFor).find(Boolean);
+      if (line) throw refusal(line);
       return { homePassed: inHome(guest.home) };
     },
   };
