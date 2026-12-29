@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentUp, ready } from './bios.mjs';
-import { decide, plan, waitsFor } from './follow-guests-fixture.mjs';
+import { asGuest, decide, plan, waitsFor } from './follow-guests-fixture.mjs';
 import {
   AGAIN,
   agrees,
@@ -18,6 +18,7 @@ import {
   press,
   rejoins,
   row,
+  UNTIL_GO,
 } from './guest-work-fixture.mjs';
 
 const CHAIRS = 'The chairs are counted.';
@@ -35,8 +36,20 @@ plan(
   CHAIRS
 );
 notes('make a rain plan', 'rain', RAIN);
-notes('who brings the grill', 'grill', GRILL);
-notes('which songs to play', 'music', MUSIC);
+for (const [words, id, answer] of [
+  ['who brings the grill', 'grill', GRILL],
+  ['which songs to play', 'music', MUSIC],
+])
+  plan(
+    words,
+    id,
+    [
+      ['bash', { command: `echo on > ${id}-start; ${UNTIL_GO}` }],
+      ['write', { path: `${id}.md`, content: `${answer}\n` }],
+      ['bash', { command: `cat ${id}.md` }],
+    ],
+    answer
+  );
 
 function mounts() {
   window.mounts = { more: [], late: null };
@@ -108,7 +121,7 @@ test('after the tab crashed while a guest’s program was running, their work is
   for (const page of [owner, guest]) assert.deepEqual(page.errors, []);
 });
 
-test('a step waits for the owner while SLICC finds a folder open to the guest or can’t check their folders in time; only the owner reads why, and the next step runs once SLICC can say yes again', {
+test('a step waits for the owner when, during a guest’s request, SLICC finds a folder open to the guest or can’t check their folders in time; only the owner reads why, and the next step runs once SLICC can say yes again', {
   timeout: 30 * 60 * 1000,
 }, async (t) => {
   const both = await pair(t, { hooks: mounts });
@@ -116,13 +129,21 @@ test('a step waits for the owner while SLICC finds a folder open to the guest or
   const { guest, owner } = both;
   await invites(both);
   await row(owner, 'free');
-  for (const [breaks, why, words, answer] of [
-    [opens, /^Paused\. Every user could open the folder at /, 'who brings the grill', GRILL],
-    [stalls, /^Paused\. SLICC couldn't /, 'which songs to play', MUSIC],
+  for (const [breaks, why, words, id, answer] of [
+    [
+      opens,
+      /^Paused\. Every user could open the folder at /,
+      'who brings the grill',
+      'grill',
+      GRILL,
+    ],
+    [stalls, /^Paused\. SLICC couldn't /, 'which songs to play', 'music', MUSIC],
   ]) {
     const from = (await calls(owner)).length;
-    await owner.evaluate(breaks);
     await guestSays(both, `Please write down ${words}.`);
+    const user = await holds(owner, `${id}-start`);
+    await owner.evaluate(breaks);
+    await asGuest(owner, user, 'touch go');
     const step = await waitsFor(owner, 'guest-tool');
     const { text, again } = await row(owner, 'held');
     assert.match(text, why);
@@ -130,7 +151,7 @@ test('a step waits for the owner while SLICC finds a folder open to the guest or
     await owner.evaluate(recovers);
     await decide(owner, step, 'once');
     await answered(owner, answer);
-    assert.deepEqual(await calls(owner, from), ['write asked', 'bash ran']);
+    assert.deepEqual(await calls(owner, from), ['bash ran', 'write asked', 'bash ran']);
     assert.equal((await row(owner, 'free')).text, null);
     await answered(guest, answer);
     await onlyOwnerReads(guest, text.replace('Paused. ', ''));
