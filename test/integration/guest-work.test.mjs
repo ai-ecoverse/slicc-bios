@@ -45,7 +45,7 @@ async function marks(owner) {
 }
 
 test('a guest invited as offered runs commands and a script, and writes, edits and reads files in their own folder without a click; only the owner reads that at each step, and is still asked before the guest’s request reads one of the owner’s files', {
-  timeout: 30 * 60 * 1000,
+  timeout: 10 * 60 * 1000,
 }, async (t) => {
   const both = await pair(t);
   if (!both) return;

@@ -52,7 +52,7 @@ plan(
 );
 
 test('a guest invited with the switch off asks at each step until the owner switches it on; it asks again once the owner writes in the same request and from the next step after the switch goes off, and Revoke ends the running program', {
-  timeout: 30 * 60 * 1000,
+  timeout: 10 * 60 * 1000,
 }, async (t) => {
   const both = await pair(t);
   if (!both) return;

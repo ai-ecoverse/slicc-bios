@@ -1,4 +1,4 @@
-import { closeFolders, inHome, MTAB, refusal } from './guest-folders.js';
+import { closeFolders, inHome, MTAB, refusal, shown } from './guest-folders.js';
 import { checkMoved, checkRecord, oddHome } from './guest-homes.js';
 import { openFolder } from './mount-access.js';
 
@@ -38,6 +38,9 @@ function foldersFor(guest) {
   return withPrograms(guest.home);
 }
 
+const linksLine = (target) =>
+  `The computer or program behind the folder at ${shown(target)} may follow links, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
+
 export function guestList({ kernel, files, elsewhere, warn }) {
   let told;
 
@@ -69,8 +72,12 @@ export function guestList({ kernel, files, elsewhere, warn }) {
     async look(user) {
       checkMoved(kernel);
       const guest = await recordOf(user);
-      const open = await openFolder(kernel, await files(), user, near(guest));
+      const listed = near(guest);
+      const open = await openFolder(kernel, await files(), user, listed);
       if (open) throw refusal(open);
+      const follows = (mount) => mount.followsLinks === true && listed(mount);
+      const found = (await kernel.mounts()).find(follows);
+      if (found) throw refusal(linksLine(found.target));
       return { homePassed: inHome(guest.home) };
     },
   };
