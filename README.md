@@ -120,7 +120,22 @@ Choosing a device always goes through the browser's own chooser. When an agent a
 
 ### Screen, camera and microphone
 
-`screencapture`, `media` (camera) and `hear` (microphone) pass a switch in Settings, the agent's consent or your prompt, the browser's own picker or prompt, and show a live chip with **Stop**. SLICC never captures its own pages or the vault, and refuses a browser tab it can't identify (share a window or the screen instead). It also refuses a capture from a program it can't identify. The composer's **+** menu records audio, video and screenshots into a message. Programs can also open URLs; anything you didn't just type waits for your click.
+`screencapture`, `media` (camera) and `hear` (microphone) pass a switch in Settings, the agent's consent or your prompt, the browser's own picker or prompt, and show a live chip with **Stop**. SLICC never captures its own pages or the vault, and refuses a browser tab it can't identify (share a window or the screen instead). It also refuses a capture from a program it can't identify. The composer's **+** menu records audio, video and screenshots into a message.
+
+### Opening pages and files
+
+Programs can open a web page or a file in a new tab, and save a file to your computer. The `open` command from [slicc-open](https://github.com/ai-ecoverse/slicc-open) does it from the shell:
+
+```sh
+pnpm add -g @ai-ecoverse/slicc-open
+open https://example.com       # a web page
+open site/index.html           # a file, in a new tab
+open -d report.pdf             # save a file to your computer
+```
+
+If you just typed the command, it happens at once. Otherwise SLICC asks you first, and names the program and the file. In a linked device's terminal, a file opens or is saved on that device. A tab shows web pages, text, pictures, sound, video and PDFs; anything else can only be downloaded. A file can have up to 500 MB.
+
+A shown file is not one of SLICC's pages. Its scripts can't read SLICC's storage, cookies or files, and can't use your camera, microphone or devices. Links in it to the files next to it lead nowhere. Its address works only in this browser, until you close or reload the SLICC tab it came from or newer files need the room; to keep a file, download it.
 
 ### Sprinkles that show web pages
 
@@ -227,7 +242,7 @@ Every connection goes through SLICC's guard, which keeps SLICC's pages, the vaul
 A driven background tab can take a Puppeteer click without being brought to the front. Attaching a client does not make the tab report that it is visible. `playwright-cli screenshot` first tries to capture it in place. If a hidden tab hasn't drawn the image in 10 seconds, SLICC refuses the screenshot and discards any late image. Run `playwright-cli tab-select <index> --foreground` and retry when you want to switch tabs.
 
 Seven uses the same slicc-browsers engine as the CLI and extension to classify URLs, targets, frames, isolated worlds, cookie domains and storage keys. Seven decides what to expose on its connections: when it can’t tell a tab apart from SLICC’s pages, it leaves the tab out.
-- **Hidden tabs:** a tab that is on a protected page doesn't show up in target lists and can't be attached. A step back in history onto a protected page is refused.
+- **Hidden tabs:** a tab that is on a protected page doesn't show up in target lists and can't be attached. A file that a program opened in a tab is on SLICC's own address, so that tab stays hidden too. A step back in history onto a protected page is refused.
 - **During sign-in:** the popup stays hidden even after it changes sites. When slicc-extension or the browser’s DevTools port identifies the popup by its marker, an unrelated cross-origin tab SLICC opens with `noopener` stays drivable there. A linked browser or an extension that can’t identify the popup by its marker can also hold those other tabs for life.
 - **Pages with a protected frame:** an ordinary page that embeds seven, the vault, the ntfy gateway or SLICC's sign-in relay stays listed and drivable; only that frame is withheld. Programs never get its document, scripts, isolated worlds, requests, cookies, storage or target, and a click or key that would land in it is refused. So is a key while focus sits inside a closed shadow root, where the guard can't tell which frame has it. Its address, and any message that names it, shows only its origin; a program that attached the tab still reads the page's own address whole, even when it names seven or the vault. If the page is on the same site as the frame (`echo.sliccy.ai` embedding the vault, say), the frame shares the page's process, and the page answers only the commands the slicc-browsers engine can check there. That leaves out stock Playwright setup (emulation, named isolated worlds, auto-attach), so `playwright-cli` can't drive such a page; raw CDP within that set works. A page on another site that embeds seven or the vault keeps working with Playwright. A frame that is on one of seven's own sign-ins still keeps the whole tab out.
 - **Captures of those pages:** screenshots and screencast frames come back with each protected frame painted over, except an HTTPS seven frame, which stays visible. The ntfy gateway (`ntfy.sliccy.ai`) is not a seven UI host: its frame is painted over even on HTTPS. A PDF that would need painting over (one with the vault or ntfy gateway in it) is refused, and so are a page archive and any capture the guard can't measure. If the browser’s own DevTools port doesn’t return a screenshot of a page with a protected frame within 10 seconds, SLICC refuses it and discards any late image.
@@ -250,7 +265,7 @@ SLICC keeps secrets in [the vault](https://github.com/ai-ecoverse/slicc-vault), 
 
 ## What you can rely on
 
-- **SLICC's own pages and the vault are out of reach** of every program that drives a browser, the agent and linked computers included. Any file a program writes is served sandboxed, with no access to SLICC's storage or keys.
+- **SLICC's own pages and the vault are out of reach** of every program that drives a browser, the agent and linked computers included. Any file a program writes or opens in a tab is kept apart from them, with no access to SLICC's storage or keys.
 - **Secrets stay in the vault.** Values never reach the page, the agent, a log or a URL; programs see placeholders.
 - **Agents are separate users.** Installed code is read-only even for root, agents can't change each other's homes, and every `sudo` needs an approval. A scoop has no `sudo` at all.
 - **SLICC's code is checked whenever it's served** against the hashes recorded at install. A changed file isn't run; SLICC restores it from npm and tells you.

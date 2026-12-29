@@ -74,6 +74,7 @@ import {
   startingLine,
   watchWaiting,
 } from './notices.js';
+import { fileOpens, linkedOpens } from './open-files.js';
 import { createPackages, globalDir, loadCatalog, watchShadows, writeListing } from './packages.js';
 import { createPairing, PAIRED_CONTROL, takePairing } from './pair.js';
 import { seedPnpmConfig } from './pnpm-config.js';
@@ -560,6 +561,7 @@ const requests = pageRequests({
   show: confirm,
   handlers: {
     'open.url': openUrl(),
+    ...fileOpens(),
     'clipboard.write': clipboardWrite(),
     ...plugged(
       capture,
@@ -692,7 +694,9 @@ globalThis.addEventListener?.('hashchange', () => {
 });
 
 async function followerShell(link, meta, stream) {
-  const client = await attachKernel(await kernel.connect({ tag: followerTag(link.id) }));
+  const handlers = linkedOpens((asked) => link.offer.session.open(asked));
+  const options = { tag: followerTag(link.id), requests: pageRequests({ handlers }) };
+  const client = await attachKernel(await kernel.connect(options));
   try {
     await serveTerminal(client, meta, stream);
   } finally {

@@ -67,6 +67,7 @@
     "@ai-ecoverse/slicc-spectrum": "2.41.3",
     "@ai-ecoverse/slicc-vault": "1.35.2",
     "@ai-ecoverse/slicc-webcomponents": "1.1.1",
+    "@ai-ecoverse/slicc-open": "1.2.5",
     "@biomejs/biome": "2.6.11",
     "aws4fetch": "1.0.20",
     "es-module-lexer": "3.0.6",

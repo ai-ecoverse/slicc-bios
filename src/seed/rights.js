@@ -4,7 +4,7 @@ import { agentsIn, labelsOf } from './tags.js';
 import { agentFor, connectionLabel, UNIDENTIFIED, userOf } from './users.js';
 
 const REQUESTS = Object.entries({
-  open: 'url',
+  open: 'url file download',
   clipboard: 'write',
   capture: 'screen camera devices',
   audio: 'play say voices record transcribe',

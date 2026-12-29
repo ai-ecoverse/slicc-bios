@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { boot, ready } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { model, startHub } from './fake-hub.mjs';
+import { attached, pages, says, shownTab } from './open-files-page.mjs';
 import { shoot } from './shots.mjs';
 
 const owners = await launch({ tools: false });
@@ -319,7 +320,7 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
     page,
     `printf '{"kind":"open.url","url":"%s"}\\n' https://example.test/remote | cat > /dev/embedder; echo remote-$?`
   );
-  await shows(page, 'no page answers requests for this session');
+  await shows(page, 'this embedder does not answer open.url');
   await shows(page, 'remote-1');
   const { targetInfos } = await owners.cdp.send('Target.getTargets');
   assert.deepEqual(
@@ -327,6 +328,21 @@ test('a follower with Terminal gets a shell in the owner kernel: ls, ^C, resize 
     []
   );
   assert.equal(await owner.evaluate(dialog), null);
+  await type(
+    page,
+    `exec 3<>/dev/embedder; printf '{"kind":"open.file","name":"far.html","type":"text/html"}\\n<h1>Far away</h1>' >&3; cat <&3 > /home/far/shown; echo shown-$?`
+  );
+  const tab = await attached(t, followers, await shownTab(followers, 'far.html'));
+  await says(tab, 'Far away');
+  assert.equal(await tab.evaluate(() => self.origin), 'null');
+  await page.send('Page.bringToFront');
+  await shows(page, 'shown-0');
+  assert.deepEqual(
+    (await pages(owners.cdp)).filter(({ url }) => url.includes('/__slicc/shown/')),
+    []
+  );
+  assert.equal(await owner.evaluate(dialog), null);
+  assert.equal(await page.evaluate(dialog), null);
   await shoot(page, 'follower-terminal', { show: 'terminal' });
   await owner.evaluate(() => document.querySelector('slicc-app').show('terminal'));
   await shows(owner, 'slicc:');

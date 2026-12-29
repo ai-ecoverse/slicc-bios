@@ -120,6 +120,7 @@ const INSTALLER = new Set([
   '/sw/kernel-worker-policy.js',
   '/sw/semver.js',
   '/sw/seven-rule.js',
+  '/sw/shown-types.js',
   ...files('packages/'),
   ...files('seed/').concat(RELEASE[0]),
 ]);

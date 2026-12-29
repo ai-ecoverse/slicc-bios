@@ -6,7 +6,9 @@ import { APPROVALS_LAYOUT } from './approvals.js';
 import { createFollow, deviceName, hubClient, keepFollow, takeFollow } from './follow.js';
 import { pageFrames } from './frames.js';
 import { createNotices } from './notices.js';
+import { acceptOpens } from './open-files.js';
 import { joinTray } from './present.js';
+import { gestures } from './requests.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { BIOS, home } from './site.js';
 import { told } from './tabs.js';
@@ -275,6 +277,7 @@ export function startFollower({
       caps: ['join', 'permissions'],
       node: tab,
     }),
+    accept: acceptOpens({ gesture: gestures({ show: confirm }) }),
   });
   app.layoutKey = 'slicc-os.follow-layout';
   app.surfaces = Object.entries(layouts).map(([id, layout]) => ({

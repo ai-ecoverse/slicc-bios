@@ -9,7 +9,7 @@ export function kernelPort(url) {
   return port > 0 && port < 65536 ? port : undefined;
 }
 
-function isOs(client, scope) {
+export function isOs(client, scope) {
   const { pathname } = new URL(client.url);
   return pathname === `${scope}os/` || pathname === `${scope}os/index.html`;
 }

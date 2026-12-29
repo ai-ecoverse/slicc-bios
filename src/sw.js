@@ -13,6 +13,8 @@ import { NEEDS_CONNECTION, RESTORE, usable } from './sw/offline.js';
 import { ranged } from './sw/range.js';
 import { AGENT, agentRefused, MCP_CALLBACK } from './sw/seven-agent.js';
 import { onSite, validPolicy } from './sw/seven-rule.js';
+import { shown } from './sw/shown.js';
+import { SHOWN } from './sw/shown-types.js';
 
 const types = {
   css: 'text/css; charset=utf-8',
@@ -656,6 +658,7 @@ async function serve(request, controller, asker, resulting) {
   const asked = `/${url.pathname.slice(scope.length)}`;
   const path = aliases.get(asked) ?? asked;
   if (path === CLIENTS) return census(request, asker);
+  if (path.startsWith(SHOWN)) return shown(request, path, { clients: self.clients, scope });
   const base = scope.replace(/\/$/, '');
   const network = async () => {
     const response = await fetch(request, { signal: controller.signal }).catch((error) => {

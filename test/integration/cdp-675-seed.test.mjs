@@ -2,15 +2,13 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { init, parse } from 'es-module-lexer';
+import { seedFiles } from './seed.mjs';
 
 const seed = new URL('../../src/seed/', import.meta.url);
 
 test('every local import under seed is included in the bios seed installation', async () => {
   await init;
-  const bios = await readFile(new URL('../../src/bios.js', import.meta.url), 'utf8');
-  const list = bios.match(/await step\('seed', async \(\) => \{\s*const files = \[([\s\S]*?)\];/);
-  assert.ok(list, 'bios has an explicit seed installation list');
-  const installed = new Set([...list[1].matchAll(/'([^']+)'/g)].map((match) => match[1]));
+  const installed = new Set(await seedFiles());
   const missing = [];
   for (const name of await readdir(seed)) {
     if (!name.endsWith('.js')) continue;

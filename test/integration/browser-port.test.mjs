@@ -11,6 +11,7 @@ import {
   paintInFront,
   shell,
 } from './browser-port-fixture.mjs';
+import { allowed, finder, shownTab } from './open-files-page.mjs';
 import { countColor, decodePng } from './png.mjs';
 
 const automation = (page) =>
@@ -19,6 +20,7 @@ const automation = (page) =>
 test('a browser that offers its own DevTools port is driven through the guard, and seven stays out of reach', async (t) => {
   const page = await chrome.page(t);
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: define(browser) });
+  await page.init(finder);
   await boot(page);
   chrome.overrides.set(
     '/driven.html',
@@ -37,6 +39,21 @@ test('a browser that offers its own DevTools port is driven through the guard, a
   await shows(page, 'heading "Driven through the port"');
   await run(page, `playwright-cli --runtime devtools goto ${chrome.url}os/; echo refused-$?`);
   await shows(page, 'refused-1');
+  const header = '{"kind":"open.file","name":"shown.html","type":"text/html"}';
+  await run(
+    page,
+    `exec 3<>/dev/embedder; printf '%s\\n<h1>Shown</h1>' '${header}' >&3; url=$(cat <&3); echo "shown $?"`
+  );
+  await allowed(page, 'shown 0');
+  await shownTab(chrome, 'shown.html');
+  await page.send('Page.bringToFront');
+  await run(
+    page,
+    `curl -sf http://127.0.0.1:9222/json/list | jq -r '[.[] | select(.url | contains("/__slicc/"))] | "files listed " + (length | tostring)'`
+  );
+  await shows(page, 'files listed 0');
+  await run(page, 'playwright-cli --runtime devtools goto "$url"; echo "kept away $?"');
+  await shows(page, 'kept away 1');
   await run(page, 'playwright-cli --runtime devtools eval location.href');
   await shows(page, elsewhere('/driven.html'));
 });
