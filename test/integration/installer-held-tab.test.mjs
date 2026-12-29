@@ -18,21 +18,10 @@ async function read(path) {
   return (await (await dir.getFileHandle(name)).getFile()).text();
 }
 
-function install() {
-  return new Promise((resolve, reject) => {
-    const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
-    let last = 'nothing';
-    const late = () => reject(new Error(`no answer from the installer in 120 s, only ${last}`));
-    const timer = setTimeout(late, 120000);
-    port.onmessage = ({ data }) => {
-      last = JSON.stringify(data);
-      if ('progress' in data) return;
-      clearTimeout(timer);
-      resolve(data.error ?? data.result.downloaded);
-    };
-    const from = new URL('/packages/package-lock.json', location.href).href;
-    port.postMessage({ id: 1, op: 'packages', args: { from } });
-  });
+async function install() {
+  const { installer } = await import('/os/update.js');
+  const from = new URL('/packages/package-lock.json', location.href).href;
+  return (await installer('packages', { from })).downloaded;
 }
 
 function occupy(path) {

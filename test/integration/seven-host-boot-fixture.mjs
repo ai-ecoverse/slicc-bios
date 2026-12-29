@@ -112,7 +112,10 @@ const BIOS_PAGE = new Set([
   '/packages/package.json',
   ...ICONS,
   ...graph(['/sw/home.js', '/bios.js']),
+  '/seed/lend-worker.js',
 ]);
+
+const LENT_WORKER = new Set(graph(['/seed/lend-worker.js']));
 
 const INSTALLER = new Set([
   '/installer.js',
@@ -298,7 +301,8 @@ export function traffic(since, entry, { bios = false } = {}) {
       .filter(
         (seen) =>
           !seen.kind.startsWith('foreign ') &&
-          !['page', 'shared_worker', 'service_worker'].includes(seen.kind)
+          !['page', 'shared_worker', 'service_worker'].includes(seen.kind) &&
+          !(bios && seen.kind === 'worker' && own(seen) && LENT_WORKER.has(seen.path))
       )
       .map(line),
     network: hits

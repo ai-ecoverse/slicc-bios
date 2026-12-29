@@ -14,6 +14,7 @@ import {
   text,
   v1,
   v2,
+  writes,
 } from './installer-receipt-fixture.mjs';
 
 const KERNEL = '@ai-ecoverse/slicc-kernel';
@@ -47,17 +48,17 @@ async function installed() {
   return ledger;
 }
 
-test('when full storage stops a write of the page’s files, the version that is there counts as complete only if every file is still from it', async () => {
+test('a start with the installed version writes none of the page’s files, so full storage can’t stop it; when it stops an update of them, the version that is there counts as complete only if every file is still from it', async () => {
   const ledger = await installed();
+  assert.equal((await call('install', PAGE)).error, undefined);
+  assert.deepEqual(writes, []);
+  assert.equal(await complete(ledger), true);
+
+  shared.served = page(2);
   const first = await call('install', PAGE, ['write', 'os/index.html']);
   assert.ok(fullStorage(first));
   assert.equal(await complete(ledger), true);
 
-  const same = await call('install', PAGE, ['write', 'os/start.js']);
-  assert.ok(fullStorage(same));
-  assert.equal(await complete(ledger), true, 'the same version was written again');
-
-  shared.served = page(2);
   const middle = await call('install', PAGE, ['write', 'os/start.js']);
   assert.ok(fullStorage(middle));
   assert.deepEqual([text('os/index.html'), text('os/start.js')], ['<p>2</p>', 'start(1);']);

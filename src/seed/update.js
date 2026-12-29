@@ -1,3 +1,4 @@
+import { lend } from './lend.js';
 import { PNPM_IDLE } from './limits.js';
 import { follow, REPORTER } from './pnpm-events.js';
 import { satisfies } from './semver.js';
@@ -357,14 +358,16 @@ export function installer(
   connect = () => new SharedWorker(new URL('installer.js', BIOS), INSTALLER_NAME)
 ) {
   const { port } = connect();
+  const lending = lend();
   return new Promise((resolve, reject) => {
     port.onmessage = ({ data }) => {
       if ('progress' in data) return;
       port.close();
+      lending.end();
       if ('error' in data) reject(new Error(data.error));
       else resolve(data.result);
     };
-    port.postMessage({ id: 1, op, args });
+    port.postMessage({ id: 1, op, args }, [lending.port()]);
   });
 }
 

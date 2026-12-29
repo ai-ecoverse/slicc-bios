@@ -1,6 +1,7 @@
 import { activated } from './seed/activate.js';
 import { fullStorage } from './seed/full.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
+import { lend } from './seed/lend.js';
 import { STUCK_MS as STUCK } from './seed/limits.js';
 import { neverCached } from './seed/site.js';
 import { installedOf, outgrown, spares } from './seed/update.js';
@@ -52,6 +53,9 @@ function size(bytes) {
   return `${Number((bytes / 1000 ** exponent).toFixed(1))}${units[exponent]}`;
 }
 
+const WRITES = new Set(['install', 'packages']);
+const lending = lend();
+
 function connect() {
   const { port } = new SharedWorker(new URL('installer.js', import.meta.url), INSTALLER_NAME);
   const calls = new Map();
@@ -68,7 +72,7 @@ function connect() {
   const ask = (op, args, progress = () => {}) =>
     new Promise((resolve, reject) => {
       calls.set(++id, { resolve, reject, progress });
-      port.postMessage({ id, op, args });
+      port.postMessage({ id, op, args }, WRITES.has(op) ? [lending.port()] : []);
     });
   ask.close = () => port.close();
   return ask;
@@ -361,6 +365,8 @@ const SEED = [
   'lease-peer.js',
   'lease-scope.js',
   'lease-wire.js',
+  'lend-worker.js',
+  'lend.js',
   'link-placement.js',
   'link-udp.js',
   'link-ws.js',
@@ -472,6 +478,7 @@ await step('navigate', async () => {
   remember('slicc-bios.stopped', stopped);
   const ui = new URL(uiPage(location.hash), scope);
   ui.hash = location.hash;
+  lending.end();
   await writing.drop();
   location.replace(ui);
   return ui.pathname;

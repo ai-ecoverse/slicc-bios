@@ -310,8 +310,6 @@ export async function installed(pkg, next, first = v1) {
   return { ledger, untouched };
 }
 
-export const refused = { op: 'write', path: `${TARGET}/index.js`, name: 'QuotaExceededError' };
-
 export const upgraded = [{ name: 'receipt-fixture', from: v1.entry.version, to: v2.entry.version }];
 
 export const unreadable = { op: 'open', path: `${TARGET}/package.json`, name: 'NotAllowedError' };

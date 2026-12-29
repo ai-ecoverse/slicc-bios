@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { prompt, run, screen, shows } from './bios.mjs';
 import {
@@ -48,45 +49,28 @@ const HOLD = 'slicc-test-hold';
 
 function holdSecond(files, name) {
   const channel = new BroadcastChannel(name);
-  const opened = [];
-  let letGo;
-  const released = new Promise((resolve) => {
-    letGo = resolve;
-  });
-  globalThis.releaseHold = () => letGo();
-  const create = FileSystemFileHandle.prototype.createWritable;
-  FileSystemFileHandle.prototype.createWritable = async function (...args) {
+  const stored = [];
+  const { move } = FileSystemFileHandle.prototype;
+  FileSystemFileHandle.prototype.move = async function (folder, file) {
     const root = await navigator.storage.getDirectory();
-    const path = (await root.resolve(this))?.join('/');
-    if (files.includes(path) && !opened.includes(path)) {
-      opened.push(path);
-      if (opened.length === files.length) {
+    const path = [...(await root.resolve(folder)), file].join('/');
+    if (files.includes(path) && !stored.includes(path)) {
+      stored.push(path);
+      if (stored.length === files.length) {
+        const released = new Promise((resolve) => (channel.onmessage = resolve));
         channel.postMessage(path);
         await released;
       }
     }
-    return create.apply(this, args);
+    return move.call(this, folder, file);
   };
-  return true;
 }
 
-async function installerWorker(t) {
-  const href = new URL('/installer.js', chrome.url).href;
-  const { targetInfos } = await chrome.cdp.send('Target.getTargets');
-  const found = targetInfos.filter(({ type, url }) => type === 'shared_worker' && url === href);
-  assert.equal(found.length, 1, `installer workers: ${JSON.stringify(targetInfos)}`);
-  const { sessionId } = await chrome.cdp.send('Target.attachToTarget', {
-    targetId: found[0].targetId,
-    flatten: true,
-  });
-  t.after(() => chrome.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}));
-  return (expression) =>
-    chrome.cdp
-      .send('Runtime.evaluate', { expression, returnByValue: true }, sessionId)
-      .then(({ result, exceptionDetails }) => {
-        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description);
-        return result.value;
-      });
+const WORKER = '/seed/lend-worker.js';
+
+async function update(from) {
+  const { installer } = await import('/seed/update.js');
+  return installer('packages', { from: new URL(from, location.href).href, base: 'opt/slicc/base' });
 }
 
 test('the BIOS installer replaces a package in place while seven runs: the shell execs it in a loop and a second tab reads its files throughout', async (t) => {
@@ -129,25 +113,8 @@ test('the BIOS installer replaces a package in place while seven runs: the shell
     );
   });
   deploy();
-  const result = await other.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
-        port.onmessage = ({ data }) => {
-          if ('progress' in data) return;
-          resolve(data);
-        };
-        port.postMessage({
-          id: 1,
-          op: 'packages',
-          args: {
-            from: new URL('/packages/package-lock.json', location.href).href,
-            base: 'opt/slicc/base',
-          },
-        });
-      })
-  );
-  assert.ok(result.result?.downloaded >= 1, JSON.stringify(result));
+  const result = await other.evaluate(update, '/packages/package-lock.json');
+  assert.ok(result.downloaded >= 1, JSON.stringify(result));
   await run(page, 'clear; touch /tmp/stop; wait; cat /tmp/loop; echo stopped-$((40 + 2))');
   await shows(page, 'stopped-42', 120000);
   const stopped = (await screen(page)).replace(/\s+/g, ' ');
@@ -174,35 +141,23 @@ test('the BIOS installer replaces a command in place while seven runs: an exec t
   chrome.overrides.set('/hold.html', '<!doctype html><title>hold</title>');
   const other = await page.tab();
   await other.goto('/hold.html');
-  await other.evaluate(
-    (name) =>
-      new Promise((resolve) => {
-        const { port } = new SharedWorker('/installer.js', 'slicc-installer-2');
-        window.installer = { port, held: null, result: null };
-        new BroadcastChannel(name).onmessage = ({ data }) => {
-          window.installer.held = data;
-        };
-        port.onmessage = ({ data }) => {
-          if ('progress' in data) return;
-          if (data.id === 1) resolve(data);
-          else window.installer.result = data;
-        };
-        port.postMessage({ id: 1, op: 'hello' });
-      }),
-    HOLD
+  const worker = await readFile(new URL('../../src/seed/lend-worker.js', import.meta.url), 'utf8');
+  t.after(() => chrome.overrides.delete(WORKER));
+  chrome.overrides.set(
+    WORKER,
+    `(${holdSecond})(${JSON.stringify(COMMAND)}, '${HOLD}');\n${worker}`
   );
-  const installer = await installerWorker(t);
-  assert.equal(await installer(`(${holdSecond})(${JSON.stringify(COMMAND)}, '${HOLD}')`), true);
   deploy();
-  await other.evaluate(() =>
-    window.installer.port.postMessage({
-      id: 2,
-      op: 'packages',
-      args: {
-        from: new URL('/packages/package-lock.json', location.href).href,
-        base: 'opt/slicc/base',
-      },
-    })
+  await other.evaluate(
+    `() => {
+      const channel = new BroadcastChannel('${HOLD}');
+      window.installer = { held: null, result: null, release: () => channel.postMessage('go') };
+      channel.onmessage = ({ data }) => (window.installer.held = data);
+      void (${update})('/packages/package-lock.json').then(
+        (result) => (window.installer.result = result),
+        ({ message }) => (window.installer.result = { error: message })
+      );
+    }`
   );
   const held = await other.until(() => window.installer.held ?? window.installer.result);
   assert.ok(
@@ -233,9 +188,9 @@ test('the BIOS installer replaces a command in place while seven runs: an exec t
     .catch((error) => {
       throw new Error(`the exec neither answered nor waited for the package: ${error.message}`);
     });
-  await installer('globalThis.releaseHold()');
+  await other.evaluate(() => window.installer.release());
   const result = await other.until(() => window.installer.result);
-  assert.ok(result.result?.downloaded >= 1, JSON.stringify(result));
+  assert.ok(result.downloaded >= 1, JSON.stringify(result));
   await shows(page, 'held-42', 120000);
   const output = await read(page, 'tmp/held').catch((error) => `no /tmp/held: ${error.message}`);
   assert.equal(output.trim(), 'exec-ok', `the exec (${seen} while ${held} was held): ${output}`);
