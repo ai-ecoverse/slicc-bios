@@ -255,8 +255,9 @@ test('the pipeline picks its runners, splits a merge group over 40 shards and a 
   assert.match(input('review-prompt'), /^\|$/);
 });
 
-test('the flaky-test hunter reruns up to three failing files per shard, and a flip of a guard or security row always stays red', async () => {
+test('the flaky-test hunter reruns up to three failing files per shard and excuses a test that then passes, also the first time, but never one of a guard or security row', async () => {
   assert.equal(input('flaky-retry'), '3');
+  assert.equal(input('flaky-excuse-first'), 'true');
   const strict = block('strict-tests')
     .trim()
     .split('\n')
