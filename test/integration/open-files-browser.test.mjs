@@ -189,16 +189,17 @@ test('open shows a picture, a PDF and a sound', async (t) => {
   assert.ok(Math.abs(seconds - 1) < 0.01, `the sound lasts ${seconds} s`);
 
   const paper = await show('paper.pdf');
-  await paper.until(
-    () => document.contentType === 'application/pdf' && document.embeds.length === 1
-  );
+  await paper.until(() => document.contentType === 'application/pdf');
+  const at = await paper.evaluate(() => location.href);
   const deadline = Date.now() + 30000;
   for (;;) {
     const { targetInfos } = await chrome.cdp.send('Target.getTargets');
-    if (targetInfos.some(({ url }) => url.includes(PDF_VIEWER))) break;
+    const viewer = targetInfos.find(({ url }) => url.includes(PDF_VIEWER));
+    const inside = targetInfos.filter(({ parentId }) => viewer && parentId === viewer.targetId);
+    if (inside.some(({ url }) => url === at)) break;
     if (Date.now() > deadline)
       throw new Error(
-        `Chrome's PDF viewer never started; the targets: ${targetInfos.map(({ type, url }) => `${type} ${url}`).join(', ')}`
+        `Chrome's PDF viewer never loaded the file; the targets: ${targetInfos.map(({ type, url }) => `${type} ${url}`).join(', ')}`
       );
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
