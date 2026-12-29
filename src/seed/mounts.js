@@ -622,6 +622,7 @@ export function createFolders({
   scope = globalThis,
   serve = serveHostfsPort,
   refused = () => {},
+  leftRenames = async () => {},
 }) {
   let secret = initial;
   mark(secret);
@@ -643,6 +644,7 @@ export function createFolders({
 
   async function scan() {
     const out = await walkMounts(fs, table);
+    await leftRenames(kernel, fs);
     const changed = JSON.stringify(out) !== JSON.stringify(entries);
     const kept = new Set(out.map((entry) => entry.path));
     removed.push(...entries.filter((entry) => entry.kind === 'file' && !kept.has(entry.path)));

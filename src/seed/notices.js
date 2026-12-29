@@ -60,9 +60,17 @@ export function createNotices({ storage = localStorage } = {}) {
       await handler(action);
     },
     dismiss(id) {
-      if (notices.find((notice) => notice.id === id)?.session) session.add(id);
-      else storage.setItem(DISMISSED, JSON.stringify([...dismissed(), id]));
+      const notice = notices.find((notice) => notice.id === id);
+      if (notice?.session) session.add(id);
+      else
+        storage.setItem(DISMISSED, JSON.stringify([...dismissed(), ...(notice?.covers ?? [id])]));
       drop(id);
+    },
+    dismissed: (id) => dismissed().has(id),
+    forget(over) {
+      const kept = [...dismissed()];
+      const left = kept.filter((id) => !over(id));
+      if (left.length < kept.length) storage.setItem(DISMISSED, JSON.stringify(left));
     },
   };
 }
@@ -210,6 +218,119 @@ export function reportStopped(notices, storage = localStorage, worker = navigato
     show(path);
   });
   for (const path of known()) show(path);
+}
+
+const LEFT_ONE = 'left-rename:';
+const LEFT_MANY = 'left-renames';
+const LEFT_EACH = 3;
+const LONG_NAME = 60;
+const NAME_HEAD = 40;
+const UNSAFE_NAME = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu;
+
+function short(path) {
+  const chars = [...path.replace(UNSAFE_NAME, '\ufffd')];
+  if (chars.length <= LONG_NAME) return chars.join('');
+  return `${chars.slice(0, NAME_HEAD).join('')}…${chars.slice(NAME_HEAD + 1 - LONG_NAME).join('')}`;
+}
+
+const quoted = (path) => `“${short(path)}”`;
+const both = (paths) => paths.map(quoted).join(' and ');
+
+function leftIn(table) {
+  const seen = new Map();
+  return table.flatMap(({ target, leftRenames = [] }) =>
+    leftRenames.map(({ from, to, left }) => {
+      const key = JSON.stringify([target, from, to]);
+      const time = (seen.get(key) ?? 0) + 1;
+      seen.set(key, time);
+      const id = `${LEFT_ONE}${JSON.stringify([target, from, to, time])}`;
+      return { id, target, from, to, left };
+    })
+  );
+}
+
+const within = (target) => (path) => path.slice(target.length + 1);
+
+function oneNotice({ id, target, left, ...names }, kind) {
+  const inside = within(target);
+  const [from, to] = [inside(names.from), inside(names.to)];
+  const kept = left.map(inside);
+  const renaming = `SLICC couldn’t finish renaming ${quoted(from)}${to === from ? '' : ` to ${quoted(to)}`}`;
+  if (kept.length < 2)
+    return {
+      id,
+      title: `A rename in ${short(target)} didn’t finish`,
+      body: `${renaming}. The ${kind} is now at ${both(kept)}.`,
+    };
+  const named = kept.every((path) => path === from || path === to);
+  return {
+    id,
+    title: `Two copies of a ${kind} in ${short(target)}`,
+    body: `${renaming}, so it kept ${named ? 'both' : both(kept)}. They can differ: compare them, then delete the one you don’t need.`,
+  };
+}
+
+function manyNotice(renames) {
+  const [{ target }] = renames;
+  const together = renames.every((rename) => rename.target === target);
+  const inside = together ? within(target) : (path) => path;
+  const some = renames.slice(0, LEFT_EACH).map(({ left }) => both(left.map(inside)));
+  return {
+    id: LEFT_MANY,
+    title: `${renames.length} renames in ${together ? short(target) : 'mounted folders'} didn’t finish`,
+    body: `SLICC kept what it found under the old and the new names: ${some.join(', ')}, and ${renames.length - LEFT_EACH} more. Compare each pair, then delete the copies you don’t need.`,
+    covers: renames.map(({ id }) => id),
+  };
+}
+
+export function reportLeft(notices) {
+  const shown = new Map();
+  const kinds = new Map();
+
+  async function kindOf(fs, { id, left }) {
+    if (!kinds.has(id)) {
+      const stat = await fs.stat(left[0]).catch(() => null);
+      kinds.set(id, stat?.isDirectory === false ? 'file' : 'folder');
+    }
+    return kinds.get(id);
+  }
+
+  async function report(table, fs) {
+    const listed = leftIn(table);
+    const ids = new Set(listed.map(({ id }) => id));
+    const ready = new Set(table.filter(({ state }) => state === 'ok').map(({ target }) => target));
+    notices.forget(
+      (id) =>
+        id.startsWith(LEFT_ONE) &&
+        !ids.has(id) &&
+        ready.has(JSON.parse(id.slice(LEFT_ONE.length))[0])
+    );
+    const open = listed.filter(({ id }) => !notices.dismissed(id));
+    const next =
+      open.length > LEFT_EACH
+        ? [manyNotice(open)]
+        : await Promise.all(
+            open.map(async (rename) => oneNotice(rename, await kindOf(fs, rename)))
+          );
+    const now = new Set(next.map(({ id }) => id));
+    for (const id of [...shown.keys()]) {
+      if (now.has(id)) continue;
+      shown.delete(id);
+      notices.remove(id);
+    }
+    for (const notice of next) {
+      const text = JSON.stringify(notice);
+      if (shown.get(notice.id) === text) continue;
+      shown.set(notice.id, text);
+      notices.show({ ...notice, tone: 'warning', actions: [] }, () => {});
+    }
+  }
+
+  return (kernel, fs) =>
+    kernel
+      .mounts()
+      .then((table) => report(table, fs))
+      .catch((error) => console.warn(`left renames: ${error.message}`));
 }
 
 export const WAITING = 'sw-waiting';
