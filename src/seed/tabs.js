@@ -104,6 +104,18 @@ export async function sayingLate(
   }
 }
 
+export async function keepsStorage(root, reload) {
+  try {
+    await root.getDirectoryHandle('os');
+  } catch (error) {
+    if (error?.name === 'UnknownError') {
+      reload();
+      return false;
+    }
+  }
+  return true;
+}
+
 const NAMES = ['agent', 'kernel', 'os'];
 
 function pick(given, names) {
@@ -191,6 +203,7 @@ export async function joinSwitchboard({
   visible = true,
   versions = null,
   retry = 1000,
+  usable = async () => true,
 } = {}) {
   const listeners = new Map();
   const pending = new Map();
@@ -273,10 +286,16 @@ export async function joinSwitchboard({
           owner = { tab: null, versions: null };
           fail(new Moved());
           emit('owner', owner);
-          void connect().then(() => emit('owner', owner));
+          void rejoin();
         })
         .catch(() => {});
     });
+  }
+
+  async function rejoin() {
+    if (!(await usable())) return;
+    await connect();
+    emit('owner', owner);
   }
 
   function settled() {

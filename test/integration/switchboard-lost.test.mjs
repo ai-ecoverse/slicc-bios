@@ -66,6 +66,30 @@ function lose() {
   };
 }
 
+function cutOff() {
+  window.cutOff = true;
+  const lost = async () => {
+    throw new DOMException('Connection is lost', 'UnknownError');
+  };
+  for (const name of ['getDirectoryHandle', 'getFileHandle', 'removeEntry', 'resolve'])
+    FileSystemDirectoryHandle.prototype[name] = lost;
+  for (const name of ['getFile', 'createWritable']) FileSystemFileHandle.prototype[name] = lost;
+}
+
+const role = () =>
+  window.cutOff ? 'cut off' : document.querySelector('slicc-app')?.model?.tabs?.state().role;
+
+async function together(pages, ms = 90000) {
+  const deadline = Date.now() + ms;
+  let roles = [];
+  while (Date.now() < deadline) {
+    roles = await Promise.all(pages.map((page) => page.evaluate(role).catch(String)));
+    if (roles.toSorted().join() === 'follower,owner') return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`no tab runs SLICC with the other following after ${ms} ms: ${roles}`);
+}
+
 const late = () => {
   const box = document.querySelector('[data-refused="late"]');
   if (!box?.checkVisibility()) return null;
@@ -161,3 +185,27 @@ test('a tab whose switchboard is slow says so and offers Reload, and goes on by 
   assert.deepEqual(first.errors, []);
   assert.deepEqual(second.errors, []);
 });
+
+for (const [name, at] of [
+  ['the tab that runs SLICC', 0],
+  ['the tab that follows', 1],
+]) {
+  test(`after the browser cut two tabs off from SLICC’s files, reloading ${name} brings both back`, async (t) => {
+    const first = await chrome.page(t);
+    await start(first);
+    await is(first, 'owner');
+    const second = await first.tab();
+    await start(second);
+    await is(second, 'follower');
+    const pages = [first, second];
+    for (const page of pages) {
+      await page.init(lose);
+      await page.evaluate(lose);
+      await page.evaluate(cutOff);
+    }
+    await pages[at].reload();
+    await together(pages);
+    await sharesFiles(first, second, `cut-${at}`);
+    await sharesFiles(second, first, `back-${at}`);
+  });
+}

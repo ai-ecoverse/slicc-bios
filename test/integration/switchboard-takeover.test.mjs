@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { createSwitchboard, SWITCHBOARD_LOCK, serve } from '../../src/seed/switchboard.js';
-import { joinSwitchboard } from '../../src/seed/tabs.js';
+import { joinSwitchboard, keepsStorage } from '../../src/seed/tabs.js';
 import { eventually } from './bios.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
 
@@ -55,9 +55,12 @@ function browser(locks) {
     running.take(far);
     return near;
   };
-  const tab = async (id) => {
+  const tab = async (id, usable) => {
     const heard = [];
-    const joined = await bounded(joinSwitchboard({ open, locks, id, retry: 25 }), `${id} to join`);
+    const joined = await bounded(
+      joinSwitchboard({ open, locks, id, retry: 25, usable }),
+      `${id} to join`
+    );
     joined.on('owner', ({ tab: owner }) => heard.push(owner));
     return Object.assign(joined, { heard });
   };
@@ -117,3 +120,32 @@ for (const [name, make] of [
     assert.deepEqual([named(held), named(pending)], [1, 3], 'every tab waits for the new one');
   });
 }
+
+test('an owner that has lost its storage reloads and doesn’t offer itself to the new switchboard, while a tab that kept its storage joins it', async () => {
+  const locks = apart('lost storage');
+  const tabs = browser(locks);
+  tabs.start(current(locks));
+  const root = (error) => ({
+    getDirectoryHandle: async () => {
+      if (error) throw error;
+      return {};
+    },
+  });
+  const reloads = [];
+  const keeps = (id, error) => () => keepsStorage(root(error), () => reloads.push(id));
+  const lost = new DOMException('Connection is lost', 'UnknownError');
+  const owner = await tabs.tab('owner', keeps('owner', lost));
+  owns(owner, []);
+  const other = await tabs.tab('other', keeps('other'));
+  const empty = await tabs.tab('empty', keeps('empty', new DOMException('gone', 'NotFoundError')));
+  await eventually(() => assert.equal(other.owner().tab, owner.id));
+
+  tabs.start(current(locks));
+  await eventually(() => assert.deepEqual(reloads, ['owner']));
+  for (const tab of [other, empty])
+    await eventually(() => assert.deepEqual(tab.heard.slice(-2), [null, null]));
+  owns(other, []);
+  await eventually(() => assert.equal(empty.owner().tab, other.id));
+  assert.equal(owner.owner().tab, null);
+  assert.deepEqual(reloads, ['owner']);
+});
