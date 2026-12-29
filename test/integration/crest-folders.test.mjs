@@ -12,7 +12,7 @@ const table = async (kernel) =>
     .filter((entry) => entry.type === 'hostfs')
     .map(({ type, source, target, state }) => ({ type, source, target, state }));
 
-test('in Crest, Mount a folder picks in the click, mounts it as hostfs at /mnt/<name> and reads and writes it through the kernel', async (t) => {
+test('in Sliccy Browser, Mount a folder picks in the click, mounts it as hostfs at /mnt/<name> and reads and writes it through the kernel', async (t) => {
   const docs = memoryFolder({ 'hello.txt': 'from Files 42\n', 'notes/a.md': '# a\n' });
   const crest = fakeCrest({ Docs: docs });
   const scope = new EventTarget();
@@ -28,7 +28,7 @@ test('in Crest, Mount a folder picks in the click, mounts it as hostfs at /mnt/<
   const mounting = files.mountFolder();
   assert.deepEqual(crest.calls('pick'), [[]], 'pick() runs inside the click, before any await');
   assert.equal(await mounting, '/mnt/Docs');
-  assert.deepEqual(picked, [], 'no showDirectoryPicker() in Crest');
+  assert.deepEqual(picked, [], 'no showDirectoryPicker() in Sliccy Browser');
   assert.deepEqual(crest.calls('connect'), [['crest:docs-1', { readonly: false }]]);
   assert.deepEqual(await table(kernel), [
     { type: 'hostfs', source: 'crest:docs-1', target: '/mnt/Docs', state: 'ok' },
@@ -67,7 +67,7 @@ test('in Crest, Mount a folder picks in the click, mounts it as hostfs at /mnt/<
   assert.equal(docs.text('made.txt'), 'made 5\n', 'ejecting leaves the folder on disk alone');
 });
 
-test('after a reload, Crest folders come back from the remembered table without a pick, read-only ones stay read-only, and one Crest forgot is dropped', async (t) => {
+test('after a reload, Sliccy Browser folders come back from the remembered table without a pick, read-only ones stay read-only, and one Sliccy Browser forgot is dropped', async (t) => {
   const docs = memoryFolder({ 'hello.txt': 'kept 7\n' });
   const photos = memoryFolder({ 'cat.txt': 'meow 3\n' });
   const crest = fakeCrest({ Docs: docs, Photos: photos });
@@ -128,7 +128,7 @@ test('after a reload, Crest folders come back from the remembered table without 
   assert.deepEqual(crest.calls('forget'), []);
 });
 
-test('when Crest forgets a mounted folder, the next reconnect finds ENOENT and the mount goes away', async (t) => {
+test('when Sliccy Browser forgets a mounted folder, the next reconnect finds ENOENT and the mount goes away', async (t) => {
   const docs = memoryFolder({ 'hello.txt': 'soon gone\n' });
   const crest = fakeCrest({ Docs: docs });
   const scope = new EventTarget();
@@ -174,7 +174,11 @@ test('crestFolders arriving late, with its crestfolders event, brings remembered
   );
 
   assert.equal(await files.mountFolder(), null);
-  assert.deepEqual(picked, ['showDirectoryPicker'], 'without Crest, the picker path is unchanged');
+  assert.deepEqual(
+    picked,
+    ['showDirectoryPicker'],
+    'without Sliccy Browser, the picker path is unchanged'
+  );
 
   const back = next(files, 'mounts', (mounts) => mounts.includes('/mnt/Docs'));
   scope.crestFolders = crest.bridge;
@@ -192,7 +196,7 @@ test('crestFolders arriving late, with its crestfolders event, brings remembered
   );
 });
 
-test('the hostfs hook sends crest: sources to Crest and linked ones to the linked CLI, and no program can mount a Crest folder', async (t) => {
+test('the hostfs hook sends crest: sources to Sliccy Browser and linked ones to the linked CLI, and no program can mount a Sliccy Browser folder', async (t) => {
   const docs = memoryFolder({ 'hello.txt': 'crest side\n' });
   const proj = memoryFolder({ 'main.go': 'package main\n' });
   const crest = fakeCrest({ Docs: docs });
@@ -241,7 +245,7 @@ test('the hostfs hook sends crest: sources to Crest and linked ones to the linke
   await assert.rejects(folders.options.hostfs('elsewhere', { readonly: false }), /no host folder/);
 });
 
-test('a pick Crest then refuses, or one that isn’t a crest: source, mounts nothing, says why and leaves no grant behind', async (t) => {
+test('a pick Sliccy Browser then refuses, or one that isn’t a crest: source, mounts nothing, says why and leaves no grant behind', async (t) => {
   const refusing = {
     transport() {
       throw Object.assign(new Error('EACCES: this page may not use Locked'), { code: 'EACCES' });
@@ -266,7 +270,7 @@ test('a pick Crest then refuses, or one that isn’t a crest: source, mounts not
   };
   await assert.rejects(
     files.mountFolder(),
-    /Crest gave a folder this page can’t mount: file:\/\/\/Users/
+    /Sliccy Browser gave a folder this page can’t mount: file:\/\/\/Users/
   );
   assert.deepEqual(await table(kernel), []);
 });

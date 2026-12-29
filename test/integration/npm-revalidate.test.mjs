@@ -54,7 +54,7 @@ test('the page’s own fetch asks npm without if-modified-since and if-none-matc
   }
 });
 
-test('through the extension or Crest, npm still gets both headers', async (t) => {
+test('through the extension or Sliccy Browser, npm still gets both headers', async (t) => {
   const { record, ask } = setup(t);
   globalThis.fetch = () => assert.fail('the page fetched it');
   globalThis.sliccExtension = { version: '7.11.0', fetch: record };

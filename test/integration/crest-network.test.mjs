@@ -23,7 +23,7 @@ function bridge(t, { extension, fails } = {}) {
   globalThis.crestNetwork = Object.freeze({
     fetch: async (url, init) => {
       sent.push({ url, init });
-      if (fails) throw new TypeError('Crest: this page may not reach other sites');
+      if (fails) throw new TypeError('Sliccy Browser: this page may not reach other sites');
       return new Response(init.redirect === 'manual' ? null : 'through crest', {
         status: init.redirect === 'manual' ? 302 : 200,
         headers: init.redirect === 'manual' ? { location: '/next' } : { 'x-crest': 'yes' },
@@ -55,7 +55,7 @@ const text = async (response) => {
   return out;
 };
 
-test("in Crest, seven reaches every site through crestNetwork, past CORS and with the headers a page can't send, instead of the page's own fetch", async (t) => {
+test("in Sliccy Browser, seven reaches every site through crestNetwork, past CORS and with the headers a page can't send, instead of the page's own fetch", async (t) => {
   const crest = bridge(t);
   const choice = await pickTransport();
   assert.equal(choice.kind, 'crest');
@@ -76,7 +76,7 @@ test("in Crest, seven reaches every site through crestNetwork, past CORS and wit
   assert.equal(crest.native(), 0);
 });
 
-test('credentialed requests go through Crest one redirect at a time, only while that bridge is the one on the page', async (t) => {
+test('credentialed requests go through Sliccy Browser one redirect at a time, only while that bridge is the one on the page', async (t) => {
   const crest = bridge(t);
   const choice = await pickTransport();
   assert.equal(choice.credentialed.active(), true);
@@ -88,7 +88,7 @@ test('credentialed requests go through Crest one redirect at a time, only while 
   assert.equal(crest.native(), 0);
 });
 
-test('when Crest refuses or stops answering, the network turns red and says where to look', async (t) => {
+test('when Sliccy Browser refuses or stops answering, the network turns red and says where to look', async (t) => {
   bridge(t, { fails: true });
   const network = createNetwork(await pickTransport());
   await assert.rejects(network.transport.fetch(request()));
@@ -97,12 +97,12 @@ test('when Crest refuses or stops answering, the network turns red and says wher
   assert.equal(status.health, 'failing');
   assert.match(
     status.detail,
-    /^Crest stopped answering: check that Let allowed websites reach any site is on/
+    /^Sliccy Browser stopped answering: check that Let allowed websites reach any site is on/
   );
   assert.equal(status.failures[0].url, TARGET);
 });
 
-test('slicc-extension stays the route when Crest offers its bridge too', async (t) => {
+test('slicc-extension stays the route when Sliccy Browser offers its bridge too', async (t) => {
   const crest = bridge(t, {
     extension: { version: '7.11.0', fetch: async () => new Response('through the extension') },
   });
@@ -113,10 +113,10 @@ test('slicc-extension stays the route when Crest offers its bridge too', async (
   assert.equal(crest.sent.length, 0);
 });
 
-test("behind a Tailscale exit node, the Network panel says this computer's own services still go through Crest", async (t) => {
+test("behind a Tailscale exit node, the Network panel says this computer's own services still go through Sliccy Browser", async (t) => {
   bridge(t);
   const tailnet = { status: () => ({ state: 'running', exitNode: 'exit' }), on: () => {} };
   const status = createNetwork(await pickTransport(), { tailnet }).port.status();
   assert.equal(status.route, 'tailnet');
-  assert.equal(status.detail, "This computer's own services still go through Crest.");
+  assert.equal(status.detail, "This computer's own services still go through Sliccy Browser.");
 });
