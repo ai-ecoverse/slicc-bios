@@ -68,6 +68,7 @@ import {
   MOVING,
   mirrorHold,
   NO_ROOM,
+  reportLeft,
   reportRepairs,
   reportStopped,
   startingLine,
@@ -1162,6 +1163,7 @@ async function own() {
     linked: links,
     owner: () => coneIds ?? { uid: 0, gid: 0 },
     refused: mountRefused,
+    leftRenames: reportLeft(notices),
   });
   approvals.own();
   const hosts = () => browserHosts();
