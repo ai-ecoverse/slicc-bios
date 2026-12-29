@@ -5,7 +5,10 @@ import { boot, run } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { allowed, attached, finder, GONE, put, says, shownTab } from './open-files-page.mjs';
 
-const chrome = await launch({ tools: false });
+const chrome = await launch({
+  tools: false,
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+});
 after(() => chrome.close());
 
 const OPEN = await readFile(
@@ -110,6 +113,12 @@ test('a shown HTML file runs in an origin of its own and reaches nothing of SLIC
         active?.scriptURL,
       ])
     );
+  const heard = await page.evaluate(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    for (const track of stream.getTracks()) track.stop();
+    return stream.getAudioTracks().length;
+  });
+  assert.equal(heard, 1, 'SLICC’s own page may use the microphone here');
   const before = await workers();
   const found = await open(page, 'attack.html');
   assert.equal(found.canAccessOpener, false);
@@ -128,6 +137,7 @@ test('a shown HTML file runs in an origin of its own and reaches nothing of SLIC
   assert.equal(framedPage, 'got nothing to read');
   assert.equal(framedFile, 'got nothing to read');
   for (const [what, answer] of Object.entries(rest)) assert.match(answer, /^denied /, what);
+  assert.match(rest.microphone, /^denied (NotAllowed|Security)Error$/);
   assert.deepEqual(await workers(), before);
   const cookies = await page.evaluate(async () =>
     (await cookieStore.getAll()).map(({ name }) => name)
