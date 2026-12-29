@@ -28,6 +28,13 @@ function location(headers) {
   return headers?.has?.('location') === true;
 }
 
+const notFollowed = () =>
+  Object.assign(new TypeError('request redirected; not followed'), { code: 'EACCES', status: 502 });
+
+export function withoutTarget(mode, error) {
+  return mode === 'error' && /\bLocation header\b/i.test(error?.message) ? notFollowed() : error;
+}
+
 export async function checkRedirect(request, response) {
   const mode = redirectMode(request);
   if (mode === 'follow') return response;
@@ -42,8 +49,5 @@ export async function checkRedirect(request, response) {
     (mode === 'error' && STATUSES.has(response.status) && location(response.headers));
   if (!refused) return response;
   await Promise.resolve(response.cancel?.()).catch(() => {});
-  throw Object.assign(new TypeError('request redirected; not followed'), {
-    code: 'EACCES',
-    status: 502,
-  });
+  throw notFollowed();
 }

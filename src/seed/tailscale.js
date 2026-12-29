@@ -3,7 +3,7 @@ import { createExitRouter, loopback } from './exits.js';
 import { take } from './handoff.js';
 import { datagrams, fitsFamily, UDP_MAX, udpCode } from './link-udp.js';
 import { cut, inbox, sendable, WS_MAX } from './link-ws.js';
-import { checkRedirect, manualRedirects, redirectMode } from './redirects.js';
+import { checkRedirect, manualRedirects, redirectMode, withoutTarget } from './redirects.js';
 import { BIOS } from './site.js';
 import { stored } from './transport.js';
 import { AGAIN, fetchText, pnpm, text, versions, write } from './update.js';
@@ -410,7 +410,9 @@ export function createTailnet({
         worker.postMessage({ cancel: id });
       };
       signal?.addEventListener('abort', cancel, { once: true });
-      const head = await within(id, headMs, message, body ? [body.buffer] : []);
+      const head = await within(id, headMs, message, body ? [body.buffer] : []).catch((error) => {
+        throw withoutTarget(mode, error);
+      });
       const response = {
         ...tailnetHead(head),
         cancel,
