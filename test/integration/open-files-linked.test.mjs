@@ -5,9 +5,8 @@ import { answerLink, offerLink } from '../../src/seed/link.js';
 import { acceptOpens, LOST, linkedOpens, NOT_THERE, tooBig } from '../../src/seed/open-files.js';
 import { pageRequests } from '../../src/seed/requests.js';
 import { followerTag } from '../../src/seed/tags.js';
-import { eventually } from './bios.mjs';
 import { FakePeer } from './fake-peer.mjs';
-import { fetched, page, ran, shell } from './open-files-fixture.mjs';
+import { fetched, page, ran, shell, until } from './open-files-fixture.mjs';
 
 const MOST = 4 * 1024 * 1024;
 
@@ -103,7 +102,10 @@ test('a question on the linked device goes away with its program, and a device t
   phone.seen.answer = null;
   const { asked } = phone.seen;
   const waiting = (count) =>
-    eventually(() => assert.equal(asked.length, count, `${asked.length} questions`));
+    until(
+      () => asked.length === count,
+      () => `${asked.length} of ${count} questions came`
+    );
   const interrupted = ran(
     terminal,
     'set -m; bash /usr/local/open hi.html & until [ -e /tmp/go ]; do sleep 0.1; done; kill -INT -- -$!; wait $!; echo "ended $?"'
@@ -112,7 +114,10 @@ test('a question on the linked device goes away with its program, and a device t
   assert.equal(phone.seen.closed, 0);
   await terminal.run(['touch', '/tmp/go'], { cwd: '/' });
   assert.match((await interrupted).stdout, /ended 130/);
-  await eventually(() => assert.equal(phone.seen.closed, 1, 'the question stayed on the device'));
+  await until(
+    () => phone.seen.closed === 1,
+    () => `the question stayed on the device, ${phone.seen.closed} closed`
+  );
   const left = ran(terminal, 'bash /usr/local/open hi.html');
   await waiting(2);
   session.close('the phone is off');

@@ -79,3 +79,11 @@ export async function fetched(pages, url, headers = {}) {
     body: Buffer.from(await response.arrayBuffer()),
   };
 }
+
+export async function until(check, saw, ms = 60_000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`${saw()} within ${ms} ms`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
