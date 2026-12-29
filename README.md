@@ -28,7 +28,7 @@ SLICC 7 is also served next to SLICC 6 at <https://www.sliccy.ai/7/>. On that or
 | **Install / Update** | What's installed, what changed, and optional packages. |
 | **Settings** | Theme, model, accounts, MCP servers, and the capture and device switches. |
 
-SLICC tabs on the same origin share one kernel and agent.
+SLICC tabs on the same origin share one kernel and agent. If a tab can’t reach the others within 10 seconds while it starts, it says so and offers **Reload**.
 
 ### The shell
 

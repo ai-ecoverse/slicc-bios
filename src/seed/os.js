@@ -147,6 +147,7 @@ import {
   giving,
   joinSwitchboard,
   localBoard,
+  sayingLate,
   supported,
 } from './tabs.js';
 import { followerDevice, followerTag, terminalTag } from './tags.js';
@@ -469,7 +470,7 @@ const tabs = createTabs();
 const shared = supported();
 const visible = () => document.visibilityState === 'visible';
 const board = shared
-  ? await joinSwitchboard({ visible: visible(), versions: mine })
+  ? await sayingLate(joinSwitchboard({ visible: visible(), versions: mine }))
   : localBoard({ versions: mine });
 document.addEventListener('visibilitychange', () => board.show(visible()));
 const claimed = await claim();

@@ -72,6 +72,38 @@ function openSwitchboard() {
   return new SharedWorker(url, { type: 'module', name: 'slicc-switchboard' }).port;
 }
 
+const LATE = 10000;
+const LATE_TITLE = 'SLICC is still starting';
+const LATE_TEXT =
+  'It’s waiting for the part that all SLICC tabs share, and that part hasn’t answered. Reload this page. If that doesn’t help, close SLICC’s other tabs, or quit the browser and open SLICC again.';
+
+export async function sayingLate(
+  joining,
+  { doc = document, after = LATE, reload = () => location.replace(`${BIOS}${location.hash}`) } = {}
+) {
+  let box = null;
+  const timer = setTimeout(() => {
+    box = doc.createElement('main');
+    box.dataset.refused = 'late';
+    const title = doc.createElement('h1');
+    title.textContent = LATE_TITLE;
+    const text = doc.createElement('p');
+    text.textContent = LATE_TEXT;
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Reload';
+    button.addEventListener('click', () => reload());
+    box.append(title, text, button);
+    doc.body.prepend(box);
+  }, after);
+  try {
+    return await joining;
+  } finally {
+    clearTimeout(timer);
+    box?.remove();
+  }
+}
+
 const NAMES = ['agent', 'kernel', 'os'];
 
 function pick(given, names) {
@@ -225,6 +257,7 @@ export async function joinSwitchboard({
   }
 
   function connect() {
+    port?.close();
     return new Promise((welcomed, refused) => {
       port = open();
       port.addEventListener('message', ({ data, ports }) =>
@@ -235,10 +268,14 @@ export async function joinSwitchboard({
     }).then(() => {
       if (serving) send({ own: { versions } });
       if (holds.length) send({ holds });
-      void locks.request(SWITCHBOARD_LOCK, () => {
-        fail(new Moved());
-        void connect().then(() => emit('owner', owner));
-      });
+      locks
+        .request(SWITCHBOARD_LOCK, () => {
+          owner = { tab: null, versions: null };
+          fail(new Moved());
+          emit('owner', owner);
+          void connect().then(() => emit('owner', owner));
+        })
+        .catch(() => {});
     });
   }
 
