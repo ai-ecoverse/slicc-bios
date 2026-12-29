@@ -1,6 +1,7 @@
 const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.7/dist/web/index.js';
 const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.227.32/dist/index.js';
 const ASKER = new URL('seed/writers.js', self.location.href).href;
+const LENDING = new URL('seed/lend.js', self.location.href).href;
 const INTEGRITY = new URL('sw/integrity.js', self.location.href).href;
 const IMPORT = 60000;
 const PROBE = 10000;
@@ -9,6 +10,7 @@ const LOCK_NOTE = 30000;
 const WRITERS = 'slicc-storage-writers';
 const WRITES = new Set(['install', 'packages', 'retire']);
 const SETTLE = 2000;
+const FILES = 4;
 const HELD = 'NoModificationAllowedError';
 const halted = new AbortController();
 const born = Date.now();
@@ -117,13 +119,74 @@ async function read(path) {
   return (await open(path)).getFile();
 }
 
-async function save(path, data) {
-  await unheld(path, async () => {
-    const writable = await (await open(path, true)).createWritable();
-    await writable.write(data);
-    await writable.close();
-  });
+let lent = null;
+
+async function workers() {
+  const { borrow } = await import(LENDING);
+  lent ??= borrow();
+  return lent;
+}
+
+async function borrowing(port, task) {
+  if (!port) return task();
+  const giveBack = (await workers()).add(port);
+  const { clear } = await import(LENDING);
+  await clear(root).catch(() => {});
+  try {
+    return await task();
+  } finally {
+    await giveBack();
+  }
+}
+
+async function streamed(path, bytes) {
+  const writable = await (await open(path, true)).createWritable();
+  await writable.write(bytes);
+  await writable.close();
+}
+
+const turns = new Map();
+
+function inTurn(path, task) {
+  const turn = (turns.get(path) ?? Promise.resolve()).then(task);
+  const over = turn
+    .catch(() => {})
+    .then(() => {
+      if (turns.get(path) === over) turns.delete(path);
+    });
+  turns.set(path, over);
+  return turn;
+}
+
+const bytesOf = (data) =>
+  typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
+
+async function put(path, bytes) {
+  const storage = await workers();
+  await unheld(path, () => storage.store(path, bytes, streamed));
   await wrote(path);
+}
+
+function save(path, data) {
+  return inTurn(path, () => put(path, bytesOf(data)));
+}
+
+async function holds(path, bytes) {
+  try {
+    const file = await read(path);
+    if (file.size !== bytes.length) return false;
+    const kept = new Uint8Array(await file.arrayBuffer());
+    return bytes.every((byte, at) => byte === kept[at]);
+  } catch {
+    return false;
+  }
+}
+
+function refresh(path, data) {
+  const bytes = bytesOf(data);
+  return inTurn(path, async () => {
+    if (!(await holds(path, bytes))) await put(path, bytes);
+  });
 }
 
 async function remove(path) {
@@ -159,12 +222,28 @@ async function settle(base, name) {
   });
 }
 
-async function place(base, name, data) {
-  await save(`${base}/${name}`, data).catch(async (error) => {
+async function place(base, name, data, store) {
+  await store(`${base}/${name}`, data).catch(async (error) => {
     if (error?.name === HELD) throw error;
-    await settle(base, name);
-    await save(`${base}/${name}`, data);
+    await inTurn(base, () => settle(base, name));
+    await store(`${base}/${name}`, data);
   });
+}
+
+async function pooled(items, size, task) {
+  const queue = [...items];
+  let failure = null;
+  const worker = async () => {
+    while (queue.length && !failure) {
+      try {
+        await task(queue.shift());
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: size }, worker));
+  if (failure) throw failure;
 }
 
 async function sweep(path, keep) {
@@ -347,6 +426,7 @@ async function unpack(bytes, path) {
     entries.push({
       name,
       data,
+      entry: ranks.has(name),
       file: { path: at, size: data.byteLength, sha256: await sha256(data) },
       stamp: { path: at, mode: (mode ?? 0o644) & 0o7777, uid: 0, gid: 0 },
     });
@@ -458,16 +538,20 @@ async function add([path, entry], run) {
   await verify(bytes, expected, path);
   const entries = await unpack(bytes, path);
   const files = new Map(entries.map(({ file }) => [file.path, file]));
+  const known = await read(`${path}/package.json`).catch(() => null);
+  const write = async ({ name, data, stamp }) => {
+    await place(path, name, data, known ? refresh : save);
+    stamps.push(stamp);
+  };
   const renew = async () => {
-    for (const { name, data, stamp } of entries) {
-      await place(path, name, data);
-      stamps.push(stamp);
-    }
+    const { true: last = [], false: first = [] } = Object.groupBy(entries, ({ entry }) => entry);
+    await pooled(first, FILES, write);
+    for (const entry of last) await write(entry);
     await sweep(path, new Set(files.keys()));
     await (await integrity()).record(path, [...files.values()], expected);
   };
-  const write = () => ask(`/${path}`, 'replace', renew);
-  await (typeof replacing === 'function' ? replacing([`/${path}`], write) : write());
+  const replace = () => ask(`/${path}`, 'replace', renew);
+  await (typeof replacing === 'function' ? replacing([`/${path}`], replace) : replace());
   await save(`var/lib/bios/${path}.json`, JSON.stringify({ resolved, integrity: expected }));
   fresh.add(path);
   return bytes.byteLength;
@@ -587,7 +671,7 @@ async function project(from, base, ask) {
       { from, to: '', files: ['package.json', 'pnpm-lock.yaml'] },
       () => {}
     );
-    await save(RECEIPT, JSON.stringify(named(hashed)));
+    await refresh(RECEIPT, JSON.stringify(named(hashed)));
     return [];
   }
   const files = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
@@ -703,11 +787,9 @@ async function replay(from, progress, base, work, keep, spare) {
     const restamped = await repair(entries, new Set([...fresh, ...waiting]));
     const deployed = new URL('./', from);
     const retired = await project(deployed, base, ask);
-    await install({ from: deployed, to: 'var/lib/slicc/', files: ['pnpm-lock.yaml'] }, () => {});
-    if (waiting.size) {
-      const saved = await (await read(LOCKED)).text();
-      await save(LOCKED, `${saved}# waiting for a newer kernel: ${[...waiting].join(' ')}\n`);
-    }
+    const locked = new TextDecoder().decode(await download(new URL('pnpm-lock.yaml', deployed)));
+    const later = waiting.size ? `# waiting for a newer kernel: ${[...waiting].join(' ')}\n` : '';
+    await (downloaded || removed ? save : refresh)(LOCKED, `${locked}${later}`);
     await ledger.bump('node_modules');
     return {
       packages: total,
@@ -734,7 +816,7 @@ async function versionNote(path, data) {
   return `seed repair: version installed=${installed} expected=${versionOf(data)}`;
 }
 
-async function copy({ from, to, files, sources = {}, hostRepair }, progress, put = save) {
+async function copy({ from, to, files, sources = {}, hostRepair }, progress, store = refresh) {
   const { sha256 } = await import(INTEGRITY);
   let bytes = 0;
   const hashed = [];
@@ -743,7 +825,7 @@ async function copy({ from, to, files, sources = {}, hostRepair }, progress, put
     const path = to + file;
     if (hostRepair && path === 'opt/slicc/os-release')
       progress({ repair: await versionNote(path, data) });
-    await put(path, data);
+    await store(path, data);
     hashed.push({ path: `/${path}`, size: data.byteLength, sha256: await sha256(data) });
     bytes += data.byteLength;
     progress({ file, bytes });
@@ -765,7 +847,7 @@ async function install({ from, to = '', files, sources, source = null, hostRepai
     const { bytes, hashed } = await copy(input, progress, async (path, data) => {
       const at = `/${path}`;
       if (changed.has(at)) await ask(at, 'replace', () => save(path, data));
-      else if (!keep.has(at)) await save(path, data);
+      else if (!keep.has(at)) await refresh(path, data);
     });
     await stamp(
       hashed
@@ -862,7 +944,7 @@ function noted(value) {
 
 self.onconnect = ({ ports: [port] }) => {
   connections += 1;
-  port.onmessage = async ({ data: { id, op, args } }) => {
+  port.onmessage = async ({ data: { id, op, args }, ports: [spare] = [] }) => {
     if (stopping) return port.postMessage({ id, error: stopping });
     root = navigator.storage.getDirectory();
     handles = new Map();
@@ -879,7 +961,7 @@ self.onconnect = ({ ports: [port] }) => {
     const run = async () => {
       try {
         if (writing && stopping) throw new Error(stopping);
-        answer.resolve(await ops[op](args, progress, work));
+        answer.resolve(await borrowing(spare, () => ops[op](args, progress, work)));
       } catch (error) {
         answer.reject(error);
       } finally {

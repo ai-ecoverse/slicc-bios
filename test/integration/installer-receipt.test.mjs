@@ -89,7 +89,7 @@ for (const [kind, before, after, refusal] of [
   });
 }
 
-test('a refused save of the deployed lockfile after the packages and their receipts were replayed fails the run and keeps the saved lockfile, and Try again downloads nothing and copies the project files and the lockfile', {
+test('a refused save of the deployed lockfile after the packages and their receipts were replayed fails the run and keeps the saved lockfile, and Try again downloads nothing and writes only the lockfile', {
   timeout: 30000,
 }, async () => {
   const ledger = await profile();
@@ -115,8 +115,7 @@ test('a refused save of the deployed lockfile after the packages and their recei
     [retried.error, retried.result.downloaded, retried.tarballs],
     [undefined, 0, []]
   );
-  const copied = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
-  assert.deepEqual(writes, [...copied.map((name) => `${shared.base}/${name}`), SAVED]);
+  assert.deepEqual(writes, [SAVED]);
   assert.equal(text(SAVED), shared.lock);
   await holds(ledger, TARGET, v2);
   assert.deepEqual(receipt(), { resolved, integrity, modes: true });

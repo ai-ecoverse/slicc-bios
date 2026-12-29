@@ -104,6 +104,10 @@ export async function filesOf({ name, files }) {
 export async function profile() {
   root = memoryRoot();
   globalThis.indexedDB = new IDBFactory();
+  return start();
+}
+
+export async function start() {
   const closed = Promise.withResolvers();
   globalThis.self = { location: INSTALLER, close: closed.resolve };
   const url = new URL(INSTALLER);
@@ -122,7 +126,7 @@ export function ask(op, args) {
   return promise;
 }
 
-export function packages(...pinned) {
+export function deploy(...pinned) {
   const lock = Object.fromEntries(pinned.map(({ name, entry }) => [`node_modules/${name}`, entry]));
   served = new Map([
     [`${ORIGIN}/packages/package-lock.json`, JSON.stringify({ packages: { '': {}, ...lock } })],
@@ -130,17 +134,20 @@ export function packages(...pinned) {
     [`${ORIGIN}/packages/pnpm-lock.yaml`, 'lock\n'],
     [`${ORIGIN}/packages/pnpm-workspace.yaml`, 'packages: []\n'],
   ]);
-  return ask('packages', { from: `${ORIGIN}/packages/package-lock.json`, base: 'opt/slicc/base' });
+  return { from: `${ORIGIN}/packages/package-lock.json`, base: 'opt/slicc/base' };
+}
+
+export function packages(...pinned) {
+  return ask('packages', deploy(...pinned));
+}
+
+export function release(files) {
+  served = new Map(Object.entries(files).map(([name, text]) => [`${ORIGIN}/seed/${name}`, text]));
+  return { from: `${ORIGIN}/seed/`, to: 'os/', files: Object.keys(files), source: 'os' };
 }
 
 export function seeds(files) {
-  served = new Map(Object.entries(files).map(([name, text]) => [`${ORIGIN}/seed/${name}`, text]));
-  return ask('install', {
-    from: `${ORIGIN}/seed/`,
-    to: 'os/',
-    files: Object.keys(files),
-    source: 'os',
-  });
+  return ask('install', release(files));
 }
 
 export async function kernelTab(t) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  at,
   holds,
   NEIGHBOR,
   neighbor,
@@ -61,6 +62,7 @@ test("a changed file SLICC can't put back because a program holds it open isn't 
   const ledger = await profile();
   assert.equal((await run(v1)).error, undefined);
   const path = `${TARGET}/index.js`;
+  at(path).bytes = new TextEncoder().encode('changed');
   await ledger.tamper(`/${path}`);
 
   const held = await run(v1, ['write', path, HELD]);
