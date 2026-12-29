@@ -260,6 +260,39 @@ test('with the list, SLICC answers at once that everything is closed to a guest,
   assert.match((await earlier.guests.closed(GUEST)).why, /^This agent doesn't find the folder/);
 });
 
+test('a guest asks at each step while a mount whose host may follow links is in or around a folder of their list, also one that comes while they work; one elsewhere or without the field changes nothing', async (t) => {
+  const { kernel, files, source, client, home } = await started(t);
+  const { mounts } = kernel;
+  let follows = [];
+  kernel.mounts = async () =>
+    (await mounts.call(kernel)).map((mount) =>
+      follows.includes(mount.target) ? { ...mount, followsLinks: true } : mount
+    );
+  const why = (path) =>
+    `The computer or program behind the folder at ${path} may follow links, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
+  const guest = await client();
+  for (const [target, listed] of [
+    ['/usr/share/skills/docs', true],
+    [`${home}/photos`, true],
+    ['/usr/local/share/pnpm', true],
+    ['/mnt/laptop', false],
+    ['/usr/share/skills-of-mine', false],
+  ]) {
+    await files(['mkdir', target, { recursive: true }]);
+    const options = { noother: '1' };
+    await kernel.mount({ type: 'hostfs', source: 'laptop/docs', target, options });
+    follows = [];
+    assert.deepEqual(await source.guests.closed(GUEST), CLOSED, target);
+    follows = [target];
+    const said = listed ? { closed: false, why: why(target) } : CLOSED;
+    assert.deepEqual(await source.guests.closed(GUEST), said, target);
+    await guest.fs.writeFile(`${home}/a.txt`, target);
+    await (await client()).close();
+    await kernel.umount(target);
+    assert.deepEqual(await source.guests.closed(GUEST), CLOSED, target);
+  }
+});
+
 test('a folder that SLICC can’t close to others keeps no guest from working, and the guest doesn’t find it; the others are still closed when a guest connects', async (t) => {
   const { files, client, seek, rootClient, warned } = await started(t);
   await files(...folder('/team'), ['chown', '/team', 0, 100], ...folder('/late'));
