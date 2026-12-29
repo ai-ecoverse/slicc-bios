@@ -342,11 +342,13 @@ function respond(body, type, origin, status = 200, extra = {}) {
   return new Response(body, { status, headers: { ...headers, ...unkept(type), ...extra } });
 }
 
+const EMPTY = new Set([0, 204, 205, 304]);
+
 function amended(response, amend) {
   if (response.type === 'opaqueredirect') return response;
   const headers = new Headers(response.headers);
   amend(headers);
-  return new Response(response.body, {
+  return new Response(EMPTY.has(response.status) ? null : response.body, {
     status: response.status,
     statusText: response.statusText,
     headers,
@@ -426,7 +428,7 @@ function retire(after) {
 }
 
 function watched(response, request, controller, client) {
-  if (!response.body) return response;
+  if (!response.body || EMPTY.has(response.status)) return response;
   const { origin, pathname } = new URL(request.url);
   const since = Date.now();
   const open = {
