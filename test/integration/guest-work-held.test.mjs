@@ -86,7 +86,7 @@ const recovers = () => {
 };
 
 test('after the tab crashed while a guest’s program was running, their work is on hold and asks at each step, and one click brings it back', {
-  timeout: 40 * 60 * 1000,
+  timeout: 10 * 60 * 1000,
 }, async (t) => {
   const both = await pair(t);
   if (!both) return;
@@ -122,7 +122,7 @@ test('after the tab crashed while a guest’s program was running, their work is
 });
 
 test('a step waits for the owner when, during a guest’s request, SLICC finds a folder open to the guest or can’t check their folders in time; only the owner reads why, and the next step runs once SLICC can say yes again', {
-  timeout: 30 * 60 * 1000,
+  timeout: 10 * 60 * 1000,
 }, async (t) => {
   const both = await pair(t, { hooks: mounts });
   if (!both) return;

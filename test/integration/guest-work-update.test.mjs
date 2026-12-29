@@ -53,7 +53,7 @@ async function updates({ guest, owner }) {
 }
 
 test('a guest invited before the update still asks at each step after it, until the owner switches work without asking on where the kernel checks folders', {
-  timeout: 40 * 60 * 1000,
+  timeout: 10 * 60 * 1000,
 }, async (t) => {
   const both = await pair(t, { files: older, checked: null });
   const { guest, owner } = both;
