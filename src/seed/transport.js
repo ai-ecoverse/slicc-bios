@@ -174,7 +174,7 @@ export async function pickTransport({ minimumRedirectVersion = EXTENSION_REDIREC
           ...options,
         }),
         EXTENSION_HEADERS,
-        'Crest',
+        'Sliccy Browser',
         EXTENSION_HEADER_HINT
       );
     const transport = declared({});

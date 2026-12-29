@@ -180,7 +180,7 @@ const bridgeOf = (scope) => scope?.crestFolders ?? null;
 async function crestGrant({ scope, serve, lost }, source, { readonly }) {
   const bridge = bridgeOf(scope);
   if (!bridge) {
-    const error = new Error(`ENOTCONN: Crest's folders aren't here for ${source}`);
+    const error = new Error(`ENOTCONN: Sliccy Browser's folders aren't here for ${source}`);
     throw Object.assign(error, { code: 'ENOTCONN' });
   }
   let transport;
@@ -253,7 +253,7 @@ function unremember(storage, source) {
 function crestName(storage, source) {
   const names = crestNames(storage);
   const name = Object.hasOwn(names, source) ? names[source] : undefined;
-  return typeof name === 'string' && name ? name : 'Crest folder';
+  return typeof name === 'string' && name ? name : 'Sliccy Browser folder';
 }
 
 export function chosen(picking) {
@@ -493,7 +493,9 @@ function crestMounts({ storage, scope, owner, update, state, place }) {
       if (kept.has(source)) continue;
       kept.add(source);
       nameCrest(storage, source);
-      void forget(source).catch((error) => console.warn(`Crest kept ${source}: ${error.message}`));
+      void forget(source).catch((error) =>
+        console.warn(`Sliccy Browser kept ${source}: ${error.message}`)
+      );
     }
   }
 
@@ -535,7 +537,7 @@ function crestMounts({ storage, scope, owner, update, state, place }) {
     if (!picked) return null;
     const { source, name } = picked;
     if (!fromCrest({ type: 'hostfs', source }))
-      throw new Error(`Crest gave a folder this page can’t mount: ${source}`);
+      throw new Error(`Sliccy Browser gave a folder this page can’t mount: ${source}`);
     const { kernel, fs, table } = state();
     const label = typeof name === 'string' && name ? name : 'folder';
     const target = mountName(label, new Set(table.map((entry) => entry.target)));
@@ -564,7 +566,9 @@ function crestMounts({ storage, scope, owner, update, state, place }) {
       if (!bridgeOf(scope) || !deferred) return;
       const entries = deferred;
       deferred = null;
-      void restoring(entries).catch((error) => console.warn(`Crest folders: ${error.message}`));
+      void restoring(entries).catch((error) =>
+        console.warn(`Sliccy Browser folders: ${error.message}`)
+      );
     });
   }
 

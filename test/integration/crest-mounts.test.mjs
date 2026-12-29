@@ -57,7 +57,7 @@ const calls = (page, kind) => page.evaluate((kind) => window.fakeCrest.calls(kin
 const mounts = (page) =>
   page.evaluate(() => document.querySelector('slicc-app').model.files.mounts());
 
-test('in Crest, Mount a folder mounts a Files folder with no showDirectoryPicker, the shell uses it, a reload keeps it without a pick, and Eject forgets it', async (t) => {
+test('in Sliccy Browser, Mount a folder mounts a Files folder with no showDirectoryPicker, the shell uses it, a reload keeps it without a pick, and Eject forgets it', async (t) => {
   const { page } = await opened(t);
   await ui(page);
   await crest(page);
@@ -96,12 +96,12 @@ test('in Crest, Mount a folder mounts a Files folder with no showDirectoryPicker
   assert.equal(
     await page.evaluate(() => localStorage.getItem('test.crest.granted')),
     '[]',
-    'Crest no longer holds the grant'
+    'Sliccy Browser no longer holds the grant'
   );
   assert.deepEqual(page.errors, []);
 });
 
-test('when crestFolders arrives after seven started, its crestfolders event brings the remembered folder back and Mount a folder goes to Crest', async (t) => {
+test('when crestFolders arrives after seven started, its crestfolders event brings the remembered folder back and Mount a folder goes to Sliccy Browser', async (t) => {
   const { page } = await opened(t);
   await ui(page);
   await crest(page);

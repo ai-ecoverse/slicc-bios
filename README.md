@@ -48,7 +48,7 @@ The BIOS names itself the way Linux names firmware. `/sys/class/dmi/id/` holds `
 
 ### The agent
 
-Chat needs a model account under **Settings → Accounts**: an AWS Bedrock API key, or **Connect** on the Adobe account, which signs you in and keeps the key in the vault. The agent's requests need a route the browser's CORS rules don't block, so install [slicc-extension](https://github.com/ai-ecoverse/slicc-extension), open seven in Crest, or link a computer (below).
+Chat needs a model account under **Settings → Accounts**: an AWS Bedrock API key, or **Connect** on the Adobe account, which signs you in and keeps the key in the vault. The agent's requests need a route the browser's CORS rules don't block, so install [slicc-extension](https://github.com/ai-ecoverse/slicc-extension), open seven in Sliccy Browser, or link a computer (below).
 
 Cones are agents you talk to, each its own user. A cone starts scoops with `agent --prompt …` (wait for the answer) or `agent --async …` (report back later), and `agent send` in a `crontab` schedules work. **Settings → MCP servers** adds MCP servers by name and `https:` URL. See [slicc-agent](https://github.com/ai-ecoverse/slicc-agent).
 
@@ -100,7 +100,7 @@ A root image (Alpine or Debian) runs only on the Linux kernel it was built for, 
 ### Folders
 
 - **Mount a folder…** in Files picks a local folder and mounts it at `/mnt/<name>`. SLICC remembers it where the browser allows; otherwise it asks again after a reload. If a rename in that folder didn’t finish and two copies are left, a notice names both, so you can compare them and delete the one you don’t need.
-- **In [Crest](https://github.com/ai-ecoverse/Crest)**, on iPhone, iPad and Mac, WebKit has no folder picker, so **Mount a folder…** opens Crest's Files picker (`crestFolders`) instead and mounts the folder as `hostfs` at `/mnt/<name>`, named as above. Files shows it by its name, and it comes back after a reload with no new pick while Crest keeps the grant. **Eject**, or `umount`, makes Crest forget the folder; the folder itself is untouched. A folder Crest no longer knows, or won't let this page use, is unmounted and forgotten. Programs can't mount a Crest folder themselves. If Crest adds `crestFolders` after seven has started, remembered Crest folders come back once it arrives, and **Mount a folder…** uses it from then on.
+- **In [Sliccy Browser](https://github.com/ai-ecoverse/sliccy-browser)**, on iPhone, iPad and Mac, WebKit has no folder picker, so **Mount a folder…** opens Sliccy Browser's Files picker (`crestFolders`) instead and mounts the folder as `hostfs` at `/mnt/<name>`, named as above. Files shows it by its name, and it comes back after a reload with no new pick while Sliccy Browser keeps the grant. **Eject**, or `umount`, makes Sliccy Browser forget the folder; the folder itself is untouched. A folder Sliccy Browser no longer knows, or won't let this page use, is unmounted and forgotten. Programs can't mount a Sliccy Browser folder themselves. If Sliccy Browser adds `crestFolders` after seven has started, remembered Sliccy Browser folders come back once it arrives, and **Mount a folder…** uses it from then on.
 - `mount -t fsa none /mnt/x` from any shell mounts an empty drive; **Insert folder…** in Files fills it. `umount /mnt/x` ejects it.
 - `mount -t hostfs <device>/<name> /mnt/h` mounts a folder a linked computer shares.
 
@@ -154,7 +154,7 @@ Programs that drive the browser can list and drive a sprinkle's web page, signed
 Programs in the kernel reach the internet through the first route that applies:
 
 1. **[slicc-extension](https://github.com/ai-ecoverse/slicc-extension)**, if installed: not bound by CORS, so it reaches every site.
-2. **[Crest](https://github.com/ai-ecoverse/Crest)'s `crestNetwork`**, on a page Crest lists under Allowed Websites while **Let allowed websites reach any site** is on (Settings › Agents, DevTools Port): Crest fetches without CORS and without your cookies, so it reaches every site too.
+2. **[Sliccy Browser](https://github.com/ai-ecoverse/sliccy-browser)'s `crestNetwork`**, on a page Sliccy Browser lists under Allowed Websites while **Let allowed websites reach any site** is on (Settings › Agents, DevTools Port): Sliccy Browser fetches without CORS and without your cookies, so it reaches every site too.
 3. **The page's own `fetch`**, which the browser's CORS rules limit. A blocked request gets a `502` saying to install slicc-extension or link a computer.
 
 On top of that you can add exits. The Network panel's **Internet traffic** picker chooses between **Directly**, a Tailscale exit node and a linked device.
@@ -230,7 +230,7 @@ Anyone with the link can open a preview, so SLICC asks first unless you typed th
 `playwright-cli`, `curlwright` or anything reading `SLICC_CDP_URL` drives a browser from the kernel over the DevTools protocol, at `127.0.0.1:9222` inside the kernel. SLICC picks the host:
 
 - slicc-extension (7.10.0 or later) drives the browser SLICC runs in;
-- a browser that offers its own DevTools port to the page (Crest);
+- a browser that offers its own DevTools port to the page (Sliccy Browser);
 - a browser shared by a linked computer, named `<device>/<browser>`.
 
 ```sh

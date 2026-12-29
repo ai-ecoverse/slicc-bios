@@ -17,7 +17,7 @@ const WHOLE_WEB = new Set(['extension', 'crest']);
 
 const BASE = {
   extension: () => 'slicc-extension',
-  crest: () => 'Crest',
+  crest: () => 'Sliccy Browser',
   page: () => "this page's own fetch",
 };
 
@@ -25,7 +25,7 @@ const STOPPED = {
   extension: () =>
     'slicc-extension stopped answering: check that it is still installed and enabled',
   crest: () =>
-    'Crest stopped answering: check that Let allowed websites reach any site is on in its DevTools Port settings',
+    'Sliccy Browser stopped answering: check that Let allowed websites reach any site is on in its DevTools Port settings',
 };
 
 function tailnetActions(tailnet) {

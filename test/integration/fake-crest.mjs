@@ -185,7 +185,7 @@ export function fakeCrest(folders, granted = new Map()) {
     async connect(source, options) {
       log.push(['connect', source, options]);
       const name = granted.get(source);
-      if (name === undefined) throw fail('ENOENT', `Crest doesn’t know ${source}`);
+      if (name === undefined) throw fail('ENOENT', `Sliccy Browser doesn’t know ${source}`);
       return folders[name].transport(options.readonly);
     },
     async forget(source) {
