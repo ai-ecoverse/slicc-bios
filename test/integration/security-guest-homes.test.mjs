@@ -6,6 +6,7 @@ import { READS_HOMES } from '../../src/seed/guest-homes.js';
 import { homeSkips, kernelSource } from '../../src/seed/users.js';
 import { BEFORE, exists, NOW, OLDER, refuses, started } from './security-guest-homes-fixture.mjs';
 import {
+  CHECKED,
   GUEST,
   guestKernel,
   NO_LISTS,
@@ -259,10 +260,24 @@ test('an agent that is updated while SLICC runs keeps the folders where they are
   assert.deepEqual(await source.guests.closed(OTHER), CLOSED);
 });
 
-test('SLICC doesn’t offer work without asking; it checks whether everything is closed to a guest, closes what is new on a kernel without lists, and answers for guests only', async (t) => {
+test('SLICC offers work without asking only on a kernel that checks folders at connect and enforces users', async (t) => {
+  for (const [options, offered] of [
+    [{ without: [CHECKED] }, false],
+    [{ adds: [CHECKED] }, true],
+  ]) {
+    const { restart, kernel } = await started(t, options);
+    const { source } = await restart();
+    assert.equal(source.supports('guests-closed'), offered);
+    assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
+    const users = { ...kernel.users, mode: 'permissive' };
+    const lax = kernelSource({ ...kernel, users }, undefined, attachKernel);
+    assert.equal(lax.supports('guests-closed'), false);
+  }
+});
+
+test('SLICC checks whether everything is closed to a guest, closes what is new on a kernel without lists, and answers for guests only', async (t) => {
   const { files, restart, stat, kernel } = await started(t, { without: NO_LISTS });
   const { source } = await restart();
-  assert.equal(source.supports('guests-closed'), false);
   assert.equal(source.supports('user-quota'), true);
   assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
   await files(['mkdir', '/new', {}], ['chmod', '/new', 0o755]);

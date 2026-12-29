@@ -101,9 +101,10 @@ export function plan(words, id, steps, answer) {
 const lastTurn = (body) => {
   try {
     const sent = JSON.parse(body.toString());
+    const from = sent.messages.findLastIndex(({ role }) => role === 'assistant') + 1;
     return {
       tools: !!sent.toolConfig?.tools?.length,
-      content: sent.messages?.at(-1)?.content ?? [],
+      content: sent.messages.slice(from).flatMap(({ content }) => content),
     };
   } catch {
     return { tools: false, content: [] };
@@ -210,7 +211,7 @@ export function deep() {
   };
 }
 
-export async function startPair(t, { init, files = {} } = {}) {
+export async function startPair(t, { init, files = {}, wanted = async () => true } = {}) {
   const hub = await startHub();
   t.after(() => hub.close());
   const owner = await owners.page(t);
@@ -226,6 +227,7 @@ export async function startPair(t, { init, files = {} } = {}) {
   await guest.init(deep);
   await owner.goto('/');
   await ready(owner);
+  if (!(await wanted(owner))) return null;
   await owner.evaluate((url) => localStorage.setItem('slicc-os.tray-hub', url), hub.url);
   await owner.reload();
   await ready(owner);

@@ -30,9 +30,10 @@ function sourceOf(kernel, requests, options) {
   };
 }
 
-export async function started(t, { without } = {}) {
+export async function started(t, { without, adds } = {}) {
   const made = await guestKernel(t, {
     without,
+    adds,
     storage: { agent: OLDER, warn: assert.fail },
   });
   const { kernel, requests, rootClient, seat } = made;

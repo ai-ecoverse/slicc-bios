@@ -166,6 +166,11 @@ test('the owner invites a guest to a live cone; the guest sees the chat from the
   );
   await owner.insert(LABEL);
   await shoot(owner, 'guests-invite', {});
+  await owner.evaluate(() => {
+    const work = window.invite('[data-action="guest-work"]');
+    if (work.checked) work.click();
+  });
+  await owner.until(() => window.invite('[data-action="guest-work"]').checked === false);
   const before = Date.now();
   await owner.evaluate(() => window.invite('[data-action=create-guest-link]').click());
   await owner.until(() => !!window.invite('dialog[data-guest-invite=link]'));
