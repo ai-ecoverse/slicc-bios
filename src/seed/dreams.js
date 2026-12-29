@@ -1,3 +1,5 @@
+import { LISTS } from './guest-folders.js';
+import { withPrograms } from './guest-list.js';
 import {
   CALLS,
   CONE,
@@ -14,13 +16,15 @@ import {
   same,
   WORK,
 } from './guests.js';
-import { openFolder } from './mount-access.js';
+import { openFolder, supportOf } from './mount-access.js';
 import { agentTag } from './tags.js';
 
 const USER = /^dream-[0-9a-f]{10}$/;
 const READS = /^dream:[0-9a-f]{10}:reads$/;
 const ACCOUNT = { homeMode: 0o700, umask: 0o002 };
 const APART = { ...WORK, network: false };
+const COPIES = '/var/lib/slicc/agent/dreams';
+const OWNERS = ['/opt/user/node_modules', '/usr/local'];
 
 export const dreamAgent = (user) => (USER.test(user) ? user.replace('-', ':') : null);
 
@@ -32,6 +36,9 @@ const within = (options, wanted) =>
   Object.entries(options).every(
     ([key, value]) => Object.hasOwn(wanted, key) && wanted[key] === value
   );
+
+const homeOf = (user) => `/home/${user}`;
+const copyOf = (user) => `${COPIES}/${user.slice('dream-'.length)}`;
 
 export function dreamUsers({ kernel, attach, privileged, ready }) {
   const files = rootFiles(kernel, attach);
@@ -47,6 +54,17 @@ export function dreamUsers({ kernel, attach, privileged, ready }) {
     return filtered(port, agentId, CALLS.lists, { check });
   }
 
+  async function makeTmp(own) {
+    const tmp = `${homeOf(own.user)}/tmp`;
+    const client = await attach(await kernel.connect(own));
+    try {
+      await client.fs.mkdir(tmp);
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+    return tmp;
+  }
+
   async function work(user, agentId, options) {
     if (!dreamAgent(user) || dreamAgent(user) !== agentId || !within(options, APART))
       throw refused(`${agentId ?? 'an agent'} as the kernel user ${user}`);
@@ -54,12 +72,12 @@ export function dreamUsers({ kernel, attach, privileged, ready }) {
     await demote(kernel, privileged, [user]);
     const open = await openFolder(kernel, await files(), user);
     if (open) throw failure('ENOTSUP', open);
-    const port = await kernel.connect({
-      user,
-      tag: agentTag(agentId),
-      ...APART,
-    });
-    return filtered(port, agentId, CALLS.work, { launch: launching({ offline: true }) });
+    const own = { user, tag: agentTag(agentId), ...APART };
+    const listed = supportOf(kernel)(LISTS);
+    if (listed) own.folders = withPrograms(homeOf(user), copyOf(user), ...OWNERS);
+    const places = listed ? { home: homeOf(user), tmp: await makeTmp(own) } : {};
+    const port = await kernel.connect(own);
+    return filtered(port, agentId, CALLS.work, { launch: launching({ offline: true, ...places }) });
   }
 
   return {

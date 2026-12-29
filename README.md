@@ -54,6 +54,8 @@ Cones are agents you talk to, each its own user. A cone starts scoops with `agen
 
 **Dreams:** when a cone has been quiet for 8 hours (time with SLICC closed counts, so it can be seconds after you open it), the agent tidies a folder of notes on its own and files there what it learned, if it fits what the notes are about: the wiki the cone set up, or the folders you list in `dream.bundles` (`[]` turns dreams into notes off). It uses the cone's model, unless you name another in `dream.model`. Each folder's dreams run as a kernel user of their own, `dream-<id>`, with no `sudo`, no secrets, no network and no mounted folders, and they never ask you for anything. For notes in a cone's home or on your computer, a dream works on a copy, which the agent writes back when it's done; it can list, search and read the cone's other files, but can't change them. `memory dreams` in the cone's terminal says what each dream did and how to get an old note back. Dreams need Chromium.
 
+The programs a dream runs, including commands you add in `dream.allow`, find only the notes, the dream's own files and what is installed for every user.
+
 The agent installs in the background into `/opt/agent`, so boot never waits for it; a new version offers **Restart agent**, which keeps your conversation. Developer mode doesn’t offer deprecated agent versions. Install / Update shows npm’s reason. If you already have it, **Back to certified** returns to SLICC’s own version.
 
 ### sudo and approvals

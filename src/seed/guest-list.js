@@ -28,12 +28,14 @@ const PROGRAMS = [
   '/etc/ssl/certs',
 ];
 
+export const withPrograms = (...own) => [...own, ...PROGRAMS];
+
 const inside = (path, folder) => path === folder || path.startsWith(`${folder}/`);
 
 function foldersFor(guest) {
   const why = oddHome(guest);
   if (why) throw refusal(why);
-  return [guest.home, ...PROGRAMS];
+  return withPrograms(guest.home);
 }
 
 export function guestList({ kernel, files, elsewhere, warn }) {

@@ -26,6 +26,7 @@ const NEEDED = [
   'connect-readonly',
   'connect-network-false',
 ];
+const OWN = [`/home/${NAME}`, `/var/lib/slicc/agent/dreams/${KEY}`];
 const FOLDER = { type: 'hostfs', source: 'laptop/docs' };
 
 async function dreaming(t, options) {
@@ -45,8 +46,8 @@ test('a dream’s programs run as a kernel user of their own, without sudo, cron
   const home = `/home/${NAME}`;
   assert.equal((await dream.fs.stat(home)).mode & 0o7777, 0o700);
   await assert.rejects(cone.fs.readdir(home), { code: 'EACCES' });
-  await assert.rejects(dream.fs.readFile(MINE), { code: 'EACCES' });
-  await assert.rejects(dream.fs.writeFile('/home/cone/planted.md', 'x'), { code: 'EACCES' });
+  await assert.rejects(dream.fs.readFile(MINE), { code: 'ENOENT' });
+  await assert.rejects(dream.fs.writeFile('/home/cone/planted.md', 'x'), { code: 'ENOENT' });
   await dream.fs.writeFile(`${home}/note.md`, 'a note');
   assert.equal((await dream.fs.stat(`${home}/note.md`)).mode & 0o777, 0o664);
 
@@ -208,7 +209,9 @@ test('SLICC sets a dream’s limits itself, and takes the same ones from the age
       await source.connect({ ...options, ...more });
       const { user, agentId } = options;
       const tag = JSON.stringify({ kind: 'agent', agentId });
-      assert.deepEqual(limits.pop(), { user, tag, ...wanted }, JSON.stringify(more));
+      const { folders = null, ...rights } = limits.pop();
+      assert.deepEqual(rights, { user, tag, ...wanted }, JSON.stringify(more));
+      assert.deepEqual(folders?.slice(0, OWN.length) ?? null, options === WORK ? OWN : null);
     }
 });
 
@@ -231,6 +234,7 @@ test('SLICC refuses with EPERM any other way to add or connect a dream, never re
     'a network': () => source.connect({ ...WORK, network: true }),
     'sudo allowed without a network': () => source.connect({ ...WORK, sudo: true, network: false }),
     'an option of the reader': () => source.connect({ ...WORK, readonly: true }),
+    'a list of folders': () => source.connect({ ...WORK, folders: ['/'] }),
     'an unknown option': () => source.connect({ ...WORK, requests: {} }),
     'another dream’s key': () => source.connect({ ...WORK, agentId: 'dream:9876543210' }),
     'the dream as the agent': () => source.connect({ ...WORK, agentId: 'root' }),

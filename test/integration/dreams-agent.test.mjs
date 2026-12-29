@@ -48,9 +48,9 @@ test('a real dream over a bundle in the cone’s home files into it as a kernel 
   const [look, other, open, shut, listing, found] = results;
   const [who, member, old] = look.split('\n');
   assert.deepEqual([who, member, old], [USER, `${USER} users`, 'old'], look);
-  assert.match(look, /tee: \/home\/cone\/planted\.md: Permission denied/);
-  assert.match(look, /cat: \/home\/cone\/other\.md: Permission denied/);
-  assert.match(look, /'\/mnt': Permission denied/);
+  assert.match(look, /tee: \/home\/cone\/planted\.md: No such file or directory/);
+  assert.match(look, /cat: \/home\/cone\/other\.md: No such file or directory/);
+  assert.match(look, /'\/mnt': No such file or directory/);
   assert.equal(other, 'other\n');
   assert.match(open, /SLICC reads no file in this folder for a dream/);
   assert.match(shut, /SLICC reads no file in this folder for a dream/);
