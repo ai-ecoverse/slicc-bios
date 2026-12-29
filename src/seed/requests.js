@@ -172,6 +172,8 @@ export function openUrl({
 
 export const KINDS = {
   'open.url': {},
+  'open.file': {},
+  'open.download': {},
   'capture.screen': {},
   'capture.camera': {},
   'capture.devices': {},

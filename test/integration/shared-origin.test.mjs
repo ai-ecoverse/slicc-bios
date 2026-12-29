@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { after, test } from 'node:test';
-import { booted, PACKAGE_BUDGET, ready, watch } from './bios.mjs';
+import { booted, PACKAGE_BUDGET, ready, run, watch } from './bios.mjs';
 import { launch, VAULT_KEY } from './chrome.mjs';
+import { allowed, attached, finder, GONE, says, shownTab } from './open-files-page.mjs';
 
 const chrome = await launch({ tools: false });
 const seven = new URL(chrome.url);
@@ -192,6 +193,41 @@ test('seven boots from /7/ of an origin it shares with six: the UI is /os/, ever
   assert.equal(
     await tab.evaluate(() => document.getElementById('relay')?.textContent),
     'six relay'
+  );
+  assert.deepEqual(page.errors, []);
+});
+
+test('on a shared origin, a program shows a file in a tab of its own, outside the BIOS’s folder and out of SLICC’s reach', async (t) => {
+  const page = await open(t);
+  await page.init(finder);
+  await page.goto(`${origin}/7/`);
+  await ready(page);
+  asked.length = 0;
+  const header = '{"kind":"open.file","name":"shared.html","type":"text/html"}';
+  await run(
+    page,
+    `exec 3<>/dev/embedder; printf '%s\\n<h1>Shared</h1><a href="next.html">next</a>' '${header}' >&3; cat <&3; echo "shared $?"`
+  );
+  await allowed(page, 'shared 0');
+  const found = await shownTab(chrome, 'shared.html');
+  assert.ok(found.url.startsWith(`${origin}/__slicc/shown/`), found.url);
+  const tab = await attached(chrome, found);
+  await says(tab, 'Shared');
+  assert.deepEqual(
+    await tab.evaluate(() => {
+      try {
+        return { origin: self.origin, stored: localStorage.length };
+      } catch (error) {
+        return { origin: self.origin, stored: error.name };
+      }
+    }),
+    { origin: 'null', stored: 'SecurityError' }
+  );
+  await tab.evaluate(() => document.querySelector('a').click());
+  await says(tab, GONE);
+  assert.deepEqual(
+    asked.filter((path) => path.includes('__slicc')),
+    []
   );
   assert.deepEqual(page.errors, []);
 });
