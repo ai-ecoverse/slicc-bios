@@ -47,9 +47,9 @@ test('a probe that gets no answer while a packages run still receives data from 
   assert.equal(typeof born, 'number', JSON.stringify(hello));
   const installer = await installerWorker(t);
   await installer(`(() => {
-    const work = { key: -1, port: { postMessage() {} }, id: 0, op: 'packages', phase: 'running', since: Date.now(), at: Date.now(), note: 'downloading node_modules/pako', inflight: new Set(['node_modules/pako']) };
+    const work = { key: -1, port: { postMessage() {} }, id: 0, op: 'packages', phase: 'running', since: Date.now(), at: awake(), note: 'downloading node_modules/pako', inflight: new Set(['node_modules/pako']) };
     running.set(-1, work);
-    globalThis.flowing = setInterval(() => { work.at = Date.now(); heard = Date.now(); fetched = heard; }, 1000);
+    globalThis.flowing = setInterval(() => { work.at = awake(); heard = work.at; fetched = heard; }, 1000);
     return true;
   })()`);
   registry.asked.length = 0;

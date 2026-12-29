@@ -1,8 +1,11 @@
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { packTar } from 'modern-tar';
 import { PARTS } from '../../src/seed/lend.js';
+import { INSTALLER_NAME } from '../../src/seed/writers.js';
+import { eventually } from './bios.mjs';
 
 const NAME = 'base-interrupt-fixture';
 export const FIXTURE = `node_modules/${NAME}`;
@@ -177,4 +180,43 @@ export const unhookWorker = (chrome) => chrome.overrides.delete(WORKER);
 export function listen(channel) {
   window.heard = [];
   new BroadcastChannel(channel).onmessage = ({ data }) => window.heard.push(data);
+}
+
+export async function installers(chrome) {
+  const { targetInfos } = await chrome.cdp.send('Target.getTargets');
+  return targetInfos.filter(
+    ({ type, url }) => type === 'shared_worker' && new URL(url).pathname === '/installer.js'
+  );
+}
+
+export async function stopInstallers(chrome) {
+  for (const { targetId } of await installers(chrome)) {
+    const { sessionId } = await chrome.cdp.send('Target.attachToTarget', {
+      targetId,
+      flatten: true,
+    });
+    const expression = 'setTimeout(() => self.close())';
+    await chrome.cdp.send('Runtime.evaluate', { expression }, sessionId);
+    await chrome.cdp.send('Target.detachFromTarget', { sessionId });
+  }
+}
+
+function wakeInstaller(name) {
+  const { port } = new SharedWorker('/installer.js', name);
+  return new Promise((resolve) => {
+    port.onmessage = () => resolve(true);
+    port.postMessage({ id: 1, op: 'hello' });
+  });
+}
+
+export async function noInstaller(chrome, page) {
+  await page.evaluate(wakeInstaller, INSTALLER_NAME);
+  await stopInstallers(chrome);
+  await eventually(async () =>
+    assert.deepEqual(
+      (await installers(chrome)).map(({ url }) => url),
+      [],
+      'installers still running'
+    )
+  );
 }

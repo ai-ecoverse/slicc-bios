@@ -92,13 +92,21 @@ export const directory = (path = '') => ({
   }),
 });
 
+let life = null;
+
 Object.defineProperty(globalThis, 'navigator', {
   configurable: true,
   value: {
     storage: { getDirectory: async () => directory() },
     locks: {
-      query: async () => ({}),
-      async request(name, { mode, signal }, read) {
+      query: async () => ({ held: life ? [{ name: life }] : [] }),
+      async request(name, ...rest) {
+        const read = rest.pop();
+        const [{ mode, signal } = {}] = rest;
+        if (name.startsWith('slicc-installer-alive:')) {
+          life = name;
+          return read();
+        }
         if (name === 'slicc-storage-writers') {
           assert.equal(mode, 'shared');
           writerLocks += 1;

@@ -2,11 +2,13 @@ const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.7/dist/web/index.js';
 const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.227.35/dist/index.js';
 const ASKER = new URL('seed/writers.js', self.location.href).href;
 const LENDING = new URL('seed/lend.js', self.location.href).href;
+const LOCKS = new URL('seed/installer-locks.js', self.location.href).href;
+const LIMITS = new URL('seed/limits.js', self.location.href).href;
 const INTEGRITY = new URL('sw/integrity.js', self.location.href).href;
 const IMPORT = 60000;
 const PROBE = 10000;
 const LISTED = 30000;
-const LOCK_NOTE = 30000;
+const WATCH = 15000;
 const WRITERS = 'slicc-storage-writers';
 const WRITES = new Set(['install', 'packages', 'retire']);
 const SETTLE = 2000;
@@ -15,10 +17,38 @@ const HELD = 'NoModificationAllowedError';
 const halted = new AbortController();
 const born = Date.now();
 const running = new Map();
+const TICK = 5000;
+let lived = 0;
+let looked = born;
+let ticking = null;
 let serial = 0;
 let stopping = null;
 let ledger;
 let decoder;
+
+function awake(most = TICK) {
+  const now = Date.now();
+  lived += Math.min(Math.max(now - looked, 0), most);
+  looked = now;
+  return lived;
+}
+
+function begin(key, work) {
+  if (ticking === null) {
+    awake(Number.POSITIVE_INFINITY);
+    ticking = setInterval(() => awake(), TICK);
+  }
+  running.set(key, work);
+  work.at = awake();
+}
+
+function finish(key) {
+  running.delete(key);
+  rest();
+  if (running.size) return;
+  clearInterval(ticking);
+  ticking = null;
+}
 
 function bounded(promise, ms, what) {
   let timer;
@@ -119,12 +149,71 @@ async function read(path) {
   return (await open(path)).getFile();
 }
 
+const scope = self;
+const LIFE = `slicc-installer-alive:${self.name ?? ''}${self.location.pathname}:${crypto.randomUUID()}`;
+const watching = new Set();
+let living = null;
+let leading = null;
+let free = null;
+
+function stop(why) {
+  stopping = `the installer stopped: ${why}`;
+  halted.abort();
+}
+
+function alive() {
+  living ??= new Promise((resolve, reject) => {
+    let had = false;
+    navigator.locks
+      .request(LIFE, () => {
+        had = true;
+        resolve(LIFE);
+        return new Promise((release) => {
+          free = release;
+        });
+      })
+      .catch((error) => {
+        if (!had) return reject(error);
+        stop('a newer one took over');
+        scope.close();
+      });
+  });
+  return living;
+}
+
+function rest() {
+  if (watching.size || [...running.values()].some(({ op }) => WRITES.has(op))) return;
+  living = null;
+  free?.();
+  free = null;
+}
+
+function lead() {
+  leading ??= Promise.all([import(LOCKS), alive()])
+    .then(([{ supersede }]) => supersede(LIFE))
+    .finally(() => {
+      leading = null;
+    });
+  return leading;
+}
+
+async function leads() {
+  const { held = [] } = await navigator.locks.query();
+  return !stopping && held.some(({ name }) => name === LIFE);
+}
+
+const refused = () => new DOMException(stopping ?? 'a newer installer took over', 'AbortError');
+
 let lent = null;
 
 async function workers() {
-  const { borrow } = await import(LENDING);
-  lent ??= borrow();
+  const [{ borrow }, life] = await Promise.all([import(LENDING), alive()]);
+  lent ??= borrow({ life });
   return lent;
+}
+
+async function stored() {
+  await (await import(LENDING)).stored();
 }
 
 async function borrowing(port, task) {
@@ -142,6 +231,10 @@ async function borrowing(port, task) {
 async function streamed(path, bytes) {
   const writable = await (await open(path, true)).createWritable();
   await writable.write(bytes);
+  if (!(await leads())) {
+    await writable.abort();
+    throw refused();
+  }
   await writable.close();
 }
 
@@ -163,6 +256,7 @@ const bytesOf = (data) =>
 
 async function put(path, bytes) {
   const storage = await workers();
+  if (stopping) throw refused();
   await unheld(path, () => storage.store(path, bytes, streamed));
   await wrote(path);
 }
@@ -271,15 +365,15 @@ async function sweep(path, keep) {
 const IDLE = 30000;
 const stalled = Symbol('stalled');
 let heard = 0;
-let fetched = 0;
+let fetched = null;
 
 function within(promise) {
   let timer;
   promise.catch(() => {});
-  const since = Date.now();
+  const since = awake();
   const idle = new Promise((resolve) => {
     const wait = () => {
-      const quiet = Date.now() - Math.max(heard, since);
+      const quiet = awake() - Math.max(heard, since);
       if (quiet >= IDLE) resolve(stalled);
       else timer = setTimeout(wait, IDLE - quiet);
     };
@@ -302,7 +396,7 @@ async function receive(url, signal) {
       `${response.status} ${url} came from a service worker, not the network: close every tab of ${self.location.origin} and open SLICC again`
     );
   }
-  heard = Date.now();
+  heard = awake();
   const remote = new URL(url).origin !== self.location.origin;
   if (remote) fetched = heard;
   if (!response.ok) throw new Error(`${response.status} ${response.url}`);
@@ -311,7 +405,7 @@ async function receive(url, signal) {
   for (;;) {
     const next = await within(reader.read());
     if (next === stalled) return stalled;
-    heard = Date.now();
+    heard = awake();
     if (remote) fetched = heard;
     if (next.done) return new Blob(chunks).arrayBuffer();
     chunks.push(next.value);
@@ -606,11 +700,13 @@ async function retire({ names }) {
   return { retired: gone };
 }
 
+function otherRun() {
+  return [...running.values()].find((work) => work.op === 'packages' && work.phase === 'running');
+}
+
 async function holders() {
   const { held = [], pending = [] } = (await navigator.locks.query?.()) ?? {};
-  const mine = [...running.values()].find(
-    (work) => work.op === 'packages' && work.phase === 'running'
-  );
+  const mine = otherRun();
   const waiting = pending.filter(({ name }) => name === 'slicc-packages').length;
   const at = mine?.inflight?.size ? [...mine.inflight].join(', ') : mine?.note;
   const by = mine
@@ -622,32 +718,27 @@ async function holders() {
 }
 
 async function packages(args, progress, work = {}) {
-  const { from, held = false, base = '', keep = [], spare = [] } = args;
+  const { from, held = false, base = '', keep = [], spare = [], past = null } = args;
   const run = () => {
     work.phase = 'running';
     return replay(from, progress, base, work, new Set(keep), new Set(spare));
   };
   if (held) return run();
-  const now = await navigator.locks.request('slicc-packages', { ifAvailable: true }, (lock) =>
-    lock ? run().then((result) => ({ result })) : null
-  );
-  if (now) return now.result;
+  const [{ alone }, { INSTALL_WAIT_MS, STUCK_MS }] = await Promise.all([
+    import(LOCKS),
+    import(LIMITS),
+  ]);
   work.phase = 'waiting';
   const since = Date.now();
-  const say = async () =>
+  const waits = async () =>
     progress({
       note: `waiting ${Math.round((Date.now() - since) / 1000)} s for another install of the packages (${await holders()})`,
     });
-  await say();
-  const timer = setInterval(() => void say().catch(() => {}), LOCK_NOTE);
-  try {
-    return await navigator.locks.request('slicc-packages', () => {
-      clearInterval(timer);
-      return run();
-    });
-  } finally {
-    clearInterval(timer);
-  }
+  const mine = () => {
+    const other = otherRun();
+    return other && { stuck: silent(other, STUCK_MS) };
+  };
+  return alone(run, { limit: INSTALL_WAIT_MS, past, waits, mine });
 }
 
 const ROOTED = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc'];
@@ -888,15 +979,33 @@ function busy(except) {
       op,
       phase: phase ?? null,
       for: now - since,
-      quiet: now - Math.max(at, heard),
+      quiet: quietFor({ at }),
       note,
       inflight: [...(inflight ?? [])],
     }));
 }
 
+const quietFor = ({ at }) => awake() - Math.max(at, heard);
+
+function silent(work, limit) {
+  const quiet = quietFor(work);
+  if (work.phase !== 'running' || quiet < 1.5 * limit) return null;
+  return `The install made no progress for ${Math.round(quiet / 1000)} s. Try again.`;
+}
+
+async function watched(work, answer) {
+  const { STUCK_MS } = await import(LIMITS);
+  const look = () => {
+    const why = silent(work, STUCK_MS);
+    if (why) answer.reject(Object.assign(new Error(why), { name: 'StuckError' }));
+  };
+  const timer = setInterval(look, Math.min(WATCH, STUCK_MS / 4));
+  await answer.promise.catch(() => {});
+  clearInterval(timer);
+}
+
 async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {}, _progress, work) {
-  stopping = `the installer stopped: ${reason}`;
-  halted.abort();
+  stop(reason);
   let left = 0;
   const others = [];
   for (const [key, { port, id, done, answered }] of running) {
@@ -918,13 +1027,22 @@ async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {},
 }
 
 const ops = {
+  alive: async (_args, _progress, { port }) => {
+    watching.add(port);
+    await lead();
+    return LIFE;
+  },
+  leave: async (_args, _progress, { port }) => {
+    watching.delete(port);
+    rest();
+  },
   hello: async (_args, _progress, work) => {
     const count = connections;
     const route = count > 1 ? await reach() : null;
     return {
       connections: count,
       born,
-      received: fetched ? Date.now() - fetched : null,
+      received: fetched === null ? null : awake() - fetched,
       busy: busy(work.key),
       reach: route,
     };
@@ -949,10 +1067,10 @@ self.onconnect = ({ ports: [port] }) => {
     root = navigator.storage.getDirectory();
     handles = new Map();
     const key = ++serial;
-    const work = { key, port, id, op, since: Date.now(), at: Date.now(), note: '' };
-    running.set(key, work);
+    const work = { key, port, id, op, since: Date.now(), at: 0, note: '' };
+    begin(key, work);
     const progress = (value) => {
-      work.at = Date.now();
+      work.at = awake();
       work.note = noted(value);
       port.postMessage({ id, progress: value });
     };
@@ -960,7 +1078,13 @@ self.onconnect = ({ ports: [port] }) => {
     const answer = Promise.withResolvers();
     const run = async () => {
       try {
-        if (writing && stopping) throw new Error(stopping);
+        if (writing) {
+          await lead();
+          if (stopping) throw new Error(stopping);
+          work.phase = 'running';
+          await stored();
+          void watched(work, answer).catch(() => {});
+        }
         answer.resolve(await borrowing(spare, () => ops[op](args, progress, work)));
       } catch (error) {
         answer.reject(error);
@@ -975,7 +1099,7 @@ self.onconnect = ({ ports: [port] }) => {
     try {
       const reply = await answer.promise.then(
         (result) => ({ result }),
-        ({ message, name }) => ({ error: message, name })
+        ({ message, name, holder }) => ({ error: message, name, ...(holder && { holder }) })
       );
       await announce();
       if (running.has(key)) {
@@ -984,7 +1108,7 @@ self.onconnect = ({ ports: [port] }) => {
       }
     } finally {
       await work.done;
-      running.delete(key);
+      finish(key);
     }
   };
 };

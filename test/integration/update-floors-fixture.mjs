@@ -162,7 +162,7 @@ export const reload = async () => bios([], await seed.spares(args.from));
 export async function profile(set) {
   root = memoryRoot();
   globalThis.indexedDB = new IDBFactory();
-  globalThis.self = { location: INSTALLER };
+  globalThis.self = { location: INSTALLER, close() {} };
   const url = new URL(INSTALLER);
   url.searchParams.set('profile', String((profiles += 1)));
   await import(url.href);

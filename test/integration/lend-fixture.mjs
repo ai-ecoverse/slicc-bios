@@ -4,24 +4,53 @@ import { memoryRoot } from '@ai-ecoverse/slicc-kernel/node';
 import { LENT, PARTS } from '../../src/seed/lend.js';
 import { installer } from '../../src/seed/update.js';
 import { eventually } from './bios.mjs';
-import { root } from './installer-release-fixture.mjs';
+import { root, start } from './installer-release-fixture.mjs';
 
 const HELD = 'NoModificationAllowedError';
 const never = () => new Promise(() => {});
 const within = new AsyncLocalStorage();
 
-export const storage = { engine: 'chrome', streams: [], stores: [], handles: new Set() };
+export const storage = {
+  engine: 'chrome',
+  aborted: [],
+  streams: [],
+  stores: [],
+  handles: new Set(),
+};
 export const workers = [];
 const interruptions = [];
 const connections = [];
 let session = 0;
 let crashed = null;
+let shared = installerProcess();
+
+function installerProcess(ready = Promise.resolve()) {
+  return { installer: true, stopped: false, over: Promise.withResolvers(), ready };
+}
+
+export function endInstaller() {
+  const ended = shared;
+  shared = installerProcess(new Promise(setImmediate).then(start));
+  ended.stopped = true;
+  ended.over.resolve();
+}
+
+export function loseInstaller() {
+  const lost = shared;
+  shared = installerProcess(new Promise(setImmediate).then(start));
+  lost.deaf = true;
+}
 
 export function reset(engine = 'chrome', broken = {}) {
-  Object.assign(storage, { engine, missing: false, lacks: null, streams: [], stores: [] }, broken);
+  Object.assign(
+    storage,
+    { engine, missing: false, lacks: null, aborted: [], streams: [], stores: [] },
+    broken
+  );
   storage.handles.clear();
   workers.length = 0;
   interruptions.length = 0;
+  shared = installerProcess();
 }
 
 export function interrupts(text, how) {
@@ -37,6 +66,7 @@ export async function closed() {
   await eventually(() => assert.equal(crashed?.length, 1, 'the installer stopped at one file'));
   crashed = null;
   session += 1;
+  shared = installerProcess();
   for (const port of connections.splice(0)) port.close();
 }
 
@@ -63,7 +93,7 @@ const pathOf = (node) => {
   return names.join('/');
 };
 const open = (node) => [...storage.handles].some((handle) => handle.node === node);
-const gone = () => within.getStore()?.stopped;
+const gone = () => within.getStore()?.stopped || within.getStore()?.frozen;
 
 function refuse(node, name = storage.engine === 'webkit' ? 'InvalidStateError' : HELD) {
   if (open(node)) throw new DOMException(`${pathOf(node)} is open`, name);
@@ -71,7 +101,7 @@ function refuse(node, name = storage.engine === 'webkit' ? 'InvalidStateError' :
 
 folder.getFileHandle = async function (...args) {
   if (gone()) return never();
-  if (crashed && !within.getStore()) {
+  if (crashed && !(within.getStore() && !within.getStore().installer)) {
     crashed.push(args[0]);
     return never();
   }
@@ -87,7 +117,18 @@ folder.removeEntry = async function (name, ...rest) {
 file.createWritable = async function (...args) {
   refuse(this);
   storage.streams.push(pathOf(this));
-  return createWritable.apply(this, args);
+  const writable = await createWritable.apply(this, args);
+  const { abort, write } = writable;
+  writable.abort = async () => {
+    await abort();
+    storage.aborted.push(pathOf(this));
+  };
+  writable.write = async (data) => {
+    await write(data);
+    const text = data instanceof Uint8Array && new TextDecoder().decode(data);
+    if (text && interruptions[0]?.text === text) await interruptions.shift().how({});
+  };
+  return writable;
 };
 
 file.move = async function (dir, name) {
@@ -141,8 +182,29 @@ globalThis.FileSystemFileHandle = {
   prototype: new Proxy(file, { has: (_, key) => key !== storage.lacks && key in file }),
 };
 
+const every = globalThis.setInterval;
+globalThis.setInterval = (...args) => every(...args).unref();
+
 const { locks } = navigator;
+const owners = new Map();
 let starting = null;
+
+export function holdAs(client, name) {
+  const { promise, resolve } = Promise.withResolvers();
+  const taken = Promise.withResolvers();
+  const at = `${session}:${name}`;
+  const lost = locks
+    .request(at, () => {
+      owners.set(at, client);
+      taken.resolve();
+      return promise;
+    })
+    .then(
+      () => 'released',
+      () => 'taken away'
+    );
+  return taken.promise.then(() => ({ release: resolve, lost }));
+}
 
 navigator.locks = {
   async query() {
@@ -150,16 +212,22 @@ navigator.locks = {
     const mine = (list) =>
       list
         .filter(({ name }) => name.startsWith(now))
-        .map((lock) => ({ ...lock, name: lock.name.slice(now.length) }));
+        .map(({ name, mode }) => ({
+          name: name.slice(now.length),
+          mode,
+          clientId: mode === 'exclusive' ? owners.get(name) : 'shared',
+        }));
     const { held, pending } = await locks.query();
     return { held: mine(held), pending: mine(pending) };
   },
   request(name, ...rest) {
     const at = `${session}:${name}`;
-    if (!name.startsWith(LENT) || rest.length > 1) return locks.request(at, ...rest);
-    const { over } = starting;
-    const [held] = rest;
-    return locks.request(at, () => Promise.race([held(), over.promise]));
+    const worker = within.getStore() ?? (name.startsWith(LENT) && rest.length === 1 && starting);
+    const held = rest.pop();
+    return locks.request(at, ...rest, (lock) => {
+      if (lock?.mode === 'exclusive') owners.set(at, worker || 'page');
+      return worker ? Promise.race([held(lock), worker.over.promise]) : held(lock);
+    });
   },
 };
 
@@ -178,16 +246,18 @@ globalThis.Worker = class {
       onmessage: { value: null, writable: true },
       postMessage: { value: (data) => this.stopped || this.onmessage({ data }) },
     });
-    imports = imports.then(async () => {
-      if (missing) return this.onerror({ message: '' });
-      const outer = globalThis.self;
-      const at = new URL(url);
-      at.searchParams.set('worker', String((serial += 1)));
-      globalThis.self = this.scope;
-      starting = this;
-      await import(at.href);
-      globalThis.self = outer;
-    });
+    imports = within
+      .run(undefined, () => imports)
+      .then(async () => {
+        if (missing) return this.onerror({ message: '' });
+        const outer = globalThis.self;
+        const at = new URL(url);
+        at.searchParams.set('worker', String((serial += 1)));
+        globalThis.self = this.scope;
+        starting = this;
+        await import(at.href);
+        globalThis.self = outer;
+      });
   }
 
   postMessage(data, ports) {
@@ -199,7 +269,7 @@ globalThis.Worker = class {
       },
       worker: this,
     }));
-    this.scope.onmessage({ data, ports: wired });
+    within.run(this, () => this.scope.onmessage({ data, ports: wired }));
   }
 
   terminate() {
@@ -212,14 +282,46 @@ globalThis.Worker = class {
   }
 };
 
-export function tab(op, args) {
-  return installer(op, args, () => {
+async function connected(serving, port) {
+  await serving.ready;
+  const scope = globalThis.self;
+  const { close } = scope;
+  scope.close = () => {
+    if (shared === serving) endInstaller();
+    serving.stopped = true;
+    serving.over.resolve();
+    close();
+  };
+  const wired = {
+    postMessage: (message) => serving.stopped || serving.deaf || port.postMessage(message),
+    set onmessage(heard) {
+      port.onmessage = (event) => serving.deaf || within.run(serving, () => heard(event));
+    },
+  };
+  globalThis.self.onconnect({ ports: [wired] });
+}
+
+globalThis.SharedWorker = class {
+  constructor() {
     const { port1, port2 } = new MessageChannel();
     connections.push(port1);
-    globalThis.self.onconnect({ ports: [port2] });
-    return { port: port1 };
-  }).then(
+    void within.run(undefined, () => connected(shared, port2));
+    this.port = port1;
+  }
+};
+
+export function tab(op, args) {
+  const mine = session;
+  return installer(op, args, () =>
+    mine === session ? new SharedWorker() : { port: new MessageChannel().port1 }
+  ).then(
     (result) => ({ result }),
     ({ message }) => ({ error: message })
   );
+}
+
+export function freeze(text) {
+  interrupts(text, ({ worker }) => {
+    worker.frozen = true;
+  });
 }

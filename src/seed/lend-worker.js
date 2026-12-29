@@ -1,4 +1,4 @@
-import { HELD, LENT, PARTS } from './lend.js';
+import { HELD, LENT, PARTS, STORING } from './lend.js';
 
 const STATE = 'var/';
 const page = globalThis.self;
@@ -71,10 +71,42 @@ async function store(path, bytes) {
   });
 }
 
-page.onmessage = ({ ports: [port] }) => {
+async function serving(life) {
+  if (!life) return (task) => task();
+  const { locks } = navigator;
+  const pending = new Set();
+  const idle = Promise.withResolvers();
+  let over = false;
+  await new Promise((resolve, reject) => {
+    locks
+      .request(`${STORING}${life}`, { mode: 'shared' }, () => {
+        resolve();
+        return idle.promise;
+      })
+      .catch(reject);
+  });
+  void locks.request(life, { mode: 'shared' }, async () => {
+    over = true;
+    await Promise.allSettled(pending);
+    idle.resolve();
+  });
+  return async (task) => {
+    if (over) throw new DOMException('the installer that asked for this stopped', 'AbortError');
+    const work = task();
+    pending.add(work);
+    try {
+      await work;
+    } finally {
+      pending.delete(work);
+    }
+  };
+}
+
+page.onmessage = async ({ data: asker, ports: [port] }) => {
+  const serve = await serving(asker?.life);
   port.onmessage = async ({ data }) => {
     try {
-      await store(data.path, data.bytes);
+      await serve(() => store(data.path, data.bytes));
       port.postMessage({ id: data.id });
     } catch ({ name, message }) {
       directories.clear();
