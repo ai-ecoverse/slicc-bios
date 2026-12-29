@@ -254,6 +254,10 @@ export async function startWww(seven) {
       'x-frame-options': 'SAMEORIGIN',
       'cache-control': 'no-store',
     };
+    if (url.pathname === '/' && state.moved) {
+      state.moved();
+      return response.writeHead(302, { location: '/7/' }).end();
+    }
     if (url.pathname === '/') return response.writeHead(200, html).end(sixPage);
     if (url.pathname === '/preview-sw.js') return response.writeHead(200, js).end(previewWorker);
     if (url.pathname === '/llm-proxy-sw.js') {
