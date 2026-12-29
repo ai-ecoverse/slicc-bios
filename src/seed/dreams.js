@@ -42,8 +42,9 @@ export function dreamUsers({ kernel, attach, privileged, ready }) {
       throw refused(`${agentId} as the kernel user ${user}`);
     able(agentId);
     const port = await kernel.connect({ user, tag: agentTag(agentId), ...READING });
-    const check = async (path) => readable(kernel, await files(), path, 'a dream');
-    return filtered(port, agentId, CALLS.reads, { check });
+    const check = async (path, method) =>
+      readable(kernel, await files(), path, { who: 'a dream', listing: method === 'readdir' });
+    return filtered(port, agentId, CALLS.lists, { check });
   }
 
   async function work(user, agentId, options) {

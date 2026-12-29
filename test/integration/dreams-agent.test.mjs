@@ -22,7 +22,7 @@ done < /etc/group > /tmp/group && cat /tmp/group > /etc/group`;
 
 const groups = (page) => sh(page, `id -Gn ${USER}`);
 
-test('a real dream over a bundle in the cone’s home files into it as a kernel user of its own, reads the cone’s other files only one by one, and asks nobody', {
+test('a real dream over a bundle in the cone’s home files into it as a kernel user of its own, lists, searches and reads the cone’s other files, and asks nobody', {
   timeout: 20 * 60 * 1000,
 }, async (t) => {
   const page = await dreamer(t);
@@ -37,13 +37,15 @@ test('a real dream over a bundle in the cone’s home files into it as a kernel 
     bash(LOOK),
     { name: 'read', input: { path: '/home/cone/other.md' } },
     { name: 'read', input: { path: '/tmp/public.md' } },
-    { name: 'ls', input: { path: '/home/cone' } }
+    { name: 'ls', input: { path: '/tmp' } },
+    { name: 'ls', input: { path: '/home/cone' } },
+    { name: 'grep', input: { pattern: 'other', path: '/home/cone', glob: 'other.md' } }
   );
   await dream(page, KB, ['id', 'tee']);
   const { state, note } = await ended(page, KB);
   assert.deepEqual([state, note], ['done', FILED], JSON.stringify(results));
 
-  const [look, other, open, listing] = results;
+  const [look, other, open, shut, listing, found] = results;
   const [who, member, old] = look.split('\n');
   assert.deepEqual([who, member, old], [USER, `${USER} users`, 'old'], look);
   assert.match(look, /tee: \/home\/cone\/planted\.md: Permission denied/);
@@ -51,7 +53,10 @@ test('a real dream over a bundle in the cone’s home files into it as a kernel 
   assert.match(look, /'\/mnt': Permission denied/);
   assert.equal(other, 'other\n');
   assert.match(open, /SLICC reads no file in this folder for a dream/);
-  assert.match(listing, /doesn't let this dream list folders outside its bundle/);
+  assert.match(shut, /SLICC reads no file in this folder for a dream/);
+  assert.match(listing, /^kb\/$/m);
+  assert.match(listing, /^other\.md$/m);
+  assert.match(found, /^other\.md:1: other$/m);
 
   assert.equal(
     await sh(page, `cd ${KB} && cat new.md old.md && stat -c %U new.md`),
