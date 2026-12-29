@@ -6,6 +6,11 @@ import { tailnetAvailable } from './tailnet.mjs';
 import { authKey, chrome, curled, joinLocal, online, shots, usable } from './tailscale-fixture.mjs';
 import { written } from './written.mjs';
 
+const PUBLIC = 'one.one.one.one';
+const TRACE = `https://${PUBLIC}/cdn-cgi/trace`;
+const ANSWERED = /^HTTP\/1\.[01] \d{3}[\s\S]*^server: cloudflare\r?$/im;
+const cameFrom = (trace) => /^ip=([0-9a-f.:]+)$/m.exec(trace)?.[1];
+
 const tailnet = (page) =>
   page.evaluate(() => document.querySelector('slicc-app').model.network.status().tailnet ?? null);
 
@@ -257,36 +262,37 @@ test('joins the tailnet with an auth key and reaches the web through it', {
     }
   }
   if (!status.exitNode) {
-    assert.equal(await routed('https://ifconfig.me/ip'), false);
+    assert.equal(await routed(TRACE), false);
   } else {
     const home = process.env.TS_HOST_IP;
-    assert.equal(await routed('https://ifconfig.me/ip'), true);
-    const direct = await through('https://ifconfig.me/ip');
-    console.log(JSON.stringify({ exitIp: direct.body.trim(), hostIp: home ?? null }));
+    assert.equal(await routed(TRACE), true);
+    const direct = await through(TRACE);
+    const exitIp = cameFrom(direct.body);
+    console.log(JSON.stringify({ exitIp, hostIp: home ?? null }));
     assert.equal(direct.status, 200);
-    const viaKernel = await curled(page, 'https://ifconfig.me/ip', 'ts-ip');
+    assert.ok(exitIp, `the trace names the exit's address: ${direct.body}`);
+    const viaKernel = await curled(page, TRACE, 'ts-ip');
     console.log(JSON.stringify({ viaKernel }));
     assert.equal(viaKernel.code, '0');
-    assert.equal(viaKernel.body, direct.body.trim());
-    const raw = await page.evaluate(async () => {
-      const conn = await globalThis.sliccTailscale.dial('tcp', 'ifconfig.me:80');
+    assert.equal(cameFrom(viaKernel.body), exitIp);
+    const raw = await page.evaluate(async (host) => {
+      const conn = await globalThis.sliccTailscale.dial('tcp', `${host}:80`);
       await conn.write(
         new TextEncoder().encode(
-          'GET /ip HTTP/1.0\r\nHost: ifconfig.me\r\nUser-Agent: curl/8\r\n\r\n'
+          `GET /cdn-cgi/trace HTTP/1.0\r\nHost: ${host}\r\nUser-Agent: curl/8\r\n\r\n`
         )
       );
       const bytes = [];
       for (let chunk = await conn.read(); chunk; chunk = await conn.read()) bytes.push(...chunk);
       conn.close();
       return new TextDecoder().decode(new Uint8Array(bytes));
-    });
-    const dialled = raw.split('\r\n\r\n').at(-1).trim();
-    console.log(JSON.stringify({ dial: raw.split('\r\n')[0], ip: dialled }));
-    assert.equal(dialled, direct.body.trim());
+    }, PUBLIC);
+    console.log(JSON.stringify({ dial: raw.split('\r\n')[0] }));
+    assert.match(raw, ANSWERED);
     await page.evaluate(() => globalThis.sliccTailscale.setExitNode(''));
     await page.until(() => !globalThis.sliccTailscale.view.status.exitNode);
-    assert.equal(await routed('https://ifconfig.me/ip'), false);
-    const without = await through('https://ifconfig.me/ip').then(
+    assert.equal(await routed(TRACE), false);
+    const without = await through(TRACE).then(
       () => 'reached',
       (error) => error.message
     );
@@ -417,16 +423,27 @@ test('stage B on a tailnet of its own: raw TCP to a peer and through an exit nod
   assert.ok(trace.body.length > 0);
   const exitByName = await curled(
     page,
-    `--noproxy '*' --max-time 30 http://ifconfig.me/ip`,
+    `-i --noproxy '*' --max-time 30 http://${PUBLIC}/cdn-cgi/trace`,
     'raw-exit-name'
   );
-  console.log(JSON.stringify({ rawExitByName: exitByName.code, ip: exitByName.body }));
+  const lookedUp = await page.evaluate(() => [...globalThis.sliccTailscaleUplink.forwarded]);
+  console.log(
+    JSON.stringify({
+      rawExitByName: exitByName.code,
+      answer: exitByName.body.split('\n')[0].trim(),
+      forwarded: lookedUp,
+    })
+  );
   assert.equal(
     exitByName.code,
     '0',
     'a public name resolves over DNS-over-HTTPS through the exit node'
   );
-  assert.match(exitByName.body, /^[0-9a-f.:]+$/);
+  assert.match(exitByName.body, ANSWERED);
+  assert.ok(
+    lookedUp.includes(PUBLIC),
+    `the exit node's DNS-over-HTTPS looked ${PUBLIC} up: ${lookedUp}`
+  );
   if (shots) {
     await page.evaluate(() => document.querySelector('slicc-app').show('network'));
     await page.screenshot(`${shots}/network-panel.png`);
