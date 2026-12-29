@@ -26,6 +26,7 @@ export const SEATS = '/var/lib/slicc/agent/guests';
 export const SEAT = `${SEATS}/${KEY}.json`;
 export const KINDS = ['open.url', 'capture.screen'];
 export const NO_LISTS = ['connect-folders'];
+export const CHECKED = 'connect-folders-checked';
 
 const PROGRAMS = {
   files: `export default async function (ctx) {
@@ -197,12 +198,12 @@ export async function addPrograms(kernel) {
 
 export async function guestKernel(
   t,
-  { users = 'enforce', without = [], storage, prepare = async () => {} } = {}
+  { users = 'enforce', without = [], adds = [], storage, prepare = async () => {} } = {}
 ) {
   const made = await rightsKernel(t, KINDS, users);
   const { kernel, requests } = made;
   const { supports } = kernel;
-  kernel.supports = (name) => !without.includes(name) && supports(name);
+  kernel.supports = (name) => adds.includes(name) || (!without.includes(name) && supports(name));
   await addPrograms(kernel);
   await prepare(kernel);
   await (await guestsAtStart(kernel, attachKernel, storage)).moved;
