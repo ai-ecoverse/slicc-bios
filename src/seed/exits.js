@@ -218,7 +218,7 @@ async function routedFetch(request, stamp, context) {
       code: 'EACCES',
     });
   const mode = redirectMode(request);
-  if (mode !== 'follow' && protectedUrl(request.url))
+  if (mode === 'manual' && protectedUrl(request.url))
     throw Object.assign(new TypeError('the request names a protected origin'), {
       status: 403,
       code: 'EACCES',

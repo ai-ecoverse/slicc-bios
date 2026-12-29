@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer, request as upstreamRequest } from 'node:http';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { FORWARD_CAUSES } from '../../src/seed/causes.js';
 import { createExitRouter, DIRECT } from '../../src/seed/exits.js';
@@ -135,7 +136,7 @@ function cliStream(meta, state, port) {
   return stream;
 }
 
-function linkedCli(port, { caps = ['net', 'http', 'credentialed'], misbehave } = {}) {
+function linkedCli(port, { caps = ['net', 'http', 'credentialed'], misbehave, protectedUrl } = {}) {
   const state = { peer: { v: 1, role: 'node', caps, routes: { exit: true } }, closed: null };
   Object.assign(state, { opened: [], log: [], misbehave });
   const session = {
@@ -153,7 +154,7 @@ function linkedCli(port, { caps = ['net', 'http', 'credentialed'], misbehave } =
     address: () => '198.18.57.11',
     label: () => 'peer',
   });
-  const router = createExitRouter();
+  const router = createExitRouter({ protectedUrl });
   router.add(exit);
   router.choose(exit.id);
   return { state, exit, router };
@@ -452,4 +453,34 @@ test('a registered MCP call through the link exit is sent scrubbed on a credenti
   assert.deepEqual(cli.state.opened, [{ kind: 'http', credentialed: true }]);
   assert.equal(server.requests[0].headers['x-api-key'], REDACTED);
   assert.equal(JSON.stringify(server.requests).includes(STORED), false);
+});
+
+test('through a linked computer, a request to a protected origin that fails on a redirect gets a plain answer; after a redirect nothing goes to the next address, and the failure doesn’t say where it is', {
+  timeout: 10000,
+}, async (t) => {
+  const { port, requests } = await upstream(t);
+  const { router } = linkedCli(port, { protectedUrl: () => true });
+  const base = { traits: {}, fetch: async () => assert.fail('the page sent it') };
+  const transport = router.transport(base);
+  const send = (path, redirect) =>
+    transport.fetch({ url: `${HOST}${path}`, method: 'GET', headers: [], redirect });
+  const plain = await send('/plain', 'error');
+  assert.equal(plain.status, 200);
+  await plain.cancel();
+  await assert.rejects(send('/moved', 'error'), (error) => {
+    assert.deepEqual(
+      [error.message, error.code, error.status],
+      ['request redirected; not followed', 'EACCES', 502]
+    );
+    assert.doesNotMatch(inspect(error, { depth: null, showHidden: true }), /elsewhere/);
+    return true;
+  });
+  await assert.rejects(send('/moved', 'manual'), {
+    status: 403,
+    message: 'the request names a protected origin',
+  });
+  assert.deepEqual(
+    requests.map(({ path }) => path),
+    ['/plain', '/moved']
+  );
 });
