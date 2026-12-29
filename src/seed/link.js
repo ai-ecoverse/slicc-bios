@@ -1294,6 +1294,7 @@ const CREATE_FIELDS = new Set([
   'owner',
   'parent',
   'mode',
+  'nofollow',
 ]);
 
 const MODE_MAX = 0o7777;
@@ -1451,6 +1452,10 @@ export function linkFs(session, { mount, readonly, token }) {
   let capabilities = grantCapabilities(mount.capabilities);
   let keys = checkedNames(capabilities).length > 0 ? directoryKeys() : null;
   let withdrawn = [];
+  const checkNofollow = ({ path, from, nofollow }) => {
+    if (nofollow === undefined || (nofollow === true && capabilities.nofollow === true)) return;
+    throw failure(`ENOTSUP: ${path ?? from}: this folder does not support that nofollow`);
+  };
   const checkParent = (op, body) => {
     const check = checkOf(op, body);
     if (check === null) return;
@@ -1509,6 +1514,7 @@ export function linkFs(session, { mount, readonly, token }) {
       withdrawn = had;
     },
     async call(op, body = {}) {
+      checkNofollow(body);
       checkParent(op, body);
       const answered = async () => {
         const stream = await open(op, body);

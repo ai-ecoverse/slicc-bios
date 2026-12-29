@@ -200,6 +200,92 @@ test('a create carries the new file’s mode to the CLI unchanged, owner and par
   );
 });
 
+const asks = (t, port) => {
+  let last = 0;
+  const waiting = new Map();
+  const heard = ({ data }) => waiting.get(data.id)?.(data);
+  port.addEventListener('message', heard);
+  port.start();
+  t.after(() => port.removeEventListener('message', heard));
+  return (name, body) =>
+    new Promise((resolve, reject) => {
+      last += 1;
+      const late = () => reject(new Error(`no answer to ${name} ${JSON.stringify(body)} in 10 s`));
+      const timer = setTimeout(late, 10_000);
+      waiting.set(last, (reply) => {
+        clearTimeout(timer);
+        resolve(reply);
+      });
+      port.postMessage({ id: last, op: 'call', name, body });
+    });
+};
+
+const WALKS = [
+  ['stat', { path: 'sub' }],
+  ['list', { path: 'sub' }],
+  ['open', { path: 'sub/kept', write: false, create: false, exclusive: false, truncate: false }],
+  ['open', request('sub/plain')],
+  ['mkdir', { path: 'sub/d', mode: 0o755 }],
+  ['setattr', { path: 'sub/kept', mode: 0o600 }],
+  ['setattr', { path: 'sub/kept', size: 0 }],
+  ['symlink', { path: 'sub/link', target: 'kept' }],
+  ['readlink', { path: 'sub/link' }],
+  ['rename', { from: 'sub/kept', to: 'sub/moved' }],
+  ['unlink', { path: 'sub/moved' }],
+  ['rmdir', { path: 'sub/d' }],
+];
+
+test('every call on a path takes nofollow to a CLI that offers it, checked creates and mkdirs included, and its ELOOP comes back as ELOOP; any other value, or a CLI without the offer, is ENOTSUP and nothing is sent', async (t) => {
+  const { node, hosts } = await nodeWith(t, {
+    proj: { ...BOTH, nofollow: true },
+    old: BOTH,
+    text: { ...BOTH, nofollow: 'true' },
+  });
+  for (const host of Object.values(hosts)) {
+    host.put('sub/kept', 'keep me');
+    for (const op of ['symlink', 'readlink', 'rename', 'unlink', 'rmdir'])
+      host.ops[op] = () => ({});
+  }
+  const walksOn = async (name) => {
+    const { grant, transport } = await node.grant(`node/${name}`);
+    const parent = await keyAt(transport, 'sub');
+    const walks = [
+      ...WALKS,
+      ['open', request('sub/checked', parent, { mode: 0o600 })],
+      ['mkdir', { path: 'sub/checked-d', parent }],
+    ];
+    node.calls.length = 0;
+    return { grant, walks, ask: asks(t, grant.port) };
+  };
+
+  const { grant, walks, ask } = await walksOn('proj');
+  assert.equal(grant.capabilities.nofollow, true);
+  for (const [op, body] of walks)
+    for (const nofollow of [false, null, 1, 'true', 'always'])
+      assert.equal((await ask(op, { ...body, nofollow })).error?.code, 'ENOTSUP', op);
+  assert.deepEqual(node.calls, []);
+  for (const [op, body] of walks)
+    assert.equal((await ask(op, { ...body, nofollow: true })).error, undefined, op);
+  assert.deepEqual(
+    node.calls,
+    walks.map(([op, body]) => ({ connection: 0, mount: 'proj', op, ...body, nofollow: true }))
+  );
+
+  for (const op of new Set(walks.map(([op]) => op)))
+    hosts.proj.ops[op] = () => {
+      throw Object.assign(new Error('ELOOP: is a symlink'), { code: 'ELOOP' });
+    };
+  for (const [op, body] of walks)
+    assert.equal((await ask(op, { ...body, nofollow: true })).error?.code, 'ELOOP', op);
+
+  for (const name of ['old', 'text']) {
+    const { walks, ask } = await walksOn(name);
+    for (const [op, body] of walks)
+      assert.equal((await ask(op, { ...body, nofollow: true })).error?.code, 'ENOTSUP', op);
+    assert.deepEqual(node.calls, [], name);
+  }
+});
+
 test('a live folder update that takes away the folder or either checked capability retires both on every grant that had it, so no exclusive create or mkdir falls back to a path, while existing files stay writable (#3043)', async (t) => {
   const { node, hosts, mounts } = await nodeWith(t, {
     create: BOTH,
