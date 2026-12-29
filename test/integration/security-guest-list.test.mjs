@@ -260,16 +260,18 @@ test('with the list, SLICC answers at once that everything is closed to a guest,
   assert.match((await earlier.guests.closed(GUEST)).why, /^This agent doesn't find the folder/);
 });
 
-test('a guest asks at each step while a mount whose host may follow links is in or around a folder of their list, also one that comes while they work; one elsewhere or without the field changes nothing', async (t) => {
+test('a guest asks at each step while a mount whose host may follow links, or where the kernel checks owner and mode by name, is in or around a folder of their list, also one that comes while they work; one elsewhere or without these fields changes nothing', async (t) => {
   const { kernel, files, source, client, home } = await started(t);
   const { mounts } = kernel;
-  let follows = [];
+  let marked = {};
   kernel.mounts = async () =>
     (await mounts.call(kernel)).map((mount) =>
-      follows.includes(mount.target) ? { ...mount, followsLinks: true } : mount
+      mount.target in marked ? { ...mount, ...marked[mount.target] } : mount
     );
-  const why = (path) =>
+  const links = (path) =>
     `The computer or program behind the folder at ${path} may follow links, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
+  const names = (path) =>
+    `SLICC's kernel checks owner and mode by name in the folder at ${path}, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
   const guest = await client();
   for (const [target, listed] of [
     ['/usr/share/skills/docs', true],
@@ -281,13 +283,20 @@ test('a guest asks at each step while a mount whose host may follow links is in 
     await files(['mkdir', target, { recursive: true }]);
     const options = { noother: '1' };
     await kernel.mount({ type: 'hostfs', source: 'laptop/docs', target, options });
-    follows = [];
+    marked = {};
     assert.deepEqual(await source.guests.closed(GUEST), CLOSED, target);
-    follows = [target];
-    const said = listed ? { closed: false, why: why(target) } : CLOSED;
-    assert.deepEqual(await source.guests.closed(GUEST), said, target);
-    await guest.fs.writeFile(`${home}/a.txt`, target);
-    await (await client()).close();
+    for (const [fields, why] of [
+      [{ followsLinks: true }, links],
+      [{ checksByName: true }, names],
+      [{ followsLinks: true, checksByName: true }, links],
+    ]) {
+      marked = { [target]: fields };
+      const said = listed ? { closed: false, why: why(target) } : CLOSED;
+      const what = `${target} ${Object.keys(fields)}`;
+      assert.deepEqual(await source.guests.closed(GUEST), said, what);
+      await guest.fs.writeFile(`${home}/a.txt`, what);
+      await (await client()).close();
+    }
     await kernel.umount(target);
     assert.deepEqual(await source.guests.closed(GUEST), CLOSED, target);
   }

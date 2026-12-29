@@ -260,7 +260,7 @@ test('an agent that is updated while SLICC runs keeps the folders where they are
   assert.deepEqual(await source.guests.closed(OTHER), CLOSED);
 });
 
-test('SLICC offers work without asking only on a kernel that checks folders at connect and enforces users', async (t) => {
+test('SLICC offers work without asking only on a kernel that checks folders at connect and enforces users, whatever its mounts say', async (t) => {
   for (const [options, offered] of [
     [{ without: [CHECKED] }, false],
     [{ adds: [CHECKED] }, true],
@@ -269,6 +269,11 @@ test('SLICC offers work without asking only on a kernel that checks folders at c
     const { source } = await restart();
     assert.equal(source.supports('guests-closed'), offered);
     assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
+    for (const field of ['followsLinks', 'checksByName']) {
+      const mounts = async () => [{ target: '/usr/share/skills/docs', [field]: true }];
+      const marked = kernelSource({ ...kernel, mounts }, undefined, attachKernel);
+      assert.equal(marked.supports('guests-closed'), offered, field);
+    }
     const users = { ...kernel.users, mode: 'permissive' };
     const lax = kernelSource({ ...kernel, users }, undefined, attachKernel);
     assert.equal(lax.supports('guests-closed'), false);
