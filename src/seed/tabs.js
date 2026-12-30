@@ -73,6 +73,7 @@ function openSwitchboard() {
 }
 
 const LATE = 10000;
+const AGAIN = 2500;
 const LATE_TITLE = 'SLICC is still starting';
 const LATE_TEXT =
   'It’s waiting for the part that all SLICC tabs share, and that part hasn’t answered. Reload this page. If that doesn’t help, close SLICC’s other tabs, or quit the browser and open SLICC again.';
@@ -213,6 +214,7 @@ export async function joinSwitchboard({
   visible = true,
   versions = null,
   retry = 1000,
+  again = AGAIN,
   usable = async () => true,
 } = {}) {
   const listeners = new Map();
@@ -227,7 +229,7 @@ export async function joinSwitchboard({
   const emit = (type, value) => {
     for (const listener of listeners.get(type) ?? []) listener(value);
   };
-  const send = (frame, transfer = []) => port.postMessage({ v: VERSION, ...frame }, transfer);
+  const send = (frame, transfer = []) => port?.postMessage({ v: VERSION, ...frame }, transfer);
   const fail = (error) => {
     for (const { reject } of pending.values()) reject(error);
     pending.clear();
@@ -261,12 +263,8 @@ export async function joinSwitchboard({
       );
   }
 
-  function receive(data, ports, welcomed, refused) {
-    if (data.refused) refused(new Error(`the switchboard refused this tab: ${data.refused}`));
-    else if (data.welcome) {
-      owner = data.welcome.owner;
-      welcomed();
-    } else if (data.owner) {
+  function receive(data, ports) {
+    if (data.owner) {
       owner = data.owner;
       fail(new Moved());
       emit('owner', owner);
@@ -279,16 +277,39 @@ export async function joinSwitchboard({
     else if (data.holders) emit('holders', data.holders);
   }
 
-  function connect() {
+  function greet() {
     port?.close();
+    port = null;
+    const asked = new Set();
+    let asking = null;
     return new Promise((welcomed, refused) => {
-      port = open();
-      port.addEventListener('message', ({ data, ports }) =>
-        receive(data, ports, welcomed, refused)
-      );
-      port.start();
-      send({ hello: { tab: id, visible: shown, versions } });
-    }).then(() => {
+      const ask = () => {
+        const near = open();
+        asked.add(near);
+        near.addEventListener('message', ({ data, ports }) => {
+          if (port === near) receive(data, ports);
+          else if (port) return;
+          else if (data.welcome) {
+            port = near;
+            owner = data.welcome.owner;
+            welcomed();
+          } else if (data.refused && (data.refused !== 'tab' || asked.size === 1))
+            refused(new Error(`the switchboard refused this tab: ${data.refused}`));
+        });
+        near.start();
+        near.postMessage({ v: VERSION, hello: { tab: id, visible: shown, versions } });
+      };
+      ask();
+      asking = setInterval(ask, again);
+    }).finally(() => {
+      clearInterval(asking);
+      for (const near of asked) if (near !== port) near.close();
+    });
+  }
+
+  function connect() {
+    return greet().then(() => {
+      send({ visible: shown });
       if (serving) send({ own: { versions } });
       if (holds.length) send({ holds });
       locks
