@@ -326,7 +326,7 @@ if (kept) {
     root,
     admit: async () => {
       const yes = await admitted(kept);
-      if (yes) watchStorage({ root, reload: () => location.replace(BIOS) });
+      if (yes) watchStorage({ root, install: () => location.replace(BIOS) });
       return yes;
     },
   });

@@ -29,7 +29,8 @@ function page({ win = { name: '' }, at = 0 } = {}) {
   });
   const idb = new IDBFactory();
   const connections = [];
-  const seen = { reloads: 0, checks: 0, looks: 0, now: at, answer: async () => ({}), fresh: works };
+  const seen = { went: [], checks: 0, looks: 0, now: at, answer: async () => ({}), fresh: works };
+  win.location = { reload: () => seen.went.push('/os/') };
   win.navigator = {
     storage: {
       getDirectory: () => {
@@ -45,9 +46,7 @@ function page({ win = { name: '' }, at = 0 } = {}) {
         return seen.answer();
       },
     },
-    reload: () => {
-      seen.reloads += 1;
-    },
+    install: () => seen.went.push('/'),
     win,
     doc,
     idb: {
@@ -83,8 +82,8 @@ function page({ win = { name: '' }, at = 0 } = {}) {
   });
 }
 
-const reloaded = (tab, count = 1) =>
-  eventually(() => assert.equal(tab.reloads, count, 'reloads of the tab'));
+const reloaded = (tab, to = '/os/') =>
+  eventually(() => assert.deepEqual(tab.went, [to], 'where the tab reloaded to'));
 
 test('a tab reloads by itself, once, when its connection closes and its storage is gone', async () => {
   const tab = page();
@@ -94,7 +93,7 @@ test('a tab reloads by itself, once, when its connection closes and its storage 
   tab.show('visible');
   await reloaded(tab);
   await eventually(() => assert.equal(tab.checks, 2));
-  assert.equal(tab.reloads, 1);
+  assert.equal(tab.went.length, 1);
   assert.equal(tab.shown.length, 0);
 });
 
@@ -118,7 +117,7 @@ for (const [why, answer] of [
     tab.answer = answer;
     tab.close();
     await tab.connected(2);
-    assert.deepEqual([tab.checks, tab.reloads, tab.shown.length], [1, 0, 0]);
+    assert.deepEqual([tab.checks, tab.went.length, tab.shown.length], [1, 0, 0]);
     tab.lose();
     tab.close();
     await reloaded(tab);
@@ -139,7 +138,7 @@ for (const [how, fresh] of [
     tab.fresh = fresh;
     tab.close();
     await eventually(() => assert.equal(tab.shown.length, 1));
-    assert.deepEqual([tab.looks, tab.reloads], [40, 0]);
+    assert.deepEqual([tab.looks, tab.went.length], [40, 0]);
     assert.equal(tab.shown[0].dataset.refused, 'lost');
     assert.equal(tab.win.name, '', 'no reload is noted');
     assert.equal(await tab.usable(), false);
@@ -172,14 +171,14 @@ for (const [when, notice] of [
     assert.equal(stops, 1);
   });
 
-  test(`a tab reloads when ${when} and the browser has emptied its storage`, async () => {
+  test(`a tab reloads when ${when} and the browser has emptied its storage, through the start page that installs SLICC again`, async () => {
     const tab = page();
     await tab.connected(1);
     const emptied = () => Promise.reject(new DOMException('gone', 'NotFoundError'));
     tab.answer = emptied;
     tab.fresh = async () => ({ getDirectoryHandle: emptied });
     notice(tab);
-    await reloaded(tab);
+    await reloaded(tab, '/');
     assert.equal(tab.shown.length, 0);
   });
 }
@@ -204,7 +203,7 @@ test('a tab that was cut off reloads as soon as new storage answers, even if SLI
   const cleared = () => Promise.reject(new DOMException('gone', 'NotFoundError'));
   tab.fresh = () => (tab.looks < 3 ? away() : { getDirectoryHandle: cleared });
   tab.close();
-  await reloaded(tab);
+  await reloaded(tab, '/');
   assert.deepEqual([tab.looks, tab.shown.length], [3, 0]);
 });
 
@@ -318,10 +317,10 @@ test('storage that is slow to answer reloads nothing', async () => {
   tab.answer = () => slow.promise;
   tab.close();
   await eventually(() => assert.equal(tab.checks, 1));
-  assert.equal(tab.reloads, 0);
+  assert.equal(tab.went.length, 0);
   slow.resolve({});
   await tab.connected(2);
-  assert.equal(tab.reloads, 0);
+  assert.equal(tab.went.length, 0);
 });
 
 test('the connection doesn’t keep anyone from deleting or upgrading the database', async () => {
@@ -334,7 +333,7 @@ test('the connection doesn’t keep anyone from deleting or upgrading the databa
     'the deletion of the database'
   );
   await tab.connected(2);
-  assert.deepEqual([tab.checks, tab.reloads], [0, 0]);
+  assert.deepEqual([tab.checks, tab.went.length], [0, 0]);
 });
 
 test('a second loss within a minute offers Reload, and a later one reloads by itself', async (t) => {
@@ -355,7 +354,7 @@ test('a second loss within a minute offers Reload, and a later one reloads by it
   assert.equal(second.shown[0].dataset.refused, 'lost');
   second.show('visible');
   await eventually(() => assert.equal(second.checks, 2));
-  assert.deepEqual([second.reloads, second.shown.length], [0, 1]);
+  assert.deepEqual([second.went.length, second.shown.length], [0, 1]);
   const went = [];
   globalThis.location = { hash: '#kept', replace: (url) => went.push(url) };
   t.after(() => delete globalThis.location);
@@ -383,8 +382,12 @@ test('a tab that can’t open its connection checks its storage', async () => {
         throw lost();
       },
     },
-    reload: () => seen.push('reload'),
-    win: { name: '', navigator: { storage: { getDirectory: works } } },
+    install: () => seen.push('install'),
+    win: {
+      name: '',
+      location: { reload: () => seen.push('reload') },
+      navigator: { storage: { getDirectory: works } },
+    },
     doc: new EventTarget(),
     idb: { open: () => opening },
   });

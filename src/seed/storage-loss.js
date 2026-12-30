@@ -17,9 +17,13 @@ const AWAY = {
 
 async function look(storage) {
   const root = await storage.getDirectory();
-  await root.getDirectoryHandle('os').catch((error) => {
-    if (error?.name !== 'NotFoundError') throw error;
-  });
+  return root.getDirectoryHandle('os').then(
+    () => 'installed',
+    (error) => {
+      if (error?.name === 'NotFoundError') return 'emptied';
+      throw error;
+    }
+  );
 }
 
 function answers(storage, wait, pause) {
@@ -27,13 +31,13 @@ function answers(storage, wait, pause) {
     wait.left = TRIES;
     let timer = null;
     const ask = () => {
-      if (!wait.left) return resolve(false);
+      if (!wait.left) return resolve(null);
       wait.left -= 1;
       timer = setTimeout(ask, pause);
       look(storage).then(
-        () => {
+        (found) => {
           clearTimeout(timer);
-          resolve(true);
+          resolve(found);
         },
         () => {}
       );
@@ -44,7 +48,7 @@ function answers(storage, wait, pause) {
 
 export function watchStorage({
   root,
-  reload,
+  install,
   win = globalThis,
   doc = win.document,
   idb = win.indexedDB,
@@ -79,13 +83,15 @@ export function watchStorage({
     stop();
     if (leaving) return;
     leaving = {};
-    if (!(await answers(win.navigator.storage, leaving, pause))) {
+    const found = await answers(win.navigator.storage, leaving, pause);
+    if (!found) {
       leaving = null;
       say(AWAY);
       return;
     }
     if (!win.name.startsWith(RELOADED)) win.name = `${RELOADED}${win.name}`;
-    reload();
+    if (found === 'installed') win.location.reload();
+    else install();
   };
   const lost = () => {
     stop();

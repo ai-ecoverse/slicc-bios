@@ -10,6 +10,10 @@ after(() => chrome.close());
 const start = (page) => boot(page, undefined, { tools: false });
 
 function track() {
+  try {
+    const visited = JSON.parse(sessionStorage.getItem('test.visited') ?? '[]');
+    sessionStorage.setItem('test.visited', JSON.stringify([...visited, location.pathname]));
+  } catch {}
   window.connections = new Set();
   const open = IDBFactory.prototype.open;
   IDBFactory.prototype.open = function (...args) {
@@ -52,6 +56,10 @@ const askAgain = (page) =>
   page.evaluate(async () => {
     await navigator.storage.getDirectory();
   });
+
+const visited = (page) => page.evaluate(() => JSON.parse(sessionStorage.getItem('test.visited')));
+
+const forget = (page) => page.evaluate(() => sessionStorage.removeItem('test.visited'));
 
 async function lose(page) {
   await page.evaluate(cutOff);
@@ -100,6 +108,7 @@ test('the tab that runs SLICC and the one that follows reload by themselves when
 
   await Promise.all(
     pages.map(async (page) => {
+      await forget(page);
       await page.evaluate(cutOff);
       await askAgain(page);
       assert.ok((await page.evaluate(closeConnections)) > 0, 'the page has a connection to close');
@@ -107,6 +116,8 @@ test('the tab that runs SLICC and the one that follows reload by themselves when
   );
   await Promise.all(pages.map(leaves));
   await together(pages);
+  for (const page of pages)
+    assert.deepEqual(await visited(page), ['/os/'], 'it doesn’t go through the start page');
   await first.send('Page.bringToFront');
   await ready(first, undefined, { tools: false });
   await run(first, 'echo back-$((40+3)) > /tmp/back; echo wrote-$((40+1))');

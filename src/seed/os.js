@@ -474,7 +474,7 @@ let mine = { bios: await biosHash(read), agent: await agentVersion(), run: 0 };
 const tabs = createTabs();
 const shared = supported();
 const visible = () => document.visibilityState === 'visible';
-const stored = watchStorage({ root, reload: tabs.reload });
+const stored = watchStorage({ root, install: tabs.reload });
 const { usable } = stored;
 const board = shared
   ? await sayingLate(joinSwitchboard({ visible: visible(), versions: mine, usable }))
