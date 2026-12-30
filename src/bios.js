@@ -9,6 +9,7 @@ import { installedOf, outgrown, spares } from './seed/update.js';
 import { usersMode } from './seed/users.js';
 import { INSTALLER_NAME, resetInstaller, writers } from './seed/writers.js';
 import { disarmLine, disarmSix } from './sw/disarm.js';
+import { untilOpen } from './sw/open.js';
 import { intercept } from './sw/register.js';
 import { sixStep } from './sw/six.js';
 import { showWorkerless, workerless } from './sw/workerless.js';
@@ -491,16 +492,26 @@ if (root.pathname !== new URL('./', import.meta.url).pathname) {
   await sixStep({ root: await navigator.storage.getDirectory() });
 }
 
+const ui = new URL(uiPage(location.hash), scope);
+
 await step('navigate', async () => {
   const lost = dropped();
   if (lost) throw new Error(droppedLine(lost));
   remember('slicc-bios.repaired', repaired);
   remember('slicc-bios.stopped', stopped);
-  const ui = new URL(uiPage(location.hash), scope);
   ui.hash = location.hash;
   lending.end();
   await installer.leave();
   await writing.drop();
-  location.replace(ui);
   return ui.pathname;
+});
+
+await untilOpen(() => location.replace(ui), {
+  again: () => splash.report('navigate', 'SLICC hasn’t opened yet, asking for it again'),
+}).catch((error) => {
+  const item = document.querySelector('[data-step="navigate"]');
+  item.dataset.state = 'failed';
+  item.querySelector('output').value = error.message;
+  splash.fail('navigate', error.message);
+  clearHandOff();
 });
