@@ -190,15 +190,8 @@ export async function installers(chrome) {
 }
 
 export async function stopInstallers(chrome) {
-  for (const { targetId } of await installers(chrome)) {
-    const { sessionId } = await chrome.cdp.send('Target.attachToTarget', {
-      targetId,
-      flatten: true,
-    });
-    const expression = 'setTimeout(() => self.close())';
-    await chrome.cdp.send('Runtime.evaluate', { expression }, sessionId);
-    await chrome.cdp.send('Target.detachFromTarget', { sessionId });
-  }
+  for (const { targetId } of await installers(chrome))
+    await chrome.cdp.send('Target.closeTarget', { targetId });
 }
 
 function wakeInstaller(name) {
