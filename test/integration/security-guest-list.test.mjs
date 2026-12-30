@@ -21,6 +21,11 @@ const CLOSED = { closed: true, why: null };
 const ZONES = '/opt/slicc/tools/node_modules/@ai-ecoverse/tzdata/share/zoneinfo';
 const SKILL = '/var/lib/slicc/agent/skills/demo/SKILL.md';
 
+const links = (path) =>
+  `The computer or program behind the folder at ${path} may follow links, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
+const names = (path) =>
+  `SLICC's kernel checks owner and mode by name in the folder at ${path}, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
+
 const folder = (path) => [
   ['mkdir', path, { recursive: true }],
   ['chmod', path, 0o777],
@@ -265,13 +270,10 @@ test('a guest asks at each step while a mount whose host may follow links, or wh
   const { mounts } = kernel;
   let marked = {};
   kernel.mounts = async () =>
-    (await mounts.call(kernel)).map((mount) =>
-      mount.target in marked ? { ...mount, ...marked[mount.target] } : mount
-    );
-  const links = (path) =>
-    `The computer or program behind the folder at ${path} may follow links, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
-  const names = (path) =>
-    `SLICC's kernel checks owner and mode by name in the folder at ${path}, so each step needs approval. Unmount it, or mount it under /mnt instead.`;
+    (await mounts.call(kernel)).map(({ followsLinks, checksByName, ...mount }) => ({
+      ...mount,
+      ...marked[mount.target],
+    }));
   const guest = await client();
   for (const [target, listed] of [
     ['/usr/share/skills/docs', true],
@@ -300,6 +302,22 @@ test('a guest asks at each step while a mount whose host may follow links, or wh
     await kernel.umount(target);
     assert.deepEqual(await source.guests.closed(GUEST), CLOSED, target);
   }
+});
+
+test('a guest asks when the kernel itself says that a computer’s folder in a folder of their list may follow links or is checked by name', async (t) => {
+  const { kernel, files, source } = await started(t);
+  const target = '/usr/share/skills/docs';
+  await files(['mkdir', target, { recursive: true }]);
+  const options = { noother: '1' };
+  await kernel.mount({ type: 'hostfs', source: 'laptop/docs', target, options });
+  const mount = (await kernel.mounts()).find((one) => one.target === target);
+  assert.equal(mount?.type, 'hostfs');
+  let said = CLOSED;
+  if (mount.checksByName) said = { closed: false, why: names(target) };
+  if (mount.followsLinks) said = { closed: false, why: links(target) };
+  assert.deepEqual(await source.guests.closed(GUEST), said);
+  await kernel.umount(target);
+  assert.deepEqual(await source.guests.closed(GUEST), CLOSED);
 });
 
 test('a folder that SLICC can’t close to others keeps no guest from working, and the guest doesn’t find it; the others are still closed when a guest connects', async (t) => {
