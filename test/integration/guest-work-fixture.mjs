@@ -48,18 +48,18 @@ function helpers() {
   };
 }
 
-export const checksFolders = (owner) =>
-  owner.evaluate(() => globalThis.sliccAgentSource().supports('connect-folders-checked'));
+export const offersWork = (owner) =>
+  owner.evaluate(() => globalThis.sliccAgentSource().supports('guests-closed'));
 
-export async function pair(t, { hooks, files, checked = true } = {}) {
+export async function pair(t, { hooks, files, offered = true } = {}) {
   const scripts = [hooks, helpers].filter(Boolean).map((script) => `(${script})();`);
   const pages = await startPair(t, {
     files,
     init: `() => { ${scripts.join('\n')} }`,
-    wanted: async (owner) => checked === null || (await checksFolders(owner)) === checked,
+    wanted: async (owner) => offered === null || (await offersWork(owner)) === offered,
   });
   if (!pages) {
-    t.skip(`this kernel ${checked ? 'has no' : 'has'} connect-folders-checked`);
+    t.skip(`SLICC ${offered ? "doesn't offer" : 'offers'} work without asking on this kernel`);
     return null;
   }
   await pages.guest.init(helpers);

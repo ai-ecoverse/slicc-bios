@@ -27,6 +27,7 @@ export const SEAT = `${SEATS}/${KEY}.json`;
 export const KINDS = ['open.url', 'capture.screen'];
 export const NO_LISTS = ['connect-folders'];
 export const CHECKED = 'connect-folders-checked';
+export const RENAMES = 'connect-folders-renames';
 
 const PROGRAMS = {
   files: `export default async function (ctx) {
