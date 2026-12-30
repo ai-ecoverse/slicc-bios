@@ -30,9 +30,9 @@ ${start}`
 }
 
 test('the start page asks for SLICC again when its first request gets no answer', async (t) => {
+  const page = await chrome.page(t);
   silent(1);
   t.after(() => chrome.overrides.delete('/sw.js'));
-  const page = await chrome.page(t);
   await page.goto('/');
   await page.within(
     120000,
@@ -45,9 +45,9 @@ test('the start page asks for SLICC again when its first request gets no answer'
 });
 
 test('the start page says that SLICC didn’t open when no request gets an answer, and Try again opens it', async (t) => {
+  const page = await chrome.page(t);
   silent(3);
   t.after(() => chrome.overrides.delete('/sw.js'));
-  const page = await chrome.page(t);
   const bios = await watch(page);
   await page.goto('/');
   const said = await page.within(180000, () => {
