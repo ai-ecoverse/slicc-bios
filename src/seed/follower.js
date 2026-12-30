@@ -12,6 +12,7 @@ import { gestures } from './requests.js';
 import { withSecondKernel } from './second-kernel.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { BIOS, home } from './site.js';
+import { watchStorage } from './storage-loss.js';
 import { told } from './tabs.js';
 import { remoteTerminal } from './terminal.js';
 import { createUpdates } from './updates.js';
@@ -319,9 +320,14 @@ if (refused) notSeven(document, location.origin);
 const kept = refused ? null : takeFollow();
 if (kept) {
   await writers().take();
+  const root = await navigator.storage.getDirectory();
   startFollower({
     kept,
-    root: await navigator.storage.getDirectory(),
-    admit: () => admitted(kept),
+    root,
+    admit: async () => {
+      const yes = await admitted(kept);
+      if (yes) watchStorage({ root, reload: () => location.replace(BIOS) });
+      return yes;
+    },
   });
 }

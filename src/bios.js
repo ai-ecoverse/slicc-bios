@@ -446,6 +446,7 @@ const SEED = [
   'snapshot.js',
   'start.js',
   'storage.js',
+  'storage-loss.js',
   'strict-workers.js',
   'sudo-rules.js',
   'support.js',

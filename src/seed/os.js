@@ -139,6 +139,7 @@ import { notSeven, notSevenText, refusesBoot, sevenHost } from './seven-host.js'
 import { BIOS, home, sharesOrigin } from './site.js';
 import { importSix, retirePreview, said } from './six.js';
 import { installPrompts, keepStorage, onSend } from './storage.js';
+import { watchStorage } from './storage-loss.js';
 import { chosenWorkers, strictNote, strictWorkers } from './strict-workers.js';
 import { sudoRules } from './sudo-rules.js';
 import { createSupport, offersSupport, supportBase } from './support.js';
@@ -150,7 +151,6 @@ import {
   followKernel,
   giving,
   joinSwitchboard,
-  keepsStorage,
   localBoard,
   sayingLate,
   supported,
@@ -474,7 +474,7 @@ let mine = { bios: await biosHash(read), agent: await agentVersion(), run: 0 };
 const tabs = createTabs();
 const shared = supported();
 const visible = () => document.visibilityState === 'visible';
-const usable = () => keepsStorage(root, tabs.reload);
+const { usable } = watchStorage({ root, reload: tabs.reload });
 const board = shared
   ? await sayingLate(joinSwitchboard({ visible: visible(), versions: mine, usable }))
   : localBoard({ versions: mine });

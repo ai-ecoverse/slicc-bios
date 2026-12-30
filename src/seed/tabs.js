@@ -77,24 +77,32 @@ const LATE_TITLE = 'SLICC is still starting';
 const LATE_TEXT =
   'It’s waiting for the part that all SLICC tabs share, and that part hasn’t answered. Reload this page. If that doesn’t help, close SLICC’s other tabs, or quit the browser and open SLICC again.';
 
-export async function sayingLate(
-  joining,
-  { doc = document, after = LATE, reload = () => location.replace(`${BIOS}${location.hash}`) } = {}
-) {
+export function offerReload({
+  doc = document,
+  kind,
+  title,
+  text,
+  reload = () => location.replace(`${BIOS}${location.hash}`),
+}) {
+  const box = doc.createElement('main');
+  box.dataset.refused = kind;
+  const heading = doc.createElement('h1');
+  heading.textContent = title;
+  const body = doc.createElement('p');
+  body.textContent = text;
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Reload';
+  button.addEventListener('click', () => reload());
+  box.append(heading, body, button);
+  doc.body.prepend(box);
+  return box;
+}
+
+export async function sayingLate(joining, { doc = document, after = LATE, reload } = {}) {
   let box = null;
   const timer = setTimeout(() => {
-    box = doc.createElement('main');
-    box.dataset.refused = 'late';
-    const title = doc.createElement('h1');
-    title.textContent = LATE_TITLE;
-    const text = doc.createElement('p');
-    text.textContent = LATE_TEXT;
-    const button = doc.createElement('button');
-    button.type = 'button';
-    button.textContent = 'Reload';
-    button.addEventListener('click', () => reload());
-    box.append(title, text, button);
-    doc.body.prepend(box);
+    box = offerReload({ doc, kind: 'late', title: LATE_TITLE, text: LATE_TEXT, reload });
   }, after);
   try {
     return await joining;

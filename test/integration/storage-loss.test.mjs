@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { boot, ready, run, shows } from './bios.mjs';
+import { launch } from './chrome.mjs';
+
+const chrome = await launch({ tools: false });
+after(() => chrome.close());
+
+const start = (page) => boot(page, undefined, { tools: false });
+
+function track() {
+  window.connections = new Set();
+  const open = IDBFactory.prototype.open;
+  IDBFactory.prototype.open = function (...args) {
+    const opening = open.apply(this, args);
+    opening.addEventListener('success', () => window.connections.add(opening.result));
+    return opening;
+  };
+  const close = IDBDatabase.prototype.close;
+  IDBDatabase.prototype.close = function () {
+    window.connections.delete(this);
+    return close.call(this);
+  };
+}
+
+function closeConnections() {
+  const open = [...window.connections];
+  window.connections.clear();
+  for (const connection of open) connection.dispatchEvent(new Event('close'));
+  return open.length;
+}
+
+function cutOff() {
+  window.cutOff = true;
+  const lost = async () => {
+    throw new DOMException('Connection is lost', 'UnknownError');
+  };
+  for (const name of ['getDirectoryHandle', 'getFileHandle', 'removeEntry', 'resolve'])
+    FileSystemDirectoryHandle.prototype[name] = lost;
+  for (const name of ['getFile', 'createWritable']) FileSystemFileHandle.prototype[name] = lost;
+}
+
+const is = (page, role) =>
+  page.within(
+    60000,
+    (role) => document.querySelector('slicc-app')?.model?.tabs?.state().role === role,
+    role
+  );
+
+const watching = (page) =>
+  page.within(
+    90000,
+    () =>
+      location.pathname === '/os/' &&
+      [...(window.connections ?? [])].some(({ name }) => name === 'slicc-os.connection')
+  );
+
+const leaves = (page) => page.within(5000, () => !window.cutOff);
+
+async function lose(page) {
+  await page.evaluate(cutOff);
+  assert.ok((await page.evaluate(closeConnections)) > 0, 'the page has a connection to close');
+}
+
+async function together(pages, ms = 90000) {
+  const deadline = Date.now() + ms;
+  let roles = [];
+  while (Date.now() < deadline) {
+    roles = await Promise.all(
+      pages.map((page) =>
+        page
+          .evaluate(() => document.querySelector('slicc-app')?.model?.tabs?.state().role)
+          .catch(String)
+      )
+    );
+    if (roles.toSorted().join() === 'follower,owner') return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`no tab runs SLICC with the other following after ${ms} ms: ${roles}`);
+}
+
+test('the tab that runs SLICC and the one that follows reload by themselves when the browser cuts them off, but not when only a connection closes', async (t) => {
+  const first = await chrome.page(t);
+  await first.init(track);
+  await start(first);
+  await is(first, 'owner');
+  const second = await first.tab();
+  await second.init(track);
+  await start(second);
+  await is(second, 'follower');
+  const pages = [first, second];
+  for (const page of pages) {
+    await page.evaluate(() => {
+      window.stayed = true;
+    });
+    assert.ok((await page.evaluate(closeConnections)) > 0, 'the page has a connection to close');
+    await watching(page);
+    assert.equal(await page.evaluate(() => window.stayed), true);
+  }
+  await is(first, 'owner');
+  await is(second, 'follower');
+  await run(second, 'echo stayed-$((40+2))');
+  await shows(second, 'stayed-42', 30000);
+
+  await Promise.all(pages.map(lose));
+  await Promise.all(pages.map(leaves));
+  await together(pages);
+  await first.send('Page.bringToFront');
+  await ready(first, undefined, { tools: false });
+  await run(first, 'echo back-$((40+3)) > /tmp/back; echo wrote-$((40+1))');
+  await shows(first, 'wrote-41', 30000);
+  await second.send('Page.bringToFront');
+  await ready(second, undefined, { tools: false });
+  await run(second, 'echo "$(</tmp/back)"');
+  await shows(second, 'back-43', 30000);
+});
+
+test('a tab that was cut off while hidden reloads once it’s shown, and offers Reload if it’s cut off again right after', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(track);
+  await start(page);
+  await is(page, 'owner');
+  const { targetId } = await chrome.cdp.send('Target.createTarget', { url: 'about:blank' });
+  t.after(() => chrome.cdp.send('Target.closeTarget', { targetId }).catch(() => undefined));
+  await page.within(10000, () => document.visibilityState === 'hidden');
+  await page.evaluate(cutOff);
+  await page.send('Page.bringToFront');
+  await leaves(page);
+
+  await watching(page);
+  await lose(page);
+  const said = await page.within(10000, () => {
+    const box = document.querySelector('[data-refused="lost"]');
+    if (!box?.checkVisibility()) return null;
+    return {
+      title: box.querySelector('h1').textContent,
+      text: box.querySelector('p').textContent,
+      button: box.querySelector('button').textContent,
+      app: document.querySelector('slicc-app').checkVisibility(),
+      cutOff: window.cutOff,
+    };
+  });
+  assert.deepEqual(said, {
+    title: 'SLICC lost its files again',
+    text: 'The browser cut this tab off from SLICC’s files again, just after the tab had reloaded for the same reason. Your files are still there. Reload this page. If that doesn’t help, quit the browser and open SLICC again.',
+    button: 'Reload',
+    app: false,
+    cutOff: true,
+  });
+  await page.evaluate(() => document.querySelector('[data-refused="lost"] button').click());
+  await leaves(page);
+  await ready(page, undefined, { tools: false });
+  await is(page, 'owner');
+  await run(page, 'echo again-$((40+4))');
+  await shows(page, 'again-44', 30000);
+});
+
+test('a tab that follows a SLICC on another computer reloads when it’s cut off, and still follows', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(track);
+  const following = async () => {
+    await watching(page);
+    await page.within(30000, () => document.documentElement.dataset.follow === 'on');
+  };
+  await start(page);
+  await page.evaluate(() => {
+    const url = 'http://127.0.0.1:9/join/none';
+    localStorage.setItem('slicc-os.follow', JSON.stringify({ hub: new URL(url).origin, url }));
+  });
+  await page.goto('/');
+  await following();
+  await lose(page);
+  await leaves(page);
+  await following();
+  await page.evaluate(() => localStorage.removeItem('slicc-os.follow'));
+});
