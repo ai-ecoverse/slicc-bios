@@ -3,6 +3,7 @@ import { after, test } from 'node:test';
 import { boot, eventually, ready, run, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
+import { cutOff } from './storage-lost-fixture.mjs';
 
 const chrome = await launch({ tools: false });
 after(() => chrome.close());
@@ -64,16 +65,6 @@ function lose() {
       super(url, lost ? { ...options, name: 'slicc-switchboard, after it was lost' } : options);
     }
   };
-}
-
-function cutOff() {
-  window.cutOff = true;
-  const lost = async () => {
-    throw new DOMException('Connection is lost', 'UnknownError');
-  };
-  for (const name of ['getDirectoryHandle', 'getFileHandle', 'removeEntry', 'resolve'])
-    FileSystemDirectoryHandle.prototype[name] = lost;
-  for (const name of ['getFile', 'createWritable']) FileSystemFileHandle.prototype[name] = lost;
 }
 
 const role = () =>

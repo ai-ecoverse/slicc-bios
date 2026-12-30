@@ -121,31 +121,39 @@ for (const [name, make] of [
   });
 }
 
-test('an owner that has lost its storage reloads and doesn’t offer itself to the new switchboard, while a tab that kept its storage joins it', async () => {
-  const locks = apart('lost storage');
-  const tabs = browser(locks);
-  tabs.start(current(locks));
-  const root = (error) => ({
-    getDirectoryHandle: async () => {
-      if (error) throw error;
-      return {};
-    },
-  });
-  const reloads = [];
-  const keeps = (id, error) => () => keepsStorage(root(error), () => reloads.push(id));
-  const lost = new DOMException('Connection is lost', 'UnknownError');
-  const owner = await tabs.tab('owner', keeps('owner', lost));
-  owns(owner, []);
-  const other = await tabs.tab('other', keeps('other'));
-  const empty = await tabs.tab('empty', keeps('empty', new DOMException('gone', 'NotFoundError')));
-  await eventually(() => assert.equal(other.owner().tab, owner.id));
+for (const [message, name] of [
+  ['Connection is lost', 'UnknownError'],
+  ['The object is in an invalid state.', 'InvalidStateError'],
+]) {
+  test(`an owner whose storage says ${name} reloads and doesn’t offer itself to the new switchboard, while a tab that kept its storage joins it`, async () => {
+    const locks = apart(`lost storage ${name}`);
+    const tabs = browser(locks);
+    tabs.start(current(locks));
+    const root = (error) => ({
+      getDirectoryHandle: async () => {
+        if (error) throw error;
+        return {};
+      },
+    });
+    const reloads = [];
+    const keeps = (id, error) => () => keepsStorage(root(error), () => reloads.push(id));
+    const lost = new DOMException(message, name);
+    const owner = await tabs.tab('owner', keeps('owner', lost));
+    owns(owner, []);
+    const other = await tabs.tab('other', keeps('other'));
+    const empty = await tabs.tab(
+      'empty',
+      keeps('empty', new DOMException('gone', 'NotFoundError'))
+    );
+    await eventually(() => assert.equal(other.owner().tab, owner.id));
 
-  tabs.start(current(locks));
-  await eventually(() => assert.deepEqual(reloads, ['owner']));
-  for (const tab of [other, empty])
-    await eventually(() => assert.deepEqual(tab.heard.slice(-2), [null, null]));
-  owns(other, []);
-  await eventually(() => assert.equal(empty.owner().tab, other.id));
-  assert.equal(owner.owner().tab, null);
-  assert.deepEqual(reloads, ['owner']);
-});
+    tabs.start(current(locks));
+    await eventually(() => assert.deepEqual(reloads, ['owner']));
+    for (const tab of [other, empty])
+      await eventually(() => assert.deepEqual(tab.heard.slice(-2), [null, null]));
+    owns(other, []);
+    await eventually(() => assert.equal(empty.owner().tab, other.id));
+    assert.equal(owner.owner().tab, null);
+    assert.deepEqual(reloads, ['owner']);
+  });
+}

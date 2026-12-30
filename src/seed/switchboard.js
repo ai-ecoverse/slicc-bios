@@ -59,14 +59,27 @@ export function createSwitchboard({
   }
 
   function hello(port, { tab, visible, versions }) {
-    if (typeof tab !== 'string' || !tab || tabs.has(tab)) {
+    const known = tabs.get(tab);
+    if (typeof tab !== 'string' || !tab || known?.settled) {
       send(port, { refused: 'tab' });
       return null;
+    }
+    if (known) {
+      Object.assign(known, { port, visible: Boolean(visible), versions: versions ?? null });
+      send(port, { welcome: { owner: ownerFrame() } });
+      return tab;
     }
     tabs.set(tab, { port, visible: Boolean(visible), versions: versions ?? null });
     void locks.request(`${TAB_LOCK}${tab}`, () => drop(tab));
     send(port, { welcome: { owner: ownerFrame() } });
     return tab;
+  }
+
+  function settle(tab, port) {
+    tab.settled = true;
+    if (tab.port === port) return;
+    tab.port = port;
+    send(port, { owner: ownerFrame() });
   }
 
   function want(port, from, { id, names }) {
@@ -96,6 +109,7 @@ export function createSwitchboard({
     if (data.hello) return hello(port, data.hello) ?? from;
     const tab = tabs.get(from);
     if (!tab) return from;
+    settle(tab, port);
     const owning = from === owner;
     if ('visible' in data) tab.visible = Boolean(data.visible);
     else if ('holds' in data) {

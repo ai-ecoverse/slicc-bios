@@ -139,6 +139,7 @@ import { notSeven, notSevenText, refusesBoot, sevenHost } from './seven-host.js'
 import { BIOS, home, sharesOrigin } from './site.js';
 import { importSix, retirePreview, said } from './six.js';
 import { installPrompts, keepStorage, onSend } from './storage.js';
+import { watchStorage } from './storage-loss.js';
 import { chosenWorkers, strictNote, strictWorkers } from './strict-workers.js';
 import { sudoRules } from './sudo-rules.js';
 import { createSupport, offersSupport, supportBase } from './support.js';
@@ -150,7 +151,6 @@ import {
   followKernel,
   giving,
   joinSwitchboard,
-  keepsStorage,
   localBoard,
   sayingLate,
   supported,
@@ -474,7 +474,8 @@ let mine = { bios: await biosHash(read), agent: await agentVersion(), run: 0 };
 const tabs = createTabs();
 const shared = supported();
 const visible = () => document.visibilityState === 'visible';
-const usable = () => keepsStorage(root, tabs.reload);
+const stored = watchStorage({ root, install: tabs.reload });
+const { usable } = stored;
 const board = shared
   ? await sayingLate(joinSwitchboard({ visible: visible(), versions: mine, usable }))
   : localBoard({ versions: mine });
@@ -1124,7 +1125,7 @@ const opening = storageCutover({
 async function startKernel(asked, options) {
   const workers = await chosenWorkers(asked, strictStart);
   if (globalThis.sliccKernelDebug === true) globalThis.sliccWorkerPolicy = workers.said;
-  return opening(createKernel, { ...options, ...workers.options });
+  return stored.runs(await opening(createKernel, { ...options, ...workers.options }));
 }
 
 function ownerLink(denials) {
@@ -1334,7 +1335,7 @@ async function own() {
 
 async function follow() {
   const facade = followKernel({
-    port: async () => (await board.ports(['kernel'])).kernel,
+    port: stored.unlessLost(async () => (await board.ports(['kernel'])).kernel),
     attach: (port) => attachKernel(port, { requests }),
   });
   serveLoopback(facade);
