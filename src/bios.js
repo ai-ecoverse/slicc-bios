@@ -430,6 +430,7 @@ const SEED = [
   'runtimes/slicc-runtime-net/package.json',
   'scrub-receipts.js',
   'seats.js',
+  'second-kernel.js',
   'secrets.js',
   'semver.js',
   'serial.js',

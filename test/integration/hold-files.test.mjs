@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { secondKernel } from '../../src/seed/second-kernel.js';
 import { remove, write } from '../../src/seed/update.js';
 import {
   asks,
@@ -20,7 +21,7 @@ const FILE = 'opt/agent/package.json';
 
 const PAGES = { 'follower.js': 'preparer', 'join.js': 'preparing' };
 const KERNEL =
-  'export const createKernel = (options) => options; export const fetchTransport = () => null;';
+  'export const createKernel = async (options) => { await globalThis.kernelStarts?.(); return options; }; export const fetchTransport = () => null;';
 
 function stub(page, specifier) {
   if (specifier === '@ai-ecoverse/slicc-kernel') return KERNEL;
@@ -40,23 +41,59 @@ registerHooks({
       (name) => context.parentURL === new URL(`${name}?hold`, SEED).href
     );
     if (!page) return next(specifier, context);
+    if (specifier === './second-kernel.js') return next(specifier, context);
     const source = encodeURIComponent(stub(page, specifier));
     return { url: `data:text/javascript,${source}`, shortCircuit: true };
   },
 });
 
-for (const [page, prepare] of Object.entries(PAGES))
+async function preparerOf(t, page) {
+  t.after(() => {
+    delete globalThis.location;
+    delete globalThis.document;
+  });
+  globalThis.location = new URL('https://fixture.invalid/os/');
+  globalThis.document = {};
+  return (await import(new URL(`${page}?hold`, SEED)))[PAGES[page]];
+}
+
+for (const page of Object.keys(PAGES)) {
   test(`the kernel ${page} starts to install the agent may hold files, like the one the main page starts`, async (t) => {
-    t.after(() => {
-      delete globalThis.location;
-      delete globalThis.document;
-    });
-    globalThis.location = new URL('https://fixture.invalid/os/');
-    globalThis.document = {};
-    const module = await import(new URL(`${page}?hold`, SEED));
-    const options = await module[prepare](root, { install: async (start) => start() })();
+    const prepare = await preparerOf(t, page);
+    const options = await prepare(root, { install: async (start) => start() })();
     assert.equal(options.holdFiles, true);
   });
+
+  test(`the kernel that ${page} starts counts as a second one from before its start until the install ends or fails, and a page with nothing to install starts none`, async (t) => {
+    const prepare = await preparerOf(t, page);
+    const seen = [];
+    const see = async (when) => seen.push([when, await secondKernel()]);
+    globalThis.kernelStarts = () => see('start');
+    t.after(() => delete globalThis.kernelStarts);
+    await prepare(root, { install: () => see('nothing to install') })();
+    let fails = true;
+    const install = async (start) => {
+      await start();
+      await see('installing');
+      if (fails) throw new Error('the install failed');
+    };
+    const again = prepare(root, { install });
+    await assert.rejects(again(), { message: 'the install failed' });
+    await see('failed');
+    fails = false;
+    await again();
+    await see('installed');
+    assert.deepEqual(seen, [
+      ['nothing to install', false],
+      ['start', true],
+      ['installing', true],
+      ['failed', false],
+      ['start', true],
+      ['installing', true],
+      ['installed', false],
+    ]);
+  });
+}
 
 for (const [what, change, left] of [
   ['replaces', () => write(root, FILE, '{}\n'), '{}\n'],

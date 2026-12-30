@@ -1,6 +1,7 @@
 import { createKernel, fetchTransport } from '@ai-ecoverse/slicc-kernel';
 import { followGuest, installAgent, loadChat } from './agent.js';
 import { createFollow, hubClient, hubOrigin, hubs, joinUrl } from './follow.js';
+import { withSecondKernel } from './second-kernel.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { home, neverCached } from './site.js';
 import { SEAT_HELD } from './tray.js';
@@ -247,7 +248,7 @@ export function seatPage(
 export function preparing(root, { install = installAgent } = {}) {
   let prepared = null;
   return () => {
-    prepared ??= install(() =>
+    prepared ??= withSecondKernel(install, () =>
       createKernel({
         root,
         holdFiles: true,
