@@ -13,6 +13,7 @@ const WRITERS = 'slicc-storage-writers';
 const WRITES = new Set(['install', 'packages', 'retire']);
 const SETTLE = 2000;
 const FILES = 4;
+const DOWNLOADS = 12;
 const HELD = 'NoModificationAllowedError';
 const halted = new AbortController();
 const born = Date.now();
@@ -412,10 +413,10 @@ async function receive(url, signal) {
   }
 }
 
-async function download(url) {
+async function download(url, signal = new AbortController().signal) {
   for (let attempt = 1; ; attempt += 1) {
     const controller = new AbortController();
-    const bytes = await receive(url, controller.signal);
+    const bytes = await receive(url, AbortSignal.any([controller.signal, signal]));
     if (bytes !== stalled) return bytes;
     controller.abort();
     if (attempt === 2) throw new Error(`stalled: ${url}`);
@@ -907,12 +908,35 @@ async function versionNote(path, data) {
   return `seed repair: version installed=${installed} expected=${versionOf(data)}`;
 }
 
+async function* downloads(files, urlOf) {
+  const halt = new AbortController();
+  const { signal } = halt;
+  const left = [...files];
+  const start = (file) => {
+    const data = download(urlOf(file), signal);
+    data.catch((error) => halt.abort(error));
+    return { file, data };
+  };
+  const ahead = left.splice(0, DOWNLOADS).map(start);
+  try {
+    while (ahead.length) {
+      const { file, data } = ahead.shift();
+      const bytes = await data.catch(() => null);
+      signal.throwIfAborted();
+      ahead.push(...left.splice(0, 1).map(start));
+      yield [file, bytes];
+    }
+  } finally {
+    halt.abort();
+  }
+}
+
 async function copy({ from, to, files, sources = {}, hostRepair }, progress, store = refresh) {
   const { sha256 } = await import(INTEGRITY);
   let bytes = 0;
   const hashed = [];
-  for (const file of files) {
-    const data = await download(new URL(Object.hasOwn(sources, file) ? sources[file] : file, from));
+  const urlOf = (file) => new URL(Object.hasOwn(sources, file) ? sources[file] : file, from);
+  for await (const [file, data] of downloads(files, urlOf)) {
     const path = to + file;
     if (hostRepair && path === 'opt/slicc/os-release')
       progress({ repair: await versionNote(path, data) });
