@@ -7,11 +7,11 @@ import {
   agrees,
   answered,
   calls,
-  checksFolders,
   guestSays,
   invites,
   linked,
   notes,
+  offersWork,
   pair,
   press,
   rejoins,
@@ -52,22 +52,22 @@ async function updates({ guest, owner }) {
   await linked(owner);
 }
 
-test('a guest invited before the update still asks at each step after it, until the owner switches work without asking on where the kernel checks folders', {
+test('a guest invited before the update still asks at each step after it, until the owner switches work without asking on where SLICC offers it', {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
-  const both = await pair(t, { files: older, checked: null });
+  const both = await pair(t, { files: older, offered: null });
   const { guest, owner } = both;
   assert.equal(await invites(both), null);
   await updates(both);
-  const checked = await checksFolders(owner);
+  const offered = await offersWork(owner);
   const { on, disabled } = await row(owner, 'asks');
-  assert.deepEqual([on, disabled], [false, !checked]);
+  assert.deepEqual([on, disabled], [false, !offered]);
   await guestSays(both, 'Please tell us how many cakes we need.');
   await agrees(owner, ['write', 'bash']);
   await answered(owner, CAKES);
   assert.deepEqual(await calls(owner), ['write asked', 'bash asked']);
 
-  if (checked) {
+  if (offered) {
     await press(owner, SWITCH);
     await row(owner, 'free');
     await guestSays(both, 'Please write down when the band plays.');

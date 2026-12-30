@@ -12,6 +12,7 @@ import {
   NO_LISTS,
   OTHER,
   READING,
+  RENAMES,
   SEATS,
   SPEC,
   WORK,
@@ -260,10 +261,11 @@ test('an agent that is updated while SLICC runs keeps the folders where they are
   assert.deepEqual(await source.guests.closed(OTHER), CLOSED);
 });
 
-test('SLICC offers work without asking only on a kernel that checks folders at connect and enforces users, whatever its mounts say', async (t) => {
+test('SLICC offers work without asking only on a kernel that has connect-folders-checked and connect-folders-renames and enforces users, whatever its mounts say', async (t) => {
   for (const [options, offered] of [
-    [{ without: [CHECKED] }, false],
-    [{ adds: [CHECKED] }, true],
+    [{ without: [CHECKED], adds: [RENAMES] }, false],
+    [{ without: [RENAMES], adds: [CHECKED] }, false],
+    [{ adds: [CHECKED, RENAMES] }, true],
   ]) {
     const { restart, kernel } = await started(t, options);
     const { source } = await restart();
