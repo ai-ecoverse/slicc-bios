@@ -647,11 +647,24 @@ async function absent({ served, path, at, request, scope, network, asker }) {
   return gone ? refuse(gone, request, scope, asker) : network();
 }
 
-function plainFile(request, path, at, file, type) {
-  if (!path.startsWith(RUNTIMES)) return respond(file, type, 'opfs', 200, framing(at));
+const HELD_AT_MOST = 32 * 1024 * 1024;
+const UNREAD = new Set(['NotFoundError', 'NotReadableError']);
+
+const inMemory = async (body) =>
+  body instanceof Blob && body.size <= HELD_AT_MOST ? body.arrayBuffer() : body;
+
+async function plainFile(request, path, at, file, type) {
+  if (!path.startsWith(RUNTIMES))
+    return respond(await inMemory(file), type, 'opfs', 200, framing(at));
   const { status, body, headers } = ranged(request, file);
-  return respond(body, type, 'opfs', status, headers);
+  return respond(await inMemory(body), type, 'opfs', status, headers);
 }
+
+const readTwice = (path, file, use) =>
+  use(file).catch(async (error) => {
+    if (!UNREAD.has(error?.name)) throw error;
+    return use(await read(path));
+  });
 
 async function serve(request, controller, asker, resulting) {
   const client = asker || resulting;
@@ -704,11 +717,12 @@ async function serve(request, controller, asker, resulting) {
   const extension = file.name.split('.').pop();
   if (asCode) return notCode();
   if (served === 'sandboxed') {
-    return sandboxed(file, inert[extension] ?? types[extension] ?? 'application/octet-stream');
+    const type = inert[extension] ?? types[extension] ?? 'application/octet-stream';
+    return readTwice(path, file, async (found) => sandboxed(await inMemory(found), type));
   }
   const type = types[extension] ?? 'application/octet-stream';
-  try {
-    file = await checked(at, file);
+  const answered = async (found) => {
+    const file = await checked(at, found);
     if (!script.test(file.name)) return plainFile(request, path, at, file, type);
     const run = path.startsWith(AGENT) ? url.searchParams.get('run') : null;
     const { text, timing } = await rewrite(path, file, base, run);
@@ -717,9 +731,8 @@ async function serve(request, controller, asker, resulting) {
         ? `, host;desc="${await sha256(new TextEncoder().encode(text)).catch(() => 'unknown')}"`
         : '';
     return respond(text, type, 'opfs', 200, { 'server-timing': timing + receipt });
-  } catch (error) {
-    return refuse(error, request, scope, asker);
-  }
+  };
+  return readTwice(path, file, answered).catch((error) => refuse(error, request, scope, asker));
 }
 
 function servable(request) {
