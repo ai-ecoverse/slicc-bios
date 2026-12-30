@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { bounded } from './full-storage-security-fixture.mjs';
 import { page } from './open-files-fixture.mjs';
 import { start } from './seven-host-worker-fixture.mjs';
 
@@ -31,3 +32,33 @@ for (const script of MOUNTS)
     globalThis.self.clients.matchAll = async () => [];
     assert.equal((await running.fetchFile(pathname)).status, 404);
   });
+
+test('a sound goes on after SLICC’s tab was busy for 20 s when the player asked for the rest', async (t) => {
+  const [script] = MOUNTS;
+  const seven = page();
+  const running = await start(script);
+  const asked = Promise.withResolvers();
+  const postMessage = (...message) => {
+    setTimeout(() => seven.client.postMessage(...message), 20_000);
+    asked.resolve();
+  };
+  globalThis.self.clients.matchAll = async () => [{ ...seven.client, postMessage }];
+  const request = {
+    options: { name: 'tone.wav', type: 'audio/wav' },
+    stamp: {},
+    signal: new AbortController().signal,
+    body: new Blob(['a sound']).stream(),
+  };
+  const url = (await seven.opens['open.file'](request, { gesture: async () => {} })).trim();
+  const busy = bounded(asked.promise, 'SLICC’s tab is asked for the sound', 10_000);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answer = running.fetchFile(new URL(url).pathname, {
+    request: new Request(url, { headers: { range: 'bytes=2-' } }),
+  });
+  await busy;
+  t.mock.timers.tick(20_000);
+  t.mock.timers.reset();
+  const response = await bounded(answer, 'the rest of the sound', 10_000);
+  assert.equal(response.status, 206);
+  assert.equal(await response.text(), 'sound');
+});

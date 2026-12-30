@@ -3,7 +3,7 @@ import { ranged } from './range.js';
 import { PDF, plays, shownAs } from './shown-types.js';
 
 export const GONE = 'SLICC isn’t showing this file. Open it from SLICC.\n';
-export const ANSWER_MS = 10_000;
+export const ANSWER_MS = 29_000;
 
 const SANDBOX =
   "sandbox allow-scripts allow-forms allow-popups allow-modals; frame-ancestors 'none'";

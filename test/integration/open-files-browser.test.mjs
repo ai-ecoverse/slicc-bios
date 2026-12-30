@@ -60,6 +60,37 @@ async function seven(t, files = {}) {
   return page;
 }
 
+function player() {
+  const media = document.querySelector('video, audio');
+  return {
+    tab: document.visibilityState,
+    duration: media?.duration || null,
+    sought: media?.dataset.sought ? Number(media.dataset.sought) : null,
+    at: media?.currentTime,
+    seeking: media?.seeking,
+    readyState: media?.readyState,
+    networkState: media?.networkState,
+    error: media?.error && `${media.error.code} ${media.error.message}`,
+  };
+}
+
+async function heard(tab, what) {
+  const has = (what) => {
+    const media = document.querySelector('video, audio');
+    return !!(media?.error || (what === 'sought' ? media?.dataset.sought : media?.duration));
+  };
+  const late = await tab.until(has, what).then(
+    () => null,
+    (error) => error
+  );
+  const seen = await tab.evaluate(player);
+  if (late || seen.error)
+    throw new Error(`the player has no ${what}, it reported ${JSON.stringify(seen)}`, {
+      cause: late,
+    });
+  return seen;
+}
+
 async function downloads(t, page) {
   const dir = await mkdtemp(join(tmpdir(), 'bios-downloads-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -185,7 +216,9 @@ test('open shows a picture, a PDF and a sound', async (t) => {
   await picture.until(() => document.images[0]?.naturalWidth === 1);
 
   const sound = await show('tone.wav');
-  const seconds = await sound.until(() => document.querySelector('video, audio')?.duration);
+  await sound.send('Page.bringToFront');
+  const { duration: seconds } = await heard(sound, 'duration');
+  await page.send('Page.bringToFront');
   assert.ok(Math.abs(seconds - 1) < 0.01, `the sound lasts ${seconds} s`);
 
   const paper = await show('paper.pdf');
@@ -221,14 +254,18 @@ test('a file of 100 MB plays with seeking, and downloads whole', {
   await run(page, 'bash open big.wav; echo "shown $?"');
   await allowed(page, 'shown 0', 5 * 60 * 1000);
   const tab = await attached(t, chrome, await shownTab(chrome, 'big.wav'));
-  const played = await tab.until(async () => {
+  await tab.send('Page.bringToFront');
+  const { duration } = await heard(tab, 'duration');
+  assert.equal(Math.round(duration), Math.round((BIG - 44) / RATE));
+  await tab.evaluate(() => {
     const media = document.querySelector('video, audio');
-    if (!media?.duration) return null;
+    media.addEventListener('seeked', () => (media.dataset.sought = media.currentTime), {
+      once: true,
+    });
     media.currentTime = 500;
-    await new Promise((resolve) => media.addEventListener('seeked', resolve, { once: true }));
-    return { duration: Math.round(media.duration), at: media.currentTime, error: media.error };
   });
-  assert.deepEqual(played, { duration: Math.round((BIG - 44) / RATE), at: 500, error: null });
+  const { sought } = await heard(tab, 'sought');
+  assert.ok(Math.abs(sought - 500) < 0.5, `the player went to ${sought} s instead of 500 s`);
   await page.send('Page.bringToFront');
   await run(page, 'bash open -d big.wav; echo "saved $?"');
   await allowed(page, 'saved 0', 5 * 60 * 1000);
