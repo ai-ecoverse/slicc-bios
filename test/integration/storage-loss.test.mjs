@@ -48,6 +48,11 @@ const watching = (page) =>
 
 const leaves = (page) => page.within(5000, () => !window.cutOff);
 
+const askAgain = (page) =>
+  page.evaluate(async () => {
+    await navigator.storage.getDirectory();
+  });
+
 async function lose(page) {
   await page.evaluate(cutOff);
   assert.ok((await page.evaluate(closeConnections)) > 0, 'the page has a connection to close');
@@ -93,7 +98,13 @@ test('the tab that runs SLICC and the one that follows reload by themselves when
   await run(second, 'echo stayed-$((40+2))');
   await shows(second, 'stayed-42', 30000);
 
-  await Promise.all(pages.map(lose));
+  await Promise.all(
+    pages.map(async (page) => {
+      await page.evaluate(cutOff);
+      await askAgain(page);
+      assert.ok((await page.evaluate(closeConnections)) > 0, 'the page has a connection to close');
+    })
+  );
   await Promise.all(pages.map(leaves));
   await together(pages);
   await first.send('Page.bringToFront');
@@ -115,6 +126,7 @@ test('a tab that was cut off while hidden reloads once it’s shown, and offers 
   await other.send('Page.bringToFront');
   await page.within(10000, () => document.visibilityState === 'hidden');
   await page.evaluate(cutOff);
+  await askAgain(page);
   await page.send('Page.bringToFront');
   await leaves(page);
 

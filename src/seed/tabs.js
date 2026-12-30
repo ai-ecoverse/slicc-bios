@@ -112,7 +112,9 @@ export async function sayingLate(joining, { doc = document, after = LATE, reload
   }
 }
 
-export async function keepsStorage(root, reload, lost = ['UnknownError']) {
+export const CUT_OFF = ['UnknownError', 'InvalidStateError'];
+
+export async function keepsStorage(root, reload, lost = CUT_OFF) {
   try {
     await root.getDirectoryHandle('os');
   } catch (error) {

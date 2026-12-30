@@ -6,6 +6,7 @@ import { eventually } from './bios.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
 
 const lost = () => new DOMException('Connection is lost', 'UnknownError');
+const stale = () => new DOMException('The object is in an invalid state.', 'InvalidStateError');
 
 const works = async () => ({ getDirectoryHandle: async () => ({}) });
 
@@ -73,8 +74,9 @@ function page({ win = { name: '' }, at = 0 } = {}) {
       doc.dispatchEvent(new Event('visibilitychange'));
     },
     lose() {
+      const before = seen.looks;
       seen.answer = async () => {
-        throw lost();
+        throw seen.looks > before ? stale() : lost();
       };
     },
   });
@@ -107,7 +109,7 @@ test('a tab that lost its storage while it was hidden reloads when it’s shown 
 
 for (const [why, answer] of [
   ['storage that works', async () => ({})],
-  ['another error', () => Promise.reject(new DOMException('busy', 'InvalidStateError'))],
+  ['another error', () => Promise.reject(new DOMException('busy', 'NoModificationAllowedError'))],
 ]) {
   test(`a connection that closes with ${why} reloads nothing, and a later loss is still noticed`, async () => {
     const tab = page();
@@ -152,6 +154,23 @@ for (const [when, notice] of [
   ['its connection closes', (tab) => tab.close()],
   ['it’s shown again', (tab) => tab.show('visible')],
 ]) {
+  test(`a tab stops its kernel and reloads when ${when} and the page has asked for new storage since the loss`, async () => {
+    const tab = page();
+    await tab.connected(1);
+    let stops = 0;
+    tab.runs({
+      terminate: () => {
+        stops += 1;
+      },
+    });
+    tab.lose();
+    await tab.win.navigator.storage.getDirectory();
+    await assert.rejects(tab.answer(), { name: 'InvalidStateError' });
+    notice(tab);
+    await reloaded(tab);
+    assert.equal(stops, 1);
+  });
+
   test(`a tab reloads when ${when} and the browser has emptied its storage`, async () => {
     const tab = page();
     await tab.connected(1);

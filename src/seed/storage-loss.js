@@ -1,9 +1,9 @@
-import { keepsStorage, offerReload } from './tabs.js';
+import { CUT_OFF, keepsStorage, offerReload } from './tabs.js';
 
 export const SOON = 60_000;
 const RELOADED = 'slicc-reloaded:';
 const DATABASE = 'slicc-os.connection';
-const LOST = ['UnknownError', 'NotFoundError'];
+const LOST = [...CUT_OFF, 'NotFoundError'];
 const PAUSE = 250;
 const TRIES = 40;
 const AGAIN = {
