@@ -164,6 +164,8 @@
         "fs-notice",
         "guard-installed-extension-acceptance",
         "installer-lent-tabs",
+        "installer-orphan-tabs",
+        "installer-stopped-tabs",
         "man",
         "polyglot",
         "runtime-catalog",

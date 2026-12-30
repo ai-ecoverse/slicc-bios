@@ -1,6 +1,7 @@
 export const HELD = 'NoModificationAllowedError';
 export const LENT = 'slicc-lent-worker:';
 export const PARTS = 'var/lib/slicc/parts';
+export const STORING = 'slicc-storing:';
 
 const START = 30000;
 const AGAIN = [20, 40, 80, 160, 320];
@@ -33,9 +34,9 @@ export function lend(start = lentWorker) {
       const { port1, port2 } = new MessageChannel();
       globalThis.addEventListener?.('pagehide', end);
       ports.push(port1);
-      port1.onmessage = () =>
+      port1.onmessage = ({ data }) =>
         begin().then(
-          () => worker?.postMessage(null, [port1]),
+          () => worker?.postMessage(data, [port1]),
           ({ message }) => port1.postMessage({ gone: message })
         );
       return port2;
@@ -44,7 +45,7 @@ export function lend(start = lentWorker) {
   };
 }
 
-function borrowed(port, locks, patience) {
+function borrowed(port, { life, locks, patience }) {
   const calls = new Map();
   const ready = Promise.withResolvers();
   const ended = new AbortController();
@@ -79,7 +80,7 @@ function borrowed(port, locks, patience) {
     async store(path, bytes) {
       if (timer === null) {
         timer = setTimeout(() => end(`it didn't start within ${patience / 1000} s`), patience);
-        port.postMessage(null);
+        port.postMessage({ life });
       }
       await ready.promise;
       if (ended.signal.aborted) return GONE;
@@ -117,11 +118,26 @@ export async function clear(root, locks = navigator.locks) {
     });
 }
 
-export function borrow({ locks = navigator.locks, patience = START } = {}) {
+export async function stored(locks = navigator.locks, patience = START) {
+  const { held = [] } = await locks.query();
+  const names = new Set(held.map(({ name }) => name));
+  const signal = AbortSignal.timeout(patience);
+  for (const name of names)
+    if (name.startsWith(STORING) && !names.has(name.slice(STORING.length)))
+      await locks
+        .request(name, { signal }, () => {})
+        .catch(() => {
+          throw new Error(
+            'another SLICC window is still writing a file of an install that stopped'
+          );
+        });
+}
+
+export function borrow({ life = null, locks = navigator.locks, patience = START } = {}) {
   const workers = new Set();
   return {
     add(port) {
-      const worker = borrowed(port, locks, patience);
+      const worker = borrowed(port, { life, locks, patience });
       workers.add(worker);
       return () => {
         workers.delete(worker);

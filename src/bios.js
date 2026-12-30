@@ -1,4 +1,5 @@
 import { activated } from './seed/activate.js';
+import { askInstaller, Gone, startedAgain } from './seed/ask-installer.js';
 import { fullStorage } from './seed/full.js';
 import { clearHandOff, dropped, droppedLine } from './seed/handoff.js';
 import { lend } from './seed/lend.js';
@@ -57,25 +58,14 @@ const WRITES = new Set(['install', 'packages']);
 const lending = lend();
 
 function connect() {
-  const { port } = new SharedWorker(new URL('installer.js', import.meta.url), INSTALLER_NAME);
-  const calls = new Map();
-  let id = 0;
-  port.onmessage = ({ data }) => {
-    const call = calls.get(data.id);
-    if (!call) return;
-    if ('progress' in data) return call.progress(data.progress);
-    calls.delete(data.id);
-    if ('error' in data)
-      call.reject(Object.assign(new Error(data.error), { name: data.name ?? 'Error' }));
-    else call.resolve(data.result);
-  };
-  const ask = (op, args, progress = () => {}) =>
-    new Promise((resolve, reject) => {
-      calls.set(++id, { resolve, reject, progress });
-      port.postMessage({ id, op, args }, WRITES.has(op) ? [lending.port()] : []);
-    });
-  ask.close = () => port.close();
-  return ask;
+  const ask = askInstaller(
+    () => new SharedWorker(new URL('installer.js', import.meta.url), INSTALLER_NAME)
+  );
+  const call = (op, args, progress) =>
+    ask(op, args, progress, WRITES.has(op) ? [lending.port()] : []);
+  call.close = ask.close;
+  call.leave = ask.leave;
+  return call;
 }
 
 const HELLO = 30000;
@@ -104,24 +94,11 @@ function wedged(hello) {
   const { reach, busy = [] } = hello;
   if (reach === 'worker') return 'a service worker answered its downloads';
   if (reach === 'silent' && !flowing(hello)) return 'its downloads got no answer in 10 s';
-  const stuck = busy.find(
-    (work) => work.op === 'packages' && work.phase === 'running' && work.quiet >= STUCK
-  );
+  const stuck = busy.find((work) => work.phase === 'running' && work.quiet >= STUCK);
   if (!stuck) return null;
   const where = stuck.inflight?.length ? stuck.inflight.join(', ') : stuck.note;
   const at = where ? ` at ${where}` : '';
-  return `its packages run made no progress for ${Math.round(stuck.quiet / 1000)} s${at}`;
-}
-
-async function fresh(old, born) {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const next = connect();
-    const hello = await within(next('hello'), 3000, 'the new installer').catch(() => null);
-    if (hello && hello.born !== born) return { next, hello };
-    next.close();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
-  throw new Error(`the old installer didn't stop (${old})`);
+  return `its ${stuck.op} run made no progress for ${Math.round(stuck.quiet / 1000)} s${at}`;
 }
 
 function remember(key, list) {
@@ -191,6 +168,46 @@ async function step(name, task) {
 }
 
 let installer;
+let born = null;
+
+async function replaced(failed) {
+  const { next, hello } = await startedAgain(connect, { failed, born });
+  installer = next;
+  born = hello.born;
+  return hello;
+}
+
+async function hello() {
+  try {
+    return await within(installer('hello'), HELLO, 'the installer');
+  } catch (error) {
+    if (!(error instanceof Gone)) throw error;
+    return replaced(error.message);
+  }
+}
+
+async function writes(op, args, progress) {
+  try {
+    return await installer(op, args, progress);
+  } catch (error) {
+    if (!(error instanceof Gone)) throw error;
+    lending.end();
+    progress({ note: 'the installer stopped, starting it again' });
+    await replaced(error.message);
+    return installer(op, args, progress);
+  }
+}
+
+async function waited(op, args, progress) {
+  const { waitedFor: past = null, ...state } = history.state ?? {};
+  if (past) history.replaceState(state, '');
+  try {
+    return await writes(op, { ...args, past }, progress);
+  } catch (error) {
+    if (error.holder) history.replaceState({ ...state, waitedFor: error.holder }, '');
+    throw error;
+  }
+}
 
 function baseProject() {
   return usersMode() === 'off' ? {} : { base: 'opt/slicc/base' };
@@ -211,18 +228,18 @@ await step('opfs', async (report) => {
 await step('installer', async (report) => {
   const six = await disarmSix();
   installer = connect();
-  const hello = await within(installer('hello'), HELLO, 'the installer');
-  const why = wedged(hello);
-  if (!why) return `connection #${hello.connections}${disarmLine(six)}`;
-  report(`connection #${hello.connections}: ${why}, starting a new installer`);
+  const first = await hello();
+  born = first.born;
+  const why = wedged(first);
+  if (!why) return `connection #${first.connections}${disarmLine(six)}`;
+  report(`connection #${first.connections}: ${why}, starting a new installer`);
   await resetInstaller(localStorage, why, () =>
     within(installer('reset', { reason: `SLICC's BIOS replaced it: ${why}` }), 3000, 'reset').catch(
       () => null
     )
   );
   installer.close();
-  const { next, hello: started } = await fresh(why, hello.born);
-  installer = next;
+  const started = await replaced(`the old installer didn't stop (${why})`);
   return `connection #${started.connections}, replaced the installer (${why})${disarmLine(six)}`;
 });
 
@@ -238,7 +255,7 @@ await step('packages', async (report) => {
     repaired: changed,
     stopped: kept,
     waiting = [],
-  } = await installer('packages', { from, ...baseProject(), keep, spare }, (progress) =>
+  } = await waited('packages', { from, ...baseProject(), keep, spare }, (progress) =>
     progress.note
       ? report(progress.note)
       : report(`${progress.done}/${progress.total} ${progress.path}`, progress)
@@ -269,7 +286,7 @@ function seedInstaller() {
     );
   } catch {}
   return (args) =>
-    installer('install', { ...args, hostRepair }, ({ repair }) => {
+    writes('install', { ...args, hostRepair }, ({ repair }) => {
       if (repair) console.warn(repair);
     });
 }
@@ -302,6 +319,7 @@ const SEED = [
   'agent.js',
   'approvals.js',
   'approvals-run.js',
+  'ask-installer.js',
   'beta.js',
   'ble.js',
   'bridge.js',
@@ -351,6 +369,7 @@ const SEED = [
   'held.js',
   'hid.js',
   'index.html',
+  'installer-locks.js',
   'inventory.js',
   'jerk.js',
   'join.css',
@@ -479,6 +498,7 @@ await step('navigate', async () => {
   const ui = new URL(uiPage(location.hash), scope);
   ui.hash = location.hash;
   lending.end();
+  await installer.leave();
   await writing.drop();
   location.replace(ui);
   return ui.pathname;

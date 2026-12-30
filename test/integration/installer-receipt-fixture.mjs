@@ -222,7 +222,7 @@ export async function profile() {
     'export const writeMetadata = async (_root, entries) => void globalThis.stampedModes.push(...entries.map(({ path }) => path));'
   );
   put(NOTES, 'the user’s own notes\n');
-  globalThis.self = { location: INSTALLER };
+  globalThis.self = { location: INSTALLER, close() {} };
   const url = new URL(INSTALLER);
   url.searchParams.set('profile', String(++instance));
   await import(url.href);

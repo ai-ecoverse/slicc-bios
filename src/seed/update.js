@@ -1,9 +1,11 @@
+import { askInstaller, Gone, startedAgain } from './ask-installer.js';
+import { alone, Busy } from './installer-locks.js';
 import { lend } from './lend.js';
-import { PNPM_IDLE } from './limits.js';
+import { INSTALL_WAIT_MS, PNPM_IDLE } from './limits.js';
 import { follow, REPORTER } from './pnpm-events.js';
 import { satisfies } from './semver.js';
 import { BIOS } from './site.js';
-import { INSTALLER_NAME, own, releasing } from './writers.js';
+import { INSTALLER_NAME, own, releasing, resetInstaller } from './writers.js';
 
 const deployed = new URL('packages/', BIOS);
 
@@ -352,23 +354,40 @@ export function project() {
 
 const INSTALL = ['pnpm', 'install', '--frozen-lockfile', '--trust-lockfile'];
 
-export function installer(
-  op,
-  args,
-  connect = () => new SharedWorker(new URL('installer.js', BIOS), INSTALLER_NAME)
-) {
-  const { port } = connect();
+const RESET = 3000;
+
+async function asked(ask, op, args) {
   const lending = lend();
-  return new Promise((resolve, reject) => {
-    port.onmessage = ({ data }) => {
-      if ('progress' in data) return;
-      port.close();
-      lending.end();
-      if ('error' in data) reject(new Error(data.error));
-      else resolve(data.result);
-    };
-    port.postMessage({ id: 1, op, args }, [lending.port()]);
-  });
+  try {
+    return await ask(op, args, null, [lending.port()]);
+  } finally {
+    ask.close();
+    lending.end();
+  }
+}
+
+const sharedInstaller = () => new SharedWorker(new URL('installer.js', BIOS), INSTALLER_NAME);
+
+async function restart(open, why) {
+  const ask = open();
+  const late = new Promise((resolve) => setTimeout(resolve, RESET, null));
+  const send = () => Promise.race([ask('reset', { reason: why }).catch(() => null), late]);
+  await resetInstaller(localStorage, why, send).finally(ask.close);
+}
+
+export async function installer(op, args, connect = sharedInstaller) {
+  const open = () => askInstaller(connect);
+  try {
+    return await asked(open(), op, args);
+  } catch (error) {
+    if (error.name === 'StuckError') {
+      error.plain = error.message;
+      await restart(open, error.message).catch(() => {});
+    }
+    if (!(error instanceof Gone)) throw error;
+    const { next } = await startedAgain(open, { failed: error.message });
+    return asked(next, op, args);
+  }
 }
 
 export const STORE = 'slicc-pnpm-store';
@@ -657,11 +676,26 @@ async function install(kernel, from, report, record, ready) {
   return [...found, ...later];
 }
 
-export function update(
+let past = null;
+
+export async function update(
   kernel,
   { from = deployed, report = () => {}, record = installer, ready = async () => {} } = {}
 ) {
-  return navigator.locks.request('slicc-packages', () =>
-    install(kernel, from, report, record, ready)
-  );
+  const waits = () => {
+    const ask = askInstaller(sharedInstaller);
+    return ask('alive').finally(ask.close);
+  };
+  const earlier = past;
+  past = null;
+  try {
+    return await alone(() => install(kernel, from, report, record, ready), {
+      limit: INSTALL_WAIT_MS,
+      past: earlier,
+      waits,
+    });
+  } catch (error) {
+    if (error instanceof Busy) past = error.holder;
+    throw error;
+  }
 }
