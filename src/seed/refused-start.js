@@ -1,6 +1,8 @@
 import { OLDER } from './durable.js';
 
-let refusedLast = false;
+const FAILED = 'ESTART';
+
+let refusedLast = null;
 let refusedFor = null;
 
 export function sameStart(left, right) {
@@ -21,18 +23,32 @@ export async function startKey({ version, recorded, schema }) {
   };
 }
 
+export function failedStart(error) {
+  return error?.code === FAILED && typeof error.message === 'string' && /\S/.test(error.message);
+}
+
+export function refusedBy(error) {
+  if (error.older) return error;
+  if (!failedStart(error)) return null;
+  return Object.assign(error, { plain: error.message, actions: ['reload'] });
+}
+
 export function clearRefusal() {
-  refusedLast = false;
+  refusedLast = null;
   refusedFor = null;
 }
 
 export function noteRefusal(refused, key = null) {
-  refusedLast = Boolean(refused);
-  refusedFor = refused?.plain === OLDER ? key : null;
+  refusedLast = refused;
+  refusedFor = refused?.plain === OLDER || failedStart(refused) ? key : null;
 }
 
 export function wasRefused() {
-  return refusedLast;
+  return refusedLast !== null;
+}
+
+export function lastFailedStart() {
+  return failedStart(refusedLast) ? refusedLast : null;
 }
 
 export function skipRefusedStart(changed, key, auto = false) {

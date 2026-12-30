@@ -225,7 +225,7 @@ export function createUpdates({
         to: error.to ?? item.to,
         error: explain(item, error),
         log: log.includes(error.message) ? log : `${log}${log ? '\n' : ''}${error.message}`,
-        actions: ['retry'],
+        actions: error.actions ?? ['retry'],
       });
     },
   };

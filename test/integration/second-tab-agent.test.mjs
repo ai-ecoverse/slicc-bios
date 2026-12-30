@@ -96,6 +96,76 @@ test('a second tab opens without the agent when the agent has stopped, and shows
   assert.equal(tabs.state().role, 'follower');
 });
 
+test('a second tab that is open while the agent says why it can’t start keeps showing the tab running SLICC, without the agent, and shows the agent once a newer one runs', async (t) => {
+  const { announce, channel, given, second } = await world(t);
+  given.owner = { port: async () => channel()[0] };
+  const runs = { name: 'the agent' };
+  let why = Object.assign(new Error('Reload the page to try again.'), { code: 'ESTART' });
+  const app = {};
+  const tabs = createTabs({ tell: null });
+  const presentation = present({
+    app,
+    board: second,
+    tabs,
+    base: (os) => ({ agent: { os }, notices: {} }),
+    versions: VERSIONS,
+    chat: async () => ({
+      connectAgent: async () => {
+        if (why) throw why;
+        return { close: async () => undefined };
+      },
+      createAgentModel: () => ({ agent: runs }),
+    }),
+    storage: storage(),
+    disk: async () => null,
+  });
+  const attached = presentation.next();
+  void presentation.attach();
+  await assert.rejects(bounded(attached, 'the second tab'), why);
+  assert.ok(app.model.agent.os, 'the second tab hears the tab running SLICC');
+  assert.equal(tabs.state().role, 'follower');
+
+  why = null;
+  announce(2);
+  await eventually(() => assert.equal(app.model.agent, runs));
+});
+
+test('a second tab whose agent is replaced while it connects closes that connection and shows the new agent', async (t) => {
+  const { announce, channel, given, second } = await world(t);
+  given.owner = { port: async () => channel()[0] };
+  const connecting = [];
+  const closed = [];
+  const app = {};
+  const presentation = present({
+    app,
+    board: second,
+    tabs: createTabs({ tell: null }),
+    base: () => ({ agent: {}, notices: {} }),
+    versions: VERSIONS,
+    chat: async () => ({
+      connectAgent: () => {
+        const { promise, resolve } = Promise.withResolvers();
+        const name = `agent ${connecting.length + 1}`;
+        connecting.push(() => resolve({ name, close: async () => void closed.push(name) }));
+        return promise;
+      },
+      createAgentModel: ({ name }) => ({ agent: { name } }),
+    }),
+    storage: storage(),
+    disk: async () => null,
+  });
+  void presentation.attach();
+  await eventually(() => assert.equal(connecting.length, 1));
+  announce(2);
+  await eventually(() => assert.equal(connecting.length, 2));
+  connecting[0]();
+  await eventually(() => assert.deepEqual(closed, ['agent 1']));
+  assert.equal(app.model, undefined);
+  connecting[1]();
+  await eventually(() => assert.equal(app.model?.agent.name, 'agent 2'));
+  assert.deepEqual(closed, ['agent 1']);
+});
+
 test('a linked device, a follower and a webhook hear that the agent has stopped, and no stream is left open', async () => {
   const load = async () => ({
     connectAgent: assert.fail,

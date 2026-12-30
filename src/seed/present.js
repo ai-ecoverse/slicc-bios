@@ -1,5 +1,6 @@
 import { panelCommand } from '@ai-ecoverse/slicc-spectrum/ui';
 import { pageFrames } from './frames.js';
+import { failedStart } from './refused-start.js';
 import { osClient, skew, told } from './tabs.js';
 import { OWNER_ACTIONS } from './updates.js';
 
@@ -154,6 +155,16 @@ export async function biosHash(read) {
   return [...digest.slice(0, 8)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+function joining(loaded, port) {
+  return loaded.connectAgent(port).then(
+    (joined) => ({ joined }),
+    (failed) => {
+      if (!failedStart(failed)) throw failed;
+      return { failed };
+    }
+  );
+}
+
 export function present({
   app,
   board,
@@ -216,12 +227,12 @@ export function present({
     drop();
     os = ports.os ? osClient(ports.os) : null;
     let model = { ...base(os), tabs };
-    if (ports.agent) {
-      const joined = await loaded.connectAgent(ports.agent);
-      if (mine !== generation) {
-        void joined.close().catch(() => undefined);
-        return null;
-      }
+    const { joined, failed } = ports.agent ? await joining(loaded, ports.agent) : {};
+    if (mine !== generation) {
+      void joined?.close().catch(() => undefined);
+      return null;
+    }
+    if (joined) {
       connection = joined;
       if (owning) watch(joined);
       const { page: adapter, ...created } = loaded.createAgentModel(joined, options(model));
@@ -235,7 +246,8 @@ export function present({
     }
     return {
       model: { ...model, sprinkles: framed.port(model.sprinkles) },
-      agent: Boolean(ports.agent),
+      agent: Boolean(joined),
+      failed,
     };
   }
 
@@ -262,7 +274,7 @@ export function present({
     if (!joined) return;
     app.model = joined.model;
     tabs.set({ role: owning ? 'owner' : 'follower' });
-    for (const listener of [...listeners]) listener(joined.agent);
+    for (const listener of [...listeners]) listener(joined.agent, joined.failed);
   }
 
   function settle(owner) {
@@ -281,10 +293,11 @@ export function present({
   return {
     attach: () => settle(board.owner()),
     next() {
-      return new Promise((resolve) => {
-        const done = (agent) => {
+      return new Promise((resolve, reject) => {
+        const done = (agent, failed) => {
           listeners.delete(done);
-          resolve(agent);
+          if (failed) reject(failed);
+          else resolve(agent);
         };
         listeners.add(done);
       });
