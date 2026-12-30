@@ -1,5 +1,5 @@
 const TAR = 'https://cdn.jsdelivr.net/npm/modern-tar@0.8.7/dist/web/index.js';
-const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.229.2/dist/index.js';
+const RELEASE = 'https://cdn.jsdelivr.net/npm/@ai-ecoverse/slicc-kernel@1.230.3/dist/index.js';
 const ASKER = new URL('seed/writers.js', self.location.href).href;
 const LENDING = new URL('seed/lend.js', self.location.href).href;
 const LOCKS = new URL('seed/installer-locks.js', self.location.href).href;
