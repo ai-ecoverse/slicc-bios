@@ -130,6 +130,14 @@ export function watchStorage({
   listen();
   return {
     usable: () => keepsStorage(root, again),
+    unlessLost: (ask) => async () => {
+      try {
+        if (!gone) return await ask();
+      } catch (error) {
+        if (!gone) throw error;
+      }
+      return new Promise(() => {});
+    },
     runs(started) {
       kernel = started;
       if (gone) stop();

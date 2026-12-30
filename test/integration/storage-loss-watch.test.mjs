@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { forceCloseDatabase, IDBFactory } from 'fake-indexeddb';
 import { watchStorage } from '../../src/seed/storage-loss.js';
+import { followKernel } from '../../src/seed/tabs.js';
 import { eventually } from './bios.mjs';
 import { bounded } from './full-storage-security-fixture.mjs';
 
@@ -235,6 +236,66 @@ for (const [when, notice] of [
     assert.equal(events.at(-1), 'stopped');
   });
 }
+
+test('a terminal stays open when its tab stops the kernel, so it’s there again after the reload', async () => {
+  const tab = page();
+  await tab.connected(1);
+  const ended = Promise.withResolvers();
+  let running = true;
+  tab.runs({
+    terminate() {
+      running = false;
+      ended.reject(Object.assign(new Error('gone'), { name: 'KernelGoneError' }));
+    },
+  });
+  let asked = 0;
+  const shown = [];
+  const facade = followKernel({
+    port: tab.unlessLost(async () => {
+      asked += 1;
+      if (!running) throw new Error('slicc-kernel terminated');
+      return {};
+    }),
+    attach: async () => ({
+      closed: new Promise(() => {}),
+      openTerminal: async () => ({ exited: ended.promise, write() {}, resize() {}, close() {} }),
+    }),
+  });
+  const terminal = await facade.openTerminal(['bash'], {
+    cols: 80,
+    rows: 24,
+    onData: (bytes) => shown.push(new TextDecoder().decode(bytes)),
+  });
+  let exited = false;
+  void terminal.exited.then(() => {
+    exited = true;
+  });
+  tab.lose();
+  tab.close();
+  await reloaded(tab);
+  await eventually(() => assert.equal(shown.length, 1, 'what the terminal says'));
+  assert.doesNotMatch(shown[0], /terminated/);
+  assert.deepEqual([exited, asked], [false, 1]);
+});
+
+test('a port that fails is an error while the storage works, and waits once it’s lost', async () => {
+  const tab = page();
+  await tab.connected(1);
+  const failing = Promise.withResolvers();
+  await assert.rejects(tab.unlessLost(() => Promise.reject(new Error('no port')))(), /no port/);
+  let settled = false;
+  void tab
+    .unlessLost(() => failing.promise)()
+    .finally(() => {
+      settled = true;
+    });
+  tab.lose();
+  tab.close();
+  await reloaded(tab);
+  failing.reject(new Error('slicc-kernel terminated'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+});
 
 test('a kernel that fails to stop doesn’t keep the tab from reloading', async (t) => {
   t.mock.method(console, 'warn', () => {});

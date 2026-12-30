@@ -1335,7 +1335,7 @@ async function own() {
 
 async function follow() {
   const facade = followKernel({
-    port: async () => (await board.ports(['kernel'])).kernel,
+    port: stored.unlessLost(async () => (await board.ports(['kernel'])).kernel),
     attach: (port) => attachKernel(port, { requests }),
   });
   serveLoopback(facade);
