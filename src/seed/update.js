@@ -371,7 +371,8 @@ const sharedInstaller = () => new SharedWorker(new URL('installer.js', BIOS), IN
 async function restart(open, why) {
   const ask = open();
   const late = new Promise((resolve) => setTimeout(resolve, RESET, null));
-  const send = () => Promise.race([ask('reset', { reason: why }).catch(() => null), late]);
+  const args = { reason: why, told: why };
+  const send = () => Promise.race([ask('reset', args).catch(() => null), late]);
   await resetInstaller(localStorage, why, send).finally(ask.close);
 }
 
