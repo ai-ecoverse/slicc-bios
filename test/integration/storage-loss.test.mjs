@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { boot, ready, run, shows } from './bios.mjs';
 import { launch } from './chrome.mjs';
+import { cutOff } from './storage-lost-fixture.mjs';
 
 const chrome = await launch({ tools: false });
 after(() => chrome.close());
@@ -28,16 +29,6 @@ function closeConnections() {
   window.connections.clear();
   for (const connection of open) connection.dispatchEvent(new Event('close'));
   return open.length;
-}
-
-function cutOff() {
-  window.cutOff = true;
-  const lost = async () => {
-    throw new DOMException('Connection is lost', 'UnknownError');
-  };
-  for (const name of ['getDirectoryHandle', 'getFileHandle', 'removeEntry', 'resolve'])
-    FileSystemDirectoryHandle.prototype[name] = lost;
-  for (const name of ['getFile', 'createWritable']) FileSystemFileHandle.prototype[name] = lost;
 }
 
 const is = (page, role) =>
@@ -153,6 +144,30 @@ test('a tab that was cut off while hidden reloads once it’s shown, and offers 
   await is(page, 'owner');
   await run(page, 'echo again-$((40+4))');
   await shows(page, 'again-44', 30000);
+});
+
+test('a tab that was cut off waits for its files before it reloads, and offers Reload when they stay away', async (t) => {
+  const page = await chrome.page(t);
+  await page.init(track);
+  await start(page);
+  await is(page, 'owner');
+  await page.evaluate(() => {
+    window.storageAway = true;
+  });
+  await lose(page);
+  const title = await page.within(20000, () => {
+    const box = document.querySelector('[data-refused="lost"]');
+    return box?.checkVisibility() && box.querySelector('h1').textContent;
+  });
+  assert.equal(title, 'SLICC can’t reach its files');
+  assert.equal(await page.evaluate(() => window.cutOff), true);
+  await page.evaluate(() => {
+    window.storageAway = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await leaves(page);
+  await ready(page, undefined, { tools: false });
+  await is(page, 'owner');
 });
 
 test('a tab that follows a SLICC on another computer reloads when it’s cut off, and still follows', async (t) => {

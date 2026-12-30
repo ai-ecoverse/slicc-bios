@@ -3,9 +3,43 @@ import { keepsStorage, offerReload } from './tabs.js';
 export const SOON = 60_000;
 const RELOADED = 'slicc-reloaded:';
 const DATABASE = 'slicc-os.connection';
-const TITLE = 'SLICC lost its files again';
-const TEXT =
-  'The browser cut this tab off from SLICC’s files again, just after the tab had reloaded for the same reason. Your files are still there. Reload this page. If that doesn’t help, quit the browser and open SLICC again.';
+const PAUSE = 250;
+const TRIES = 40;
+const AGAIN = {
+  title: 'SLICC lost its files again',
+  text: 'The browser cut this tab off from SLICC’s files again, just after the tab had reloaded for the same reason. Your files are still there. Reload this page. If that doesn’t help, quit the browser and open SLICC again.',
+};
+const AWAY = {
+  title: 'SLICC can’t reach its files',
+  text: 'The browser cut this tab off from SLICC’s files, and they didn’t come back within 10 seconds. Wait a moment, then reload this page. If that doesn’t help, quit the browser and open SLICC again.',
+};
+
+async function look(storage) {
+  const root = await storage.getDirectory();
+  await root.getDirectoryHandle('os').catch((error) => {
+    if (error?.name !== 'NotFoundError') throw error;
+  });
+}
+
+function answers(storage, wait, pause) {
+  return new Promise((resolve) => {
+    wait.left = TRIES;
+    let timer = null;
+    const ask = () => {
+      if (!wait.left) return resolve(false);
+      wait.left -= 1;
+      timer = setTimeout(ask, pause);
+      look(storage).then(
+        () => {
+          clearTimeout(timer);
+          resolve(true);
+        },
+        () => {}
+      );
+    };
+    ask();
+  });
+}
 
 export function watchStorage({
   root,
@@ -14,24 +48,38 @@ export function watchStorage({
   doc = win.document,
   idb = win.indexedDB,
   now = Date.now,
+  pause = PAUSE,
 }) {
   const started = now();
   const reloaded = win.name.startsWith(RELOADED);
   if (reloaded) win.name = win.name.slice(RELOADED.length);
   let ended = false;
   let listening = false;
+  let leaving = null;
+  let box = null;
 
-  const again = () => {
-    ended = true;
+  const say = (words) => {
+    box?.remove();
+    box = offerReload({ doc, kind: 'lost', ...words });
+  };
+  const again = async () => {
+    if (leaving) return;
+    leaving = {};
+    if (!(await answers(win.navigator.storage, leaving, pause))) {
+      leaving = null;
+      say(AWAY);
+      return;
+    }
     if (!win.name.startsWith(RELOADED)) win.name = `${RELOADED}${win.name}`;
     reload();
   };
   const lost = () => {
-    if (ended) return;
-    ended = true;
-    if (reloaded && now() - started < SOON)
-      offerReload({ doc, kind: 'lost', title: TITLE, text: TEXT });
-    else again();
+    if (leaving) leaving.left = TRIES;
+    if (ended || leaving) return;
+    if (reloaded && now() - started < SOON) {
+      ended = true;
+      say(AGAIN);
+    } else void again();
   };
   const check = () => keepsStorage(root, lost);
 

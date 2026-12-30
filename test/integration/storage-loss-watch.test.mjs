@@ -7,6 +7,8 @@ import { bounded } from './full-storage-security-fixture.mjs';
 
 const lost = () => new DOMException('Connection is lost', 'UnknownError');
 
+const works = async () => ({ getDirectoryHandle: async () => ({}) });
+
 function page({ win = { name: '' }, at = 0 } = {}) {
   const shown = [];
   const doc = Object.assign(new EventTarget(), {
@@ -17,12 +19,23 @@ function page({ win = { name: '' }, at = 0 } = {}) {
         append(...parts) {
           this.parts = parts;
         },
+        remove() {
+          shown.splice(shown.indexOf(this), 1);
+        },
       }),
     body: { prepend: (box) => shown.push(box) },
   });
   const idb = new IDBFactory();
   const connections = [];
-  const seen = { reloads: 0, checks: 0, now: at, answer: async () => ({}) };
+  const seen = { reloads: 0, checks: 0, looks: 0, now: at, answer: async () => ({}), fresh: works };
+  win.navigator = {
+    storage: {
+      getDirectory: () => {
+        seen.looks += 1;
+        return seen.fresh();
+      },
+    },
+  };
   const watching = watchStorage({
     root: {
       getDirectoryHandle: () => {
@@ -43,6 +56,7 @@ function page({ win = { name: '' }, at = 0 } = {}) {
       },
     },
     now: () => seen.now,
+    pause: 1,
   });
   const connected = (count) =>
     eventually(() => assert.equal(connections.length, count, 'connections opened'));
@@ -109,6 +123,56 @@ for (const [why, answer] of [
   });
 }
 
+const away = () => Promise.reject(lost());
+
+for (const [how, fresh] of [
+  ['fails', away],
+  ['hangs', () => new Promise(() => {})],
+  ['opens but can’t be read', async () => ({ getDirectoryHandle: away })],
+]) {
+  test(`a tab that was cut off waits while new storage ${how}, then offers Reload, and reloads once it’s shown and storage answers`, async () => {
+    const tab = page();
+    await tab.connected(1);
+    tab.lose();
+    tab.fresh = fresh;
+    tab.close();
+    await eventually(() => assert.equal(tab.shown.length, 1));
+    assert.deepEqual([tab.looks, tab.reloads], [40, 0]);
+    assert.equal(tab.shown[0].dataset.refused, 'lost');
+    assert.equal(tab.win.name, '', 'no reload is noted');
+    assert.equal(await tab.usable(), false);
+    await eventually(() => assert.equal(tab.looks, 80));
+    await eventually(() => assert.equal(tab.shown.length, 1));
+    tab.fresh = works;
+    tab.show('visible');
+    await reloaded(tab);
+  });
+}
+
+test('a tab that is shown while it waits for its storage gets the whole wait again', async () => {
+  const tab = page();
+  await tab.connected(1);
+  tab.lose();
+  tab.fresh = () => {
+    if (tab.looks === 40) tab.show('visible');
+    return tab.looks < 60 ? away() : works();
+  };
+  tab.close();
+  await reloaded(tab);
+  assert.deepEqual([tab.looks, tab.shown.length], [60, 0]);
+});
+
+test('a tab that was cut off reloads as soon as new storage answers, even if SLICC’s files were cleared', async () => {
+  const tab = page();
+  await tab.connected(1);
+  tab.lose();
+  const cleared = () => Promise.reject(new DOMException('gone', 'NotFoundError'));
+  tab.fresh = () => (tab.looks < 3 ? away() : { getDirectoryHandle: cleared });
+  tab.close();
+  await reloaded(tab);
+  assert.deepEqual([tab.looks, tab.shown.length], [3, 0]);
+});
+
 test('storage that is slow to answer reloads nothing', async () => {
   const tab = page();
   await tab.connected(1);
@@ -161,7 +225,7 @@ test('a second loss within a minute offers Reload, and a later one reloads by it
   assert.equal(went.length, 1);
   assert.match(went[0], /#kept$/);
   assert.equal(await second.usable(), false);
-  assert.equal(second.reloads, 1, 'another tab that starts still brings it back');
+  await reloaded(second);
 
   const third = page({ win, at: 100_000 });
   await third.connected(1);
@@ -182,7 +246,7 @@ test('a tab that can’t open its connection checks its storage', async () => {
       },
     },
     reload: () => seen.push('reload'),
-    win: { name: '' },
+    win: { name: '', navigator: { storage: { getDirectory: works } } },
     doc: new EventTarget(),
     idb: { open: () => opening },
   });
