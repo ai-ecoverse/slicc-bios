@@ -30,7 +30,7 @@ SLICC 7 is also served next to SLICC 6 at <https://www.sliccy.ai/7/>. On that or
 | **Install / Update** | What's installed, what changed, and optional packages. |
 | **Settings** | Theme, model, accounts, MCP servers, and the capture and device switches. |
 
-SLICC tabs on the same origin share one kernel and agent. If a tab can’t reach the others within 10 seconds while it starts, it says so and offers **Reload**. If the browser cuts open tabs off from SLICC’s files, as an iPhone can do to free memory, they reload by themselves and SLICC starts again; if it happens again within a minute, or the files don’t come back within 10 seconds, they offer **Reload** instead.
+SLICC tabs on the same origin share one kernel and agent. If a tab can’t reach the others within 10 seconds while it starts, it says so and offers **Reload**. If the browser cuts open tabs off from SLICC’s files, as an iPhone can do to free memory, or deletes the files, they reload by themselves and SLICC starts again; if it happens again within a minute, or the files don’t come back within 10 seconds, they offer **Reload** instead.
 
 ### The shell
 

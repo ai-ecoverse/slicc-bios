@@ -112,11 +112,11 @@ export async function sayingLate(joining, { doc = document, after = LATE, reload
   }
 }
 
-export async function keepsStorage(root, reload) {
+export async function keepsStorage(root, reload, lost = ['UnknownError']) {
   try {
     await root.getDirectoryHandle('os');
   } catch (error) {
-    if (error?.name === 'UnknownError') {
+    if (lost.includes(error?.name)) {
       reload();
       return false;
     }

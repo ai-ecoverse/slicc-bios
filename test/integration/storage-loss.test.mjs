@@ -133,7 +133,7 @@ test('a tab that was cut off while hidden reloads once it’s shown, and offers 
   });
   assert.deepEqual(said, {
     title: 'SLICC lost its files again',
-    text: 'The browser cut this tab off from SLICC’s files again, just after the tab had reloaded for the same reason. Your files are still there. Reload this page. If that doesn’t help, quit the browser and open SLICC again.',
+    text: 'The browser cut this tab off from SLICC’s files again, just after the tab had reloaded for the same reason. Reload this page. If that doesn’t help, quit the browser and open SLICC again.',
     button: 'Reload',
     app: false,
     cutOff: true,

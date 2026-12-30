@@ -3,11 +3,12 @@ import { keepsStorage, offerReload } from './tabs.js';
 export const SOON = 60_000;
 const RELOADED = 'slicc-reloaded:';
 const DATABASE = 'slicc-os.connection';
+const LOST = ['UnknownError', 'NotFoundError'];
 const PAUSE = 250;
 const TRIES = 40;
 const AGAIN = {
   title: 'SLICC lost its files again',
-  text: 'The browser cut this tab off from SLICC’s files again, just after the tab had reloaded for the same reason. Your files are still there. Reload this page. If that doesn’t help, quit the browser and open SLICC again.',
+  text: 'The browser cut this tab off from SLICC’s files again, just after the tab had reloaded for the same reason. Reload this page. If that doesn’t help, quit the browser and open SLICC again.',
 };
 const AWAY = {
   title: 'SLICC can’t reach its files',
@@ -81,7 +82,7 @@ export function watchStorage({
       say(AGAIN);
     } else void again();
   };
-  const check = () => keepsStorage(root, lost);
+  const check = () => keepsStorage(root, lost, LOST);
 
   function listen() {
     if (listening || ended) return;

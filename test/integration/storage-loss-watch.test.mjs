@@ -107,7 +107,6 @@ test('a tab that lost its storage while it was hidden reloads when it’s shown 
 
 for (const [why, answer] of [
   ['storage that works', async () => ({})],
-  ['cleared site data', () => Promise.reject(new DOMException('gone', 'NotFoundError'))],
   ['another error', () => Promise.reject(new DOMException('busy', 'InvalidStateError'))],
 ]) {
   test(`a connection that closes with ${why} reloads nothing, and a later loss is still noticed`, async () => {
@@ -146,6 +145,22 @@ for (const [how, fresh] of [
     tab.fresh = works;
     tab.show('visible');
     await reloaded(tab);
+  });
+}
+
+for (const [when, notice] of [
+  ['its connection closes', (tab) => tab.close()],
+  ['it’s shown again', (tab) => tab.show('visible')],
+]) {
+  test(`a tab reloads when ${when} and the browser has emptied its storage`, async () => {
+    const tab = page();
+    await tab.connected(1);
+    const emptied = () => Promise.reject(new DOMException('gone', 'NotFoundError'));
+    tab.answer = emptied;
+    tab.fresh = async () => ({ getDirectoryHandle: emptied });
+    notice(tab);
+    await reloaded(tab);
+    assert.equal(tab.shown.length, 0);
   });
 }
 
