@@ -111,8 +111,8 @@ test('a tab that was cut off while hidden reloads once it’s shown, and offers 
   await page.init(track);
   await start(page);
   await is(page, 'owner');
-  const { targetId } = await chrome.cdp.send('Target.createTarget', { url: 'about:blank' });
-  t.after(() => chrome.cdp.send('Target.closeTarget', { targetId }).catch(() => undefined));
+  const other = await page.tab();
+  await other.send('Page.bringToFront');
   await page.within(10000, () => document.visibilityState === 'hidden');
   await page.evaluate(cutOff);
   await page.send('Page.bringToFront');

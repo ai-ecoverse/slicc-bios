@@ -188,6 +188,49 @@ test('a tab that was cut off reloads as soon as new storage answers, even if SLI
   assert.deepEqual([tab.looks, tab.shown.length], [3, 0]);
 });
 
+for (const [when, notice] of [
+  ['its connection closes', (tab) => tab.close()],
+  ['it’s shown again', (tab) => tab.show('visible')],
+  ['it would join a new switchboard or take over', (tab) => tab.usable()],
+]) {
+  test(`when ${when}, a tab stops its kernel only if its storage is lost, and before it looks at the new storage`, async () => {
+    const tab = page();
+    await tab.connected(1);
+    const events = [];
+    const kernel = { terminate: () => events.push('stopped') };
+    assert.equal(tab.runs(kernel), kernel);
+    await notice(tab);
+    await eventually(() => assert.equal(tab.checks, 1));
+    if (when.startsWith('its')) await tab.connected(2);
+    assert.deepEqual(events, []);
+    tab.lose();
+    tab.fresh = () => {
+      events.push('looked');
+      return away();
+    };
+    await notice(tab);
+    await eventually(() => assert.equal(tab.shown.length, 1));
+    assert.deepEqual(events.slice(0, 2), ['stopped', 'looked']);
+    assert.equal(events.filter((event) => event === 'stopped').length, 1);
+    assert.equal(tab.runs(kernel), null, 'a kernel that starts after the loss');
+    assert.equal(events.at(-1), 'stopped');
+  });
+}
+
+test('a kernel that fails to stop doesn’t keep the tab from reloading', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const tab = page();
+  await tab.connected(1);
+  tab.runs({
+    terminate() {
+      throw new Error('stuck');
+    },
+  });
+  tab.lose();
+  tab.close();
+  await reloaded(tab);
+});
+
 test('storage that is slow to answer reloads nothing', async () => {
   const tab = page();
   await tab.connected(1);

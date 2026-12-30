@@ -57,13 +57,26 @@ export function watchStorage({
   let ended = false;
   let listening = false;
   let leaving = null;
+  let gone = false;
+  let kernel = null;
   let box = null;
 
   const say = (words) => {
     box?.remove();
     box = offerReload({ doc, kind: 'lost', ...words });
   };
+  const stop = () => {
+    gone = true;
+    const running = kernel;
+    kernel = null;
+    try {
+      running?.terminate();
+    } catch (error) {
+      console.warn(`the kernel did not stop: ${error.message}`);
+    }
+  };
   const again = async () => {
+    stop();
     if (leaving) return;
     leaving = {};
     if (!(await answers(win.navigator.storage, leaving, pause))) {
@@ -75,6 +88,7 @@ export function watchStorage({
     reload();
   };
   const lost = () => {
+    stop();
     if (leaving) leaving.left = TRIES;
     if (ended || leaving) return;
     if (reloaded && now() - started < SOON) {
@@ -114,5 +128,12 @@ export function watchStorage({
     listen();
   });
   listen();
-  return { usable: () => keepsStorage(root, again) };
+  return {
+    usable: () => keepsStorage(root, again),
+    runs(started) {
+      kernel = started;
+      if (gone) stop();
+      return kernel;
+    },
+  };
 }

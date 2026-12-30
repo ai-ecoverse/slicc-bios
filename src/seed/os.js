@@ -474,7 +474,8 @@ let mine = { bios: await biosHash(read), agent: await agentVersion(), run: 0 };
 const tabs = createTabs();
 const shared = supported();
 const visible = () => document.visibilityState === 'visible';
-const { usable } = watchStorage({ root, reload: tabs.reload });
+const stored = watchStorage({ root, reload: tabs.reload });
+const { usable } = stored;
 const board = shared
   ? await sayingLate(joinSwitchboard({ visible: visible(), versions: mine, usable }))
   : localBoard({ versions: mine });
@@ -1124,7 +1125,7 @@ const opening = storageCutover({
 async function startKernel(asked, options) {
   const workers = await chosenWorkers(asked, strictStart);
   if (globalThis.sliccKernelDebug === true) globalThis.sliccWorkerPolicy = workers.said;
-  return opening(createKernel, { ...options, ...workers.options });
+  return stored.runs(await opening(createKernel, { ...options, ...workers.options }));
 }
 
 function ownerLink(denials) {
