@@ -1,5 +1,7 @@
 # slicc-bios
 
+![A big laced boot of waffle and felt with lit windows, a door and a chimney](https://raw.githubusercontent.com/ai-ecoverse/slicc-bios/main/docs/hero.webp)
+
 The loader for [SLICC](https://github.com/ai-ecoverse/slicc) 7, at <https://seven.sliccy.ai/>. A small BIOS page installs a whole operating system into your browser: a WebAssembly kernel with bash and coreutils, a package manager, SLICC's agent and its UI. Everything lives in the browser's private file system (OPFS) and runs in the tab. No server runs your code.
 
 ## Why it exists
