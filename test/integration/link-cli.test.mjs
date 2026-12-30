@@ -257,7 +257,7 @@ test('the real slicc CLI: ssh into it with its pinned host key, and as the exit,
   assert.deepEqual(devices[0].offers, ['net', 'http', 'ssh']);
   const known = await knownHosts(page, 'ref');
   assert.match(known.out, /^ref-node\.slicc\.internal,198\.18\.57\.11 ssh-ed25519 \S+$/);
-  const added = await shell(page, 'pnpm add -g @ai-ecoverse/wasix-openssh@10.6.0-5', 'ssh-add');
+  const added = await shell(page, 'pnpm add -g @ai-ecoverse/wasix-openssh@10.7.0-2', 'ssh-add');
   assert.equal(added.code, '0', added.out);
   const ssh = await shell(
     page,
