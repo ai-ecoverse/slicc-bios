@@ -156,8 +156,8 @@ let living = null;
 let leading = null;
 let free = null;
 
-function stop(why) {
-  stopping = `the installer stopped: ${why}`;
+function stop(why, told = `the installer stopped: ${why}`) {
+  stopping = told;
   halted.abort();
 }
 
@@ -1004,8 +1004,12 @@ async function watched(work, answer) {
   clearInterval(timer);
 }
 
-async function reset({ reason = 'the BIOS restarted it', settle = SETTLE } = {}, _progress, work) {
-  stop(reason);
+async function reset(
+  { reason = 'the BIOS restarted it', told, settle = SETTLE } = {},
+  _progress,
+  work
+) {
+  stop(reason, told);
   let left = 0;
   const others = [];
   for (const [key, { port, id, done, answered }] of running) {
