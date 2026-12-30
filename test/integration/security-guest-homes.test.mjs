@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { attachKernel } from '@ai-ecoverse/slicc-kernel/node';
 import { GUESTS_GID } from '../../src/seed/guest-folders.js';
 import { READS_HOMES } from '../../src/seed/guest-homes.js';
+import { withSecondKernel } from '../../src/seed/second-kernel.js';
 import { homeSkips, kernelSource } from '../../src/seed/users.js';
 import { BEFORE, exists, NOW, OLDER, refuses, started } from './security-guest-homes-fixture.mjs';
 import {
@@ -279,6 +280,32 @@ test('SLICC offers work without asking only on a kernel that has connect-folders
     const users = { ...kernel.users, mode: 'permissive' };
     const lax = kernelSource({ ...kernel, users }, undefined, attachKernel);
     assert.equal(lax.supports('guests-closed'), false);
+  }
+});
+
+test('while another SLICC page in this browser starts a kernel to set itself up, a guest’s steps need approval; not before, and not once it’s done or has failed', async (t) => {
+  const { restart } = await started(t);
+  const { source } = await restart();
+  const closed = () => source.guests.closed(GUEST);
+  const setsUp = {
+    closed: false,
+    why: "Another SLICC page in this browser is setting itself up, so each step needs approval until it's done.",
+  };
+  assert.deepEqual(await closed(), CLOSED);
+  for (const error of [null, new Error('the install failed')]) {
+    const seen = [];
+    const setUp = withSecondKernel(
+      async (start) => {
+        seen.push(await closed());
+        await start();
+        seen.push(await closed());
+        if (error) throw error;
+      },
+      async () => seen.push(await closed())
+    );
+    if (error) await assert.rejects(setUp, error);
+    else await setUp;
+    assert.deepEqual([...seen, await closed()], [CLOSED, setsUp, setsUp, CLOSED]);
   }
 });
 

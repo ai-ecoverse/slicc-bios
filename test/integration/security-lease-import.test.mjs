@@ -43,7 +43,7 @@ const adjacency = {
   secrets: 'rights tags users',
   users: 'dreams guests site tags',
   dreams: 'guest-folders guest-list guests mount-access tags',
-  guests: 'guest-folders guest-homes guest-list guest-watch mount-access tags',
+  guests: 'guest-folders guest-homes guest-list guest-watch mount-access second-kernel tags',
   'guest-list': 'guest-folders guest-homes mount-access',
   'guest-watch': 'guest-folders tags',
   'guest-homes': 'guest-folders mount-access semver',

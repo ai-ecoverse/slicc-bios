@@ -9,6 +9,7 @@ import { createNotices } from './notices.js';
 import { acceptOpens } from './open-files.js';
 import { joinTray } from './present.js';
 import { gestures } from './requests.js';
+import { withSecondKernel } from './second-kernel.js';
 import { notSeven, refusesBoot, sevenHost } from './seven-host.js';
 import { BIOS, home } from './site.js';
 import { told } from './tabs.js';
@@ -204,7 +205,7 @@ export function agentFollower({
 export function preparer(root, { install = installAgent } = {}) {
   let prepared = null;
   return () => {
-    prepared ??= install(() =>
+    prepared ??= withSecondKernel(install, () =>
       createKernel({
         root,
         holdFiles: true,

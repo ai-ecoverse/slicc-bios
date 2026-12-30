@@ -3,6 +3,7 @@ import { checkHome, checkMoved, homesElsewhere, newHome } from './guest-homes.js
 import { guestList } from './guest-list.js';
 import { guestWatch } from './guest-watch.js';
 import { foldersOf, openFolder, supportOf } from './mount-access.js';
+import { secondKernel } from './second-kernel.js';
 import { agentTag } from './tags.js';
 
 const USER = /^guest-([0-9a-f]{10})$/;
@@ -27,6 +28,8 @@ const PATIENCE = 3000;
 const CHMOD_PATIENCE = 30_000;
 const STILL_IN_HOME =
   "SLICC hasn't moved the guests' folders out of /home yet. Update SLICC, then reload it.";
+const SETTING_UP =
+  "Another SLICC page in this browser is setting itself up, so each step needs approval until it's done.";
 const NEEDED = ['connect-sudo-false', 'connect-spawn-false', 'connect-readonly'];
 
 const FIELDS = {
@@ -362,7 +365,9 @@ export function guestUsers({
     try {
       const looking = keeper.look(user);
       const { homePassed } = await within(looking, patience, 'looking at the folders');
-      return homePassed ? { closed: false, why: STILL_IN_HOME } : { closed: true, why: null };
+      if (homePassed) return { closed: false, why: STILL_IN_HOME };
+      const second = await within(secondKernel(), patience, 'looking at the other pages');
+      return second ? { closed: false, why: SETTING_UP } : { closed: true, why: null };
     } catch ({ code, message }) {
       const why = code === 'ENOTSUP' ? message : `SLICC couldn't check the folders: ${message}.`;
       return { closed: false, why };
