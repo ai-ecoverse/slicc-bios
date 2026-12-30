@@ -9,18 +9,18 @@ after(() => chrome.close());
 
 const worker = await readFile(new URL('../../src/sw.js', import.meta.url), 'utf8');
 
-function silent(times) {
+function unopened(answer, times = 'Infinity') {
   const start = "self.addEventListener('fetch', (event) => {\n";
   assert.equal(worker.split(start).length, 2);
   chrome.overrides.set(
     '/sw.js',
     worker.replace(
       start,
-      `let unanswered = ${times};
+      `let left = ${times};
 self.addEventListener('fetch', (event) => {
-  if (unanswered && event.request.mode === 'navigate' && new URL(event.request.url).pathname === '/os/') {
-    unanswered -= 1;
-    event.respondWith(new Promise(() => {}));
+  if (left && event.request.mode === 'navigate' && new URL(event.request.url).pathname === '/os/') {
+    left -= 1;
+    event.respondWith(${answer});
     event.stopImmediatePropagation();
   }
 });
@@ -29,9 +29,12 @@ ${start}`
   );
 }
 
+const SILENT = 'new Promise(() => {})';
+const DROPPED = 'new Response(null, { status: 204 })';
+
 test('the start page asks for SLICC again when its first request gets no answer', async (t) => {
   const page = await chrome.page(t);
-  silent(1);
+  unopened(SILENT, 1);
   t.after(() => chrome.overrides.delete('/sw.js'));
   await page.goto('/');
   await page.within(
@@ -44,9 +47,9 @@ test('the start page asks for SLICC again when its first request gets no answer'
   assert.deepEqual(page.errors, []);
 });
 
-test('the start page says that SLICC didn’t open when no request gets an answer, and Try again opens it', async (t) => {
+test('the start page says that SLICC didn’t open when the browser drops every answer, and Try again opens it', async (t) => {
   const page = await chrome.page(t);
-  silent(3);
+  unopened(DROPPED);
   t.after(() => chrome.overrides.delete('/sw.js'));
   const bios = await watch(page);
   await page.goto('/');
@@ -69,6 +72,7 @@ test('the start page says that SLICC didn’t open when no request gets an answe
     path: '/',
   });
   assert.equal(bios.states().at(-1), 'navigate:failed');
+  chrome.overrides.delete('/sw.js');
   await page.evaluate(() => document.querySelector('.status .retry').click());
   await ready(page, undefined, { tools: false });
 });
