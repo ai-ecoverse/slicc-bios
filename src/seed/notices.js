@@ -85,6 +85,27 @@ export function agentInstalling(from, to) {
   };
 }
 
+export const START_FAILED = 'agent:start';
+
+export function agentRefused({ plain, actions = [] }) {
+  if (!actions.includes('reload'))
+    return {
+      id: 'agent:older',
+      tone: 'warning',
+      title: 'SLICC didn’t start the agent',
+      body: plain,
+      actions: [],
+    };
+  return {
+    id: START_FAILED,
+    tone: 'warning',
+    title: 'SLICC couldn’t start the agent',
+    body: plain,
+    actions: [{ id: 'reload', label: 'Reload' }],
+    session: true,
+  };
+}
+
 export const NO_ROOM = {
   id: 'storage-full',
   tone: 'warning',

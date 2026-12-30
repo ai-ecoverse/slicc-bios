@@ -61,6 +61,7 @@ import { createFolders, KEY, layoutMnt, offTheRecord } from './mounts.js';
 import { createNetwork } from './network.js';
 import {
   agentInstalling,
+  agentRefused,
   createNotices,
   heldAgent,
   holdComposer,
@@ -71,6 +72,7 @@ import {
   reportLeft,
   reportRepairs,
   reportStopped,
+  START_FAILED,
   startingLine,
   watchWaiting,
 } from './notices.js';
@@ -92,8 +94,10 @@ import { PYTHON } from './projects.js';
 import { composerCapture } from './recording.js';
 import {
   clearRefusal,
+  lastFailedStart,
   noteRefusal,
   offerChatOptions,
+  refusedBy,
   skipRefusedStart,
   startKey,
   wasRefused,
@@ -752,9 +756,11 @@ const keyOf = (version) =>
 
 const keyed = (starting) =>
   starting.catch(async (error) => {
-    if (error.older) error.key = await keyOf().catch(() => null);
+    if (refusedBy(error)) error.key = await keyOf().catch(() => null);
     throw error;
   });
+
+const reload = () => location.replace(BIOS);
 
 async function connectOwner() {
   const { connectAgent } = await loadChat();
@@ -763,6 +769,7 @@ async function connectOwner() {
 
 async function started(chat, lock) {
   agentTried();
+  notices.remove(START_FAILED);
   if (chat) {
     clearRefusal();
     notices.remove('agent:older');
@@ -777,22 +784,18 @@ async function started(chat, lock) {
   noteRefusal(refused, refused?.key ?? null);
   if (refused) {
     updates.fail('agent', refused);
-    notices.show(
-      {
-        id: 'agent:older',
-        tone: 'warning',
-        title: 'SLICC didn’t start the agent',
-        body: refused.plain,
-        actions: [],
-      },
-      () => {}
-    );
+    notices.show(agentRefused(refused), reload);
   } else if ((await agentVersion()) === null) updates.setReady(true);
   else updates.fail('agent', Object.assign(new Error('the agent did not start'), { plain: STUCK }));
   return chat;
 }
 
 let guestsMoved = null;
+
+async function joined(starting) {
+  owner = await starting;
+  return agentAttached(owner, announce(await agentVersion()));
+}
 
 async function launch() {
   try {
@@ -802,13 +805,10 @@ async function launch() {
       most: GUESTS_MOVE_MS,
       line: MOVING,
     });
-    const up = await whileStarting(async () => {
-      owner = await keyed(startChat(kernel, { requests }));
-      return agentAttached(owner, announce(await agentVersion()));
-    });
+    const up = await whileStarting(() => keyed(joined(startChat(kernel, { requests }))));
     if (up) return owner;
   } catch (error) {
-    if (error.older) refusal = error;
+    refusal = refusedBy(error);
     console.warn(`the agent did not start: ${error.message}`);
   }
   await owner?.release();
@@ -831,15 +831,12 @@ function startOnce() {
 
 async function relaunch(running) {
   try {
-    const up = await whileStarting(async () => {
-      owner = await keyed(restartChat(kernel, running, { requests }));
-      return agentAttached(owner, announce(await agentVersion()));
-    });
+    const up = await whileStarting(() => keyed(joined(restartChat(kernel, running, { requests }))));
     if (up) return owner;
   } catch (error) {
     console.warn(`the agent did not restart: ${error.message}`);
     if (error.kept) return { kept: error };
-    if (error.older) refusal = error;
+    refusal = refusedBy(error);
   }
   await owner?.release();
   owner = null;
@@ -973,7 +970,11 @@ async function offerChat(options) {
       });
       return;
     }
-    if (skipRefusedStart(changed, await keyOf(at), auto)) return;
+    if (skipRefusedStart(changed, await keyOf(at), auto)) {
+      const failed = lastFailedStart();
+      if (failed) updates.fail('agent', failed);
+      return;
+    }
     if (!changed) updates.checked('agent', {});
     await startOnce();
   } catch (error) {
@@ -1091,7 +1092,7 @@ updates.handleUserPackages(actOwn);
 updates.handle('retry', (id) => retry[id]());
 updates.handle('update-now', (id) => retry[id]());
 updates.handle('restart-agent', restart);
-updates.handle('reload', () => location.replace(BIOS));
+updates.handle('reload', reload);
 
 async function rows() {
   owned = new Map(Object.entries(owners).map(([id, name]) => [name, id]));
@@ -1381,7 +1382,8 @@ async function follow() {
   const attached = presentation.next();
   void presentation.attach();
   void offerPairing();
-  void Promise.resolve(attached).then(() => offerPairing(true));
+  const settled = () => offerPairing(true);
+  void attached.then(settled, settled);
 }
 
 async function alone() {
