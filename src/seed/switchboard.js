@@ -134,17 +134,19 @@ export function createSwitchboard({
   };
 }
 
+async function takeOver(locks, replaced) {
+  await locks.request(SWITCHBOARD_LOCK, { steal: true }, () => {});
+  locks.request(SWITCHBOARD_LOCK, () => new Promise(() => {})).catch(replaced);
+  await locks.query();
+}
+
 export function serve(scope, options) {
   const locks = options?.locks ?? scope.navigator.locks;
   const switchboard = createSwitchboard({ ...options, locks });
-  const held = new Promise((resolve) => {
-    void locks.request(SWITCHBOARD_LOCK, () => {
-      resolve();
-      return new Promise(() => {});
-    });
-  });
+  const end = () => scope.close();
+  const ready = takeOver(locks, end);
   scope.addEventListener('connect', ({ ports: [port] }) => {
-    void held.then(() => switchboard.connect(port));
+    void ready.then(() => switchboard.connect(port), end);
   });
   return switchboard;
 }

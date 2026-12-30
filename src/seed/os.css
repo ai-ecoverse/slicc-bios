@@ -19,6 +19,10 @@ body {
     sans-serif;
 }
 
+[data-refused] ~ slicc-app {
+  display: none;
+}
+
 [data-refused] h1 {
   font-size: 1.5rem;
 }

@@ -146,7 +146,9 @@ import {
   followKernel,
   giving,
   joinSwitchboard,
+  keepsStorage,
   localBoard,
+  sayingLate,
   supported,
 } from './tabs.js';
 import { followerDevice, followerTag, terminalTag } from './tags.js';
@@ -468,8 +470,9 @@ let mine = { bios: await biosHash(read), agent: await agentVersion(), run: 0 };
 const tabs = createTabs();
 const shared = supported();
 const visible = () => document.visibilityState === 'visible';
+const usable = () => keepsStorage(root, tabs.reload);
 const board = shared
-  ? await joinSwitchboard({ visible: visible(), versions: mine })
+  ? await sayingLate(joinSwitchboard({ visible: visible(), versions: mine, usable }))
   : localBoard({ versions: mine });
 document.addEventListener('visibilitychange', () => board.show(visible()));
 const claimed = await claim();
@@ -1386,8 +1389,13 @@ async function alone() {
   await own();
 }
 
+async function takeOver(task) {
+  await claimed.next;
+  if (await usable()) await task();
+}
+
 if (!shared && !claimed.owner) {
-  void claimed.next.then(alone);
+  void takeOver(alone);
   tabs.set({ role: 'alone' });
   app.model = {
     ...askingFiles(
@@ -1403,5 +1411,5 @@ if (!shared && !claimed.owner) {
 } else {
   await follow();
   if (claimed.owner) await own();
-  else void claimed.next.then(own);
+  else void takeOver(own);
 }
