@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { IDBFactory } from 'fake-indexeddb';
 import {
   AGENT,
   completed,
@@ -57,6 +58,7 @@ const REAL = {
   './present.js': '',
   './refused-start.js': '',
   './site.js': '',
+  './storage-loss.js': '',
   './tabs.js':
     'export const claim = async () => ({ owner: true }); export const supported = () => false;',
   './update.js':
@@ -159,7 +161,7 @@ let opened = 0;
 
 export function browser(version) {
   const world = {
-    files: completed(version),
+    files: { ...completed(version), 'os/index.html': '' },
     fails: {},
     starts: [],
     released: [],
@@ -192,6 +194,8 @@ export async function open(t, world) {
       check: async () => void (world.checks += 1),
     }),
   });
+  globalThis.name = '';
+  globalThis.indexedDB = new IDBFactory();
   globalThis.location = Object.assign(new URL(PAGE), { replace: (to) => world.went.push(to) });
   globalThis.document = Object.assign(page, {
     visibilityState: 'visible',
