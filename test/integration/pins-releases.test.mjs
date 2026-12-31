@@ -134,7 +134,7 @@ test('the base set pins exactly what UI boot and the agent install need, and eve
   for (const name of base) need(name);
   assert.deepEqual(
     [...needed].filter((name) => !base.includes(name)).sort(),
-    ['atob-lite', 'esptool-js', 'pako'],
+    ['atob-lite', 'esp-flasher-stub', 'esptool-js', 'pako'],
     'slicc-devices brings esptool-js for esptool, and nothing else brings a dependency'
   );
   assert.deepEqual(
