@@ -49,22 +49,6 @@
       "guards": "a guest invited before slicc-agent 10.17.0 keeps asking after the update, which everyone with such a guest still goes through"
     },
     {
-      "file": "test/integration/lease-interop/broker.test.mjs",
-      "pinned": "the slicc-cli v1.73.0 lease broker",
-      "uses": ["lease-interop/pins.json"],
-      "introduced": "2026-12-01",
-      "expires": "2027-01-01",
-      "guards": "the signed browser lease between BIOS and the slicc CLI's broker, which today's slicc CLI still serves"
-    },
-    {
-      "file": "test/integration/lease-interop/seven.test.mjs",
-      "pinned": "the slicc-cli v1.73.0 lease broker and the slicc-browsers 2a6907e6 lease page",
-      "uses": ["lease-interop/pins.json"],
-      "introduced": "2026-12-01",
-      "expires": "2027-01-01",
-      "guards": "an agent in seven reading a signed-in page under a lease the owner approved in the slicc review, which today's slicc CLI still offers"
-    },
-    {
       "file": "test/integration/page-frames-extension-older.test.mjs",
       "pinned": "slicc-extension 7.18.0",
       "uses": ["slicc-extension 7.18.0"],

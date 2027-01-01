@@ -35,11 +35,10 @@ const secrets = ['AWS_BEARER_TOKEN_BEDROCK', 'PIPELINE_RELEASE_SECRET_1']
   .map((name) => `      ${name}: \${{ secrets.${name} }}\n`)
   .join('');
 
-test('CI uses the pinned shared pipeline; the cutover candidate, lease interop, vault drift, uv drift and the real-clock limits have independent workflows', async () => {
+test('CI uses the pinned shared pipeline; the cutover candidate, vault drift, uv drift and the real-clock limits have independent workflows', async () => {
   assert.deepEqual(await readdir(new URL('../../.github/workflows/', import.meta.url)), [
     'ci.yml',
     'cutover-candidate.yml',
-    'lease-interop.yml',
     'real-clock.yml',
     'uv-drift.yml',
     'vault-drift.yml',
@@ -57,39 +56,6 @@ test('CI uses the pinned shared pipeline; the cutover candidate, lease interop, 
     'the ci job calls the pipeline at the package version and passes it only the reviewers’ Bedrock token and release slot 1, each under its own name'
   );
   assert.deepEqual(ci.split('\njobs:\n')[1].match(/^ {2}[a-z-]+:$/gm), ['  lane:', '  ci:']);
-});
-
-test('the broker row is required whenever its inputs change, on PRs and main merge groups', async () => {
-  const row = await read('.github/workflows/lease-interop.yml');
-  assert.match(row, /on:\n {2}pull_request:\n {2}merge_group:\n {4}branches: \[main\]/);
-  assert.match(row, /permissions:\n {2}contents: read/);
-  assert.match(row, /git diff --name-only --no-renames "\$BASE\.\.\.\$HEAD"/);
-  for (const path of [
-    '.github/workflows/lease-interop.yml',
-    'src/seed/lease-*.js',
-    'src/seed/tray.js',
-    'src/seed/os.js',
-    'src/seed/requests.js',
-    'test/integration/lease-interop/',
-    'test/integration/lease-*.mjs',
-    'test/integration/fake-hub.mjs',
-  ])
-    assert.ok(row.includes(path), path);
-  assert.match(row, /if: needs\.paths\.outputs\.selected == 'true'/);
-  assert.match(
-    row,
-    /node --test --test-timeout=120000 test\/integration\/lease-interop\/broker\.test\.mjs/
-  );
-  assert.match(
-    row,
-    /--test-global-setup=test\/integration\/global\.mjs test\/integration\/lease-interop\/seven\.test\.mjs/
-  );
-  assert.doesNotMatch(
-    row,
-    /continue-on-error|pull_request_target|secrets:|id-token:|environment:|workflow_dispatch/
-  );
-  for (const line of row.split('\n'))
-    if (line.includes('uses:')) assert.match(line, /uses: actions\/[\w-]+@[0-9a-f]{40}$/);
 });
 
 test('the cutover candidate row runs whenever its inputs change, builds only the pinned kernel commit, and never gets a secret', async () => {
