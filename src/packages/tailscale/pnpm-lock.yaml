@@ -9,15 +9,15 @@ importers:
   .:
     dependencies:
       '@ai-ecoverse/wasm-tailscale':
-        specifier: 1.106.7-1
-        version: 1.106.7-1
+        specifier: 1.106.8-1
+        version: 1.106.8-1
 
 packages:
 
-  '@ai-ecoverse/wasm-tailscale@1.106.7-1':
-    resolution: {integrity: sha512-XDzbDWp68d1mAbCFQCQqgso14ox6TIzy3qaG/owwnqT15FV2FvB542cEHMmfvpvJZSM5omqpNrG0SlQ8lTWAeQ==}
+  '@ai-ecoverse/wasm-tailscale@1.106.8-1':
+    resolution: {integrity: sha512-nNkqH/CqsSd/ERnfWK9+GeySL6G0iU00Ipds/0FRGaeD5oJt4I0Syxyu/Wnc7J1rBiDV48zh+89hr0fJWg9Dfg==}
     hasBin: true
 
 snapshots:
 
-  '@ai-ecoverse/wasm-tailscale@1.106.7-1': {}
+  '@ai-ecoverse/wasm-tailscale@1.106.8-1': {}
