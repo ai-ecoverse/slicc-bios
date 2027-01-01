@@ -24,8 +24,8 @@ importers:
         specifier: 1.232.11
         version: 1.232.11
       '@ai-ecoverse/slicc-spectrum':
-        specifier: 2.41.6
-        version: 2.41.6
+        specifier: 2.41.7
+        version: 2.41.7
       '@ai-ecoverse/slicc-webcomponents':
         specifier: 1.1.1
         version: 1.1.1
@@ -120,8 +120,8 @@ packages:
       webgpu:
         optional: true
 
-  '@ai-ecoverse/slicc-spectrum@2.41.6':
-    resolution: {integrity: sha512-o/jRPu2EA613ZyvpzcpHIrr79n/4RLIOtvHP/5aXoKATrHOuEmkNg/fUkQTwme1iLElHMB3W3EryJTi+dA4nXg==}
+  '@ai-ecoverse/slicc-spectrum@2.41.7':
+    resolution: {integrity: sha512-hePiWNT6b2DQVYcM3/+anuj7IjlPkggvLwYcj7TOPRxex+UHYSgCQEq9ZPnrG14AyGvHQt1DybDSdCbMWCs5uA==}
     engines: {node: '>=24'}
 
   '@ai-ecoverse/slicc-webcomponents@1.1.1':
@@ -308,7 +308,7 @@ snapshots:
       - utf-8-validate
     optional: true
 
-  '@ai-ecoverse/slicc-spectrum@2.41.6': {}
+  '@ai-ecoverse/slicc-spectrum@2.41.7': {}
 
   '@ai-ecoverse/slicc-webcomponents@1.1.1': {}
 
