@@ -9,6 +9,7 @@ const PROXY = 'https://presto.aem.new/';
 const ELSEWHERE = 'https://elsewhere.example/';
 const LEAK = 'sk-presto-v1-leaked0000';
 const KEY = 'sk-presto-v1-dummy0000';
+const EXPIRES = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 let exchange = () => ({ status: 500, headers: [], body: Buffer.alloc(0) });
 const exchanges = [];
 
@@ -100,7 +101,7 @@ test('the key sign-in answers only on its own nonce channel, from its exact call
   let challenge;
   exchange = ({ code_verifier: verifier }) =>
     createHash('sha256').update(String(verifier)).digest('base64url') === challenge
-      ? json(200, { key: KEY, expires_at: '2027-01-01T00:00:00.000Z' })
+      ? json(200, { key: KEY, expires_at: EXPIRES })
       : json(403, { error: { message: 'Invalid code or code_verifier' } });
   await start(page);
   const { url, callback } = await asked(page);
@@ -137,7 +138,7 @@ test('the key sign-in answers only on its own nonce channel, from its exact call
   const tab = await answer(page, callback, { code: 'presto-code' });
   t.after(() => tab.close().catch(() => {}));
   assert.deepEqual(await settled(page), {
-    got: { token: KEY, expiresAt: Date.parse('2027-01-01T00:00:00.000Z') },
+    got: { token: KEY, expiresAt: Date.parse(EXPIRES) },
   });
   assert.deepEqual(
     exchanges.map(({ code, code_challenge_method: method }) => ({ code, method })),
