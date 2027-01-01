@@ -188,7 +188,7 @@ function scripted(raw) {
   return command ? bashCall(`run-${toolResults.length + 1}`, command) : null;
 }
 
-export const ADOBE_EXPIRES = '2027-01-01T00:00:00.000Z';
+export const ADOBE_EXPIRES = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
 export const authorized = [];
 
