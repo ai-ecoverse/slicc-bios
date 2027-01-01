@@ -90,6 +90,7 @@
         "guard-stock-boundary",
         "inventory",
         "inventory-tray",
+        "lease-cli",
         "link",
         "link-cli",
         "link-cli-browsers",
